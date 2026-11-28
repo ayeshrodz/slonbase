@@ -1131,6 +1131,16 @@ impl Compiler<'_, '_> {
                         let path = self.params.push(format!("{{{}}}", keys.join(",")));
                         break (format!("({column} #>> ({path})::text[])"), Ty::Dyn);
                     }
+                    // a related record's location: `venue.location.lon`
+                    FieldKind::GeoPoint(_) => match &rest[i + 1..] {
+                        [key @ ("lon" | "lat")] => {
+                            break (
+                                format!("(({column} ->> '{key}')::double precision)"),
+                                Ty::Number,
+                            );
+                        }
+                        _ => return fail(format!("{part:?} only has lon and lat")),
+                    },
                     _ => return fail(format!("{part:?} has no nested fields")),
                 }
             }
@@ -1141,8 +1151,11 @@ impl Compiler<'_, '_> {
                     multi = true;
                     self.aliases += 1;
                     let items = format!("__i{}", self.aliases);
+                    // (an empty list is [""], as for the record's own fields in `set_of`: a related
+                    // record with none still counts, so that `authors.tags = 'x'` isn't true when
+                    // one of the authors has no tags, and `author.tags = ''` matches none)
                     joins.push(format!(
-                        "CROSS JOIN LATERAL jsonb_array_elements_text({column}) AS {items}(v)"
+                        "CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_array_length({column}) = 0 THEN '[\"\"]'::jsonb ELSE {column} END) AS {items}(v)"
                     ));
                     (format!("{items}.v"), Ty::Text)
                 }
@@ -1325,6 +1338,18 @@ impl Compiler<'_, '_> {
                 let val = json_val(value);
                 self.apply_modifier(val, modifier)
             }
+            // the signed-in record's location: `@request.auth.home.lat`
+            FieldKind::GeoPoint(_) => match rest {
+                [key @ ("lon" | "lat")] => {
+                    let number = value
+                        .and_then(|v| v.get(*key))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    let val = json_val(Some(&serde_json::json!(number)));
+                    self.apply_modifier(val, modifier)
+                }
+                _ => fail(format!("{:?} only has lon and lat", field.name)),
+            },
             _ => fail(format!("{:?} has no nested fields", field.name)),
         }
     }
