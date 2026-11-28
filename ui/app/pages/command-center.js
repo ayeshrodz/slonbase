@@ -34,7 +34,9 @@ const colorOf = (item) => (item.main ? "var(--accent)" : palette.get(item.name) 
 const num = (n) => (n == null ? "—" : Number(n).toLocaleString());
 const ms = (n) => (n == null ? "—" : `${n < 10 ? n.toFixed(1) : Math.round(n)} ms`);
 const sum = (list, f) => list.reduce((s, x) => s + (f(x) || 0), 0);
-const lastMinute = (item) => (item.traffic ? item.traffic.perMinute[59] + item.traffic.perMinute[58] : 0) / 2;
+// the last whole minute: the current one has only begun (averaged with it, the rate fell by
+// half at the start of every minute under a steady load)
+const lastMinute = (item) => (item.traffic ? item.traffic.perMinute[58] : 0);
 
 function load(key, fallback) {
   try {

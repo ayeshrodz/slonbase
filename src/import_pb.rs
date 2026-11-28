@@ -102,10 +102,11 @@ fn open_source(path: &Path) -> Result<Source> {
         let tmp = tempfile::tempdir().context("failed to create a temporary directory")?;
         let file = std::fs::File::open(path)
             .with_context(|| format!("failed to open {}", path.display()))?;
-        let mut zip = zip::ZipArchive::new(file).with_context(|| {
+        zip::ZipArchive::new(file).with_context(|| {
             format!("{} isn't a zip file (a PocketBase backup)", path.display())
         })?;
-        zip.extract(tmp.path())
+        // (within the free disk space and a number of files, as slonbase's own backups)
+        crate::backups::extract_zip(path, tmp.path(), |_| true)
             .context("failed to extract the backup")?;
         (tmp.path().to_path_buf(), Some(tmp))
     } else {

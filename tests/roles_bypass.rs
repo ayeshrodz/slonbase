@@ -198,6 +198,72 @@ async fn restricted_roles_cannot_reach_superusers_another_way() {
             );
         }
     }
+    // nor link an account of an OAuth2 provider to a superuser (which would sign in as them), by
+    // name, by id, or in a batch
+    let (_, owner_record) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/collections/_superusers/auth-refresh",
+        None,
+    )
+    .await;
+    let link = json!({
+        "collectionRef": SUPERUSERS_ID,
+        "recordRef": owner_record["record"]["id"],
+        "provider": "github",
+        "providerId": "planted",
+    });
+    for (who, token) in [("developer", &developer), ("admin", &admin)] {
+        for target in ["_externalAuths", "pbc_2281828961"] {
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                &format!("/api/collections/{target}/records"),
+                Some(link.clone()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: link via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                "/api/batch",
+                Some(json!({ "requests": [
+                    { "method": "POST", "url": format!("/api/collections/{target}/records"), "body": link }
+                ]})),
+            )
+            .await;
+            assert!(
+                !status.is_success(),
+                "{who}: batch link via {target}: {status} {res}"
+            );
+        }
+        let (status, _) = as_(
+            &app,
+            token,
+            "GET",
+            "/api/collections/_externalAuths/records",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{who} still reads them");
+    }
+    let (_, links) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/_externalAuths/records",
+        None,
+    )
+    .await;
+    assert_eq!(links["totalItems"], 0, "{links}");
+
     // an ordinary batch still works for a developer, and a mixed one commits nothing
     let (status, res) = as_(
         &app,

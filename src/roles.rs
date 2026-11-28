@@ -92,6 +92,13 @@ pub fn role_of(core: &Core, superuser_id: &str) -> Role {
         .unwrap_or(Role::Owner)
 }
 
+/// Whether `path` is a collection's, or under it (`/api/collections/{name}/...`).
+fn under_collection(path: &str, name: &str) -> bool {
+    path.strip_prefix("/api/collections/")
+        .and_then(|rest| rest.strip_prefix(name))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 fn superuser_action(rest: &str) -> bool {
     // signing in and the like: everyone may, for themselves
     // (revoking tokens: the handler allows it for the superuser themselves, or an owner)
@@ -154,6 +161,14 @@ pub fn allowed_for(role: Role, method: &Method, path: &str, via_key: bool) -> bo
     }
     if path == "/api/realtime" || path == "/api/files/token" || path == "/api/team/me" {
         return true;
+    }
+    // the accounts' links to OAuth2 providers: a link to a superuser signs in as that superuser,
+    // so writing them is an owner's, as is writing superusers
+    if under_collection(
+        path,
+        crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME,
+    ) {
+        return false;
     }
     // (a key reaches every other path only through its role below)
     match role {
@@ -707,6 +722,32 @@ mod tests {
         assert!(can(Role::Admin, Method::POST, "/api/backups"));
         assert!(can(Role::Admin, Method::GET, "/api/backups/x.zip"));
         assert!(can(Role::Admin, Method::POST, "/api/team/keys"));
+        // the links to OAuth2 providers are read by all, written by owners
+        for role in [Role::Developer, Role::Admin] {
+            assert!(can(
+                role,
+                Method::GET,
+                "/api/collections/_externalAuths/records"
+            ));
+            for (method, path) in [
+                (Method::POST, "/api/collections/_externalAuths/records"),
+                (Method::PATCH, "/api/collections/_externalAuths/records/x"),
+                (Method::DELETE, "/api/collections/_externalAuths/records/x"),
+                (Method::DELETE, "/api/collections/_externalAuths/truncate"),
+            ] {
+                assert!(!can(role, method.clone(), path), "{role:?} {method} {path}");
+            }
+            assert!(can(
+                role,
+                Method::POST,
+                "/api/collections/_externalAuthsX/records"
+            ));
+        }
+        assert!(can(
+            Role::Owner,
+            Method::POST,
+            "/api/collections/_externalAuths/records"
+        ));
         assert!(!can(
             Role::Admin,
             Method::POST,
