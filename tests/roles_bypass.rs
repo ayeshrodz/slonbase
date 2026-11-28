@@ -511,6 +511,12 @@ async fn only_owners_use_the_sql_console() {
                     { "name": format!("{who}_imported"), "type": "view", "viewQuery": reads_hashes }
                 ] }),
             ),
+            // (an existing view's query, without saying it's a view: it is one once merged)
+            (
+                "PUT",
+                "/api/collections/import".to_string(),
+                json!({ "collections": [{ "name": "people_view", "viewQuery": reads_hashes }] }),
+            ),
         ];
         for (method, uri, body) in attempts {
             let (status, res) = as_(&app, token, method, &uri, Some(body)).await;
@@ -530,6 +536,22 @@ async fn only_owners_use_the_sql_console() {
         )
         .await;
         assert!(status.is_success(), "{who}: a view's rule: {res}");
+        // and importing it as it is, even with an empty id (found by its name, as the import does)
+        let (status, res) = as_(
+            &app,
+            token,
+            "PUT",
+            "/api/collections/import",
+            Some(json!({ "collections": [{
+                "id": "", "name": "people_view", "type": "view",
+                "viewQuery": "SELECT id, email FROM _superusers",
+            }] })),
+        )
+        .await;
+        assert!(
+            status.is_success(),
+            "{who}: an unchanged view imported: {res}"
+        );
         // and connecting a database from elsewhere is an owner's
         let (status, res) = as_(
             &app,

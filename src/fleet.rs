@@ -276,9 +276,12 @@ pub(crate) fn redact_for_viewer(item: &mut Value) {
     if let Some(host) = item.pointer_mut("/config/smtpHost") {
         *host = json!("");
     }
-    // (an error reaching the database can name its server)
-    if item["status"] == "degraded" {
-        item["statusDetail"] = json!("its numbers could not be read");
+    // (an error reaching the database, running its migrations or loading its hooks can name a
+    // server or a path)
+    match item["status"].as_str() {
+        Some("degraded") => item["statusDetail"] = json!("its numbers could not be read"),
+        Some("starting") => item["statusDetail"] = json!("it is starting"),
+        _ => {}
     }
 }
 

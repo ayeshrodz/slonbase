@@ -476,9 +476,16 @@ pub(crate) async fn within_limit(
 // counted in the database so every instance sees them
 
 /// What an existing account's failures are counted under: its id, whichever of its identity
-/// fields was typed. (Marked with `#`, so it is told apart from an identity that was typed.)
+/// fields was typed. Tagged, as [`typed_identity`] is, so that typing an account's tag as an
+/// identity counts elsewhere and can't lock the account out.
 pub fn account_identity(record_id: &str) -> String {
-    format!("#{record_id}")
+    format!("account:{record_id}")
+}
+
+/// What failures are counted under for an identity that matched no account: the identity as it
+/// was typed, tagged apart from [`account_identity`].
+pub fn typed_identity(identity: &str) -> String {
+    format!("typed:{identity}")
 }
 
 fn lockout_key(collection: &str, identity: &str, ip: Option<IpAddr>) -> String {
@@ -524,7 +531,7 @@ pub async fn check_lockout(
     let locked = client
         .query_opt(
             "SELECT 1 FROM _slonbase.rate_limits WHERE key = ANY($1) AND remaining <= 0 \
-             AND started > now() - make_interval(mins => $2::int4)",
+             AND started > now() - make_interval(mins => $2::int4) LIMIT 1",
             &[&keys, &(lockout.minutes.max(1) as i32)],
         )
         .await

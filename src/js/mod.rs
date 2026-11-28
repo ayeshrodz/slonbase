@@ -704,6 +704,9 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
         },
     });
     let queue = Arc::new(Queue::new());
+    // (made before the runtimes start: if one fails to start, it goes, and tells those that
+    // started to stop)
+    let jobs = Arc::new(Sender(queue.clone()));
     let workers = Arc::new(Workers {
         shared: shared.clone(),
         files: Arc::new(files),
@@ -726,15 +729,7 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
         .map_err(|_| anyhow::anyhow!("the JavaScript runtime stopped"))?
         .map_err(|e| anyhow::anyhow!("failed to load the JavaScript hooks: {e}"))?;
     let registrations: Vec<Registration> = serde_json::from_str(&registrations)?;
-    register(
-        Pool {
-            jobs: Arc::new(Sender(queue)),
-            workers,
-        },
-        shared,
-        registrations,
-        extensions,
-    )
+    register(Pool { jobs, workers }, shared, registrations, extensions)
 }
 
 fn register(

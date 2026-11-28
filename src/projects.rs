@@ -901,6 +901,14 @@ impl Projects {
                 if id.is_empty()
                     || crate::roles::role_of(&project_core, &id) != crate::roles::Role::Owner
                 {
+                    // (its roles are in its settings, read once it has started: what started for
+                    // it stops, since it won't be a project here)
+                    project_core.realtime.disconnect_all();
+                    project_core.realtime.stop_listening();
+                    project_core.db().close();
+                    project.app.set_mode(Mode::Starting {
+                        status: "not connected".into(),
+                    });
                     return Err(anyhow::Error::new(NotAnOwner));
                 }
                 tracing::info!(project = %name, "the connected database already has a slonbase installation; kept its superusers and settings");
@@ -1092,8 +1100,6 @@ fn url_of(core: &Core, url: Option<String>) -> anyhow::Result<Option<String>> {
         .transpose()
 }
 
-/// Builds a project's app (not started yet): the main configuration, with the project's
-/// database and its own directories under `projects.path`.
 /// The superuser connecting an existing installation isn't one of its owners.
 #[derive(Debug)]
 struct NotAnOwner;
@@ -1106,6 +1112,8 @@ impl std::fmt::Display for NotAnOwner {
 
 impl std::error::Error for NotAnOwner {}
 
+/// Builds a project's app (not started yet): the main configuration, with the project's
+/// database and its own directories under `projects.path`.
 async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
     let config = project_config(
         &root.config(),

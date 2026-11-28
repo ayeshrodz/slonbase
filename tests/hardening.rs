@@ -297,7 +297,7 @@ async fn lockout_counts_an_account_whichever_identity_is_typed() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    let (status, res) = request(
+    let (status, carol) = request(
         &app,
         "POST",
         "/api/collections/members/records",
@@ -306,7 +306,7 @@ async fn lockout_counts_an_account_whichever_identity_is_typed() {
                      "password": "right-password", "passwordConfirm": "right-password" })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(status, StatusCode::OK, "{carol}");
     settings(
         &app,
         &token,
@@ -324,6 +324,14 @@ async fn lockout_counts_an_account_whichever_identity_is_typed() {
         .await
         .0
     };
+    // what the account is counted under can't be typed as an identity to lock it out
+    let id = carol["id"].as_str().unwrap();
+    for typed in [format!("account:{id}"), format!("#{id}")] {
+        for _ in 0..3 {
+            assert_eq!(login(&typed, "nope").await, StatusCode::BAD_REQUEST);
+        }
+    }
+    assert_eq!(login("carol", "right-password").await, StatusCode::OK);
     for identity in ["carol@example.com", "carol", "carol@example.com"] {
         assert_eq!(login(identity, "nope").await, StatusCode::BAD_REQUEST);
     }

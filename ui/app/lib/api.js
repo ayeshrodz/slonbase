@@ -54,6 +54,8 @@ let auth = readAuth();
 // the file token of the signed-in account: kept for 100 seconds or until shortly before it
 // expires, whichever is sooner, and dropped with the session
 let fileToken = { value: "", until: 0 };
+// counts the changes of account, so a file token asked for by one isn't kept for the next
+let accountChanges = 0;
 const listeners = new Set();
 
 // Responses kept in this tab's memory, shown at once while fresh ones load (a list visited
@@ -81,6 +83,7 @@ export const session = {
     if (!token || !auth || !record || !auth.record || auth.record.id !== record.id) {
       recent.clear();
       fileToken = { value: "", until: 0 };
+      accountChanges++;
     }
     auth = token ? { token, record } : null;
     try {
@@ -195,7 +198,10 @@ export async function refreshAuth() {
 // a short-lived token for protected files (see getFileToken)
 export async function getFileToken() {
   if (fileToken.until > Date.now()) return fileToken.value;
+  const asked = accountChanges;
   const res = await api.post("/api/files/token");
+  // (the account changed while it was asked for: the token is the previous account's)
+  if (asked !== accountChanges) throw new Error("The session changed while a file token was requested.");
   let until = Date.now() + 100_000;
   const exp = tokenExpiry(res.token);
   if (exp) until = Math.min(until, exp - 10_000);

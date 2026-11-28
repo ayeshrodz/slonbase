@@ -557,7 +557,7 @@ pub async fn auth_with_password(
         Some(values) => crate::guard::account_identity(
             values.get("id").and_then(Value::as_str).unwrap_or_default(),
         ),
-        None => identity.clone(),
+        None => crate::guard::typed_identity(&identity),
     };
     crate::guard::check_lockout(&core, &c.id, &lockout_identity, ip).await?;
 
