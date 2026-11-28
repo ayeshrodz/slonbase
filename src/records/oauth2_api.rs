@@ -335,22 +335,30 @@ async fn update_existing(
     let client = core.db().get().await.map_err(pool_error)?;
     let mut assignments = Vec::new();
     let mut texts: Vec<String> = vec![id.clone()];
+    // (what is seen of the record, for its `updated`: not the password and token key)
+    let mut visible: Vec<(&str, String)> = Vec::new();
     for (column, value) in &sets {
-        match value {
-            Value::Bool(b) => assignments.push(format!("{} = {b}", quote_ident(column))),
+        let set = match value {
+            Value::Bool(b) => b.to_string(),
             Value::String(s) => {
                 texts.push(s.clone());
-                assignments.push(format!("{} = ${}::text", quote_ident(column), texts.len()));
+                format!("${}::text", texts.len())
             }
             _ => unreachable!(),
+        };
+        assignments.push(format!("{} = {set}", quote_ident(column)));
+        if *column != FIELD_PASSWORD && *column != FIELD_TOKEN_KEY {
+            visible.push((column, set));
         }
     }
+    let visible: Vec<(&str, &str)> = visible.iter().map(|(c, v)| (*c, v.as_str())).collect();
+    let touched = super::auth_api::touch(c, &visible);
     let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
         texts.iter().map(|t| t as _).collect();
     client
         .execute(
             &format!(
-                "UPDATE {} SET {} WHERE id = $1::text",
+                "UPDATE {} SET {}{touched} WHERE id = $1::text",
                 table_ref(&c.name),
                 assignments.join(", ")
             ),
@@ -366,6 +374,7 @@ async fn update_existing(
                 db_error(e)
             }
         })?;
+    crate::realtime::written(core);
     store::find_by_id(&client, c, &id)
         .await
         .map_err(db_error)?
@@ -448,14 +457,16 @@ async fn create(
         client
             .execute(
                 &format!(
-                    "UPDATE {} SET {} = TRUE WHERE id = $1::text",
+                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
                     table_ref(&c.name),
-                    quote_ident(FIELD_VERIFIED)
+                    quote_ident(FIELD_VERIFIED),
+                    super::auth_api::touch(c, &[(FIELD_VERIFIED, "TRUE")])
                 ),
                 &[&id],
             )
             .await
             .map_err(db_error)?;
+        crate::realtime::written(core);
     }
     store::find_by_id(&client, c, &id)
         .await

@@ -306,14 +306,16 @@ async fn use_otp(core: &Core, mut record: AuthRecord, otp: Value) -> Result<Auth
         client
             .execute(
                 &format!(
-                    "UPDATE {} SET {} = TRUE WHERE id = $1::text",
+                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
                     table_ref(&record.collection.name),
-                    quote_ident(FIELD_VERIFIED)
+                    quote_ident(FIELD_VERIFIED),
+                    super::auth_api::touch(&record.collection, &[(FIELD_VERIFIED, "TRUE")])
                 ),
                 &[&record.id()],
             )
             .await
             .map_err(db_error)?;
+        crate::realtime::written(core);
         record
             .values
             .insert(FIELD_VERIFIED.into(), Value::Bool(true));

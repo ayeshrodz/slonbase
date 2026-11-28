@@ -452,6 +452,31 @@ pub(crate) fn record_token(
     record.issue(core, kind, claims, duration)
 }
 
+/// The `SET` assignments, after the others, that move the collection's `onUpdate` autodate fields
+/// (`updated`) to now when one of `visible` changes: each a column and the SQL it is set to.
+/// The secret columns (the password, the token key) aren't shown, so changing only those leaves
+/// the record as it is seen, and its `updated`, alone.
+pub(super) fn touch(c: &Collection, visible: &[(&str, &str)]) -> String {
+    if visible.is_empty() {
+        return String::new();
+    }
+    let changed = visible
+        .iter()
+        .map(|(column, value)| format!("{} IS DISTINCT FROM {value}", quote_ident(column)))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    c.fields
+        .iter()
+        .filter(
+            |f| matches!(&f.kind, crate::collections::model::FieldKind::Autodate(o) if o.on_update),
+        )
+        .map(|f| {
+            let column = quote_ident(&f.name);
+            format!(", {column} = CASE WHEN {changed} THEN now() ELSE {column} END")
+        })
+        .collect()
+}
+
 pub(super) fn new_token_key() -> String {
     crate::ids::generate_from_pattern("[a-zA-Z0-9]{50}").expect("valid pattern")
 }
@@ -824,14 +849,16 @@ pub async fn confirm_verification(
             client
                 .execute(
                     &format!(
-                        "UPDATE {} SET {} = TRUE WHERE id = $1::text",
+                        "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
                         table_ref(&e.collection.name),
-                        quote_ident(FIELD_VERIFIED)
+                        quote_ident(FIELD_VERIFIED),
+                        touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
                     ),
                     &[&record.id()],
                 )
                 .await
                 .map_err(db_error)?;
+            crate::realtime::written(&e.core);
             e.response = Some(no_content());
             Ok(e)
         },
@@ -943,16 +970,18 @@ pub async fn confirm_password_reset(
             client
                 .execute(
                     &format!(
-                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE WHERE id = $1::text",
+                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
                         table_ref(&e.collection.name),
                         quote_ident(FIELD_PASSWORD),
                         quote_ident(FIELD_TOKEN_KEY),
-                        quote_ident(FIELD_VERIFIED)
+                        quote_ident(FIELD_VERIFIED),
+                        touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
                     ),
                     &[&record.id(), &hash, &new_token_key()],
                 )
                 .await
                 .map_err(db_error)?;
+            crate::realtime::written(&e.core);
             e.response = Some(no_content());
             Ok(e)
         },
@@ -1134,15 +1163,22 @@ pub async fn confirm_email_change(
             let result = client
                 .execute(
                     &format!(
-                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE WHERE id = $1::text",
+                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
                         table_ref(&e.collection.name),
                         quote_ident(FIELD_EMAIL),
                         quote_ident(FIELD_TOKEN_KEY),
-                        quote_ident(FIELD_VERIFIED)
+                        quote_ident(FIELD_VERIFIED),
+                        touch(
+                            &e.collection,
+                            &[(FIELD_EMAIL, "$2::text"), (FIELD_VERIFIED, "TRUE")]
+                        )
                     ),
                     &[&record.id(), &e.str("newEmail"), &new_token_key()],
                 )
                 .await;
+            if result.is_ok() {
+                crate::realtime::written(&e.core);
+            }
             if let Err(err) = result {
                 if err.as_db_error().map(|d| d.code())
                     == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
