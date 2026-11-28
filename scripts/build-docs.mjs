@@ -20,7 +20,7 @@ const out = path.resolve(process.argv[2] || "site-out/docs");
 
 // the guides, in reading order
 const SECTIONS = [
-  { title: "About slonbase", pages: ["about", "features", "licensing"] },
+  { title: "About slonbase", pages: ["about", "features", "licensing", "privacy"] },
   { title: "Get started", pages: ["quickstart", "installation", "configuration", "deployment", "scaling", "platforms"] },
   { title: "Build", pages: ["api", "extending", "automations", "migrations", "projects"] },
   { title: "Move over", pages: ["migrating-from-pocketbase"] },
@@ -32,6 +32,7 @@ const SHORT = {
   about: "About",
   features: "Features",
   licensing: "License",
+  privacy: "Privacy",
   quickstart: "Quickstart",
   "slonbase-and-pocketbase": "vs PocketBase",
   "slonbase-vs-postgrest": "vs PostgREST",
@@ -46,6 +47,7 @@ const SHORT = {
   automations: "Automations",
   migrations: "Migrations",
   projects: "Projects",
+  privacy: "Privacy",
   "migrating-from-pocketbase": "From PocketBase",
   design: "Design",
   security: "Threat model",
@@ -56,6 +58,7 @@ const SHORT = {
 const BLURB = {
   about: "What slonbase is, who it is for, what it is not, and who builds it.",
   licensing: "slonbase is licensed under Apache 2.0: what you can do, the trademark policy, the contributor agreement and what stays free.",
+  privacy: "What slonbase collects (nothing) and how this website counts visits, with consent.",
   features: "Everything it does: data and API, auth, realtime, files, dashboard, projects, scale and operations.",
   quickstart: "From a bare Linux server to a working backend with an API, sign-in and realtime in five minutes.",
   "slonbase-and-pocketbase": "What slonbase and PocketBase share, how they differ, and which to choose.",
@@ -83,6 +86,7 @@ const BLURB = {
 const SEO_TITLE = {
   about: "About slonbase: an open-source backend platform on PostgreSQL",
   licensing: "slonbase license: Apache 2.0, free to use, modify and host",
+  privacy: "slonbase privacy: no telemetry in the software, consent-based analytics on the website",
   features: "slonbase features: API, auth, realtime, files and a dashboard on PostgreSQL",
   quickstart: "Quickstart: a self-hosted backend on PostgreSQL in five minutes",
   "slonbase-and-pocketbase": "slonbase and PocketBase: how they differ",
@@ -364,6 +368,7 @@ ${slug ? `<link rel="alternate" type="text/markdown" href="${SITE}/docs/${slug}.
   </div>
 </div>
 <script src="${prefix}docs.js" defer></script>
+<script src="/analytics.js" defer></script>
 </body>
 </html>
 `;
