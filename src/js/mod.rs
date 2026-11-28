@@ -146,8 +146,77 @@ type NextFn = Box<dyn FnOnce(Value) -> BoxFuture<Result<Value, ApiError>> + Send
 
 #[derive(Clone)]
 struct Pool {
-    jobs: mpsc::Sender<Job>,
+    jobs: Arc<Sender>,
     workers: Arc<Workers>,
+}
+
+/// The jobs waiting for a runtime. Runtimes wait on a condition variable, which lets go of the
+/// lock while they sleep: a runtime waiting with no time limit doesn't keep the others, which
+/// stop after a while without work, from ever getting to wait.
+struct Queue<T> {
+    /// The jobs, and whether the pool is gone (then nothing more comes).
+    state: Mutex<(std::collections::VecDeque<T>, bool)>,
+    ready: std::sync::Condvar,
+}
+
+impl<T> Queue<T> {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((std::collections::VecDeque::new(), false)),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Adds a job; gives it back when the pool is gone.
+    fn push(&self, job: T) -> Result<(), T> {
+        let mut state = self.state.lock().expect("jobs lock");
+        if state.1 {
+            return Err(job);
+        }
+        state.0.push_back(job);
+        drop(state);
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    /// The next job, waiting for one for at most `timeout` (`None`: as long as it takes).
+    /// `None` when the time is up, or the pool is gone and no job is left.
+    fn pop(&self, timeout: Option<std::time::Duration>) -> Option<T> {
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        let mut state = self.state.lock().expect("jobs lock");
+        loop {
+            if let Some(job) = state.0.pop_front() {
+                return Some(job);
+            }
+            if state.1 {
+                return None;
+            }
+            state = match deadline {
+                None => self.ready.wait(state).expect("jobs lock"),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    self.ready.wait_timeout(state, left).expect("jobs lock").0
+                }
+            };
+        }
+    }
+
+    fn close(&self) {
+        self.state.lock().expect("jobs lock").1 = true;
+        self.ready.notify_all();
+    }
+}
+
+/// What sends jobs: when the last copy of the pool goes, the runtimes are told to stop.
+struct Sender(Arc<Queue<Job>>);
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// How long a function run as an automation's step may take.
@@ -165,7 +234,7 @@ const EXTRA_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 struct Workers {
     shared: Arc<Shared>,
     files: Arc<Vec<(String, String)>>,
-    jobs: Arc<Mutex<mpsc::Receiver<Job>>>,
+    jobs: Arc<Queue<Job>>,
     /// Runtimes waiting for a job.
     idle: std::sync::atomic::AtomicUsize,
     /// Jobs sent and not yet picked up.
@@ -296,7 +365,8 @@ impl Pool {
             .queued
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.jobs
-            .send(Job {
+            .0
+            .push(Job {
                 index,
                 event: event.to_string(),
                 uploads,
@@ -496,13 +566,7 @@ fn worker(
     };
     loop {
         workers.idle.fetch_add(1, Ordering::SeqCst);
-        let received = {
-            let jobs = workers.jobs.lock().expect("jobs lock");
-            match idle_timeout {
-                Some(timeout) => jobs.recv_timeout(timeout).ok(),
-                None => jobs.recv().ok(),
-            }
-        };
+        let received = workers.jobs.pop(idle_timeout);
         workers.idle.fetch_sub(1, Ordering::SeqCst);
         let Some(job) = received else {
             return; // the pool is gone, or an extra runtime had nothing to do
@@ -639,11 +703,11 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
                 .collect(),
         },
     });
-    let (jobs_tx, jobs_rx) = mpsc::channel();
+    let queue = Arc::new(Queue::new());
     let workers = Arc::new(Workers {
         shared: shared.clone(),
         files: Arc::new(files),
-        jobs: Arc::new(Mutex::new(jobs_rx)),
+        jobs: queue.clone(),
         idle: Default::default(),
         queued: Default::default(),
         total: Default::default(),
@@ -664,7 +728,7 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
     let registrations: Vec<Registration> = serde_json::from_str(&registrations)?;
     register(
         Pool {
-            jobs: jobs_tx,
+            jobs: Arc::new(Sender(queue)),
             workers,
         },
         shared,
@@ -1987,6 +2051,33 @@ fn inside(dir: &Path, path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A runtime waiting with no time limit doesn't stop one with a limit from waiting, and
+    /// stopping when its time is up (with a lock held while waiting, an extra runtime never
+    /// got to wait, so never stopped).
+    #[test]
+    fn extra_runtimes_stop_while_others_wait() {
+        let queue = Arc::new(Queue::<u32>::new());
+        let base = {
+            let queue = queue.clone();
+            std::thread::spawn(move || queue.pop(None))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        let extra = {
+            let queue = queue.clone();
+            std::thread::spawn(move || queue.pop(Some(std::time::Duration::from_millis(100))))
+        };
+        assert_eq!(extra.join().unwrap(), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // the waiting one still gets the next job, and jobs left when the pool goes are run
+        queue.push(7).unwrap();
+        assert_eq!(base.join().unwrap(), Some(7));
+        queue.push(8).unwrap();
+        queue.close();
+        assert_eq!(queue.pop(None), Some(8));
+        assert_eq!(queue.pop(None), None);
+        assert_eq!(queue.push(9), Err(9));
+    }
     use super::*;
 
     #[test]
