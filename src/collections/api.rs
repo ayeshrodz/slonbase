@@ -538,6 +538,28 @@ fn after_hook(
 }
 
 /// `POST /api/collections`
+/// A view's query runs SQL as slonbase's database role, which reads every table (password hashes
+/// and the signing secret included), as the SQL console does: writing one, or trying one, is
+/// an owner's, as the console is.
+fn require_view_owner(core: &Core, auth: &RequestAuth) -> Result<(), ApiError> {
+    crate::services::access::require(
+        core,
+        auth,
+        crate::roles::Role::Owner,
+        "Only owners can write or try view queries: they run SQL as slonbase's database role, \
+         as the SQL console does.",
+    )
+    .map(|_| ())
+}
+
+/// Whether a definition is a view whose query isn't `stored`'s.
+fn new_view_query(definition: &Value, stored: Option<&Collection>) -> bool {
+    definition.get("type").and_then(Value::as_str) == Some("view")
+        && stored.is_none_or(|old| {
+            old.view_query.as_deref() != definition.get("viewQuery").and_then(Value::as_str)
+        })
+}
+
 pub async fn create(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
@@ -550,6 +572,9 @@ pub async fn create(
     // the collection as submitted, with its defaults (like PocketBase's); unmasked, as it's
     // what gets saved
     let submitted = serde_json::to_value(parse(body.clone())?).expect("serializes");
+    if new_view_query(&submitted, None) {
+        require_view_owner(&core, &auth)?;
+    }
     let request = request_info(&core, &auth, &Method::POST, &query, &headers, Some(&body));
     request_hook(
         &core,
@@ -670,6 +695,9 @@ pub async fn update(
     merged.extend(body.clone());
     // the collection with the request applied (like PocketBase's), unmasked
     let submitted = serde_json::to_value(parse(merged)?).expect("serializes");
+    if new_view_query(&submitted, Some(&old)) {
+        require_view_owner(&core, &auth)?;
+    }
     let request = request_info(&core, &auth, &Method::PATCH, &query, &headers, Some(&body));
     let id = old.id.clone();
     request_hook(
@@ -961,6 +989,7 @@ pub async fn dry_run_view(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
+    require_view_owner(&core, &auth)?;
     let query = body
         .get("query")
         .and_then(Value::as_str)
@@ -1173,6 +1202,18 @@ pub async fn import(
             return Err(ApiError::forbidden(
                 "Your role doesn't allow changing the superusers collection.",
             ));
+        }
+        // nor a view's query, by import any more than directly
+        let registry = core.registry();
+        let changes_a_view = items.iter().any(|item| {
+            let stored = ["id", "name"]
+                .iter()
+                .find_map(|key| item.get(*key).and_then(Value::as_str))
+                .and_then(|key| registry.get(key));
+            new_view_query(item, stored.map(|c| c.as_ref()))
+        });
+        if changes_a_view {
+            require_view_owner(&core, &auth)?;
         }
     }
     let request = request_info(&core, &auth, &Method::PUT, &query, &headers, Some(&body));

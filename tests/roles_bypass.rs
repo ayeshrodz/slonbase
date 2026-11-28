@@ -474,6 +474,81 @@ async fn only_owners_use_the_sql_console() {
             "{who} was refused by the role, not by the console being off: {res}"
         );
     }
+
+    // a view's query is SQL run as slonbase's role too: trying one, making one, changing one's
+    // query and importing one are the owners', like the console
+    let reads_hashes = "SELECT id, password AS hash FROM _superusers";
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "people_view", "type": "view", "viewQuery": "SELECT id, email FROM _superusers" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the owner makes a view: {res}");
+    for (who, token) in [("developer", &developer), ("admin", &admin)] {
+        let attempts = [
+            (
+                "POST",
+                "/api/collections/meta/dry-run-view".to_string(),
+                json!({ "query": reads_hashes }),
+            ),
+            (
+                "POST",
+                "/api/collections".to_string(),
+                json!({ "name": format!("{who}_view"), "type": "view", "viewQuery": reads_hashes }),
+            ),
+            (
+                "PATCH",
+                "/api/collections/people_view".to_string(),
+                json!({ "viewQuery": reads_hashes }),
+            ),
+            (
+                "PUT",
+                "/api/collections/import".to_string(),
+                json!({ "collections": [
+                    { "name": format!("{who}_imported"), "type": "view", "viewQuery": reads_hashes }
+                ] }),
+            ),
+        ];
+        for (method, uri, body) in attempts {
+            let (status, res) = as_(&app, token, method, &uri, Some(body)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: {method} {uri}: {res}"
+            );
+        }
+        // what isn't the query stays theirs to change
+        let (status, res) = as_(
+            &app,
+            token,
+            "PATCH",
+            "/api/collections/people_view",
+            Some(json!({ "listRule": "" })),
+        )
+        .await;
+        assert!(status.is_success(), "{who}: a view's rule: {res}");
+        // and connecting a database from elsewhere is an owner's
+        let (status, res) = as_(
+            &app,
+            token,
+            "POST",
+            "/api/projects",
+            Some(
+                json!({ "name": "elsewhere", "superuserEmail": "a@example.com",
+                         "superuserPassword": "0123456789",
+                         "databaseUrl": "postgres://u:p@127.0.0.1:1/other" }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{who}: connect a database: {res}"
+        );
+    }
     tdb.drop_db().await;
 }
 
