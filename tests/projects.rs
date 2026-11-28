@@ -1096,6 +1096,31 @@ async fn command_center_and_connected_databases() {
         )
         .await
     );
+    // and the old app's database listener is closed: one listener, the new app's
+    let listeners = async || {
+        let (client, conn) = tokio_postgres::connect(&tdb.admin_url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND query LIKE 'LISTEN %'",
+                &[&external],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    // (within a second: on its own, it would notice only when it next wakes)
+    let mut one = false;
+    for _ in 0..20 {
+        if listeners().await == 1 {
+            one = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(one, "{}", listeners().await);
 
     // a second superuser of the connected installation, not an owner there
     let (status, member) = request(

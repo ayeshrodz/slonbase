@@ -304,7 +304,9 @@ impl Projects {
         }
         self.insert(project);
         if let Mode::Ready { core } = old.app.mode() {
-            // realtime clients reconnect, to the new app
+            // the old app's database listener closes now, not when it next wakes (its connection
+            // counts against the server's), and realtime clients reconnect, to the new app
+            core.realtime.stop_listening();
             core.realtime.disconnect_all();
         }
         tracing::info!(project = %name, "restarted project");
