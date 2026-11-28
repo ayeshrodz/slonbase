@@ -1084,6 +1084,78 @@ async fn settings_changed_on_two_instances_at_once_agree_afterwards() {
     tdb.drop_db().await;
 }
 
+/// Settings changes to different sections made at the same moment, on two instances, all stay:
+/// a request doesn't put back the sections it didn't change as it read them.
+#[tokio::test]
+async fn settings_changes_to_different_sections_at_once_all_stay() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first_app, first, _dir) = ready_app(&tdb).await;
+    let (_dir2, config2) = temp_config();
+    let second_app = new_app(&config2, Some(tdb.url.clone()));
+    second_app.bootstrap().await.unwrap();
+    let patches = [
+        json!({ "meta": { "appName": "Changed" } }),
+        json!({ "logs": { "maxDays": 11 } }),
+        json!({ "batch": { "maxRequests": 77 } }),
+        json!({ "meta": { "senderName": "Sender" } }),
+        json!({ "rateLimits": { "enabled": true } }),
+        json!({ "logs": { "minLevel": 4 } }),
+    ];
+    for _ in 0..3 {
+        let mut tasks = Vec::new();
+        for (i, patch) in patches.iter().enumerate() {
+            let app = if i % 2 == 0 {
+                first_app.clone()
+            } else {
+                second_app.clone()
+            };
+            let (token, patch) = (first.clone(), patch.clone());
+            tasks.push(tokio::spawn(async move {
+                as_(&app, &token, "PATCH", "/api/settings", Some(patch)).await
+            }));
+        }
+        for task in tasks {
+            let (status, res) = task.await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{res}");
+        }
+        // (each instance hears of the other's changes shortly after they commit)
+        let all_stayed = |seen: &Value| {
+            seen["meta"]["appName"] == "Changed"
+                && seen["meta"]["senderName"] == "Sender"
+                && seen["logs"]["maxDays"] == 11
+                && seen["logs"]["minLevel"] == 4
+                && seen["batch"]["maxRequests"] == 77
+                && seen["rateLimits"]["enabled"] == true
+        };
+        for app in [&first_app, &second_app] {
+            let mut seen = Value::Null;
+            for _ in 0..100 {
+                seen = as_(app, &first, "GET", "/api/settings", None).await.1;
+                if all_stayed(&seen) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(all_stayed(&seen), "{}", seen["logs"]);
+        }
+        // (again from the defaults' values, so each round changes them all)
+        let (status, res) = as_(
+            &first_app,
+            &first,
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "meta": { "appName": "Back", "senderName": "Back" },
+                         "logs": { "maxDays": 5, "minLevel": 0 }, "batch": { "maxRequests": 50 },
+                         "rateLimits": { "enabled": false } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    tdb.drop_db().await;
+}
+
 /// Every written settings change has a higher revision than the one before, and a snapshot that
 /// was read before a demotion committed is not published over it, whenever it arrives: this is
 /// the order a reload that read early and published late would have, forced.
