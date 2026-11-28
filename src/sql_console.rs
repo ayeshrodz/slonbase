@@ -79,7 +79,7 @@ pub(crate) fn first_keyword(sql: &str) -> String {
         if let Some(after) = rest.strip_prefix("--") {
             rest = after.split_once('\n').map_or("", |(_, r)| r);
         } else if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/").map_or("", |(_, r)| r);
+            rest = skip_block_comment(after);
         } else {
             break;
         }
@@ -88,6 +88,28 @@ pub(crate) fn first_keyword(sql: &str) -> String {
         .take_while(|c| c.is_ascii_alphabetic())
         .collect::<String>()
         .to_ascii_uppercase()
+}
+
+/// What follows a block comment whose opening `/*` was just read. PostgreSQL's comments nest
+/// (`/* outer /* inner */ still the comment */`); one that isn't closed runs to the end.
+fn skip_block_comment(sql: &str) -> &str {
+    let mut depth = 1;
+    let mut rest = sql;
+    while depth > 0 {
+        let (open, close) = (rest.find("/*"), rest.find("*/"));
+        match (open, close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                rest = &rest[o + 2..];
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                rest = &rest[c + 2..];
+            }
+            _ => return "",
+        }
+    }
+    rest
 }
 
 /// Line and column (from 1) of a character position (from 1) in `sql`.
@@ -517,6 +539,13 @@ mod tests {
             "WITH"
         );
         assert_eq!(first_keyword("/* unterminated"), "");
+        // comments nest, as in PostgreSQL
+        assert_eq!(
+            first_keyword("/* outer /* inner */ still a comment */ delete from t"),
+            "DELETE"
+        );
+        assert_eq!(first_keyword("/* a /* b /* c */ */ */select 1"), "SELECT");
+        assert_eq!(first_keyword("/* a /* b */ not closed"), "");
         assert_eq!(first_keyword("delete from t"), "DELETE");
     }
 

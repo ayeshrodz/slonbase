@@ -167,6 +167,11 @@ database too; see [logs](#logs).
   ALTER DEFAULT PRIVILEGES IN SCHEMA slonbase GRANT SELECT ON TABLES TO slonbase_console;
   GRANT slonbase_console TO slonbase;   -- slonbase's own role
   ```
+
+  This is a guard against mistakes, not a boundary: the connection is still slonbase's
+  (`session_user`), so a statement can go back to slonbase's privileges with `RESET ROLE` or
+  `SET ROLE`. Only owners use the console; treat it as giving them slonbase's own database
+  privileges.
 - Collections are tables in the `slonbase` schema, which the console searches first:
   `SELECT * FROM tasks` works as written.
 - Results can be exported from the dashboard as Excel (`.xlsx`), CSV, TSV or JSON: the rows the
