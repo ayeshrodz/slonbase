@@ -831,7 +831,36 @@ impl Projects {
                 other.name
             )));
         }
+        // a database that already has a slonbase installation is attached only for one of its
+        // own superusers, as the first-run setup reconnects to one (setup::perform)
+        let installed: bool = client
+            .query_one(
+                "SELECT to_regclass('slonbase.\"_superusers\"') IS NOT NULL",
+                &[],
+            )
+            .await
+            .map_err(|e| url_error(format!("Couldn't query the database: {e}")))?
+            .get(0);
         drop(client);
+        let installed = installed
+            && crate::superusers::count(&pool)
+                .await
+                .map_err(ApiError::internal)?
+                > 0;
+        if installed
+            && !crate::superusers::verify(&pool, email, password)
+                .await
+                .map_err(ApiError::internal)?
+        {
+            let mut errors = FieldErrors::new();
+            errors.insert(
+                "superuserEmail",
+                "This database already has a slonbase installation. \
+                 Sign in with one of its owners to connect it."
+                    .to_string(),
+            );
+            return Err(ApiError::validation(errors));
+        }
 
         let row = Row {
             name: name.to_string(),
@@ -863,6 +892,15 @@ impl Projects {
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))?;
             } else {
+                // the credentials were checked above; they must also belong to an owner there
+                let id = crate::superusers::id_of(&project_core, email)
+                    .await?
+                    .unwrap_or_default();
+                if id.is_empty()
+                    || crate::roles::role_of(&project_core, &id) != crate::roles::Role::Owner
+                {
+                    return Err(anyhow::Error::new(NotAnOwner));
+                }
                 tracing::info!(project = %name, "the connected database already has a slonbase installation; kept its superusers and settings");
             }
             let created: String = main
@@ -886,6 +924,14 @@ impl Projects {
             Ok(project) => {
                 tracing::info!(project = %name, %database, %server, "connected project");
                 Ok(self.insert(project))
+            }
+            Err(err) if err.is::<NotAnOwner>() => {
+                let mut errors = FieldErrors::new();
+                errors.insert(
+                    "superuserEmail",
+                    "Only an owner of the connected installation can connect it.".to_string(),
+                );
+                Err(ApiError::validation(errors))
             }
             // the database isn't slonbase's: whatever was applied to it stays
             Err(err) => Err(ApiError::internal(
@@ -1046,6 +1092,18 @@ fn url_of(core: &Core, url: Option<String>) -> anyhow::Result<Option<String>> {
 
 /// Builds a project's app (not started yet): the main configuration, with the project's
 /// database and its own directories under `projects.path`.
+/// The superuser connecting an existing installation isn't one of its owners.
+#[derive(Debug)]
+struct NotAnOwner;
+
+impl std::fmt::Display for NotAnOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the superuser isn't an owner of the connected installation")
+    }
+}
+
+impl std::error::Error for NotAnOwner {}
+
 async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
     let config = project_config(
         &root.config(),
@@ -1378,6 +1436,20 @@ pub(crate) async fn create(
     Json(req): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     require_superuser(&auth)?;
+    if req
+        .database_url
+        .as_deref()
+        .is_some_and(|u| !u.trim().is_empty())
+    {
+        // connecting a database from elsewhere hands its installation to this one
+        let core = app.core()?;
+        crate::services::access::require(
+            &core,
+            &auth,
+            crate::roles::Role::Owner,
+            "Only owners can connect a database from another server.",
+        )?;
+    }
     let project = app
         .projects
         .create(

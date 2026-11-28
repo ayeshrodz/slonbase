@@ -1097,6 +1097,29 @@ async fn command_center_and_connected_databases() {
         .await
     );
 
+    // a second superuser of the connected installation, not an owner there
+    let (status, member) = request(
+        &app,
+        "POST",
+        "/p/ext/api/collections/_superusers/records",
+        &[("authorization", project_bearer.as_str())],
+        Some(json!({
+            "email": "member@example.com", "password": PROJECT_PASSWORD,
+            "passwordConfirm": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{member}");
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        &format!("/p/ext/api/team/members/{}", member["id"].as_str().unwrap()),
+        &[("authorization", project_bearer.as_str())],
+        Some(json!({ "role": "admin" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
     // deleting a project leaves a connected database as it is
     let (status, deleted) = request(
         &app,
@@ -1115,6 +1138,49 @@ async fn command_center_and_connected_databases() {
         "{deleted}"
     );
     assert!(database_exists(&tdb, &external).await);
+
+    // connecting it again takes one of its own owners: a wrong password, someone else's
+    // credentials and a superuser who isn't an owner there are all refused
+    for (email, password) in [
+        (PROJECT_EMAIL, "wrong-password-1"),
+        ("nobody@example.com", PROJECT_PASSWORD),
+        ("member@example.com", PROJECT_PASSWORD),
+    ] {
+        let (status, res) = request(
+            &app,
+            "POST",
+            "/api/projects",
+            &admin,
+            Some(json!({
+                "name": "again", "superuserEmail": email, "superuserPassword": password,
+                "databaseUrl": external_url,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{email}: {res}");
+        assert!(res["data"]["superuserEmail"].is_object(), "{email}: {res}");
+        let (_, list) = request(&app, "GET", "/api/projects", &admin, None).await;
+        assert!(!list.to_string().contains("\"again\""), "{email}: {list}");
+    }
+    let (status, again) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(create("again", Some(&external_url), false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let (status, _) = request(
+        &app,
+        "DELETE",
+        "/api/projects/again?confirm=again&backup=false",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
     let (status, _) = request(
         &app,
         "DELETE",
