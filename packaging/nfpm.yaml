@@ -37,8 +37,10 @@ contents:
   - src: packaging/default
     dst: /etc/default/slonbase
     type: config|noreplace
+    # it may hold keys and a database URL: not readable by other local users (postinstall
+    # makes it root:slonbase, and tightens a file kept from an earlier version)
     file_info:
-      mode: 0644
+      mode: 0640
   # the license, the notice and the third-party licenses travel with every package
   - src: LICENSE
     dst: /usr/share/doc/slonbase/copyright

@@ -253,8 +253,9 @@ refused with `503` after that. Normal use never meets the budget.
 **Lockout.** On by default since 2.4 (10 attempts in 15 minutes): an identity that fails
 `security.loginLockout.attempts` password sign-ins from one address within `minutes` gets `429`
 until the window ends, even with the right password; a successful sign-in clears the count. It's
-counted per identity *and* address, so someone elsewhere can't lock a user out. It's counted in
-the database, so every instance shares it. `attempts: 0` turns it off (Health then warns).
+counted per account *and* address, so someone elsewhere can't lock a user out; an account's
+email and username share one count, and confirming an email change counts as a sign-in. It's
+counted in the database, so every instance shares it. `attempts: 0` turns it off (Health then warns).
 
 With `security.loginLockout.accountAttempts` (0, off, by default; higher than `attempts`), an
 account's failures are also counted from **every** address together, so a guesser who changes

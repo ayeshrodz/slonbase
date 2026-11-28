@@ -897,6 +897,35 @@ async fn a_viewer_does_not_see_the_infrastructure_in_the_settings() {
     assert_eq!(seen["trustedProxy"]["peers"], json!([]));
     assert_eq!(seen["trustedProxy"]["headers"], json!(["X-Forwarded-For"]));
     assert_eq!(seen["smtp"]["password"], "", "secrets are never returned");
+
+    // nor in the overview of the installations
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "smtp": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, all) = as_(&app, &owner, "GET", "/api/projects/overview", None).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let main = &all["items"][0];
+    assert!(
+        main["server"].is_string() && main["database"].is_string(),
+        "{main}"
+    );
+    assert_eq!(main["config"]["smtpHost"], "smtp.internal.example");
+    let (status, all) = as_(&app, &viewer, "GET", "/api/projects/overview", None).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let main = &all["items"][0];
+    assert!(
+        main["server"].is_null() && main["database"].is_null(),
+        "{main}"
+    );
+    assert_eq!(main["config"]["smtpHost"], "");
+    assert_eq!(main["config"]["smtp"], true, "what is on stays");
+    assert!(!all.to_string().contains("smtp.internal.example"), "{all}");
     tdb.drop_db().await;
 }
 

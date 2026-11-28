@@ -490,10 +490,7 @@ pub async fn auth_with_password(
             "The collection is not configured to allow password authentication.",
         ));
     }
-    // too many failures from here for this identity (security.loginLockout)
     let ip = ctx.client.ip(&core.settings().trusted_proxy);
-    let lockout_identity = identity.clone();
-    crate::guard::check_lockout(&core, &c.id, &lockout_identity, ip).await?;
     let requested_field = body_str(&body, "identityField");
     let fields: Vec<&String> = if requested_field.is_empty() {
         options.password_auth.identity_fields.iter().collect()
@@ -528,6 +525,16 @@ pub async fn auth_with_password(
         }
     }
     drop(client);
+
+    // too many failures from here for this account (security.loginLockout): counted by the
+    // account itself when it exists, so its email and its username share one count
+    let lockout_identity = match &found {
+        Some(values) => crate::guard::account_identity(
+            values.get("id").and_then(Value::as_str).unwrap_or_default(),
+        ),
+        None => identity.clone(),
+    };
+    crate::guard::check_lockout(&core, &c.id, &lockout_identity, ip).await?;
 
     let ctx = ctx.with_body(&body);
     let record = found.map(|values| AuthRecord {
@@ -1091,8 +1098,14 @@ pub async fn confirm_email_change(
             &errors,
         ));
     };
+    // the account's password, guessed here as at sign-in: counted the same way
+    let ip = ctx.client.ip(&core.settings().trusted_proxy);
+    let lockout_identity = crate::guard::account_identity(record.id());
+    crate::guard::check_lockout(&core, &c.id, &lockout_identity, ip).await?;
     let hash = record.str(FIELD_PASSWORD).to_string();
-    if !values::verify_password(body_str(&body, "password").to_string(), hash).await {
+    let valid = values::verify_password(body_str(&body, "password").to_string(), hash).await;
+    crate::guard::record_sign_in(&core, &c.id, &lockout_identity, ip, !valid).await;
+    if !valid {
         errors.invalid("password", "Invalid account password.");
         return Err(ApiError::invalid_data(
             "Failed to confirm the email change.",

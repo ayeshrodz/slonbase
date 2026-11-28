@@ -475,6 +475,12 @@ pub(crate) async fn within_limit(
 // sign-in lockout (`security.loginLockout`): failed password sign-ins per identity and address,
 // counted in the database so every instance sees them
 
+/// What an existing account's failures are counted under: its id, whichever of its identity
+/// fields was typed. (Marked with `#`, so it is told apart from an identity that was typed.)
+pub fn account_identity(record_id: &str) -> String {
+    format!("#{record_id}")
+}
+
 fn lockout_key(collection: &str, identity: &str, ip: Option<IpAddr>) -> String {
     let ip = ip.map(|i| i.to_string()).unwrap_or_default();
     format!("lockout|{collection}|{}|{ip}", identity.to_lowercase())

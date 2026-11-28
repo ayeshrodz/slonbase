@@ -251,11 +251,35 @@ pub(crate) async fn overview(
         }
         pending.push(entry(base, &project.app));
     }
-    let installations = futures_util::future::join_all(pending).await;
+    let mut installations = futures_util::future::join_all(pending).await;
+    // a viewer sees what runs and how it does, not the servers, databases, roles and mail host
+    // behind it (as in `GET /api/settings`)
+    if auth.role == Some(crate::roles::Role::Viewer) {
+        for item in &mut installations {
+            redact_for_viewer(item);
+        }
+    }
     Ok(Json(json!({
         "generated": crate::datetime::format(&chrono::Utc::now()),
         "items": installations,
     })))
+}
+
+/// An overview entry without what a viewer isn't shown: where the database is, who it is
+/// reached as, and the mail server.
+pub(crate) fn redact_for_viewer(item: &mut Value) {
+    for key in ["server", "database", "role"] {
+        if let Some(value) = item.get_mut(key) {
+            *value = Value::Null;
+        }
+    }
+    if let Some(host) = item.pointer_mut("/config/smtpHost") {
+        *host = json!("");
+    }
+    // (an error reaching the database can name its server)
+    if item["status"] == "degraded" {
+        item["statusDetail"] = json!("its numbers could not be read");
+    }
 }
 
 fn project_core(app: &App, name: &str) -> Result<Arc<Core>, ApiError> {

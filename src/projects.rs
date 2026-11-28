@@ -1398,7 +1398,12 @@ pub(crate) async fn list(
 ) -> Result<Json<Value>, ApiError> {
     require_superuser(&auth)?;
     app.core()?;
-    let items: Vec<Value> = app.projects.list().iter().map(|p| p.to_json()).collect();
+    let items: Vec<Value> = app
+        .projects
+        .list()
+        .iter()
+        .map(|p| shown_to(&auth, p.to_json()))
+        .collect();
     Ok(Json(json!({ "items": items })))
 }
 
@@ -1410,7 +1415,16 @@ pub(crate) async fn view(
 ) -> Result<Json<Value>, ApiError> {
     require_superuser(&auth)?;
     let project = app.projects.get(&name).ok_or_else(ApiError::not_found)?;
-    Ok(Json(project.to_json()))
+    Ok(Json(shown_to(&auth, project.to_json())))
+}
+
+/// A project as the caller may see it: a viewer doesn't see where its database is or the
+/// role it is reached as.
+fn shown_to(auth: &RequestAuth, mut project: Value) -> Value {
+    if auth.role == Some(crate::roles::Role::Viewer) {
+        crate::fleet::redact_for_viewer(&mut project);
+    }
+    project
 }
 
 #[derive(Deserialize)]
