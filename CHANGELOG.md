@@ -8,6 +8,94 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Security
+
+- **Developers and admins could link an OAuth2 account to a superuser.** They could write records
+  of `_externalAuths`, and a link to a superuser signs in as that superuser. Writing those records
+  is now an owner's, as writing superusers is (by name, by id and in a batch); every role still
+  reads them.
+- **A view's query is an owner's, like the SQL console.** It runs SQL as slonbase's database role,
+  which reads every table. With the console on, a developer or an admin could create a view,
+  change a view's query, import one or try one with `dry-run-view`; these now take an owner. A
+  view's rules stay theirs to change.
+- **Connecting a database that already holds an installation checks its owner's credentials.**
+  `POST /api/projects` with a `databaseUrl` attached an existing installation without checking
+  the superuser credentials sent with it, unlike the first-run setup. They are now checked, the
+  superuser must be an owner there, and connecting a database from another server takes an
+  owner on the main installation.
+- **SQL automations are an owner's to delete and to preview from**, as they are to make, change,
+  run and read. `DELETE /api/crons/{id}` and `POST /api/cron-preview` refused nothing to admins.
+- **No proxy from the environment for checked outbound requests.** Jobs, automation steps,
+  webhooks and failure notices connect only to the addresses their SSRF check approved; a proxy
+  from `HTTP_PROXY` or `HTTPS_PROXY`, which resolves names itself, is no longer used for them, as
+  it already wasn't for `$http.send`. A templated address is taken as having a fixed origin only
+  when no `{{`, `{%` or `{#` comes before the path.
+- **Viewers no longer see the database servers, databases, roles and mail host** in the project
+  list and the Command Center's overview, as they already didn't in the settings.
+- **Sign-in lockout counts an account, whichever identity is typed.** Its email and its username
+  share one count, and confirming an email change, which checks the password, is counted and
+  locked out the same way.
+- **`/etc/default/slonbase` is `root:slonbase` `0640`.** It may hold keys and a database URL; it was
+  readable by every local user. Upgrades tighten a file kept from an earlier version; systemd
+  reads it as root, so the service is unaffected.
+- **`import-pocketbase` extracts a backup within limits**: the free disk space and 2,000,000 files,
+  as slonbase's own backups are restored.
+
+### Changed
+
+- **No realtime event, and no `record.updated` automation, for an update of secret fields only**
+  (a password reset of a verified account, signing out everywhere): nothing that is seen changed,
+  so subscribers aren't told it happened. An update that changes nothing still writes one, as
+  before. A new migration changes the trigger.
+- **A manage rule that is a condition** now lets the managers it allows create verified records
+  (only an empty rule did), and lets them filter by an email hidden by `emailVisibility`, as they
+  see it in records. As in PocketBase, the manage rule still applies in addition to the view and
+  update rules, not instead of them.
+- **A hidden email is `''` in a filter**, as the record shows it: `email = ''` matches it and
+  `email != ''` doesn't (it was NULL, which answered neither).
+- **`--sql-console-role` is described as what it is**: a guard against mistakes, since a statement
+  can switch back to slonbase's role with `RESET ROLE`.
+
+### Fixed
+
+- **Two settings saves at once could undo one another.** `PATCH /api/settings` saved every
+  section as it was read before the lock, so a change to another section, on this instance or
+  another, could be put back. It now applies what the request sent (and what a hook changed of
+  it) to the settings as they are under the lock, and the dashboard sends only the sections that
+  changed. Every save also listed the automatic backups to prune them; that now happens when
+  `backups.cronMaxKeep` changes.
+- **Extra JavaScript runtimes never stopped.** After a burst of hooks, up to 252 threads and
+  runtimes stayed for the life of the process; they now stop after 30 seconds without work.
+- **`e.blob()` corrupted binary responses** (each byte above `0x7f` became two). Bytes, a
+  `Uint8Array` or an `ArrayBuffer` are now sent as they are.
+- **Verifying an account or changing its email left `updated` as it was**, and its realtime event
+  waited for the next poll. `updated` now moves, and the event goes out at once; this applies to
+  OTP and OAuth2 sign-ins that verify an account too.
+- **Locations through relations and `@request.auth`**: `venue.location.lon` and
+  `@request.auth.home.lat` work in filters and rules, so `geoDistance` can compare them.
+- **Empty lists of related records in filters.** A related record with an empty select, file or
+  relation list was left out: `authors.tags = 'rust'` held when one author had no tags. An empty
+  list now counts as `[""]`, as for the record's own fields.
+- **Maintenance mode broke the dashboard's sign-in screen**: its branding, OAuth2 sign-in and the
+  superusers collection by id are now open during maintenance.
+- **A negative number bound in `$app.db().newQuery().bind()`** after a minus started a `--`
+  comment; it is now written in parentheses.
+- **Restarting a project closes its old database listener at once**, not when it next woke.
+- **Raising `security.maxUploadMb` now raises the in-memory upload budget**, which was sized once,
+  from the first upload after the start.
+- **Nested block comments in the SQL console** are skipped as PostgreSQL does.
+- **The Command Center's req/min** fell by half at the start of every minute: it is now the last
+  whole minute.
+- The dashboard drops its file token when the session ends or changes account.
+
+### Upgrading
+
+- A new migration (26) replaces the record trigger; it runs at the first start of this version.
+- Roles: developers and admins who wrote `_externalAuths` records, or view queries, need an owner
+  for that now. An admin connecting a database from another server needs an owner too.
+- A server that relied on `HTTP_PROXY` or `HTTPS_PROXY` for its jobs' or automations' requests now
+  connects directly; allow those hosts through your firewall instead.
+
 ## [2.7.1] - 2026-11-25
 
 **Accurate figures, a clearer Data page and better thumbnails.** The dashboard's request and record figures now count what the server answered, Data opens on a grouped page of the collections, a photo's thumbnail is upright and says why when the original is served instead, and Health shows each instance that shares the database and how it is doing.

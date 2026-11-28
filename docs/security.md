@@ -59,7 +59,9 @@ allowed too, and it can run as a separate, restricted PostgreSQL role
 (`--sql-console-role`). That role guards against mistakes, not against the owners who use the
 console: on slonbase's own connection, a statement can switch back with `RESET ROLE`. Hooks run with the server's privileges, by design. An automation's
 *Run SQL* step (or a cron job of that type) is the console on a schedule: owners only, only with the console on, writes only
-when the console allows them, as the console's role and with its limits.
+when the console allows them, as the console's role and with its limits. A view's query runs SQL
+too: writing one, or trying one, is also an owner's, and so is writing the links of accounts to
+OAuth2 providers (`_externalAuths`), since a link to a superuser signs in as them.
 
 **Outbound calls.** The OAuth2 avatar download and the *Call a URL* and *Send a signed
 webhook* steps of automations (and cron jobs of those types) only reach public addresses: every address a name resolves to must be public (no loopback, private,
