@@ -123,6 +123,17 @@ impl Env {
     }
 }
 
+fn urlencode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// The token in an email's action link (`.../confirm-xxx/{TOKEN}"`).
 fn token_from_mail(html: &str) -> String {
     let start = html.find("/confirm-").expect("action link");
@@ -644,6 +655,106 @@ async fn passwords_emails_and_managers() {
     assert_eq!(res["verified"], true);
     assert_eq!(res["email"], "moved@example.com", "managers see the email");
     env.token("moved@example.com", "reset-by-boss").await;
+
+    env.finish().await;
+}
+
+/// A manage rule that is a condition: managers create verified records and filter by an email
+/// that is hidden from others; a hidden email is `''` in a filter, as it is in the record.
+#[tokio::test]
+async fn managers_by_condition_verify_and_see_emails() {
+    let Some(env) = Env::new().await else { return };
+    users_collection(
+        &env,
+        json!({ "manageRule": "@request.auth.role = 'admin'", "listRule": "" }),
+    )
+    .await;
+    let boss = env.signup("boss@example.com", "boss-password").await;
+    env.admin(
+        "PATCH",
+        &format!(
+            "/api/collections/users/records/{}",
+            boss["id"].as_str().unwrap()
+        ),
+        Some(json!({ "role": "admin" })),
+    )
+    .await;
+    let boss_token = env.token("boss@example.com", "boss-password").await;
+    let new_user = |email: &str| {
+        json!({
+            "email": email, "password": "some-password", "passwordConfirm": "some-password",
+            "verified": true,
+        })
+    };
+
+    // a guest's verified is dropped; a manager's stays
+    let guest_made = env
+        .ok(
+            None,
+            "POST",
+            "/api/collections/users/records",
+            Some(new_user("guest-made@example.com")),
+        )
+        .await;
+    assert_eq!(guest_made["verified"], false, "{guest_made}");
+    let boss_made = env
+        .ok(
+            Some(&boss_token),
+            "POST",
+            "/api/collections/users/records",
+            Some(new_user("boss-made@example.com")),
+        )
+        .await;
+    assert_eq!(boss_made["verified"], true, "{boss_made}");
+
+    let emails = async |token: Option<&str>, filter: &str| -> Vec<String> {
+        let list = env
+            .ok(
+                token,
+                "GET",
+                &format!(
+                    "/api/collections/users/records?perPage=50&filter={}",
+                    urlencode(filter)
+                ),
+                None,
+            )
+            .await;
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let guest_made_id = guest_made["id"].as_str().unwrap().to_string();
+    // a manager filters by the hidden email
+    assert_eq!(
+        emails(Some(&boss_token), "email = 'guest-made@example.com'").await,
+        std::slice::from_ref(&guest_made_id)
+    );
+    // others see it as empty: it is '' and it isn't anything else
+    let user_token = env.token("guest-made@example.com", "some-password").await;
+    let boss_made_id = boss_made["id"].as_str().unwrap().to_string();
+    assert!(
+        emails(Some(&user_token), "email = ''")
+            .await
+            .contains(&boss_made_id)
+    );
+    assert!(
+        !emails(Some(&user_token), "email != ''")
+            .await
+            .contains(&boss_made_id)
+    );
+    assert!(
+        emails(Some(&user_token), "email = 'boss-made@example.com'")
+            .await
+            .is_empty()
+    );
+    // and their own is theirs
+    assert_eq!(
+        emails(Some(&user_token), "email = 'guest-made@example.com'").await,
+        [guest_made_id]
+    );
 
     env.finish().await;
 }

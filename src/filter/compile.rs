@@ -296,14 +296,50 @@ impl Compiler<'_, '_> {
         if self.scope.allow_hidden || !collection.is_auth() || field.name != FIELD_EMAIL {
             return column;
         }
-        let visible = format!("{alias}.{}", quote_ident(FIELD_EMAIL_VISIBILITY));
-        match &self.scope.request.auth {
-            Some(auth) if auth.collection_id == collection.id => {
-                let me = self.params.push(auth.id.clone());
-                format!("(CASE WHEN {visible} OR {alias}.\"id\" = {me} THEN {column} END)")
-            }
-            _ => format!("(CASE WHEN {visible} THEN {column} END)"),
+        let mut shown = vec![format!("{alias}.{}", quote_ident(FIELD_EMAIL_VISIBILITY))];
+        if let Some(auth) = &self.scope.request.auth
+            && auth.collection_id == collection.id
+        {
+            let me = self.params.push(auth.id.clone());
+            shown.push(format!("{alias}.\"id\" = {me}"));
         }
+        // managers see the email, as in the records they get
+        if let Some(manage) = self.manage_rule(collection, alias) {
+            shown.push(manage);
+        }
+        // (a hidden email is empty text, as the record shows it: `email = ''` matches it and
+        // `email != ''` doesn't, where NULL would answer neither)
+        format!(
+            "(CASE WHEN {} THEN {column} ELSE '' END)",
+            shown.join(" OR ")
+        )
+    }
+
+    /// The manage rule of an auth collection as a condition on `alias`: `None` when nobody
+    /// manages its records (only superusers), `TRUE` for an empty rule.
+    fn manage_rule(&mut self, collection: &Collection, alias: &str) -> Option<String> {
+        let rule = collection.auth_options()?.manage_rule.as_deref()?.trim();
+        if rule.is_empty() {
+            return Some("TRUE".into());
+        }
+        let Ok(expr) = super::parser::parse(rule) else {
+            return Some("FALSE".into());
+        };
+        let scope = Scope {
+            collection,
+            alias,
+            request: self.scope.request,
+            allow_hidden: true,
+        };
+        let mut inner = Compiler {
+            scope: &scope,
+            params: &mut *self.params,
+            aliases: self.aliases,
+            lookups: Vec::new(),
+        };
+        let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
+        self.aliases = inner.aliases + 1;
+        Some(compiled.unwrap_or_else(|_| "FALSE".into()))
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<String, CompileError> {

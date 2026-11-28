@@ -875,13 +875,18 @@ async fn create_checked<C: TextQuery + GenericClient>(
     ensure_allowed(c, RuleAction::Create, auth)?;
     let failed = "Failed to create record.";
 
-    // only superusers and managers (with an empty manage rule) can create verified records
-    let manage_all = c.auth_options().is_some_and(|a| {
-        a.manage_rule
-            .as_deref()
-            .is_some_and(|r| r.trim().is_empty())
-    });
-    if c.is_auth() && !auth.is_superuser() && !manage_all {
+    // only superusers and managers can create verified records: with a manage rule that is a
+    // condition, it is checked against the inserted record (in `insert_record`), and the record
+    // is left unverified when it doesn't hold
+    let manage_rule = c
+        .auth_options()
+        .and_then(|a| a.manage_rule.as_deref())
+        .map(str::trim);
+    let check_manager = c.is_auth()
+        && !auth.is_superuser()
+        && body.get(FIELD_VERIFIED) == Some(&Value::Bool(true))
+        && manage_rule.is_some_and(|r| !r.is_empty());
+    if c.is_auth() && !auth.is_superuser() && manage_rule.is_none() {
         body.remove(FIELD_VERIFIED);
     }
     let record = hook_record(c, values::defaults(c), &body);
@@ -916,7 +921,7 @@ async fn create_checked<C: TextQuery + GenericClient>(
     let hook = &core.hooks.on_record_create_execute;
     let (record, values) = execute_hook(ctx.core, hook, c, given.clone(), |returned| async move {
         apply_execute_changes(c, &mut values, &given, returned, true, failed)?;
-        let record = insert_record(ctx, tx, c, &values, failed).await?;
+        let record = insert_record(ctx, tx, c, &values, failed, check_manager).await?;
         let written = hook_view(c, &values);
         Ok(((record, values), written))
     })
@@ -933,6 +938,7 @@ async fn insert_record<C: TextQuery>(
     c: &Collection,
     values: &Values,
     failed: &str,
+    check_manager: bool,
 ) -> Result<Value, ApiError> {
     let (auth, request) = (ctx.auth, ctx.request);
     let mut params = Params::default();
@@ -971,7 +977,7 @@ async fn insert_record<C: TextQuery>(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let id_param = rule_params.push(id);
+    let id_param = rule_params.push(id.clone());
     if let Some(rule) = rule_sql(c, RuleAction::Create, auth, request, &mut rule_params)? {
         let check = format!(
             "SELECT 1 FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = {id_param} AND {rule}",
@@ -987,7 +993,45 @@ async fn insert_record<C: TextQuery>(
             return Err(ApiError::bad_request(failed));
         }
     }
-    Ok(output_record(c, &fields, &row, &email_visible))
+    let mut record = output_record(c, &fields, &row, &email_visible);
+    // a record created verified by someone the manage rule doesn't let manage it is left
+    // unverified, as when there is no manage rule
+    if check_manager {
+        let mut manage_params = Params::default();
+        let id_param = manage_params.push(id.clone());
+        let manages = match manage_rule_sql(c, request, &mut manage_params)? {
+            Some(rule) => tx
+                .query_text_opt(
+                    &format!(
+                        "SELECT 1 FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = {id_param} AND {rule}",
+                        table_ref(&c.name)
+                    ),
+                    &manage_params,
+                )
+                .await
+                .map_err(db_error)?
+                .is_some(),
+            None => false,
+        };
+        if !manages {
+            let mut unverify = Params::default();
+            let id_param = unverify.push(id);
+            tx.query_text_opt(
+                &format!(
+                    "UPDATE {} SET {} = FALSE WHERE \"id\" = {id_param} RETURNING 1",
+                    table_ref(&c.name),
+                    quote_ident(FIELD_VERIFIED)
+                ),
+                &unverify,
+            )
+            .await
+            .map_err(db_error)?;
+            if let Some(verified) = record.get_mut(FIELD_VERIFIED) {
+                *verified = Value::Bool(false);
+            }
+        }
+    }
+    Ok(record)
 }
 
 /// Updates a record in `tx` and returns it as the caller sees it.
