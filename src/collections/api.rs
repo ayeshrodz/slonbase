@@ -728,10 +728,11 @@ pub async fn update(
     }
     let request = request_info(&core, &auth, &Method::PATCH, &query, &headers, Some(&body));
     let id = old.id.clone();
-    // a view's query that the request leaves as it read it isn't sent on: the save keeps the
-    // query stored when it takes the schema lock, which an owner may have changed since (a
-    // change of the rules doesn't put back the query it read, and needs no owner)
-    let query_kept = old.is_view() && !body.contains_key("viewQuery");
+    // a view's query that the request leaves as it read it (absent, or sent back as it was, as
+    // the dashboard sends the whole collection) isn't sent on: the save keeps the query stored
+    // when it takes the schema lock, which an owner may have changed since (a change of the
+    // rules doesn't put back the query it read, and needs no owner)
+    let query_kept = old.is_view();
     let read_query = old.view_query.clone();
     request_hook(
         &core,
