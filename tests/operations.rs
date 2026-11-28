@@ -387,6 +387,18 @@ async fn security_settings() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "superusers can sign in: {login}");
+    // and what the sign-in screen loads: the superusers by id, and the branding
+    let (status, res) = request(
+        &app,
+        "GET",
+        "/api/collections/pbc_3142635823/auth-methods",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = request(&app, "GET", "/api/branding/assets/logo", &[], None).await;
+    assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
     settings(
         &app,
         &token,

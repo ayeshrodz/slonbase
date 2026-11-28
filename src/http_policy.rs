@@ -49,11 +49,25 @@ fn error(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-/// Paths open during maintenance: health checks and superusers signing in.
-fn open_in_maintenance(path: &str) -> bool {
+/// Paths open during maintenance: health checks, and what superusers need to sign in to the
+/// dashboard: its branding (logo, icon, background), the superusers collection by name or id,
+/// and the OAuth2 redirect.
+fn open_in_maintenance(method: &axum::http::Method, path: &str) -> bool {
+    let under = |prefix: &str| {
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
     path == "/api/health"
-        || path.starts_with("/api/collections/_superusers/")
-        || path == "/api/collections/_superusers"
+        || under("/api/collections/_superusers")
+        || under(&format!(
+            "/api/collections/{}",
+            crate::collections::model::SUPERUSERS_COLLECTION_ID
+        ))
+        || path == "/api/oauth2-redirect"
+        || (matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+            && path.starts_with("/api/branding/assets/"))
 }
 
 pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
@@ -137,7 +151,7 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
     };
 
     // maintenance: superusers only
-    if security.maintenance && !open_in_maintenance(&path) {
+    if security.maintenance && !open_in_maintenance(request.method(), &path) {
         let token = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -244,5 +258,40 @@ mod tests {
             allow_origin(&Security::default(), &o("https://any.example.com")),
             Some(o("*"))
         );
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::open_in_maintenance;
+    use axum::http::Method;
+
+    #[test]
+    fn what_stays_open_during_maintenance() {
+        for (method, path) in [
+            (Method::GET, "/api/health"),
+            (
+                Method::POST,
+                "/api/collections/_superusers/auth-with-password",
+            ),
+            (Method::GET, "/api/collections/pbc_3142635823/auth-methods"),
+            (Method::GET, "/api/collections/pbc_3142635823"),
+            (Method::GET, "/api/oauth2-redirect"),
+            (Method::POST, "/api/oauth2-redirect"),
+            (Method::GET, "/api/branding/assets/logo"),
+            (Method::HEAD, "/api/branding/assets/favicon"),
+        ] {
+            assert!(open_in_maintenance(&method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::GET, "/api/collections/posts/records"),
+            (Method::GET, "/api/collections/_superusersx/records"),
+            (Method::GET, "/api/collections/pbc_3142635823x/records"),
+            (Method::POST, "/api/branding/assets/logo"),
+            (Method::GET, "/api/branding/assets"),
+            (Method::GET, "/api/oauth2-redirectx"),
+        ] {
+            assert!(!open_in_maintenance(&method, path), "{method} {path}");
+        }
     }
 }
