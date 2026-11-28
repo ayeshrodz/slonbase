@@ -68,6 +68,13 @@ pub fn https_only_redirects() -> &'static reqwest::Client {
 }
 
 /// The shared client's configuration, for a client of its own (e.g. pinned addresses).
+/// A client that connects only to `addrs` for `host`: the addresses an SSRF check has just
+/// approved. A proxy from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) is not used, since it
+/// would resolve the name itself and could reach an address that was never checked.
+pub fn pinned(host: &str, addrs: &[std::net::SocketAddr]) -> reqwest::ClientBuilder {
+    builder().no_proxy().resolve_to_addrs(host, addrs)
+}
+
 pub fn builder() -> reqwest::ClientBuilder {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -207,8 +214,7 @@ async fn request(
         // (only the first hop may be private, and only for the tests)
         let addrs = target(&url, allow_private && hop == 0).await?;
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        let client = builder()
-            .resolve_to_addrs(&host, &addrs)
+        let client = pinned(&host, &addrs)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
@@ -298,11 +304,7 @@ pub async fn send_for_hook(
             .iter()
             .any(|a| a == &host || a == host.trim_matches(['[', ']']));
         let addrs = target(&url, allowed).await?;
-        // (no proxy from the environment: it would resolve the name itself, and could
-        // reach an address that was not checked)
-        let client = builder()
-            .no_proxy()
-            .resolve_to_addrs(&host, &addrs)
+        let client = pinned(&host, &addrs)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;

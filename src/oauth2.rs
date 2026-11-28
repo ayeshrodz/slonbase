@@ -1413,7 +1413,7 @@ pub async fn download(url: &str, trusted_hosts: &[String]) -> Option<Vec<u8>> {
                 return None;
             }
             // connect to the addresses just checked, so the name can't resolve elsewhere
-            crate::http::builder().resolve_to_addrs(&host, &addrs)
+            crate::http::pinned(&host, &addrs)
         };
         let client = builder
             .redirect(reqwest::redirect::Policy::none())
