@@ -697,6 +697,15 @@ async fn managers_by_condition_verify_and_see_emails() {
         )
         .await;
     assert_eq!(guest_made["verified"], false, "{guest_made}");
+    // whatever form the value takes
+    for (n, verified) in [json!(1), json!("true")].into_iter().enumerate() {
+        let mut body = new_user(&format!("guest-{n}@example.com"));
+        body["verified"] = verified.clone();
+        let made = env
+            .ok(None, "POST", "/api/collections/users/records", Some(body))
+            .await;
+        assert_eq!(made["verified"], false, "{verified}: {made}");
+    }
     let boss_made = env
         .ok(
             Some(&boss_token),
