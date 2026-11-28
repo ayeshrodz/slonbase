@@ -155,6 +155,18 @@ The repositories need, once:
 The workflow can also be run by hand (Actions → Package repositories → Run workflow), for
 example after editing a release.
 
+## Statistics
+
+**Website visits** are counted with Google Analytics 4, behind a consent banner (`site/analytics.js`, described for visitors in `docs/privacy.md`). The script does nothing until the deploy is given a measurement ID:
+
+1. In Google Analytics, create a property and a *web* data stream for `https://slonbase.com`. The stream's page shows the measurement ID, `G-` and ten characters. Leave Google signals off (Admin → Data collection and modification → Data collection).
+2. In the repository, Settings → Secrets and variables → Actions → *Variables* → New repository variable `GA_MEASUREMENT_ID` with that ID. It is public, so a variable, not a secret.
+3. Run the *Package repositories* workflow (Actions → Run workflow): a changed variable does not start a deploy by itself.
+
+Events sent besides page views: `install_copy` and `install_tab` (with the platform), `download_click` (a link to a release file) and `github_click`. In Google Analytics, mark `install_copy` and `download_click` as key events (Admin → Events) to see them in the reports. They show intent: what people copy or click, not what they install.
+
+**Downloads** are counted by GitHub per release file. The *Downloads* workflow writes the totals by platform and by release to its run summary every Monday, and on demand. The install script, the apt and dnf repositories (served from GitHub Pages) and Docker pulls (the package page on GitHub) are not counted per install; the software itself has no telemetry, by design.
+
 ## Workflow actions
 
 Every action in `.github/workflows/` is pinned to a full commit SHA with its version in a

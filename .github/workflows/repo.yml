@@ -119,6 +119,16 @@ jobs:
           cp -r docs/assets/. site-out/assets/
           mkdir -p site-out/assets/fonts
           cp ui/app/fonts/* site-out/assets/fonts/
+      # page statistics (Google Analytics 4): only when the repository variable is set; the ID is public
+      - name: Set the analytics measurement ID
+        env:
+          GA_MEASUREMENT_ID: ${{ vars.GA_MEASUREMENT_ID }}
+        run: |
+          if [ -n "$GA_MEASUREMENT_ID" ]; then
+            [[ "$GA_MEASUREMENT_ID" =~ ^G-[A-Z0-9]{4,20}$ ]] || { echo "::error::GA_MEASUREMENT_ID is not a GA4 measurement ID (G-XXXXXXXXXX)"; exit 1; }
+            sed -i "s/var ID = \"\";/var ID = \"$GA_MEASUREMENT_ID\";/" site-out/analytics.js
+            grep -q "var ID = \"$GA_MEASUREMENT_ID\";" site-out/analytics.js
+          fi
       # the release pill, cards and install commands, from the releases themselves
       - name: Fill the page from the releases
         env:

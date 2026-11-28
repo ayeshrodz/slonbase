@@ -1,0 +1,48 @@
+name: Downloads
+
+# A weekly count of how often each release file has been downloaded from GitHub, by platform, in the
+# run's summary (Actions, Downloads). GitHub counts the archives, the .deb and .rpm packages and the
+# checksums; apt, dnf, the install script and Docker pulls are not counted here (see MAINTAINING.md).
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  downloads:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Count the downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/releases?per_page=100" > releases.json
+          {
+            echo "## Release downloads"
+            echo
+            echo "By platform, over every published release (drafts excluded)."
+            echo
+            echo "| Platform | Downloads |"
+            echo "|---|---:|"
+            jq -r '
+              [.[] | select(.draft | not) | .assets[]
+               | select(.name | test("SHA256SUMS|spdx") | not)
+               | {p: (if (.name | test("macos")) then "macOS"
+                       elif (.name | test("windows")) then "Windows"
+                       elif (.name | test("\\.deb$")) then "Linux .deb"
+                       elif (.name | test("\\.rpm$")) then "Linux .rpm"
+                       elif (.name | test("linux")) then "Linux archive"
+                       else "Other" end), n: .download_count}]
+              | group_by(.p) | map({p: .[0].p, n: (map(.n) | add)}) | sort_by(-.n)
+              | .[] | "| \(.p) | \(.n) |"' releases.json
+            echo
+            echo "### By release"
+            echo
+            echo "| Release | Downloads |"
+            echo "|---|---:|"
+            jq -r '.[] | select(.draft | not) | "| \(.tag_name) | \([.assets[] | select(.name | test("SHA256SUMS|spdx") | not) | .download_count] | add // 0) |"' releases.json
+          } >> "$GITHUB_STEP_SUMMARY"
