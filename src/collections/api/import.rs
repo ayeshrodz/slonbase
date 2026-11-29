@@ -202,15 +202,12 @@ pub(super) async fn import_locked(
             None => {}
         }
         // the definition as merged over what is stored now: a view query a request writes needs
-        // an owner, even where the collection became a view after the request's own check, and
-        // may read only what the console's role may
+        // an owner, even where the collection became a view after the request's own check (and
+        // reads only what the console's role may: checked by the import, below, once the tables
+        // it imports exist)
         let new_query = c.is_view() && old.as_ref().is_none_or(|o| o.view_query != c.view_query);
         if new_query && importer == (Importer::Request { owner: false }) {
             return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
-        }
-        if new_query && matches!(importer, Importer::Request { .. }) {
-            let query = c.view_query.as_deref().unwrap_or_default();
-            check_view_reads(core, query, &format!("collections.{i}."), failed).await?;
         }
         let hook = if old.is_some() {
             &core.hooks.on_collection_update
@@ -287,6 +284,12 @@ pub(super) async fn import_locked(
         .transaction()
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
+    // a request's new view queries run as the console's role, when one is set, in the import's
+    // transaction once the tables it imports exist
+    let reads_as = match importer {
+        Importer::Request { .. } => crate::sql_console::console_role(core),
+        Importer::Server => None,
+    };
     let imported = super::super::tx::import(
         &tx,
         &registry,
@@ -294,6 +297,7 @@ pub(super) async fn import_locked(
         delete_missing,
         false,
         core.secrets_key(),
+        reads_as.as_deref(),
     )
     .await?;
     tx.commit()

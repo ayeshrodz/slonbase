@@ -681,7 +681,10 @@ async fn sql_console_runs_as_its_role() {
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
     client
-        .batch_execute(&format!("GRANT SELECT ON slonbase.posts TO {role}"))
+        .batch_execute(&format!(
+            "GRANT SELECT ON slonbase.posts TO {role};
+             ALTER DEFAULT PRIVILEGES IN SCHEMA slonbase GRANT SELECT ON TABLES TO {role};"
+        ))
         .await
         .unwrap();
     drop(before);
@@ -770,6 +773,24 @@ async fn sql_console_runs_as_its_role() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "create: {res}");
+    // an import of a table and a view over it: the view's query is run as the role once the table
+    // exists (the role reads new tables, by default privileges)
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [
+            { "name": "articles", "fields": [{ "name": "title", "type": "text" }] },
+            { "name": "article_titles", "type": "view", "viewQuery": "SELECT id, title FROM articles" }
+        ] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "import a table and its view: {res}"
+    );
     // and a view written before keeps working: its rules change without its query being run as
     // the role
     let (status, res) = admin(

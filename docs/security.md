@@ -56,7 +56,8 @@ allows any origin by default (as PocketBase), and can be narrowed.
 
 **Superuser tools.** The SQL console is off by default; when on, it only reads unless writes are
 allowed too, and it can run as a separate, restricted PostgreSQL role
-(`--sql-console-role`), which a view's query, tried or saved, runs as too. That role guards against mistakes, not against the owners who use the
+(`--sql-console-role`). A view's query is checked against that role when it is tried or when a
+request creates or changes it; saved views are read as slonbase's role. That role guards against mistakes, not against the owners who use the
 console: on slonbase's own connection, a statement can switch back with `RESET ROLE`. Hooks run with the server's privileges, by design. An automation's
 *Run SQL* step (or a cron job of that type) is the console on a schedule: owners only, only with the console on, writes only
 when the console allows them, as the console's role and with its limits. A view's query runs SQL

@@ -276,6 +276,7 @@ pub(super) fn call_in_tx(
                         delete_missing,
                         single,
                         key.as_deref(),
+                        None,
                     )
                     .await
                 })

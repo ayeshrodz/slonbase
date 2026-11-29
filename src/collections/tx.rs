@@ -29,13 +29,16 @@ fn parse(body: Map<String, Value>) -> Result<Collection, ApiError> {
 }
 
 /// Fills a view collection's fields from its query, inspected in a savepoint that's rolled
-/// back (so it sees the collections created earlier in the transaction).
+/// back (so it sees the collections created earlier in the transaction). With `reads_as` (a
+/// `SET LOCAL ROLE`), a new or changed query is also run as that role, for no rows, in the same
+/// savepoint: rolling it back restores slonbase's role (see [`super::view::check_reads`]).
 async fn infer_view(
     tx: &Transaction<'_>,
     c: &mut Collection,
     old: Option<&Collection>,
     errors_prefix: &str,
     failed: &str,
+    reads_as: Option<&str>,
 ) -> Result<(), ApiError> {
     if !c.is_view() {
         return Ok(());
@@ -52,7 +55,22 @@ async fn infer_view(
     tx.batch_execute(super::view::SEARCH_PATH)
         .await
         .map_err(db_error)?;
-    let inferred = super::view::infer_fields(tx, &query, &previous).await;
+    let mut inferred = super::view::infer_fields(tx, &query, &previous).await;
+    let new_query = old.is_none_or(|o| o.view_query.as_deref() != Some(query.as_str()));
+    if let (Ok(_), Some(set_role), true) = (&inferred, reads_as, new_query) {
+        let checked = match tx
+            .batch_execute(&format!("SET LOCAL statement_timeout = '15s'; {set_role}"))
+            .await
+        {
+            Ok(()) => super::view::check_reads(tx, &query).await,
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(message) = checked {
+            inferred = Err(format!(
+                "The query reads what the SQL console's role may not: {message}"
+            ));
+        }
+    }
     tx.batch_execute("ROLLBACK TO SAVEPOINT slonbase_view")
         .await
         .map_err(db_error)?;
@@ -110,6 +128,7 @@ pub async fn import(
     delete_missing: bool,
     single: bool,
     key: Option<&crate::secrets::SecretsKey>,
+    reads_as: Option<&str>,
 ) -> Result<Imported, ApiError> {
     let failed = if single {
         "Failed to save collection."
@@ -352,7 +371,9 @@ pub async fn import(
                     continue;
                 }
                 let (old, c) = &mut pairs[i];
-                if let Err(e) = infer_view(tx, c, old.as_deref(), &prefix(i), failed).await {
+                if let Err(e) =
+                    infer_view(tx, c, old.as_deref(), &prefix(i), failed, reads_as).await
+                {
                     first_error.get_or_insert(e);
                     still.push(i);
                     continue;
