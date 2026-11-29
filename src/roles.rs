@@ -293,6 +293,30 @@ pub async fn authenticate_key(
 }
 
 // ---------------------------------------------------------------------------
+// what a role may do, beyond the paths it may request
+
+/// The role that may run SQL with the database role's reach, by any route: the SQL console,
+/// view queries (and trying them), SQL jobs and the SQL steps of automations.
+pub const RUNS_SQL: Role = Role::Owner;
+
+/// Whether `role` may run SQL (see [`RUNS_SQL`]).
+pub fn may_run_sql(role: Role) -> bool {
+    role >= RUNS_SQL
+}
+
+/// Requires the signed-in superuser to be one who may run SQL (see [`RUNS_SQL`]); `message`
+/// is what anyone else is told.
+pub fn require_sql(core: &Core, auth: &RequestAuth, message: &str) -> Result<(), ApiError> {
+    crate::services::access::require(core, auth, RUNS_SQL, message).map(|_| ())
+}
+
+/// Whether the request is a viewer's: a viewer sees what runs and how, not the servers,
+/// databases, roles and credentials behind it.
+pub fn is_viewer(auth: &RequestAuth) -> bool {
+    auth.role == Some(Role::Viewer)
+}
+
+// ---------------------------------------------------------------------------
 // the API
 
 pub(crate) fn require_role(

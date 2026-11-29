@@ -19,7 +19,6 @@ use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
 use crate::auth::{RequestAuth, authenticate, token_from_header};
-use crate::collections::model::SUPERUSERS_COLLECTION_ID;
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
@@ -501,8 +500,7 @@ fn account_lockout_key(collection: &str, identity: &str) -> String {
 /// Whether the failures of the account from every address count (superusers are not locked
 /// out this way: an owner can always try again from the dashboard).
 fn counts_by_account(lockout: &crate::settings::LoginLockout, collection: &str) -> bool {
-    lockout.account_attempts > 0
-        && collection != crate::collections::model::SUPERUSERS_COLLECTION_ID
+    lockout.account_attempts > 0 && !crate::collections::model::names_superusers(collection)
 }
 
 /// `Err` with a 429 when the identity is locked out from this address, or (when it is turned
@@ -654,9 +652,7 @@ fn targets_superusers(path: &str, registry: &Registry) -> bool {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["api", "collections", c, ..] => registry
-            .get(c)
-            .is_some_and(|c| c.id == SUPERUSERS_COLLECTION_ID),
+        ["api", "collections", c, ..] => registry.get(c).is_some_and(|c| c.is_superusers()),
         _ => false,
     }
 }
@@ -996,7 +992,7 @@ mod tests {
             "/api/collections/_superusers/auth-with-password",
             &{
                 let c: Collection = serde_json::from_value(json!({
-                    "id": SUPERUSERS_COLLECTION_ID, "name": "_superusers", "type": "auth",
+                    "id": crate::collections::model::SUPERUSERS_COLLECTION_ID, "name": "_superusers", "type": "auth",
                 }))
                 .unwrap();
                 Registry::new(vec![c])

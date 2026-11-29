@@ -1010,7 +1010,7 @@ pub async fn revoke_tokens(
                 "The request requires valid record authorization token.",
             ));
         }
-        if !auth.is_superuser() || (c.name == "_superusers" && auth.role.is_some()) {
+        if !auth.is_superuser() || (c.is_superusers() && auth.role.is_some()) {
             return Err(ApiError::forbidden(
                 "Only the record itself and superusers can revoke its tokens (superusers' only by an owner).",
             ));

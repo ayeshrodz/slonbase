@@ -1200,7 +1200,7 @@ pub async fn get(
     let core = app.core()?;
     auth.require_superuser()?;
     // a viewer sees what is on, not the details of the servers and addresses behind it
-    let shown = if auth.role == Some(crate::roles::Role::Viewer) {
+    let shown = if crate::roles::is_viewer(&auth) {
         core.settings().viewer_json()
     } else {
         core.settings().public_json()

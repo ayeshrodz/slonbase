@@ -1092,8 +1092,8 @@ pub(crate) fn listed(
     last: Option<Value>,
     role: Role,
 ) -> Value {
-    let sees_settings =
-        role >= Role::Admin && (!crate::automations::does(def, &["sql"]) || role >= Role::Owner);
+    let sees_settings = role >= Role::Admin
+        && (!crate::automations::runs_sql(def) || crate::roles::may_run_sql(role));
     let (config, emails, webhook) = if sees_settings {
         (
             masked(def),
@@ -1339,13 +1339,7 @@ fn whole(v: &Value) -> Option<i64> {
 
 /// Jobs of type `sql` can read and change anything the console can: owners only.
 fn owner_only(core: &Core, auth: &RequestAuth) -> Result<(), ApiError> {
-    access::require(
-        core,
-        auth,
-        Role::Owner,
-        "Only owners can make or change SQL jobs.",
-    )
-    .map(|_| ())
+    crate::roles::require_sql(core, auth, "Only owners can make or change SQL jobs.")
 }
 
 fn invalid(errors: &Errors) -> ApiError {
@@ -1377,7 +1371,7 @@ pub async fn create(
             ..Default::default()
         },
     );
-    if crate::automations::does(&def, &["sql"]) {
+    if crate::automations::runs_sql(&def) {
         owner_only(&core, &auth)?;
     }
     // a copy keeps the secrets of the job it was made from (the form only has them masked)
@@ -1386,7 +1380,7 @@ pub async fn create(
             Some(source) => {
                 // what a job of SQL hides from the others (its steps' secrets, its webhook) is
                 // not copied to a job of another kind by them
-                if crate::automations::does(source, &["sql"]) {
+                if crate::automations::runs_sql(source) {
                     owner_only(&core, &auth)?;
                 }
                 unmask(&mut def, source)
@@ -1503,7 +1497,7 @@ pub async fn update(
     };
     let mut def = read(&body, saved.clone());
     let kept = unmask(&mut def, &saved);
-    if crate::automations::does(&saved, &["sql"]) || crate::automations::does(&def, &["sql"]) {
+    if crate::automations::runs_sql(&saved) || crate::automations::runs_sql(&def) {
         owner_only(&core, &auth)?;
     }
     def.id = id.clone();
@@ -1607,7 +1601,7 @@ pub async fn delete(
     // a job that runs SQL is an owner's to make, change and run, so also to delete
     let runs_sql = |jobs: &[JobDef]| {
         jobs.iter()
-            .any(|j| j.id == id && crate::automations::does(j, &["sql"]))
+            .any(|j| j.id == id && crate::automations::runs_sql(j))
     };
     let owner = owner_only(&core, &auth).is_ok();
     crate::settings::modify(&core, |current| {
@@ -1658,7 +1652,7 @@ pub async fn preview(
     };
     let saved = others.iter().find(|j| j.id == from);
     // previewing from a saved SQL job reads its configuration: an owner's, as is the job
-    if saved.is_some_and(|saved| crate::automations::does(saved, &["sql"])) {
+    if saved.is_some_and(crate::automations::runs_sql) {
         owner_only(&core, &auth)?;
     }
     let kept = match saved {

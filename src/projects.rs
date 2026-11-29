@@ -1431,7 +1431,7 @@ pub(crate) async fn view(
 /// A project as the caller may see it: a viewer doesn't see where its database is or the
 /// role it is reached as.
 fn shown_to(auth: &RequestAuth, mut project: Value) -> Value {
-    if auth.role == Some(crate::roles::Role::Viewer) {
+    if crate::roles::is_viewer(auth) {
         crate::fleet::redact_for_viewer(&mut project);
     }
     project

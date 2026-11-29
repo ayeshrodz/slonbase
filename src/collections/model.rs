@@ -7,6 +7,11 @@ use serde_json::{Map, Value};
 pub const SUPERUSERS_COLLECTION_ID: &str = "pbc_3142635823";
 pub const SUPERUSERS_COLLECTION_NAME: &str = "_superusers";
 
+/// Whether `id_or_name` (as a request or a definition gives it) names the superusers collection.
+pub fn names_superusers(id_or_name: &str) -> bool {
+    id_or_name == SUPERUSERS_COLLECTION_ID || id_or_name == SUPERUSERS_COLLECTION_NAME
+}
+
 /// A collection. Auth collections carry [`AuthOptions`], which PocketBase serializes
 /// as top-level keys, so (de)serialization goes through [`RawCollection`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -703,6 +708,11 @@ impl Collection {
 
     pub fn is_view(&self) -> bool {
         self.kind == CollectionKind::View
+    }
+
+    /// The superusers collection: its records sign in to the dashboard.
+    pub fn is_superusers(&self) -> bool {
+        self.id == SUPERUSERS_COLLECTION_ID
     }
 
     /// The auth options, for auth collections.

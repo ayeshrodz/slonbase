@@ -823,7 +823,7 @@ pub(crate) async fn delete_in(
     // there's always an owner: the lock on the owners, the check that another remains and the
     // delete are on one transaction, so two owners deleting each other, here or on another
     // instance, can't both pass
-    if c.id == crate::collections::model::SUPERUSERS_COLLECTION_ID {
+    if c.is_superusers() {
         crate::roles::check_delete_in(ctx.core, tx, id).await?;
     }
     let result = delete_checked(ctx, tx, c, id, effects).await;
@@ -1311,7 +1311,7 @@ async fn delete_checked(
     .map_err(db_error)?
     .ok_or_else(ApiError::not_found)?;
 
-    if c.id == crate::collections::model::SUPERUSERS_COLLECTION_ID {
+    if c.is_superusers() {
         // serializes concurrent deletes, so two can't remove the last two superusers
         tx.batch_execute(&format!(
             "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE",
@@ -1965,7 +1965,7 @@ pub async fn truncate(
     auth.require_superuser()?;
     let registry = core.registry();
     let c = find_collection(&registry, &collection)?;
-    if c.id == crate::collections::model::SUPERUSERS_COLLECTION_ID {
+    if c.is_superusers() {
         return Err(ApiError::bad_request(
             "The superusers collection can't be truncated.",
         ));

@@ -545,8 +545,7 @@ const VIEW_OWNER_ONLY: &str = "Only owners can write or try view queries: they r
      slonbase's database role, as the SQL console does.";
 
 fn require_view_owner(core: &Core, auth: &RequestAuth) -> Result<(), ApiError> {
-    crate::services::access::require(core, auth, crate::roles::Role::Owner, VIEW_OWNER_ONLY)
-        .map(|_| ())
+    crate::roles::require_sql(core, auth, VIEW_OWNER_ONLY)
 }
 
 /// The stored collection an imported definition replaces: by its id, else by its name.
@@ -1237,9 +1236,11 @@ pub async fn import(
     // superusers collection with it, whatever it calls it (the guard saw only /collections/import)
     if auth.role.is_some() {
         let touches_superusers = items.iter().any(|item| {
-            item.get("id").and_then(Value::as_str) == Some(super::model::SUPERUSERS_COLLECTION_ID)
-                || item.get("name").and_then(Value::as_str)
-                    == Some(super::model::SUPERUSERS_COLLECTION_NAME)
+            ["id", "name"].into_iter().any(|key| {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(super::model::names_superusers)
+            })
         });
         if touches_superusers {
             return Err(ApiError::forbidden(

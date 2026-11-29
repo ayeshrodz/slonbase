@@ -502,13 +502,8 @@ pub async fn run_cron(
     }
     if let Some(def) = core.settings().cron_jobs.iter().find(|j| j.id == id) {
         // a saved SQL statement runs with the console's reach: only owners start it by hand
-        if crate::automations::does(def, &["sql"]) {
-            crate::services::access::require(
-                &core,
-                &auth,
-                crate::roles::Role::Owner,
-                "Only owners can run SQL jobs.",
-            )?;
+        if crate::automations::runs_sql(def) {
+            crate::roles::require_sql(&core, &auth, "Only owners can run SQL jobs.")?;
         }
         // in the background, on a queue worker
         crate::cron_jobs::enqueue(&core, def, "manual", "", None)

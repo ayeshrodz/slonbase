@@ -309,10 +309,9 @@ async fn run_batch(
     // it never holds a row another change to the owners waits for while it waits for the
     // lock, and the wait for it (up to 30 seconds, and then a conflict) is not under the
     // batch's own timeout
-    let deletes_superusers = requests.iter().any(|r| {
-        matches!(r.action, Action::Delete(_))
-            && r.collection.id == crate::collections::model::SUPERUSERS_COLLECTION_ID
-    });
+    let deletes_superusers = requests
+        .iter()
+        .any(|r| matches!(r.action, Action::Delete(_)) && r.collection.is_superusers());
     let locked = if deletes_superusers {
         tx.run(|tx, _| Box::pin(async move { crate::roles::lock_owners_in(tx).await }))
             .await
