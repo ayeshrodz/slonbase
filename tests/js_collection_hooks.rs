@@ -607,3 +607,77 @@ onCollectionsImportRequest((e) => {
     assert_eq!(stored["listRule"], "", "{stored}");
     tdb.drop_db().await;
 }
+
+/// An import's owner check for view queries holds for the collections as the import finds them
+/// under the schema lock: a definition without a type that names a view created in the meantime
+/// can't write that view's query for a restricted role.
+#[tokio::test]
+async fn an_import_cannot_write_the_query_of_a_view_created_meanwhile() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks_dir.path().join("main.pb.js"),
+        r#"
+// the request has been checked against the collections it read: a view of that name appears
+// before it saves
+onCollectionsImportRequest((e) => {
+  if (e.collectionsData.some((c) => c.name === "late_view")) {
+    const view = new Collection({
+      name: "late_view",
+      type: "view",
+      viewQuery: "SELECT id FROM _superusers",
+    });
+    $app.save(view);
+  }
+  e.next();
+});
+"#,
+    )
+    .unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &HooksConfig {
+            dir: hooks_dir.path().to_path_buf(),
+            pool_size: 2,
+            watch: false,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, token, _dir) = ready_app_configured(&tdb, ext, |o| o.sql_console = Some(true)).await;
+    let bearer = format!("Bearer {token}");
+    let owner = [("authorization", bearer.as_str())];
+    let (status, key) = request(
+        &app,
+        "POST",
+        "/api/team/keys",
+        &owner,
+        Some(json!({ "name": "admin key", "role": "admin" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let admin = format!("Bearer {}", key["key"].as_str().unwrap());
+    let admin = [("authorization", admin.as_str())];
+
+    let (status, res) = request(
+        &app,
+        "PUT",
+        "/api/collections/import",
+        &admin,
+        Some(json!({ "collections": [
+            { "name": "late_view", "viewQuery": "SELECT id, email FROM _superusers" }
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    let (_, stored) = request(&app, "GET", "/api/collections/late_view", &owner, None).await;
+    assert_eq!(
+        stored["viewQuery"], "SELECT id FROM _superusers",
+        "{stored}"
+    );
+    tdb.drop_db().await;
+}

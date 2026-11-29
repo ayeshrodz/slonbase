@@ -541,15 +541,12 @@ fn after_hook(
 /// A view's query runs SQL as slonbase's database role, which reads every table (password hashes
 /// and the signing secret included), as the SQL console does: writing one, or trying one, is
 /// an owner's, as the console is.
+const VIEW_OWNER_ONLY: &str = "Only owners can write or try view queries: they run SQL as \
+     slonbase's database role, as the SQL console does.";
+
 fn require_view_owner(core: &Core, auth: &RequestAuth) -> Result<(), ApiError> {
-    crate::services::access::require(
-        core,
-        auth,
-        crate::roles::Role::Owner,
-        "Only owners can write or try view queries: they run SQL as slonbase's database role, \
-         as the SQL console does.",
-    )
-    .map(|_| ())
+    crate::services::access::require(core, auth, crate::roles::Role::Owner, VIEW_OWNER_ONLY)
+        .map(|_| ())
 }
 
 /// The stored collection an imported definition replaces: by its id, else by its name.
@@ -1220,6 +1217,9 @@ pub async fn import(
     // the collections as this request reads them, before the schema lock: one snapshot, for
     // the owner check and for what is left as it was (so a change between them can't pass)
     let read = core.registry();
+    // whether this request may write view queries, checked again under the schema lock against
+    // the collections as they are then (a view can appear between the two)
+    let views_allowed = require_view_owner(&core, &auth).is_ok();
     let failed = "Failed to import collections.";
     let delete_missing = body
         .get("deleteMissing")
@@ -1288,7 +1288,7 @@ pub async fn import(
                 }
             }
             let delete_missing = e.data["deleteMissing"].as_bool().unwrap_or(false);
-            import_with_migrations(&e.core, items, delete_missing).await?;
+            import_with_migrations(&e.core, items, delete_missing, views_allowed).await?;
             e.response = Some(StatusCode::NO_CONTENT.into_response());
             Ok(e)
         },
@@ -1301,9 +1301,10 @@ async fn import_with_migrations(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
+    views_allowed: bool,
 ) -> Result<(), ApiError> {
     let before = fresh_registry(core).await?;
-    let saved = import_definitions(core, items, delete_missing).await?;
+    let saved = import_definitions_as(core, items, delete_missing, views_allowed).await?;
     #[cfg(feature = "js")]
     {
         use crate::js::migrate::Change as Written;
@@ -1336,17 +1337,28 @@ pub(crate) async fn import_definitions(
     items: Vec<Value>,
     delete_missing: bool,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
+    import_definitions_as(core, items, delete_missing, true).await
+}
+
+/// [`import_definitions`] for a caller that may write view queries only with `views_allowed`.
+async fn import_definitions_as(
+    core: &Arc<Core>,
+    items: Vec<Value>,
+    delete_missing: bool,
+    views_allowed: bool,
+) -> Result<Vec<Arc<Collection>>, ApiError> {
     let guard = core.schema_lock.acquire().await;
     guard
-        .scope(import_locked(core, items, delete_missing))
+        .scope(import_locked(core, items, delete_missing, views_allowed))
         .await
 }
 
-/// [`import_definitions`] with the lock held.
+/// [`import_definitions_as`] with the lock held.
 async fn import_locked(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
+    views_allowed: bool,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let failed = "Failed to import collections.";
     let since = core.schema_lock.writes();
@@ -1375,6 +1387,14 @@ async fn import_locked(
                 c.id = format!("pbc_{}", crate::ids::random_id(10));
             }
             None => {}
+        }
+        // the definition as merged over what is stored now: a view query it writes needs an
+        // owner, even where the collection became a view after the request's own check
+        if !views_allowed
+            && c.is_view()
+            && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
+        {
+            return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
         }
         let hook = if old.is_some() {
             &core.hooks.on_collection_update
