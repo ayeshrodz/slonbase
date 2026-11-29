@@ -516,6 +516,16 @@ onCollectionUpdateRequest((e) => {
   }
   e.next();
 });
+
+// the same, between an import reading the view and saving it
+onCollectionsImportRequest((e) => {
+  if (e.collectionsData.some((c) => c.name === "race_view" && c.listRule === "")) {
+    const stored = $app.findCollectionByNameOrId("race_view");
+    stored.viewQuery = "SELECT id, email FROM _superusers WHERE id <> ''";
+    $app.save(stored);
+  }
+  e.next();
+});
 "#,
     )
     .unwrap();
@@ -576,5 +586,24 @@ onCollectionUpdateRequest((e) => {
         .await;
         assert_eq!(status, StatusCode::OK, "{res}");
     }
+
+    // and an import that sends the view back with the query it read
+    let (status, res) = request(
+        &app,
+        "PUT",
+        "/api/collections/import",
+        &auth,
+        Some(json!({ "collections": [
+            { "name": "race_view", "type": "view", "viewQuery": read, "listRule": "" }
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, stored) = request(&app, "GET", "/api/collections/race_view", &auth, None).await;
+    assert_eq!(
+        stored["viewQuery"], "SELECT id, email FROM _superusers WHERE id <> ''",
+        "{stored}"
+    );
+    assert_eq!(stored["listRule"], "", "{stored}");
     tdb.drop_db().await;
 }

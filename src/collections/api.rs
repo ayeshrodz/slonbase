@@ -1259,6 +1259,8 @@ pub async fn import(
         }
     }
     let request = request_info(&core, &auth, &Method::PUT, &query, &headers, Some(&body));
+    // (the collections as this request read them, before the schema lock)
+    let read = core.registry();
     request_hook(
         &core,
         |h| &h.on_collections_import_request,
@@ -1268,11 +1270,23 @@ pub async fn import(
             ("collectionsData", Value::Array(items)),
             ("deleteMissing", delete_missing.into()),
         ]),
-        |mut e| async move {
-            let items = match &e.data["collectionsData"] {
+        move |mut e| async move {
+            let mut items = match &e.data["collectionsData"] {
                 Value::Array(items) => items.clone(),
                 _ => return Err(ApiError::bad_request("collectionsData must be a list.")),
             };
+            // a view's query that the import leaves as it was read isn't sent on: the import
+            // keeps the query stored when it takes the schema lock, which an owner may have
+            // changed since (as for a PATCH, see `update`)
+            for item in &mut items {
+                if let Value::Object(map) = item
+                    && let Some(stored) = import_target(&read, map)
+                    && stored.is_view()
+                    && map.get("viewQuery").and_then(Value::as_str) == stored.view_query.as_deref()
+                {
+                    map.remove("viewQuery");
+                }
+            }
             let delete_missing = e.data["deleteMissing"].as_bool().unwrap_or(false);
             import_with_migrations(&e.core, items, delete_missing).await?;
             e.response = Some(StatusCode::NO_CONTENT.into_response());
