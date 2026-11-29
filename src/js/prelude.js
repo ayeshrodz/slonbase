@@ -1090,6 +1090,22 @@
     },
   };
 
+  // base64 text of bytes (for a binary response body)
+  function bytesBase64(bytes) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const a = bytes[i] & 0xff;
+      const b = i + 1 < bytes.length ? bytes[i + 1] & 0xff : 0;
+      const c = i + 2 < bytes.length ? bytes[i + 2] & 0xff : 0;
+      const n = (a << 16) | (b << 8) | c;
+      out += alphabet[(n >> 18) & 63] + alphabet[(n >> 12) & 63];
+      out += i + 1 < bytes.length ? alphabet[(n >> 6) & 63] : "=";
+      out += i + 2 < bytes.length ? alphabet[n & 63] : "=";
+    }
+    return out;
+  }
+
   // bytes from the base64 text a native gives
   function base64Bytes(text) {
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1328,8 +1344,13 @@
       e._headers.Location = url;
       e._response = { status: status || 302, body: "", headers: e._headers };
     };
+    // bytes are sent as they are (as base64 to the server, not as text, which would turn each
+    // byte above 0x7f into two); text is sent as UTF-8
     e.blob = (status, contentType, data) => {
-      e._response = { status, body: toString(data), contentType, headers: e._headers };
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+      e._response = isBytes(bytes)
+        ? { status, bodyBase64: bytesBase64(bytes), contentType, headers: e._headers }
+        : { status, body: toString(data), contentType, headers: e._headers };
     };
     // serves a file of a directory from $os.dirFS(...), read only
     e.fileFS = (fs, name) => {

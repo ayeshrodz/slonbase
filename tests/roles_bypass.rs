@@ -198,6 +198,72 @@ async fn restricted_roles_cannot_reach_superusers_another_way() {
             );
         }
     }
+    // nor link an account of an OAuth2 provider to a superuser (which would sign in as them), by
+    // name, by id, or in a batch
+    let (_, owner_record) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/collections/_superusers/auth-refresh",
+        None,
+    )
+    .await;
+    let link = json!({
+        "collectionRef": SUPERUSERS_ID,
+        "recordRef": owner_record["record"]["id"],
+        "provider": "github",
+        "providerId": "planted",
+    });
+    for (who, token) in [("developer", &developer), ("admin", &admin)] {
+        for target in ["_externalAuths", "pbc_2281828961"] {
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                &format!("/api/collections/{target}/records"),
+                Some(link.clone()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: link via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                "/api/batch",
+                Some(json!({ "requests": [
+                    { "method": "POST", "url": format!("/api/collections/{target}/records"), "body": link }
+                ]})),
+            )
+            .await;
+            assert!(
+                !status.is_success(),
+                "{who}: batch link via {target}: {status} {res}"
+            );
+        }
+        let (status, _) = as_(
+            &app,
+            token,
+            "GET",
+            "/api/collections/_externalAuths/records",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{who} still reads them");
+    }
+    let (_, links) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/_externalAuths/records",
+        None,
+    )
+    .await;
+    assert_eq!(links["totalItems"], 0, "{links}");
+
     // an ordinary batch still works for a developer, and a mixed one commits nothing
     let (status, res) = as_(
         &app,
@@ -406,6 +472,116 @@ async fn only_owners_use_the_sql_console() {
         assert!(
             !res.to_string().contains("disabled"),
             "{who} was refused by the role, not by the console being off: {res}"
+        );
+    }
+
+    // a view's query is SQL run as slonbase's role too: trying one, making one, changing one's
+    // query and importing one are the owners', like the console
+    let reads_hashes = "SELECT id, password AS hash FROM _superusers";
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "people_view", "type": "view", "viewQuery": "SELECT id, email FROM _superusers" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the owner makes a view: {res}");
+    for (who, token) in [("developer", &developer), ("admin", &admin)] {
+        let attempts = [
+            (
+                "POST",
+                "/api/collections/meta/dry-run-view".to_string(),
+                json!({ "query": reads_hashes }),
+            ),
+            (
+                "POST",
+                "/api/collections".to_string(),
+                json!({ "name": format!("{who}_view"), "type": "view", "viewQuery": reads_hashes }),
+            ),
+            (
+                "PATCH",
+                "/api/collections/people_view".to_string(),
+                json!({ "viewQuery": reads_hashes }),
+            ),
+            (
+                "PUT",
+                "/api/collections/import".to_string(),
+                json!({ "collections": [
+                    { "name": format!("{who}_imported"), "type": "view", "viewQuery": reads_hashes }
+                ] }),
+            ),
+            // (an existing view's query, without saying it's a view: it is one once merged)
+            (
+                "PUT",
+                "/api/collections/import".to_string(),
+                json!({ "collections": [{ "name": "people_view", "viewQuery": reads_hashes }] }),
+            ),
+        ];
+        for (method, uri, body) in attempts {
+            let (status, res) = as_(&app, token, method, &uri, Some(body)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: {method} {uri}: {res}"
+            );
+        }
+        // what isn't the query stays theirs to change
+        let (status, res) = as_(
+            &app,
+            token,
+            "PATCH",
+            "/api/collections/people_view",
+            Some(json!({ "listRule": "" })),
+        )
+        .await;
+        assert!(status.is_success(), "{who}: a view's rule: {res}");
+        // also when the whole collection is sent back, its query unchanged, as the dashboard does
+        let (status, res) = as_(
+            &app,
+            token,
+            "PATCH",
+            "/api/collections/people_view",
+            Some(json!({ "listRule": "", "viewQuery": "SELECT id, email FROM _superusers" })),
+        )
+        .await;
+        assert!(
+            status.is_success(),
+            "{who}: a view sent back unchanged: {res}"
+        );
+        // and importing it as it is, even with an empty id (found by its name, as the import does)
+        let (status, res) = as_(
+            &app,
+            token,
+            "PUT",
+            "/api/collections/import",
+            Some(json!({ "collections": [{
+                "id": "", "name": "people_view", "type": "view",
+                "viewQuery": "SELECT id, email FROM _superusers",
+            }] })),
+        )
+        .await;
+        assert!(
+            status.is_success(),
+            "{who}: an unchanged view imported: {res}"
+        );
+        // and connecting a database from elsewhere is an owner's
+        let (status, res) = as_(
+            &app,
+            token,
+            "POST",
+            "/api/projects",
+            Some(
+                json!({ "name": "elsewhere", "superuserEmail": "a@example.com",
+                         "superuserPassword": "0123456789",
+                         "databaseUrl": "postgres://u:p@127.0.0.1:1/other" }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{who}: connect a database: {res}"
         );
     }
     tdb.drop_db().await;
@@ -897,6 +1073,35 @@ async fn a_viewer_does_not_see_the_infrastructure_in_the_settings() {
     assert_eq!(seen["trustedProxy"]["peers"], json!([]));
     assert_eq!(seen["trustedProxy"]["headers"], json!(["X-Forwarded-For"]));
     assert_eq!(seen["smtp"]["password"], "", "secrets are never returned");
+
+    // nor in the overview of the installations
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "smtp": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, all) = as_(&app, &owner, "GET", "/api/projects/overview", None).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let main = &all["items"][0];
+    assert!(
+        main["server"].is_string() && main["database"].is_string(),
+        "{main}"
+    );
+    assert_eq!(main["config"]["smtpHost"], "smtp.internal.example");
+    let (status, all) = as_(&app, &viewer, "GET", "/api/projects/overview", None).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let main = &all["items"][0];
+    assert!(
+        main["server"].is_null() && main["database"].is_null(),
+        "{main}"
+    );
+    assert_eq!(main["config"]["smtpHost"], "");
+    assert_eq!(main["config"]["smtp"], true, "what is on stays");
+    assert!(!all.to_string().contains("smtp.internal.example"), "{all}");
     tdb.drop_db().await;
 }
 
@@ -1052,6 +1257,78 @@ async fn settings_changed_on_two_instances_at_once_agree_afterwards() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(agreed, "both instances end with the same settings");
+    tdb.drop_db().await;
+}
+
+/// Settings changes to different sections made at the same moment, on two instances, all stay:
+/// a request doesn't put back the sections it didn't change as it read them.
+#[tokio::test]
+async fn settings_changes_to_different_sections_at_once_all_stay() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first_app, first, _dir) = ready_app(&tdb).await;
+    let (_dir2, config2) = temp_config();
+    let second_app = new_app(&config2, Some(tdb.url.clone()));
+    second_app.bootstrap().await.unwrap();
+    let patches = [
+        json!({ "meta": { "appName": "Changed" } }),
+        json!({ "logs": { "maxDays": 11 } }),
+        json!({ "batch": { "maxRequests": 77 } }),
+        json!({ "meta": { "senderName": "Sender" } }),
+        json!({ "rateLimits": { "enabled": true } }),
+        json!({ "logs": { "minLevel": 4 } }),
+    ];
+    for _ in 0..3 {
+        let mut tasks = Vec::new();
+        for (i, patch) in patches.iter().enumerate() {
+            let app = if i % 2 == 0 {
+                first_app.clone()
+            } else {
+                second_app.clone()
+            };
+            let (token, patch) = (first.clone(), patch.clone());
+            tasks.push(tokio::spawn(async move {
+                as_(&app, &token, "PATCH", "/api/settings", Some(patch)).await
+            }));
+        }
+        for task in tasks {
+            let (status, res) = task.await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{res}");
+        }
+        // (each instance hears of the other's changes shortly after they commit)
+        let all_stayed = |seen: &Value| {
+            seen["meta"]["appName"] == "Changed"
+                && seen["meta"]["senderName"] == "Sender"
+                && seen["logs"]["maxDays"] == 11
+                && seen["logs"]["minLevel"] == 4
+                && seen["batch"]["maxRequests"] == 77
+                && seen["rateLimits"]["enabled"] == true
+        };
+        for app in [&first_app, &second_app] {
+            let mut seen = Value::Null;
+            for _ in 0..100 {
+                seen = as_(app, &first, "GET", "/api/settings", None).await.1;
+                if all_stayed(&seen) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(all_stayed(&seen), "{}", seen["logs"]);
+        }
+        // (again from the defaults' values, so each round changes them all)
+        let (status, res) = as_(
+            &first_app,
+            &first,
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "meta": { "appName": "Back", "senderName": "Back" },
+                         "logs": { "maxDays": 5, "minLevel": 0 }, "batch": { "maxRequests": 50 },
+                         "rateLimits": { "enabled": false } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
     tdb.drop_db().await;
 }
 

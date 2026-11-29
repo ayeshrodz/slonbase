@@ -670,3 +670,131 @@ async fn request_auth_relation_paths() {
     // a superuser (another auth collection, without these fields) gets everything anyway
     let _ = tdb;
 }
+
+/// A related record's location (`venue.location.lon`) and the signed-in record's
+/// (`@request.auth.home.lat`), and multi-valued fields of related records with an empty value:
+/// an empty list counts as `[""]`, as for the record's own fields.
+#[tokio::test]
+async fn related_locations_and_empty_lists() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let mut env = Env {
+        tdb,
+        app,
+        admin,
+        _dir,
+        ids: Default::default(),
+    };
+    let venues = env
+        .collection(json!({
+            "name": "venues",
+            "fields": [
+                { "name": "name", "type": "text" },
+                { "name": "location", "type": "geoPoint" },
+                { "name": "tags", "type": "select", "values": ["rust", "go"], "maxSelect": 2 },
+            ],
+            "listRule": "", "viewRule": ""
+        }))
+        .await;
+    env.collection(json!({
+        "name": "people", "type": "auth",
+        "fields": [{ "name": "home", "type": "geoPoint" }],
+        "listRule": "", "viewRule": ""
+    }))
+    .await;
+    env.collection(json!({
+        "name": "posts",
+        "fields": [
+            { "name": "title", "type": "text" },
+            { "name": "venue", "type": "relation", "collectionId": venues },
+            { "name": "venues", "type": "relation", "collectionId": venues, "maxSelect": 5 },
+        ],
+        "listRule": "", "viewRule": ""
+    }))
+    .await;
+    // Sofia, tagged; Plovdiv, untagged
+    let sofia = env
+        .record(
+            "venues",
+            "sofia",
+            json!({ "name": "sofia", "location": { "lon": 23.3219, "lat": 42.6977 }, "tags": ["rust"] }),
+        )
+        .await;
+    let plovdiv = env
+        .record(
+            "venues",
+            "plovdiv",
+            json!({ "name": "plovdiv", "location": { "lon": 24.7453, "lat": 42.1354 }, "tags": [] }),
+        )
+        .await;
+    env.record(
+        "posts",
+        "both",
+        json!({ "title": "both", "venue": plovdiv, "venues": [sofia, plovdiv] }),
+    )
+    .await;
+    env.record(
+        "posts",
+        "tagged",
+        json!({ "title": "tagged", "venue": sofia, "venues": [sofia] }),
+    )
+    .await;
+
+    assert_eq!(env.titles("venue.location.lon > 24").await, ["both"]);
+    assert_eq!(env.titles("venue.location.lat > 42.5").await, ["tagged"]);
+    assert_eq!(
+        env.titles("geoDistance(venue.location.lon, venue.location.lat, 23.3219, 42.6977) < 10")
+            .await,
+        ["tagged"]
+    );
+    // every venue tagged rust: not where one has no tags; some venue tagged rust: both
+    assert_eq!(env.titles("venues.tags = 'rust'").await, ["tagged"]);
+    assert_eq!(
+        env.titles("venues.tags ?= 'rust'").await,
+        ["both", "tagged"]
+    );
+    assert_eq!(env.titles("venue.tags = ''").await, ["both"]);
+
+    // the signed-in record's location
+    env.ok(
+        true,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({
+            "email": "near@example.com", "password": "some-password", "passwordConfirm": "some-password",
+            "home": { "lon": 23.33, "lat": 42.70 },
+        })),
+    )
+    .await;
+    let (status, login) = request(
+        &env.app,
+        "POST",
+        "/api/collections/people/auth-with-password",
+        &[],
+        Some(json!({ "identity": "near@example.com", "password": "some-password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let bearer = format!("Bearer {}", login["token"].as_str().unwrap());
+    let filter = "geoDistance(venue.location.lon, venue.location.lat, @request.auth.home.lon, @request.auth.home.lat) < 10 && @request.auth.home.lat > 42";
+    let (status, list) = request(
+        &env.app,
+        "GET",
+        &format!("/api/collections/posts/records?filter={}", enc(filter)),
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let titles: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["tagged"]);
+
+    env.tdb.drop_db().await;
+}

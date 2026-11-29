@@ -495,6 +495,8 @@ mod tests {
             "{% filter upper %}x{% endfilter %}".to_string(),
             "{{ [1] | batch(100000000, 'x') | length }}".to_string(),
             "{{ 'x' | indent(100000000) }}".to_string(),
+            // (not a filter of this MiniJinja: kept here so that one added later is noticed)
+            "{{ 'x' | center(100000000) | length }}".to_string(),
             "{{ namespace() }}".to_string(),
         ] {
             let started = std::time::Instant::now();
@@ -512,6 +514,7 @@ mod tests {
                 "{expression}"
             );
         }
+        assert!(eval("a | center(100000000) | length", &json!({ "a": "x" })).is_err());
         // operators inside quoted text, comments and raw blocks are text
         assert_eq!(
             render(

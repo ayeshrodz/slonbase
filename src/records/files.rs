@@ -226,39 +226,68 @@ pub struct UploadLimitMb(pub u32);
 /// permit per MB) before its body is read and keeps it while its uploads are in memory, so
 /// several large uploads at once don't add up without end; one that can't get its share in a
 /// minute is refused with 503.
+///
+/// Memory is the process's, so the budget is too, shared by every project: it follows the
+/// largest `security.maxUploadMb` in use, growing when a larger one is set (in the settings, or
+/// by another project). A lower setting limits each request (`http_policy`); the budget keeps
+/// the room another project may still need.
 pub struct UploadBudget;
 
 /// The longest a request waits for its share of [`UploadBudget`].
 const BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl UploadBudget {
-    fn semaphore(limit_mb: u32) -> (&'static Arc<tokio::sync::Semaphore>, u32) {
-        static BUDGET: std::sync::OnceLock<(Arc<tokio::sync::Semaphore>, u32)> =
-            std::sync::OnceLock::new();
-        let (semaphore, total) = BUDGET.get_or_init(|| {
-            let total = (limit_mb.max(1) * 8).max(512);
-            (Arc::new(tokio::sync::Semaphore::new(total as usize)), total)
-        });
-        (semaphore, *total)
+/// The permits of an upload budget (one per MB), and how many there are in all.
+struct Budget(std::sync::Mutex<(Arc<tokio::sync::Semaphore>, u32)>);
+
+impl Budget {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new((
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            0,
+        )))
     }
 
-    /// A share for `length` bytes (None: as large as a request may be).
-    pub async fn reserve(
+    /// The semaphore, with room for requests of up to `limit_mb`, and its size.
+    fn for_limit(&self, limit_mb: u32) -> (Arc<tokio::sync::Semaphore>, u32) {
+        let wanted = limit_mb.max(1).saturating_mul(8).max(512);
+        let mut budget = self.0.lock().expect("upload budget");
+        if wanted > budget.1 {
+            budget.0.add_permits((wanted - budget.1) as usize);
+            budget.1 = wanted;
+        }
+        (budget.0.clone(), budget.1)
+    }
+
+    async fn reserve(
+        &self,
         limit_mb: u32,
         length: Option<u64>,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-        let (semaphore, total) = Self::semaphore(limit_mb);
+        let (semaphore, total) = self.for_limit(limit_mb);
         let wanted = length
             .map(|l| l.div_ceil(1 << 20))
             .unwrap_or(u64::from(limit_mb.max(1)));
         let wanted = wanted.clamp(1, u64::from(total)) as u32;
-        match tokio::time::timeout(BUDGET_WAIT, semaphore.clone().acquire_many_owned(wanted)).await
-        {
+        match tokio::time::timeout(BUDGET_WAIT, semaphore.acquire_many_owned(wanted)).await {
             Ok(Ok(permit)) => Ok(permit),
             _ => Err(ApiError::unavailable(
                 "Too many uploads are being received right now: try again in a moment.",
             )),
         }
+    }
+}
+
+impl UploadBudget {
+    /// A share for `length` bytes (None: as large as a request may be).
+    pub async fn reserve(
+        limit_mb: u32,
+        length: Option<u64>,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        static BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();
+        BUDGET
+            .get_or_init(Budget::new)
+            .reserve(limit_mb, length)
+            .await
     }
 }
 
@@ -1662,6 +1691,19 @@ mod tests {
         let mut field = multipart.next_field().await.unwrap().unwrap();
         let held = read_file(&mut field, Some(10_000_000)).await.unwrap();
         assert_eq!(held.len(), data.len());
+    }
+
+    #[tokio::test]
+    async fn the_upload_budget_follows_a_larger_limit() {
+        let budget = Budget::new();
+        assert_eq!(budget.for_limit(1).1, 512);
+        assert_eq!(budget.for_limit(128).1, 1024);
+        // a 600 MB request didn't fit a budget made for 1 MB requests; with a 100 MB limit set
+        // since, it does
+        let first = budget.reserve(100, Some(600 << 20)).await.unwrap();
+        assert_eq!(first.num_permits(), 600);
+        // and a lower limit later doesn't take the room back
+        assert_eq!(budget.for_limit(1).1, 1024);
     }
 
     #[tokio::test]

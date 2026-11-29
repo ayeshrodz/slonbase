@@ -172,7 +172,7 @@ configured yet). It installs:
 |---|---|
 | `/usr/bin/slonbase` | the binary |
 | `/usr/lib/systemd/system/slonbase.service` | the service (user `slonbase`), enabled and started on install |
-| `/etc/default/slonbase` | the service's environment (listen address, log level) |
+| `/etc/default/slonbase` | the service's environment (listen address, log level), `root:slonbase` `0640` |
 | `/etc/slonbase/config.toml` | the config file, written by the setup (`0600`) |
 | `/var/lib/slonbase/` | `storage/` (files), `backups/`, `hooks/`, `migrations/`, `projects/` |
 

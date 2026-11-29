@@ -780,7 +780,10 @@ async fn jobs_that_run_sql() {
     assert_eq!(run["meta"]["rows"], 1, "{run}");
     assert_eq!(run["meta"]["readOnly"], true, "{run}");
 
+    // deleting it is an owner's too
     let (status, _) = call(&app, &admin, "DELETE", &format!("/api/crons/{id}"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&app, &token, "DELETE", &format!("/api/crons/{id}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
@@ -1618,9 +1621,47 @@ async fn copying_a_sql_job_is_for_owners_and_answers_show_the_stored_job() {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {res}");
     }
+    // nor preview from it, which reads its configuration, nor delete it
+    let id = sql["id"].as_str().unwrap();
+    for body in [
+        json!({ "id": id, "name": "Query", "expression": "0 3 * * *", "type": "sql",
+                "config": { "statement": "SELECT 1" } }),
+        copy(id, "http"),
+    ] {
+        let (status, res) = call(&app, &admin, "POST", "/api/cron-preview", Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    }
+    let (status, res) = call(&app, &admin, "DELETE", &format!("/api/crons/{id}"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    let (_, list) = call(&app, &token, "GET", "/api/crons", None).await;
+    assert!(
+        list.as_array().unwrap().iter().any(|j| j["id"] == id),
+        "{list}"
+    );
+    // an admin still deletes jobs that don't run SQL
+    let (status, plain) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/crons",
+        Some(
+            json!({ "name": "Ping", "expression": "0 5 * * *", "type": "http",
+                     "config": { "url": "https://1.1.1.1/x", "method": "GET" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let (status, res) = call(
+        &app,
+        &admin,
+        "DELETE",
+        &format!("/api/crons/{}", plain["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
 
     // switching a job off answers with the job as stored: its new revision, and off
-    let id = sql["id"].as_str().unwrap();
     let (status, off) = call(
         &app,
         &token,

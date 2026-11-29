@@ -13,6 +13,12 @@ fi
 
 chown slonbase:slonbase /etc/slonbase /var/lib/slonbase
 chmod 0750 /etc/slonbase /var/lib/slonbase
+# the service's environment may hold keys and a database URL: systemd reads it as root, and
+# no other local user needs it
+if [ -f /etc/default/slonbase ]; then
+    chown root:slonbase /etc/default/slonbase
+    chmod 0640 /etc/default/slonbase
+fi
 if [ -f /etc/slonbase/config.toml ]; then
     chown slonbase:slonbase /etc/slonbase/config.toml
     chmod 0600 /etc/slonbase/config.toml

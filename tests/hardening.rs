@@ -275,6 +275,76 @@ async fn lockout_and_email_interval() {
     tdb.drop_db().await;
 }
 
+/// An account's failed sign-ins count together whichever identity was typed: its email or its
+/// username don't each get their own allowance.
+#[tokio::test]
+async fn lockout_counts_an_account_whichever_identity_is_typed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "members", "type": "auth", "createRule": "",
+            "fields": [{ "name": "username", "type": "text" }],
+            "indexes": ["CREATE UNIQUE INDEX idx_members_username ON members (username)"],
+            "passwordAuth": { "enabled": true, "identityFields": ["email", "username"] },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, carol) = request(
+        &app,
+        "POST",
+        "/api/collections/members/records",
+        &[],
+        Some(json!({ "email": "carol@example.com", "username": "carol",
+                     "password": "right-password", "passwordConfirm": "right-password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{carol}");
+    settings(
+        &app,
+        &token,
+        json!({ "security": { "loginLockout": { "attempts": 3, "minutes": 5 } } }),
+    )
+    .await;
+    let login = async |identity: &str, password: &str| {
+        request(
+            &app,
+            "POST",
+            "/api/collections/members/auth-with-password",
+            &[],
+            Some(json!({ "identity": identity, "password": password })),
+        )
+        .await
+        .0
+    };
+    // what the account is counted under can't be typed as an identity to lock it out
+    let id = carol["id"].as_str().unwrap();
+    for typed in [format!("account:{id}"), format!("#{id}")] {
+        for _ in 0..3 {
+            assert_eq!(login(&typed, "nope").await, StatusCode::BAD_REQUEST);
+        }
+    }
+    assert_eq!(login("carol", "right-password").await, StatusCode::OK);
+    for identity in ["carol@example.com", "carol", "carol@example.com"] {
+        assert_eq!(login(identity, "nope").await, StatusCode::BAD_REQUEST);
+    }
+    for identity in ["carol", "carol@example.com"] {
+        assert_eq!(
+            login(identity, "right-password").await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{identity}"
+        );
+    }
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn rate_limit_tester() {
     let Some(tdb) = TestDb::create().await else {

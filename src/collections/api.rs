@@ -538,6 +538,53 @@ fn after_hook(
 }
 
 /// `POST /api/collections`
+/// A view's query runs SQL as slonbase's database role, which reads every table (password hashes
+/// and the signing secret included), as the SQL console does: writing one, or trying one, is
+/// an owner's, as the console is.
+const VIEW_OWNER_ONLY: &str = "Only owners can write or try view queries: they run SQL as \
+     slonbase's database role, as the SQL console does.";
+
+fn require_view_owner(core: &Core, auth: &RequestAuth) -> Result<(), ApiError> {
+    crate::services::access::require(core, auth, crate::roles::Role::Owner, VIEW_OWNER_ONLY)
+        .map(|_| ())
+}
+
+/// The stored collection an imported definition replaces: by its id, else by its name.
+fn import_target(registry: &Registry, map: &Map<String, Value>) -> Option<Arc<Collection>> {
+    let id = map.get("id").and_then(Value::as_str).unwrap_or_default();
+    let name = map.get("name").and_then(Value::as_str).unwrap_or_default();
+    registry
+        .by_id(id)
+        .or_else(|| {
+            registry
+                .get(name)
+                .filter(|_| id.is_empty() || registry.by_id(id).is_none())
+        })
+        .cloned()
+}
+
+/// An imported definition over the stored collection it replaces (keys it lacks keep their
+/// stored values).
+fn merged_over(old: Option<&Collection>, map: Map<String, Value>) -> Map<String, Value> {
+    let mut merged = match old {
+        Some(old) => match serde_json::to_value(old).expect("serializes") {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        },
+        None => Map::new(),
+    };
+    merged.extend(map);
+    merged
+}
+
+/// Whether a definition is a view whose query isn't `stored`'s.
+fn new_view_query(definition: &Value, stored: Option<&Collection>) -> bool {
+    definition.get("type").and_then(Value::as_str) == Some("view")
+        && stored.is_none_or(|old| {
+            old.view_query.as_deref() != definition.get("viewQuery").and_then(Value::as_str)
+        })
+}
+
 pub async fn create(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
@@ -550,6 +597,9 @@ pub async fn create(
     // the collection as submitted, with its defaults (like PocketBase's); unmasked, as it's
     // what gets saved
     let submitted = serde_json::to_value(parse(body.clone())?).expect("serializes");
+    if new_view_query(&submitted, None) {
+        require_view_owner(&core, &auth)?;
+    }
     let request = request_info(&core, &auth, &Method::POST, &query, &headers, Some(&body));
     request_hook(
         &core,
@@ -670,16 +720,31 @@ pub async fn update(
     merged.extend(body.clone());
     // the collection with the request applied (like PocketBase's), unmasked
     let submitted = serde_json::to_value(parse(merged)?).expect("serializes");
+    if new_view_query(&submitted, Some(&old)) {
+        require_view_owner(&core, &auth)?;
+    }
     let request = request_info(&core, &auth, &Method::PATCH, &query, &headers, Some(&body));
     let id = old.id.clone();
+    // a view's query that the request leaves as it read it (absent, or sent back as it was, as
+    // the dashboard sends the whole collection) isn't sent on: the save keeps the query stored
+    // when it takes the schema lock, which an owner may have changed since (a change of the
+    // rules doesn't put back the query it read, and needs no owner)
+    let query_kept = old.is_view();
+    let read_query = old.view_query.clone();
     request_hook(
         &core,
         |h| &h.on_collection_update_request,
         auth,
         request,
         hooks::data([("collection", submitted)]),
-        |mut e| async move {
-            let saved = update_collection(&e.core, &id, object_of(&e.data["collection"])?).await?;
+        move |mut e| async move {
+            let mut definition = object_of(&e.data["collection"])?;
+            if query_kept
+                && definition.get("viewQuery").and_then(Value::as_str) == read_query.as_deref()
+            {
+                definition.remove("viewQuery");
+            }
+            let saved = update_collection(&e.core, &id, definition).await?;
             let json = to_json(&saved);
             e.data.insert("collection".into(), json.clone());
             e.response = Some(Json(json).into_response());
@@ -961,6 +1026,7 @@ pub async fn dry_run_view(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
+    require_view_owner(&core, &auth)?;
     let query = body
         .get("query")
         .and_then(Value::as_str)
@@ -1148,6 +1214,12 @@ pub async fn import(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
+    // the collections as this request reads them, before the schema lock: one snapshot, for
+    // the owner check and for what is left as it was (so a change between them can't pass)
+    let read = core.registry();
+    // whether this request may write view queries, checked again under the schema lock against
+    // the collections as they are then (a view can appear between the two)
+    let views_allowed = require_view_owner(&core, &auth).is_ok();
     let failed = "Failed to import collections.";
     let delete_missing = body
         .get("deleteMissing")
@@ -1174,6 +1246,19 @@ pub async fn import(
                 "Your role doesn't allow changing the superusers collection.",
             ));
         }
+        // nor a view's query, by import any more than directly: each definition as the import
+        // applies it, over the collection it replaces
+        let changes_a_view = items.iter().any(|item| {
+            let Value::Object(map) = item else {
+                return false;
+            };
+            let stored = import_target(&read, map);
+            let merged = Value::Object(merged_over(stored.as_deref(), map.clone()));
+            new_view_query(&merged, stored.as_deref())
+        });
+        if changes_a_view {
+            require_view_owner(&core, &auth)?;
+        }
     }
     let request = request_info(&core, &auth, &Method::PUT, &query, &headers, Some(&body));
     request_hook(
@@ -1185,13 +1270,25 @@ pub async fn import(
             ("collectionsData", Value::Array(items)),
             ("deleteMissing", delete_missing.into()),
         ]),
-        |mut e| async move {
-            let items = match &e.data["collectionsData"] {
+        move |mut e| async move {
+            let mut items = match &e.data["collectionsData"] {
                 Value::Array(items) => items.clone(),
                 _ => return Err(ApiError::bad_request("collectionsData must be a list.")),
             };
+            // a view's query that the import leaves as it was read isn't sent on: the import
+            // keeps the query stored when it takes the schema lock, which an owner may have
+            // changed since (as for a PATCH, see `update`)
+            for item in &mut items {
+                if let Value::Object(map) = item
+                    && let Some(stored) = import_target(&read, map)
+                    && stored.is_view()
+                    && map.get("viewQuery").and_then(Value::as_str) == stored.view_query.as_deref()
+                {
+                    map.remove("viewQuery");
+                }
+            }
             let delete_missing = e.data["deleteMissing"].as_bool().unwrap_or(false);
-            import_with_migrations(&e.core, items, delete_missing).await?;
+            import_with_migrations(&e.core, items, delete_missing, views_allowed).await?;
             e.response = Some(StatusCode::NO_CONTENT.into_response());
             Ok(e)
         },
@@ -1204,9 +1301,10 @@ async fn import_with_migrations(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
+    views_allowed: bool,
 ) -> Result<(), ApiError> {
     let before = fresh_registry(core).await?;
-    let saved = import_definitions(core, items, delete_missing).await?;
+    let saved = import_definitions_as(core, items, delete_missing, views_allowed).await?;
     #[cfg(feature = "js")]
     {
         use crate::js::migrate::Change as Written;
@@ -1239,17 +1337,28 @@ pub(crate) async fn import_definitions(
     items: Vec<Value>,
     delete_missing: bool,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
+    import_definitions_as(core, items, delete_missing, true).await
+}
+
+/// [`import_definitions`] for a caller that may write view queries only with `views_allowed`.
+async fn import_definitions_as(
+    core: &Arc<Core>,
+    items: Vec<Value>,
+    delete_missing: bool,
+    views_allowed: bool,
+) -> Result<Vec<Arc<Collection>>, ApiError> {
     let guard = core.schema_lock.acquire().await;
     guard
-        .scope(import_locked(core, items, delete_missing))
+        .scope(import_locked(core, items, delete_missing, views_allowed))
         .await
 }
 
-/// [`import_definitions`] with the lock held.
+/// [`import_definitions_as`] with the lock held.
 async fn import_locked(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
+    views_allowed: bool,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let failed = "Failed to import collections.";
     let since = core.schema_lock.writes();
@@ -1267,24 +1376,8 @@ async fn import_locked(
         if !super::tx::importable_system(&registry, &mut map) {
             continue;
         }
-        let id = map.get("id").and_then(Value::as_str).unwrap_or_default();
-        let name = map.get("name").and_then(Value::as_str).unwrap_or_default();
-        let old = registry
-            .by_id(id)
-            .or_else(|| {
-                registry
-                    .get(name)
-                    .filter(|_| id.is_empty() || registry.by_id(id).is_none())
-            })
-            .cloned();
-        let mut merged = match &old {
-            Some(old) => match serde_json::to_value(old.as_ref()).expect("serializes") {
-                Value::Object(m) => m,
-                _ => unreachable!(),
-            },
-            None => Map::new(),
-        };
-        merged.extend(map);
+        let old = import_target(&registry, &map);
+        let merged = merged_over(old.as_deref(), map);
         let mut c = parse(merged).map_err(|e| {
             ApiError::bad_request(format!("{failed} Collection {i}: {}", e.message))
         })?;
@@ -1294,6 +1387,14 @@ async fn import_locked(
                 c.id = format!("pbc_{}", crate::ids::random_id(10));
             }
             None => {}
+        }
+        // the definition as merged over what is stored now: a view query it writes needs an
+        // owner, even where the collection became a view after the request's own check
+        if !views_allowed
+            && c.is_view()
+            && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
+        {
+            return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
         }
         let hook = if old.is_some() {
             &core.hooks.on_collection_update

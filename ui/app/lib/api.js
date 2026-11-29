@@ -51,6 +51,11 @@ function readAuth() {
 }
 
 let auth = readAuth();
+// the file token of the signed-in account: kept for 100 seconds or until shortly before it
+// expires, whichever is sooner, and dropped with the session
+let fileToken = { value: "", until: 0 };
+// counts the changes of account, so a file token asked for by one isn't kept for the next
+let accountChanges = 0;
 const listeners = new Set();
 
 // Responses kept in this tab's memory, shown at once while fresh ones load (a list visited
@@ -74,8 +79,12 @@ export const session = {
     return auth ? auth.record : null;
   },
   set(token, record) {
-    // another account (or none) mustn't see what this one loaded
-    if (!token || !auth || !record || !auth.record || auth.record.id !== record.id) recent.clear();
+    // another account (or none) mustn't see what this one loaded, nor use its file token
+    if (!token || !auth || !record || !auth.record || auth.record.id !== record.id) {
+      recent.clear();
+      fileToken = { value: "", until: 0 };
+      accountChanges++;
+    }
     auth = token ? { token, record } : null;
     try {
       if (auth) localStorage.setItem(TOKEN_KEY, JSON.stringify(auth));
@@ -186,13 +195,29 @@ export async function refreshAuth() {
   } catch (_) {}
 }
 
-// a short-lived token for protected files
-let fileToken = { value: "", until: 0 };
+// a short-lived token for protected files (see getFileToken)
 export async function getFileToken() {
   if (fileToken.until > Date.now()) return fileToken.value;
+  const asked = accountChanges;
   const res = await api.post("/api/files/token");
-  fileToken = { value: res.token, until: Date.now() + 100_000 };
+  // (the account changed while it was asked for: the token is the previous account's)
+  if (asked !== accountChanges) throw new Error("The session changed while a file token was requested.");
+  let until = Date.now() + 100_000;
+  const exp = tokenExpiry(res.token);
+  if (exp) until = Math.min(until, exp - 10_000);
+  fileToken = { value: res.token, until };
   return res.token;
+}
+
+// when a JWT expires (milliseconds), from its claims; 0 when it can't be read
+function tokenExpiry(token) {
+  try {
+    const part = String(token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(atob(part.padEnd(part.length + ((4 - (part.length % 4)) % 4), "=")));
+    return typeof claims.exp === "number" ? claims.exp * 1000 : 0;
+  } catch (_) {
+    return 0;
+  }
 }
 
 export function fileUrl(record, name, opts = {}) {

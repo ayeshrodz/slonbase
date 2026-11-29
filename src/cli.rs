@@ -110,7 +110,9 @@ struct Cli {
     sql_console_writes: bool,
 
     /// Run the SQL console's statements as this PostgreSQL role (`SET LOCAL ROLE`), e.g. a
-    /// role that can only read; slonbase's own role must be a member of it.
+    /// role that can only read; slonbase's own role must be a member of it. This guards against
+    /// mistakes by the owners who use the console, not against them: a statement can switch
+    /// back to slonbase's role (`RESET ROLE`).
     #[arg(long, global = true, env = "SLONBASE_SQL_CONSOLE_ROLE")]
     sql_console_role: Option<String>,
 

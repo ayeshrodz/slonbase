@@ -1604,7 +1604,19 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
+    // a job that runs SQL is an owner's to make, change and run, so also to delete
+    let runs_sql = |jobs: &[JobDef]| {
+        jobs.iter()
+            .any(|j| j.id == id && crate::automations::does(j, &["sql"]))
+    };
+    let owner = owner_only(&core, &auth).is_ok();
     crate::settings::modify(&core, |current| {
+        // (on the settings being changed, which another instance may have just changed)
+        if !owner && runs_sql(&current.cron_jobs) {
+            return Err(ApiError::forbidden(
+                "Only owners can make or change SQL jobs.".to_string(),
+            ));
+        }
         let mut settings = current.clone();
         let before = settings.cron_jobs.len();
         settings.cron_jobs.retain(|j| j.id != id);
@@ -1644,7 +1656,12 @@ pub async fn preview(
         Some(from) => from,
         None => def.id.as_str(),
     };
-    let kept = match others.iter().find(|j| j.id == from) {
+    let saved = others.iter().find(|j| j.id == from);
+    // previewing from a saved SQL job reads its configuration: an owner's, as is the job
+    if saved.is_some_and(|saved| crate::automations::does(saved, &["sql"])) {
+        owner_only(&core, &auth)?;
+    }
+    let kept = match saved {
         Some(saved) => unmask(&mut def, saved),
         None => Ok(()),
     };

@@ -31,6 +31,18 @@ routerUse((e) => {
 
 routerAdd("POST", "/api/js/peek", (e) => e.json(200, { n: e.requestInfo().body.n }));
 
+// every byte value, as bytes of each kind a route may have, and text
+routerAdd("GET", "/api/js/bytes/{kind}", (e) => {
+  const bytes = [];
+  for (let i = 0; i < 256; i++) bytes.push(i);
+  switch (e.request.pathValue("kind")) {
+    case "array": return e.blob(200, "application/octet-stream", bytes);
+    case "uint8": return e.blob(200, "application/octet-stream", new Uint8Array(bytes));
+    case "buffer": return e.blob(200, "application/octet-stream", new Uint8Array(bytes).buffer);
+    default: return e.blob(200, "text/plain; charset=utf-8", "héllo");
+  }
+});
+
 // stores the uploaded files in a new record
 routerAdd("POST", "/api/js/upload", (e) => {
   const files = e.findUploadedFiles("document");
@@ -228,6 +240,24 @@ async fn middleware_and_uploads() {
     )
     .await;
     assert_eq!(content, b"hello from js");
+
+    // e.blob sends bytes as they are
+    let every: Vec<u8> = (0..=255).collect();
+    for kind in ["array", "uint8", "buffer"] {
+        let (status, _, body) = raw_request(
+            &app,
+            "GET",
+            &format!("/api/js/bytes/{kind}"),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{kind}");
+        assert_eq!(body, every, "{kind}");
+    }
+    let (_, headers, body) = raw_request(&app, "GET", "/api/js/bytes/text", &[], Vec::new()).await;
+    assert_eq!(body, "héllo".as_bytes());
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
 
     drop(app);
     tdb.drop_db().await;

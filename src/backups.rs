@@ -550,15 +550,34 @@ const EXTRACT_MARGIN: u64 = 256 << 20;
 /// free space of its file system (less a margin): a small, hostile archive that expands to
 /// terabytes is refused as it grows, before it fills the disk.
 fn extract(path: &Path, dir: &Path) -> Result<()> {
+    extract_zip(path, dir, kept)
+}
+
+/// What is extracted of a backup: the database files and the local files.
+fn kept(name: &Path) -> bool {
+    name.starts_with("db") || name.starts_with("storage")
+}
+
+/// Extracts the files of a zip archive that `keep` accepts into `dir`, to at most the free space
+/// of its file system (less a margin) and [`MAX_ENTRIES`] entries: a small, hostile archive that
+/// expands to terabytes is refused as it grows, before it fills the disk. Backups, and the
+/// PocketBase backups `import-pocketbase` reads, are extracted this way.
+pub(crate) fn extract_zip(path: &Path, dir: &Path, keep: impl Fn(&Path) -> bool) -> Result<()> {
     let budget = crate::storage_info::disk_space(dir)
         .map(|(free, _)| free.saturating_sub(EXTRACT_MARGIN))
         .unwrap_or(u64::MAX);
-    extract_within(path, dir, budget, MAX_ENTRIES)
+    extract_within(path, dir, budget, MAX_ENTRIES, keep)
 }
 
-/// [`extract`] with explicit limits on the bytes written (counted as they're written, not as the
-/// archive declares them) and on the number of entries.
-fn extract_within(path: &Path, dir: &Path, max_bytes: u64, max_entries: usize) -> Result<()> {
+/// [`extract_zip`] with explicit limits on the bytes written (counted as they're written, not as
+/// the archive declares them) and on the number of entries.
+fn extract_within(
+    path: &Path,
+    dir: &Path,
+    max_bytes: u64,
+    max_entries: usize,
+    keep: impl Fn(&Path) -> bool,
+) -> Result<()> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     if archive.len() > max_entries {
         bail!("the backup has too many files ({})", archive.len());
@@ -570,7 +589,7 @@ fn extract_within(path: &Path, dir: &Path, max_bytes: u64, max_entries: usize) -
         let Some(name) = entry.enclosed_name() else {
             bail!("invalid path in the backup: {:?}", entry.name());
         };
-        if entry.is_dir() || !(name.starts_with("db") || name.starts_with("storage")) {
+        if entry.is_dir() || !keep(&name) {
             continue;
         }
         let target = dir.join(&name);
@@ -1361,7 +1380,7 @@ mod extract_tests {
             let out = work.join("out");
             std::fs::create_dir_all(&out).unwrap();
             // refused, or skipped (an absolute name outside db/ and storage/): never written
-            let result = extract_within(&zip, &out, 1 << 20, 100);
+            let result = extract_within(&zip, &out, 1 << 20, 100, kept);
             if bad.contains("..") {
                 assert!(result.is_err(), "{bad} was accepted");
             }
@@ -1385,7 +1404,7 @@ mod extract_tests {
             zip.finish().unwrap();
             let out = base.join("linkout");
             std::fs::create_dir_all(&out).unwrap();
-            extract_within(&path, &out, 1 << 20, 100).unwrap();
+            extract_within(&path, &out, 1 << 20, 100, kept).unwrap();
             let meta = std::fs::symlink_metadata(out.join("storage/link")).unwrap();
             assert!(!meta.file_type().is_symlink(), "a symlink was created");
         }
@@ -1428,12 +1447,12 @@ mod extract_tests {
         // 4 MB of zeros compresses to a few KB: the archive is small, its content isn't
         let archive = zip_with(dir.path(), &[("db/a", 4 << 20)]);
         let out = dir.path().join("out");
-        assert!(extract_within(&archive, &out, 1 << 20, 10).is_err());
+        assert!(extract_within(&archive, &out, 1 << 20, 10, kept).is_err());
         let out = dir.path().join("out2");
-        extract_within(&archive, &out, 8 << 20, 10).unwrap();
+        extract_within(&archive, &out, 8 << 20, 10, kept).unwrap();
         assert_eq!(std::fs::metadata(out.join("db/a")).unwrap().len(), 4 << 20);
         // and the number of entries is limited
         let many = zip_with(dir.path(), &[("db/a", 1), ("db/b", 1), ("db/c", 1)]);
-        assert!(extract_within(&many, &dir.path().join("out3"), u64::MAX, 2).is_err());
+        assert!(extract_within(&many, &dir.path().join("out3"), u64::MAX, 2, kept).is_err());
     }
 }

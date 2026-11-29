@@ -875,13 +875,19 @@ async fn create_checked<C: TextQuery + GenericClient>(
     ensure_allowed(c, RuleAction::Create, auth)?;
     let failed = "Failed to create record.";
 
-    // only superusers and managers (with an empty manage rule) can create verified records
-    let manage_all = c.auth_options().is_some_and(|a| {
-        a.manage_rule
-            .as_deref()
-            .is_some_and(|r| r.trim().is_empty())
-    });
-    if c.is_auth() && !auth.is_superuser() && !manage_all {
+    // only superusers and managers can create verified records: with a manage rule that is a
+    // condition, it is checked against the inserted record (in `insert_record`), and the record
+    // is left unverified when it doesn't hold
+    let manage_rule = c
+        .auth_options()
+        .and_then(|a| a.manage_rule.as_deref())
+        .map(str::trim);
+    let check_manager = c.is_auth()
+        && !auth.is_superuser()
+        // (whatever its form: `1` and `"true"` become true as well)
+        && body.contains_key(FIELD_VERIFIED)
+        && manage_rule.is_some_and(|r| !r.is_empty());
+    if c.is_auth() && !auth.is_superuser() && manage_rule.is_none() {
         body.remove(FIELD_VERIFIED);
     }
     let record = hook_record(c, values::defaults(c), &body);
@@ -916,7 +922,7 @@ async fn create_checked<C: TextQuery + GenericClient>(
     let hook = &core.hooks.on_record_create_execute;
     let (record, values) = execute_hook(ctx.core, hook, c, given.clone(), |returned| async move {
         apply_execute_changes(c, &mut values, &given, returned, true, failed)?;
-        let record = insert_record(ctx, tx, c, &values, failed).await?;
+        let record = insert_record(ctx, tx, c, &mut values, failed, check_manager).await?;
         let written = hook_view(c, &values);
         Ok(((record, values), written))
     })
@@ -931,8 +937,9 @@ async fn insert_record<C: TextQuery>(
     ctx: &WriteContext<'_>,
     tx: &C,
     c: &Collection,
-    values: &Values,
+    values: &mut Values,
     failed: &str,
+    check_manager: bool,
 ) -> Result<Value, ApiError> {
     let (auth, request) = (ctx.auth, ctx.request);
     let mut params = Params::default();
@@ -964,13 +971,55 @@ async fn insert_record<C: TextQuery>(
         .await
         .map_err(|e| write_error(e, c, failed))?;
 
-    // the create rule is checked against the inserted record
-    let mut rule_params = Params::default();
     let id = values
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let mut record = output_record(c, &fields, &row, &email_visible);
+    // a record created verified by someone the manage rule doesn't let manage it is left
+    // unverified, as when there is no manage rule (before the create rule is checked, so that
+    // it is checked against the record as it is kept; in the create's transaction, so that
+    // the record is never seen verified)
+    if check_manager {
+        let mut manage_params = Params::default();
+        let id_param = manage_params.push(id.clone());
+        let manages = match manage_rule_sql(c, request, &mut manage_params)? {
+            Some(rule) => tx
+                .query_text_opt(
+                    &format!(
+                        "SELECT 1 FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = {id_param} AND {rule}",
+                        table_ref(&c.name)
+                    ),
+                    &manage_params,
+                )
+                .await
+                .map_err(db_error)?
+                .is_some(),
+            None => false,
+        };
+        if !manages {
+            let mut unverify = Params::default();
+            let id_param = unverify.push(id.clone());
+            tx.query_text_opt(
+                &format!(
+                    "UPDATE {} SET {} = FALSE WHERE \"id\" = {id_param} RETURNING 1",
+                    table_ref(&c.name),
+                    quote_ident(FIELD_VERIFIED)
+                ),
+                &unverify,
+            )
+            .await
+            .map_err(db_error)?;
+            values.insert(FIELD_VERIFIED.into(), Value::Bool(false));
+            if let Some(verified) = record.get_mut(FIELD_VERIFIED) {
+                *verified = Value::Bool(false);
+            }
+        }
+    }
+
+    // the create rule is checked against the inserted record
+    let mut rule_params = Params::default();
     let id_param = rule_params.push(id);
     if let Some(rule) = rule_sql(c, RuleAction::Create, auth, request, &mut rule_params)? {
         let check = format!(
@@ -987,7 +1036,7 @@ async fn insert_record<C: TextQuery>(
             return Err(ApiError::bad_request(failed));
         }
     }
-    Ok(output_record(c, &fields, &row, &email_visible))
+    Ok(record)
 }
 
 /// Updates a record in `tx` and returns it as the caller sees it.
@@ -1468,7 +1517,14 @@ fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) 
     let rule_checked = !auth.is_superuser()
         && c.rule(RuleAction::Create)
             .is_some_and(|r| !r.trim().is_empty());
-    !rule_checked && !core.hooks.on_record_create_execute.has_handlers(Some(c))
+    // (a record created verified may be left unverified after its insert, by the manage rule:
+    // both are written together)
+    let manager_checked = c.is_auth()
+        && !auth.is_superuser()
+        && c.auth_options()
+            .and_then(|a| a.manage_rule.as_deref())
+            .is_some_and(|r| !r.trim().is_empty());
+    !rule_checked && !manager_checked && !core.hooks.on_record_create_execute.has_handlers(Some(c))
 }
 
 /// `PATCH /api/collections/{collection}/records/{id}`

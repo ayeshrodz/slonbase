@@ -807,7 +807,12 @@ fn literal(value: &Value) -> String {
     match value {
         Value::Null => "NULL".into(),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
-        Value::Number(n) => n.to_string(),
+        // (a negative number in parentheses: after a minus, `x-{:n}` would otherwise start a
+        // `--` comment that hides the rest of the line)
+        Value::Number(n) => match n.to_string() {
+            text if text.starts_with('-') => format!("({text})"),
+            text => text,
+        },
         Value::String(s) => dollar_quote(s),
         other => dollar_quote(&other.to_string()),
     }
@@ -1038,6 +1043,12 @@ mod tests {
         );
         assert!(sql.ends_with(", 2, TRUE, NULL"));
         assert!(bind("SELECT {:missing}", &params).is_err());
+        // a negative number after a minus is a subtraction, not the start of a comment
+        let negative = json!({ "n": -5, "f": -1.5 }).as_object().cloned().unwrap();
+        assert_eq!(
+            bind("SELECT 10-{:n}, 2-{:f} AND TRUE", &negative).unwrap(),
+            "SELECT 10-(-5), 2-(-1.5) AND TRUE"
+        );
         assert_eq!(
             bind(
                 "SELECT [[t.title]] FROM {{posts}} WHERE [[n]] = {:n}",

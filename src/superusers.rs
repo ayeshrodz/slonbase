@@ -123,6 +123,18 @@ pub async fn create_first(pool: &Pool, email: &str, password: &str) -> Result<Cr
 }
 
 /// Checks a superuser's credentials.
+/// The id of the superuser with this email, if there is one.
+pub async fn id_of(core: &crate::core::Core, email: &str) -> Result<Option<String>> {
+    let client = core.pool.get().await.map_err(describe_pool_error)?;
+    let row = client
+        .query_opt(
+            &format!("SELECT id FROM {TABLE} WHERE lower(email) = lower($1)"),
+            &[&email.trim()],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
 pub async fn verify(pool: &Pool, email: &str, password: &str) -> Result<bool> {
     let client = pool.get().await.map_err(describe_pool_error)?;
     let row = client

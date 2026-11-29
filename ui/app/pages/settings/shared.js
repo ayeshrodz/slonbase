@@ -43,12 +43,14 @@ export function useSettings() {
     applyBranding(brandingFromSettings(res, BASE));
     app.set({ hideControls: !!res.meta.hideControls });
   };
-  // saves the draft, or `patch` (some sections) on its own
+  // saves the sections of the draft that were changed, or `patch` (some sections) on its own:
+  // a section changed meanwhile somewhere else isn't put back as it was loaded here
   const save = async (patch) => {
     setSaving(true);
     setErrors({});
     try {
-      const res = await api.patch("/api/settings", patch || draft);
+      const body = patch || Object.fromEntries(Object.keys(draft).filter(changed).map((k) => [k, draft[k]]));
+      const res = await api.patch("/api/settings", body);
       if (patch) {
         // the draft already has the patched values; its other changes stay unsaved
         setSaved(res);

@@ -1154,6 +1154,24 @@ fn safe_link(url: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>')
 }
 
+/// What `new` changes in `old`, as a patch for [`merge`]: objects key by key, anything else
+/// whole. `None` when nothing changed.
+fn changes(old: &Value, new: &Value) -> Option<Value> {
+    match (old, new) {
+        (Value::Object(old), Value::Object(new)) => {
+            let changed: Map<String, Value> = new
+                .iter()
+                .filter_map(|(key, value)| match old.get(key) {
+                    Some(before) => changes(before, value).map(|c| (key.clone(), c)),
+                    None => Some((key.clone(), value.clone())),
+                })
+                .collect();
+            (!changed.is_empty()).then_some(Value::Object(changed))
+        }
+        (old, new) => (old != new).then(|| new.clone()),
+    }
+}
+
 /// Merges `patch` into `target` like PocketBase does: objects key by key (recursively),
 /// anything else replaced.
 fn merge(target: &mut Value, patch: Value) {
@@ -1259,6 +1277,7 @@ pub async fn update(
         response: None,
     };
     let saved: Arc<Mutex<Option<Settings>>> = Default::default();
+    let (sent, requested) = (Value::Object(body.clone()), e.data["newSettings"].clone());
     let e = {
         let saved = saved.clone();
         core.hooks
@@ -1268,6 +1287,18 @@ pub async fn update(
                 let patch = match &e.data["newSettings"] {
                     Value::Object(patch) => patch.clone(),
                     _ => return Err(ApiError::bad_request("newSettings must be an object.")),
+                };
+                // what is applied, to the settings as they are under the lock: what the request
+                // sent, and what a hook changed of it, not the whole settings as they were read
+                // (a section changed meanwhile by another request, here or on another instance,
+                // would be put back as it was)
+                let mut changed = sent.clone();
+                if let Some(by_hooks) = changes(&requested, &Value::Object(patch)) {
+                    merge(&mut changed, by_hooks);
+                }
+                let patch = match changed {
+                    Value::Object(patch) => patch,
+                    _ => Map::new(),
                 };
                 let settings = apply_patch(&e.core, patch).await?;
                 *saved.lock().expect("settings lock") = Some(settings);
@@ -1416,14 +1447,16 @@ pub(crate) async fn apply_patch(
     core: &Arc<Core>,
     body: Map<String, Value>,
 ) -> Result<Settings, ApiError> {
-    // changing how many automatic backups to keep applies at once, not at the next backup
-    let keep_changed = body
-        .get("backups")
-        .and_then(|b| b.get("cronMaxKeep"))
-        .is_some();
-    let settings = modify(core, |current| prepare_patch(current, body)).await?;
+    let mut kept_before = None;
+    let settings = modify(core, |current| {
+        kept_before = Some(current.backups.cron_max_keep);
+        prepare_patch(current, body)
+    })
+    .await?;
     reloaded(core);
-    if keep_changed {
+    // changing how many automatic backups to keep applies at once, not at the next backup (and
+    // only then: listing the backups, maybe in S3, isn't for every change of the settings)
+    if kept_before.is_some_and(|before| before != settings.backups.cron_max_keep) {
         let core = core.clone();
         tokio::spawn(async move {
             if let Err(err) = crate::backups::prune_automatic(&core).await {
@@ -1789,6 +1822,24 @@ pub(crate) async fn upgrade_login_lockout(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn changes_are_what_differs() {
+        let old = json!({ "meta": { "appName": "A", "appURL": "u" }, "logs": { "maxDays": 7 },
+                          "trustedProxy": { "peers": ["10.0.0.0/8"] } });
+        assert_eq!(changes(&old, &old), None);
+        let new = json!({ "meta": { "appName": "B", "appURL": "u" }, "logs": { "maxDays": 7 },
+                          "trustedProxy": { "peers": [] } });
+        assert_eq!(
+            changes(&old, &new),
+            Some(json!({ "meta": { "appName": "B" }, "trustedProxy": { "peers": [] } }))
+        );
+        // a key that wasn't there is a change
+        assert_eq!(
+            changes(&old, &json!({ "smtp": { "host": "h" } })),
+            Some(json!({ "smtp": { "host": "h" } }))
+        );
+    }
 
     #[test]
     fn defaults_match_pocketbase_shape() {

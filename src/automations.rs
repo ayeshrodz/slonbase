@@ -392,9 +392,20 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
 /// all of it is typed: the scheme, the host and the slash that ends them come before the first
 /// template.
 fn fixed_origin(url: &str) -> Option<&str> {
-    let typed = &url[..url.find("{{").or_else(|| url.find("{%"))?];
+    // the first template of any kind: an expression, a statement or a comment
+    let first = ["{{", "{%", "{#"]
+        .iter()
+        .filter_map(|open| url.find(open))
+        .min()?;
+    let typed = &url[..first];
     let host = typed.find("://")? + 3;
-    let end = host + typed[host..].find('/')? + 1;
+    // the authority ends at the path, the query or the fragment; only a path's slash ends an
+    // origin that may be followed by a template
+    let end = host + typed[host..].find(['/', '?', '#'])?;
+    if typed.as_bytes()[end] != b'/' {
+        return None;
+    }
+    let end = end + 1;
     // (nothing after the host may reopen it: no credentials, no second host)
     let authority = &typed[host..end - 1];
     (!authority.is_empty() && !authority.contains('@') && !authority.contains('\\'))
@@ -1128,6 +1139,14 @@ mod tests {
             "https://user:pw@example.com/{{ x }}",
             "https:///{{ x }}",
             "//example.com/{{ x }}",
+            // a statement or a comment in the host, before an expression in the path
+            "https://{% if a %}evil.example{% endif %}/{{ x }}",
+            "https://{# note #}evil.example/{{ x }}",
+            "https://example.{% raw %}com/{{ x }}",
+            // a query or a fragment right after the host
+            "https://example.com?{{ q }}",
+            "https://example.com#{{ frag }}",
+            "https://example.com?next=/{{ x }}",
         ] {
             assert_eq!(fixed_origin(url), None, "{url}");
         }
