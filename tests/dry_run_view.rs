@@ -185,3 +185,50 @@ async fn dry_run_view_leaves_no_session_state() {
     drop(client);
     tdb.drop_db().await;
 }
+
+/// A view query is always wrapped as a subquery: one that would close the wrapper early (and
+/// comment out the rest) is refused wherever a query is given, before it runs.
+#[tokio::test]
+async fn a_query_cannot_leave_its_wrapper() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let auth = format!("Bearer {token}");
+    let auth = [("authorization", auth.as_str())];
+    let escapes = "SELECT 'a'::text AS id) _q UNION ALL SELECT 'b'::text AS id --";
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/meta/dry-run-view",
+        &auth,
+        Some(json!({ "query": escapes })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "dry run: {res}");
+    assert!(res.to_string().contains("balanced"), "{res}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &auth,
+        Some(json!({ "name": "escaped", "type": "view", "viewQuery": escapes })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "create: {res}");
+    let (status, res) = request(
+        &app,
+        "PUT",
+        "/api/collections/import",
+        &auth,
+        Some(
+            json!({ "collections": [{ "name": "escaped", "type": "view", "viewQuery": escapes }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "import: {res}");
+    let (status, _) = request(&app, "GET", "/api/collections/escaped", &auth, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    tdb.drop_db().await;
+}

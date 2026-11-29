@@ -30,6 +30,106 @@ pub fn check_query(query: &str) -> Result<(), String> {
     if trimmed.contains(';') {
         return Err("Must be a single statement.".into());
     }
+    stays_wrapped(trimmed)
+}
+
+/// Every use of a view query wraps it as a subquery (`... FROM (<query>) _q ...`: its fields,
+/// its sample, the check of what it reads, the view itself), so the query must stay inside the
+/// parentheses: read as PostgreSQL reads it (strings, quoted names, dollar quotes and comments
+/// skipped), no `)` may close one it didn't open, and it may not end inside a comment, string or
+/// quote, which would swallow the rest of the statement.
+fn stays_wrapped(query: &str) -> Result<(), String> {
+    const ESCAPES: &str = "Must be a single SELECT query: its parentheses, quotes and comments \
+                           must be balanced.";
+    let bytes = query.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut depth: usize = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.checked_sub(1).ok_or(ESCAPES)?,
+            // a line comment runs to the end of the line, which must come
+            b'-' if next == Some(b'-') => {
+                let end = bytes[i..].iter().position(|&c| c == b'\n').ok_or(ESCAPES)?;
+                i += end;
+            }
+            // block comments nest
+            b'/' if next == Some(b'*') => {
+                let mut nested = 0usize;
+                loop {
+                    match (bytes.get(i), bytes.get(i + 1)) {
+                        (Some(b'/'), Some(b'*')) => {
+                            nested += 1;
+                            i += 2;
+                        }
+                        (Some(b'*'), Some(b'/')) => {
+                            nested -= 1;
+                            i += 2;
+                            if nested == 0 {
+                                break;
+                            }
+                        }
+                        (Some(_), _) => i += 1,
+                        (None, _) => return Err(ESCAPES.into()),
+                    }
+                }
+                continue;
+            }
+            // a string ('' is a quote in it; E'...' also takes backslash escapes)
+            b'\'' => {
+                let backslashes =
+                    i > 0 && matches!(bytes[i - 1], b'e' | b'E') && (i < 2 || !ident(bytes[i - 2]));
+                i += 1;
+                loop {
+                    match bytes.get(i) {
+                        Some(b'\\') if backslashes => i += 2,
+                        Some(b'\'') if bytes.get(i + 1) == Some(&b'\'') => i += 2,
+                        Some(b'\'') => break,
+                        Some(_) => i += 1,
+                        None => return Err(ESCAPES.into()),
+                    }
+                }
+            }
+            // a quoted name ("" is a quote in it)
+            b'"' => {
+                i += 1;
+                loop {
+                    match bytes.get(i) {
+                        Some(b'"') if bytes.get(i + 1) == Some(&b'"') => i += 2,
+                        Some(b'"') => break,
+                        Some(_) => i += 1,
+                        None => return Err(ESCAPES.into()),
+                    }
+                }
+            }
+            // a dollar quote ($$...$$ or $tag$...$tag$; not $1, a parameter)
+            b'$' if i == 0 || !ident(bytes[i - 1]) => {
+                let tag_end = bytes[i + 1..]
+                    .iter()
+                    .position(|&c| !ident(c))
+                    .map(|n| i + 1 + n);
+                if let Some(end) = tag_end.filter(|&end| {
+                    bytes[end] == b'$' && !bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                }) {
+                    let tag = &bytes[i..=end];
+                    let body = end + 1;
+                    let close = bytes[body..]
+                        .windows(tag.len())
+                        .position(|w| w == tag)
+                        .ok_or(ESCAPES)?;
+                    i = body + close + tag.len() - 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if depth != 0 {
+        return Err(ESCAPES.into());
+    }
     Ok(())
 }
 
@@ -335,5 +435,32 @@ mod tests {
         assert!(check_query("").is_err());
         assert!(check_query("DELETE FROM posts").is_err());
         assert!(check_query("SELECT 1; DROP TABLE x").is_err());
+        // what stays inside the wrapper the query is put in
+        for ok in [
+            "SELECT id, (SELECT count(*) FROM posts p WHERE p.a = a.id) AS n FROM a",
+            "SELECT id, ')' AS paren FROM posts",
+            "SELECT id, 'it''s (' AS t FROM posts",
+            "SELECT id, E'\\' )' AS t FROM posts",
+            "SELECT id, \")x\" FROM posts",
+            "SELECT id, $$ ) $$ AS t, $q$ ) $$ ( $q$ AS u FROM posts",
+            "SELECT id -- a note\nFROM posts",
+            "SELECT id FROM posts /* ) /* nested ( */ */ WHERE a = $1",
+            "(SELECT id FROM a) UNION (SELECT id FROM b)",
+        ] {
+            assert!(check_query(ok).is_ok(), "{ok}: {:?}", check_query(ok));
+        }
+        // and what would get out of it
+        for escapes in [
+            "SELECT 'a'::text AS id) _q UNION ALL SELECT 'b'::text AS id --",
+            "SELECT 1 AS id) _q UNION ALL SELECT * FROM (SELECT 2 AS id",
+            "SELECT id FROM posts -- ends in a comment",
+            "SELECT id FROM posts /* unclosed",
+            "SELECT id, 'unclosed FROM posts",
+            "SELECT id, \"unclosed FROM posts",
+            "SELECT id, $$ unclosed FROM posts",
+            "SELECT (id FROM posts",
+        ] {
+            assert!(check_query(escapes).is_err(), "{escapes}");
+        }
     }
 }
