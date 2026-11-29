@@ -41,6 +41,54 @@ fn write_error(err: WriteError, message: &str) -> ApiError {
     }
 }
 
+/// With a console role set (`--sql-console-role`), a view query a superuser writes may read only
+/// what that role may: it is run as the role (for no rows, read-only, with the console's time
+/// limit, in a transaction that's rolled back on a connection that isn't reused). The view itself
+/// is then saved and read as slonbase's role, as every view is.
+async fn check_view_reads(
+    core: &Core,
+    query: &str,
+    errors_prefix: &str,
+    failed: &str,
+) -> Result<(), ApiError> {
+    let Some(set_role) = crate::sql_console::console_role(core) else {
+        return Ok(());
+    };
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let checked = async {
+        let tx = client
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
+        tx.batch_execute(&format!(
+            "{}; SET LOCAL statement_timeout = '15s'; {set_role}",
+            super::view::SEARCH_PATH
+        ))
+        .await
+        .map_err(|e| ApiError::internal(e.into()))?;
+        let read = super::view::check_reads(&tx, query).await;
+        let _ = tx.rollback().await;
+        Ok::<_, ApiError>(read)
+    }
+    .await;
+    // the query may leave session state a rollback doesn't undo (see `dry_run_view`)
+    let _ = deadpool_postgres::Object::take(client);
+    checked?.map_err(|message| {
+        let mut errors = crate::validation::Errors::new();
+        errors.invalid(
+            format!("{errors_prefix}viewQuery"),
+            format!("The query reads what the SQL console's role may not: {message}"),
+        );
+        ApiError::invalid_data(failed, &errors)
+    })
+}
+
 /// Fills a view collection's fields from its query (keeping the options of fields with the
 /// same names). Changing the query needs the SQL console to be enabled, since the query
 /// runs with the database role's privileges.
@@ -61,6 +109,9 @@ async fn infer_view(
             "View queries run SQL with the database role's privileges, so creating or changing \
              them needs the SQL console: start slonbase with --sql-console.",
         ));
+    }
+    if changed {
+        check_view_reads(core, &query, errors_prefix, failed).await?;
     }
     let mut client = core
         .db()

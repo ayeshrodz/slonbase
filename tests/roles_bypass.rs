@@ -487,6 +487,36 @@ async fn only_owners_use_the_sql_console() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "the owner makes a view: {res}");
+    // a viewer changes nothing, a view's query least of all
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/collections/meta/dry-run-view",
+            json!({ "query": reads_hashes }),
+        ),
+        (
+            "POST",
+            "/api/collections",
+            json!({ "name": "viewer_view", "type": "view", "viewQuery": reads_hashes }),
+        ),
+        (
+            "PATCH",
+            "/api/collections/people_view",
+            json!({ "viewQuery": reads_hashes }),
+        ),
+        (
+            "PUT",
+            "/api/collections/import",
+            json!({ "collections": [{ "name": "people_view", "viewQuery": reads_hashes }] }),
+        ),
+    ] {
+        let (status, res) = as_(&app, &viewer, method, uri, Some(body)).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "viewer: {method} {uri}: {res}"
+        );
+    }
     for (who, token) in [("developer", &developer), ("admin", &admin)] {
         let attempts = [
             (

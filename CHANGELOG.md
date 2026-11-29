@@ -21,7 +21,13 @@ changes, listed in its **Upgrading** section.
 - **A view's query is an owner's, like the SQL console.** It runs SQL as slonbase's database role,
   which reads every table. With the console on, a developer or an admin could create a view,
   change a view's query, import one or try one with `dry-run-view`; these now take an owner. A
-  view's rules stay theirs to change.
+  view's rules stay theirs to change. With a console role set (`--sql-console-role`), the view
+  queries a request writes are checked against that role, as the console's statements run as it:
+  `dry-run-view` runs the query as the role, and creating a view, changing its query or importing
+  one through the API runs the new query as the role (for no rows) and refuses it if the role may
+  not read the tables and views it names. Saved views are still read as slonbase's role, views
+  saved before keep working and their rules still change, and imports by the server itself
+  (hooks, `import-pocketbase`) are unchanged.
 - **Connecting a database that already holds an installation checks its owner's credentials.**
   `POST /api/projects` with a `databaseUrl` attached an existing installation without checking
   the superuser credentials sent with it, unlike the first-run setup. They are now checked, the

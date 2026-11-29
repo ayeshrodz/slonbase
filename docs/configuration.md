@@ -166,7 +166,17 @@ database too; see [logs](#logs).
   GRANT SELECT ON ALL TABLES IN SCHEMA slonbase TO slonbase_console;
   ALTER DEFAULT PRIVILEGES IN SCHEMA slonbase GRANT SELECT ON TABLES TO slonbase_console;
   GRANT slonbase_console TO slonbase;   -- slonbase's own role
+  -- and, to keep the superusers' password hashes and token keys out of its reach:
+  REVOKE SELECT ON slonbase._superusers FROM slonbase_console;
   ```
+
+  A view's query is SQL an owner writes too, so with a role set it is checked against the role:
+  trying one (`dry-run-view`) runs it as the role, and creating a view, changing its query or
+  importing one through the API runs the new query as the role (for no rows) and refuses it if
+  the role may not read the tables and views it names, or call the functions it calls. A
+  function's own body isn't run by that check, so what a function reads isn't checked. The view
+  itself is then saved and read as slonbase's role, as every view is. Views written before the
+  role was set keep working, and their rules can still change; only a new query is checked.
 
   This is a guard against mistakes, not a boundary: the connection is still slonbase's
   (`session_user`), so a statement can go back to slonbase's privileges with `RESET ROLE` or

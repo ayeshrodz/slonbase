@@ -19,7 +19,9 @@ pub async fn import(
     let read = core.registry();
     // whether this request may write view queries, checked again under the schema lock against
     // the collections as they are then (a view can appear between the two)
-    let views_allowed = require_view_owner(&core, &auth).is_ok();
+    let importer = Importer::Request {
+        owner: require_view_owner(&core, &auth).is_ok(),
+    };
     let failed = "Failed to import collections.";
     let delete_missing = body
         .get("deleteMissing")
@@ -94,7 +96,7 @@ pub async fn import(
                 }
             }
             let delete_missing = e.data["deleteMissing"].as_bool().unwrap_or(false);
-            import_with_migrations(&e.core, items, delete_missing, views_allowed).await?;
+            import_with_migrations(&e.core, items, delete_missing, importer).await?;
             e.response = Some(StatusCode::NO_CONTENT.into_response());
             Ok(e)
         },
@@ -107,10 +109,10 @@ pub(super) async fn import_with_migrations(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
-    views_allowed: bool,
+    importer: Importer,
 ) -> Result<(), ApiError> {
     let before = fresh_registry(core).await?;
-    let saved = import_definitions_as(core, items, delete_missing, views_allowed).await?;
+    let saved = import_definitions_as(core, items, delete_missing, importer).await?;
     #[cfg(feature = "js")]
     {
         use crate::js::migrate::Change as Written;
@@ -143,19 +145,29 @@ pub(crate) async fn import_definitions(
     items: Vec<Value>,
     delete_missing: bool,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
-    import_definitions_as(core, items, delete_missing, true).await
+    import_definitions_as(core, items, delete_missing, Importer::Server).await
 }
 
-/// [`import_definitions`] for a caller that may write view queries only with `views_allowed`.
+/// Who an import writes view queries for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Importer {
+    /// The server itself: hooks, `import-pocketbase`, a definition saved by code.
+    Server,
+    /// A request: an owner's (`owner`) may write view queries, as the console's role when one is
+    /// set; a restricted role's may not.
+    Request { owner: bool },
+}
+
+/// [`import_definitions`] for `importer`.
 pub(super) async fn import_definitions_as(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
-    views_allowed: bool,
+    importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let guard = core.schema_lock.acquire().await;
     guard
-        .scope(import_locked(core, items, delete_missing, views_allowed))
+        .scope(import_locked(core, items, delete_missing, importer))
         .await
 }
 
@@ -164,7 +176,7 @@ pub(super) async fn import_locked(
     core: &Arc<Core>,
     items: Vec<Value>,
     delete_missing: bool,
-    views_allowed: bool,
+    importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let failed = "Failed to import collections.";
     let since = core.schema_lock.writes();
@@ -194,12 +206,12 @@ pub(super) async fn import_locked(
             }
             None => {}
         }
-        // the definition as merged over what is stored now: a view query it writes needs an
-        // owner, even where the collection became a view after the request's own check
-        if !views_allowed
-            && c.is_view()
-            && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
-        {
+        // the definition as merged over what is stored now: a view query a request writes needs
+        // an owner, even where the collection became a view after the request's own check (and
+        // reads only what the console's role may: checked by the import, below, once the tables
+        // it imports exist)
+        let new_query = c.is_view() && old.as_ref().is_none_or(|o| o.view_query != c.view_query);
+        if new_query && importer == (Importer::Request { owner: false }) {
             return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
         }
         let hook = if old.is_some() {
@@ -277,6 +289,12 @@ pub(super) async fn import_locked(
         .transaction()
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
+    // a request's new view queries run as the console's role, when one is set, in the import's
+    // transaction once the tables it imports exist
+    let reads_as = match importer {
+        Importer::Request { .. } => crate::sql_console::console_role(core),
+        Importer::Server => None,
+    };
     let imported = super::super::tx::import(
         &tx,
         &registry,
@@ -284,6 +302,7 @@ pub(super) async fn import_locked(
         delete_missing,
         false,
         core.secrets_key(),
+        reads_as.as_deref(),
     )
     .await?;
     tx.commit()

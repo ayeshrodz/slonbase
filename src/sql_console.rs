@@ -272,6 +272,18 @@ pub(crate) async fn execute(
     outcome
 }
 
+/// `SET LOCAL ROLE` to the console's role (`--sql-console-role`), when one is set: what the
+/// console runs, and every other SQL a superuser writes (a view's query, tried or saved), runs
+/// with that role's privileges.
+pub(crate) fn console_role(core: &crate::core::Core) -> Option<String> {
+    core.sql_console_role.as_deref().map(|role| {
+        format!(
+            "SET LOCAL ROLE {}",
+            crate::filter::compile::quote_ident(role)
+        )
+    })
+}
+
 async fn run_on(
     client: &mut deadpool_postgres::Object,
     core: &crate::core::Core,
@@ -289,11 +301,9 @@ async fn run_on(
          SET LOCAL lock_timeout = '{LOCK_TIMEOUT_SECONDS}s'"
     );
     // a role with fewer privileges than slonbase's own, for the console only
-    if let Some(role) = core.sql_console_role.as_deref() {
-        limits.push_str(&format!(
-            "; SET LOCAL ROLE {}",
-            crate::filter::compile::quote_ident(role)
-        ));
+    if let Some(set_role) = console_role(core) {
+        limits.push_str("; ");
+        limits.push_str(&set_role);
     }
     // one statement or several: PostgreSQL prepares only one (and the columns' types come with it)
     let prepared = {
