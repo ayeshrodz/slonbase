@@ -36,8 +36,7 @@ The demo is shared and open to anyone, so it is small:
 - up to **10 collections** of your own, with at most **100 records** in each, **16 fields** and **3
   indexes** per collection;
 - requests are small (JSON up to 64 KB, uploads up to 1 MB), and a page of records is at most 200;
-- requests are rate limited: heavy use is answered with `429`, and a visitor who keeps hitting the
-  limits or the refusals below is blocked for a while.
+- requests are rate limited: heavy use is answered with `429` and can lead to a temporary block.
 
 ## What is switched off
 
@@ -53,7 +52,7 @@ The demo is shared and open to anyone, so it is small:
 | **Hooks and extensions** | The extensions page is not available. |
 | **Importing collections** | Not available, and neither are batch requests (`/api/batch`) or emptying a collection. |
 | **View collections** | You can't create or change a view or try a view query. |
-| **SQL console** | One `SELECT` (or `WITH`) statement of up to 2,000 characters, with a 3-second limit and a restricted PostgreSQL role. Statements that change settings, sleep or generate large results are refused. This is a guard for a public demo, not a security boundary, so treat everything in the demo as public. See [the SQL console's role](configuration.md#sql-console). |
+| **SQL console** | One `SELECT` (or `WITH`) statement of up to 2,000 characters, with a 3-second limit and a restricted PostgreSQL role. Statements that could tie up the shared server are refused. This is a guard for a public demo, not a security boundary, so treat everything in the demo as public. See [the SQL console's role](configuration.md#sql-console). |
 
 A request the demo refuses answers `403` with "This isn't allowed in the demo site."
 
