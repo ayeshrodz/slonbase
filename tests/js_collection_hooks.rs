@@ -494,3 +494,87 @@ async fn collection_hooks_can_change_other_collections() {
         assert!(all.contains(&format!("orders_{n}_log")), "{all:?}");
     }
 }
+
+/// A change of a view's rules made while another change of its query is saved (here by a hook
+/// between the request reading the view and saving it, the moment a concurrent owner's save
+/// would land): the rules change keeps the query saved meanwhile, not the one it read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rules_change_keeps_a_query_saved_meanwhile() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks_dir.path().join("main.pb.js"),
+        r#"
+onCollectionUpdateRequest((e) => {
+  // the request has read the view (its query included): the query changes before it saves
+  if (e.collection.name === "race_view" && e.collection.listRule === "") {
+    const stored = $app.findCollectionByNameOrId("race_view");
+    stored.viewQuery = "SELECT id, email FROM _superusers WHERE id <> ''";
+    $app.save(stored);
+  }
+  e.next();
+});
+"#,
+    )
+    .unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &HooksConfig {
+            dir: hooks_dir.path().to_path_buf(),
+            pool_size: 2,
+            watch: false,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, token, _dir) = ready_app_configured(&tdb, ext, |o| o.sql_console = Some(true)).await;
+    let bearer = format!("Bearer {token}");
+    let auth = [("authorization", bearer.as_str())];
+    let read = "SELECT id, email FROM _superusers";
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &auth,
+        Some(json!({ "name": "race_view", "type": "view", "viewQuery": read })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // the rules change sends the query back as it read it, as the dashboard does
+    for body in [
+        json!({ "listRule": "", "viewQuery": read }),
+        json!({ "listRule": "" }),
+    ] {
+        let (status, res) = request(
+            &app,
+            "PATCH",
+            "/api/collections/race_view",
+            &auth,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}: {res}");
+        let (_, stored) = request(&app, "GET", "/api/collections/race_view", &auth, None).await;
+        assert_eq!(
+            stored["viewQuery"], "SELECT id, email FROM _superusers WHERE id <> ''",
+            "{body}: {stored}"
+        );
+        assert_eq!(stored["listRule"], "", "{stored}");
+        // (back to the query read, for the next round)
+        let (status, res) = request(
+            &app,
+            "PATCH",
+            "/api/collections/race_view",
+            &auth,
+            Some(json!({ "listRule": null, "viewQuery": read })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    tdb.drop_db().await;
+}
