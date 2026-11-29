@@ -16,7 +16,7 @@ The demo is a real slonbase installation on PostgreSQL, with a small bookshop as
 (authors, books, categories, customers, orders and order items).
 Everyone who visits signs in to the same installation with the same account, so what you create is
 visible to other visitors, and the data can change or be cleared at any time. Don't enter anything
-personal.
+personal or anything you wouldn't publish.
 
 ## What you can try
 
@@ -43,7 +43,7 @@ no such mode: an installation of your own has none of these limits, and you are 
 | **Hooks and extensions** | The extensions page is not available. |
 | **Importing collections** | Not available, and neither are batch requests (`/api/batch`). |
 | **View queries** | Trying a view query (`dry-run-view`) is off. |
-| **SQL console** | `SELECT` only, run as a PostgreSQL role that can read the sample data and nothing else: the superusers table and slonbase's own schema answer "permission denied". |
+| **SQL console** | `SELECT` statements only, run with a restricted PostgreSQL role (see [the SQL console's role](configuration.md#sql-console)). That is a guard for a public demo, not a security boundary, so treat everything in the demo as public. |
 
 A request the demo refuses answers `403` with "This isn't allowed in the demo site."
 
