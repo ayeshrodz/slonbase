@@ -37,11 +37,10 @@ pub async fn import(
     // superusers collection with it, whatever it calls it (the guard saw only /collections/import)
     if auth.role.is_some() {
         let touches_superusers = items.iter().any(|item| {
-            ["id", "name"].into_iter().any(|key| {
-                item.get(key)
-                    .and_then(Value::as_str)
-                    .is_some_and(super::super::model::names_superusers)
-            })
+            item.get("id").and_then(Value::as_str)
+                == Some(super::super::model::SUPERUSERS_COLLECTION_ID)
+                || item.get("name").and_then(Value::as_str)
+                    == Some(super::super::model::SUPERUSERS_COLLECTION_NAME)
         });
         if touches_superusers {
             return Err(ApiError::forbidden(
