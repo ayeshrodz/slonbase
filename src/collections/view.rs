@@ -33,6 +33,25 @@ pub fn check_query(query: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs `query` for none of its rows: PostgreSQL checks the privileges a statement needs when it
+/// runs it, not when it prepares it, so this is what tells whether the current role may read
+/// what the query reads. The caller runs it in a transaction it rolls back.
+pub async fn check_reads(client: &impl GenericClient, query: &str) -> Result<(), String> {
+    check_query(query)?;
+    client
+        .query(
+            &format!("SELECT * FROM ({}) _q LIMIT 0", normalized(query)),
+            &[],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            e.as_db_error()
+                .map(|db| db.message().to_string())
+                .unwrap_or_else(|| e.to_string())
+        })
+}
+
 fn normalized(query: &str) -> &str {
     query.trim().trim_end_matches(';').trim()
 }

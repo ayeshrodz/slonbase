@@ -61,11 +61,19 @@ pub async fn dry_run_view(
         ))
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
+        // the fields are found as slonbase's role (they come with what slonbase knows of the
+        // collections a query reads)...
         let fields = super::super::view::infer_fields(&tx, &query, &[])
             .await
             .map_err(|message| {
                 ApiError::bad_request(format!("Invalid view query. Raw error: \n{message}"))
             })?;
+        // ...and the query runs as the console's role, when one is set, as the console's do
+        if let Some(set_role) = crate::sql_console::console_role(&core) {
+            tx.batch_execute(&set_role)
+                .await
+                .map_err(|e| ApiError::internal(e.into()))?;
+        }
         let rows = tx
             .query(&super::super::view::sample(&query, &fields, 10), &[])
             .await

@@ -656,6 +656,36 @@ async fn sql_console_runs_as_its_role() {
         ))
         .await
         .unwrap();
+    // a view written before the role was set, reading what the role can't, and a table the role
+    // is given
+    let (_dir1, config) = temp_config();
+    std::fs::write(&config, "[server]\nsql_console = true\n").unwrap();
+    let before = new_app(&config, Some(tdb.url.clone()));
+    before.bootstrap().await.unwrap();
+    let (status, res) = admin(
+        &before,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "legacy", "type": "view", "viewQuery": "SELECT id, email FROM _superusers" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = admin(
+        &before,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    client
+        .batch_execute(&format!("GRANT SELECT ON slonbase.posts TO {role}"))
+        .await
+        .unwrap();
+    drop(before);
+
     let (_dir2, config) = temp_config();
     std::fs::write(
         &config,
@@ -664,6 +694,93 @@ async fn sql_console_runs_as_its_role() {
     .unwrap();
     let app = new_app(&config, Some(tdb.url.clone()));
     app.bootstrap().await.unwrap();
+
+    // a view's query is SQL a superuser writes, as the console's is: trying it, saving it and
+    // importing it read only what the role may
+    let secret = "SELECT id, email FROM _superusers";
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/meta/dry-run-view",
+        Some(json!({ "query": secret })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "dry run: {res}");
+    assert!(res.to_string().contains("permission denied"), "{res}");
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "secrets", "type": "view", "viewQuery": secret })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "create: {res}");
+    assert!(res.to_string().contains("permission denied"), "{res}");
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/legacy",
+        Some(json!({ "viewQuery": "SELECT id, email, created FROM _superusers" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "change: {res}");
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [
+            { "name": "imported", "type": "view", "viewQuery": secret }
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "import: {res}");
+    assert!(res.to_string().contains("permission denied"), "{res}");
+    for name in ["secrets", "imported"] {
+        let (status, _) = admin(
+            &app,
+            &token,
+            "GET",
+            &format!("/api/collections/{name}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name} was saved");
+    }
+    // what the role may read works, tried and saved
+    let allowed = "SELECT id, title FROM posts";
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/meta/dry-run-view",
+        Some(json!({ "query": allowed })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "dry run: {res}");
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "titles", "type": "view", "viewQuery": allowed })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create: {res}");
+    // and a view written before keeps working: its rules change without its query being run as
+    // the role
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/legacy",
+        Some(json!({ "listRule": null, "viewQuery": secret })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "rules of an older view: {res}");
 
     // it runs as the role
     let (status, res) = admin(
