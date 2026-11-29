@@ -713,10 +713,18 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
             .unwrap_or_else(|| crate::roles::role_of(&core, su.id()));
         if role != crate::roles::Role::Owner {
             auth.role = Some(role);
-            // their own password and email, whatever their role
+            // their own password and email, and unlinking their own account from an OAuth2
+            // provider, whatever their role (never with a key, which acts for them)
+            let own_record = format!("/api/collections/_superusers/records/{}", su.id());
             let own = !via_key
-                && request.method() == Method::PATCH
-                && role_path == format!("/api/collections/_superusers/records/{}", su.id());
+                && match *request.method() {
+                    Method::PATCH => role_path == own_record,
+                    Method::DELETE => role_path
+                        .strip_prefix(&own_record)
+                        .and_then(|rest| rest.strip_prefix("/external-auths/"))
+                        .is_some_and(|provider| !provider.is_empty() && !provider.contains('/')),
+                    _ => false,
+                };
             if !own && !crate::roles::allowed_for(role, request.method(), &role_path, via_key) {
                 return ApiError::forbidden(format!(
                     "Your role ({}) doesn't allow this.",
