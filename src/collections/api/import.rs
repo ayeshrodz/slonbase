@@ -35,19 +35,24 @@ pub async fn import(
             return Err(ApiError::invalid_data(failed, &errors));
         }
     };
-    // an import is a way of changing collections: a restricted dashboard role can't change the
-    // superusers collection with it, whatever it calls it (the guard saw only /collections/import)
-    if auth.role.is_some() {
-        let touches_superusers = items.iter().any(|item| {
-            item.get("id").and_then(Value::as_str)
-                == Some(super::super::model::SUPERUSERS_COLLECTION_ID)
-                || item.get("name").and_then(Value::as_str)
-                    == Some(super::super::model::SUPERUSERS_COLLECTION_NAME)
+    // an import is a way of changing collections: a restricted dashboard role can't change with
+    // it a collection its role doesn't let it change directly (the superusers, the OAuth2 links),
+    // whatever the definition calls it. The guard saw only /collections/import, so each
+    // definition is checked as `PATCH /api/collections/{name}` of the collection it replaces,
+    // found as the import finds it (by id, else by name in any case).
+    if let Some(role) = auth.role {
+        let denied = items.iter().find_map(|item| {
+            let Value::Object(map) = item else {
+                return None;
+            };
+            let name = import_target(&read, map)?.name.clone();
+            let path = format!("/api/collections/{name}");
+            (!crate::roles::allowed(role, &Method::PATCH, &path)).then_some(name)
         });
-        if touches_superusers {
-            return Err(ApiError::forbidden(
-                "Your role doesn't allow changing the superusers collection.",
-            ));
+        if let Some(name) = denied {
+            return Err(ApiError::forbidden(format!(
+                "Your role doesn't allow changing the {name} collection."
+            )));
         }
         // nor a view's query, by import any more than directly: each definition as the import
         // applies it, over the collection it replaces

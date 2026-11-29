@@ -13,7 +13,11 @@ changes, listed in its **Upgrading** section.
 - **Developers and admins could link an OAuth2 account to a superuser.** They could write records
   of `_externalAuths`, and a link to a superuser signs in as that superuser. Writing those records
   is now an owner's, as writing superusers is (by name, by id and in a batch); every role still
-  reads them.
+  reads them. Changing the collection itself is an owner's by every route too: an import that
+  changes `_externalAuths` (opening its rules, say) needs the role that changing it directly
+  does, as for any collection the import replaces. No system collection can be truncated now,
+  whatever the role. A superuser of any role can still unlink their own account from a provider,
+  but not with an API key.
 - **A view's query is an owner's, like the SQL console.** It runs SQL as slonbase's database role,
   which reads every table. With the console on, a developer or an admin could create a view,
   change a view's query, import one or try one with `dry-run-view`; these now take an owner. A

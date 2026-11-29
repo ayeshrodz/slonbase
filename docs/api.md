@@ -23,7 +23,7 @@ pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record));
 | `POST /api/collections/{collection}/auth-with-oauth2` | Sign in with an OAuth2 provider (`{"provider", "code", "codeVerifier", "redirectURL", "createData"}`) |
 | `POST /api/collections/{collection}/request-otp`, `auth-with-otp` | Sign in with a one-time password sent by email |
 | `GET/POST /api/oauth2-redirect` | OAuth2 redirect for the SDKs' popup flow (`authWithOAuth2({provider})`) |
-| `GET /api/collections/{collection}/records/{id}/external-auths`, `DELETE .../{provider}` | Linked OAuth2 accounts |
+| `GET /api/collections/{collection}/records/{id}/external-auths`, `DELETE .../{provider}` | Linked OAuth2 accounts, and unlinking one (by the record itself or a superuser: a superuser of any role unlinks their own account, only an owner another superuser's) |
 | `POST /api/collections/{collection}/auth-refresh` | A new token for a valid one |
 | `GET /api/collections/{collection}/auth-methods` | Available sign-in methods |
 | `POST /api/collections/{collection}/request-verification`, `confirm-verification` | Email verification |
@@ -40,8 +40,8 @@ pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record));
 | `POST /api/files/token` | A short-lived token for protected files |
 | `GET /api/realtime`, `POST /api/realtime` | Realtime: an SSE stream, and setting its subscriptions (`posts/*`, `posts/{id}`) |
 | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
-| `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction |
-| `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection |
+| `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
+| `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
 | `GET /api/collections/meta/scaffolds`, `meta/oauth2-providers` | Defaults and providers for the dashboard |
 | `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
 | `GET /api/sql` | Whether the SQL console is on, whether it may write, and its limits |
@@ -158,8 +158,8 @@ the reason.
 
 **System collections:** superusers are records of the `_superusers` auth collection, and linked
 OAuth2 accounts are records of `_externalAuths`, so both are managed with the
-records API. System collections can't be renamed or deleted, and the last superuser can't be
-deleted.
+records API (writing either is an owner's). System collections can't be renamed, deleted or
+truncated, and the last superuser can't be deleted.
 
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause.

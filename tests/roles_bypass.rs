@@ -1416,3 +1416,227 @@ async fn a_snapshot_read_before_a_demotion_cannot_replace_it() {
     assert_eq!(core.settings().revision, after);
     tdb.drop_db().await;
 }
+
+/// A link to an OAuth2 provider signs in as the account it names, so a restricted role must not be
+/// able to change those links by any route: their records (by name or id, in a batch), emptying
+/// the collection, or its rules (directly or by an import). A superuser still unlinks their own
+/// account, whatever their role.
+#[tokio::test]
+async fn restricted_roles_cannot_change_the_oauth2_links() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let developer = member(&app, &owner, "dev@example.com", "developer").await;
+    let admin = member(&app, &owner, "lead@example.com", "admin").await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (_, dev) = as_(&app, &developer, "GET", "/api/team/me", None).await;
+    let developer_id = dev["id"].as_str().unwrap().to_string();
+
+    // the owner's link, and one of the developer's own
+    let mut links = Vec::new();
+    for (record, provider_id) in [
+        (&owner_id, "owner-at-github"),
+        (&developer_id, "dev-at-github"),
+    ] {
+        let (status, link) = as_(
+            &app,
+            &owner,
+            "POST",
+            "/api/collections/_externalAuths/records",
+            Some(json!({
+                "collectionRef": SUPERUSERS_ID, "recordRef": record,
+                "provider": "github", "providerId": provider_id,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{link}");
+        links.push(link["id"].as_str().unwrap().to_string());
+    }
+    let owner_link = &links[0];
+
+    for (who, token) in [("developer", &developer), ("admin", &admin)] {
+        for target in ["_externalAuths", "pbc_2281828961"] {
+            // re-point the owner's link at their own provider account
+            let uri = format!("/api/collections/{target}/records/{owner_link}");
+            let (status, res) = as_(
+                &app,
+                token,
+                "PATCH",
+                &uri,
+                Some(json!({ "providerId": "attacker" })),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: change via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                "/api/batch",
+                Some(json!({ "requests": [
+                    { "method": "PATCH", "url": uri, "body": { "providerId": "attacker" } }
+                ]})),
+            )
+            .await;
+            assert!(
+                !status.is_success(),
+                "{who}: batch change via {target}: {status} {res}"
+            );
+            let (status, res) = as_(&app, token, "DELETE", &uri, None).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: delete via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "DELETE",
+                &format!("/api/collections/{target}/truncate"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: truncate {target}: {res}"
+            );
+            // nor open the collection to everyone, which would let anyone link
+            let (status, res) = as_(
+                &app,
+                token,
+                "PATCH",
+                &format!("/api/collections/{target}"),
+                Some(json!({ "createRule": "", "updateRule": "" })),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: rules via {target}: {res}"
+            );
+        }
+        for definition in [
+            json!({ "name": "_externalAuths", "createRule": "", "updateRule": "" }),
+            json!({ "name": "_externalAuths", "system": true, "createRule": "", "updateRule": "" }),
+            json!({ "id": "pbc_2281828961", "name": "_externalAuths", "createRule": "" }),
+            // found by its name in any case, as the import finds it
+            json!({ "name": "_EXTERNALAUTHS", "createRule": "" }),
+            json!({ "name": "_SuperUsers", "listRule": "", "viewRule": "" }),
+        ] {
+            let (status, res) = as_(
+                &app,
+                token,
+                "PUT",
+                "/api/collections/import",
+                Some(json!({ "collections": [definition], "deleteMissing": false })),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: import {definition}: {res}"
+            );
+        }
+    }
+    // nothing changed
+    let (_, collection) = as_(&app, &owner, "GET", "/api/collections/_externalAuths", None).await;
+    assert!(collection["createRule"].is_null(), "{collection}");
+    assert!(collection["updateRule"].is_null(), "{collection}");
+    let (_, link) = as_(
+        &app,
+        &owner,
+        "GET",
+        &format!("/api/collections/_externalAuths/records/{owner_link}"),
+        None,
+    )
+    .await;
+    assert_eq!(link["providerId"], "owner-at-github", "{link}");
+    let (_, all) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/_externalAuths/records",
+        None,
+    )
+    .await;
+    assert_eq!(all["totalItems"], 2, "{all}");
+
+    let (_, superusers) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+    assert!(superusers["listRule"].is_null(), "{superusers}");
+    // not even an owner empties a system collection at once
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "DELETE",
+        "/api/collections/_externalAuths/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "owner: truncate: {res}");
+
+    // a superuser unlinks their own account, but not another's, and not with a key (which acts
+    // for them with its own role)
+    let (_, lead) = as_(&app, &admin, "GET", "/api/team/me", None).await;
+    let admin_id = lead["id"].as_str().unwrap().to_string();
+    let (status, key) = as_(
+        &app,
+        &admin,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "lead key", "role": "admin" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let (status, res) = as_(
+        &app,
+        key["key"].as_str().unwrap(),
+        "DELETE",
+        &format!("/api/collections/_superusers/records/{admin_id}/external-auths/github"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "unlink with a key: {res}");
+    let (status, res) = as_(
+        &app,
+        &developer,
+        "DELETE",
+        &format!("/api/collections/_superusers/records/{owner_id}/external-auths/github"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "unlink the owner: {res}");
+    let (status, res) = as_(
+        &app,
+        &developer,
+        "DELETE",
+        &format!("/api/collections/_superusers/records/{developer_id}/external-auths/github"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "unlink their own: {res}");
+    let (_, all) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/_externalAuths/records",
+        None,
+    )
+    .await;
+    assert_eq!(all["totalItems"], 1, "{all}");
+    tdb.drop_db().await;
+}
