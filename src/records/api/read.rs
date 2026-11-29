@@ -1,0 +1,294 @@
+//! Listing and viewing records: `GET /api/collections/{collection}/records` and
+//! `GET /api/collections/{collection}/records/{id}`.
+
+use super::*;
+
+/// `GET /api/collections/{collection}/records`
+pub async fn list(
+    State(app): State<Arc<App>>,
+    Path(collection): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let c = find_collection(&core.registry(), &collection)?;
+    let request = request_info(&method, &query, &headers, None, &auth, &core.registry());
+    let superuser = auth.is_superuser();
+
+    let page = query
+        .get("page")
+        .and_then(|p| p.parse::<i64>().ok())
+        .filter(|p| *p >= 1)
+        .unwrap_or(1);
+    let per_page = query
+        .get("perPage")
+        .and_then(|p| p.parse::<i64>().ok())
+        .filter(|p| *p >= 1)
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .min(MAX_PER_PAGE);
+    let skip_total = query
+        .get("skipTotal")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
+    let offset = (page - 1).saturating_mul(per_page);
+
+    let mut params = Params::default();
+    let mut conditions = Vec::new();
+    if let Some(rule) = rule_sql(&c, RuleAction::List, &auth, &request, &mut params)? {
+        conditions.push(rule);
+    }
+    if let Some(filter) = query.get("filter").filter(|f| !f.trim().is_empty()) {
+        let scope = Scope {
+            collection: &c,
+            alias: ALIAS,
+            request: &request,
+            allow_hidden: superuser,
+        };
+        conditions.push(to_sql(filter, &scope, &mut params).map_err(bad_filter)?);
+    }
+    let where_sql = if conditions.is_empty() {
+        "TRUE".to_string()
+    } else {
+        conditions.join(" AND ")
+    };
+    let order = compile_sort(
+        query.get("sort").map(String::as_str).unwrap_or_default(),
+        &c,
+        ALIAS,
+        superuser,
+    )
+    .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}.")))?;
+
+    // the count only uses the WHERE parameters (unused ones would fail to prepare)
+    let count_params = params.clone();
+    let email_visible = email_visible_sql(&c, &auth, &request, &mut params)?;
+
+    let fields = visible_fields(&c, superuser);
+    let table = table_ref(&c.name);
+    // as parameters, so every page shares one prepared statement
+    let limit = params.push(per_page.to_string());
+    let skip = params.push(offset.to_string());
+    let items_sql = format!(
+        "SELECT {} FROM {table} {ALIAS} WHERE {where_sql} ORDER BY {} LIMIT {limit}::bigint OFFSET {skip}::bigint",
+        output_select(&fields, &email_visible),
+        order.join(", ")
+    );
+    let count_sql = format!("SELECT count(*) FROM {table} {ALIAS} WHERE {where_sql}");
+    // a total counted before, while no data changed (see `count_cache`)
+    let registry = core.registry();
+    let count_key = (!skip_total
+        && !c.is_view()
+        && !count_params.time_dependent()
+        && !registry
+            .all()
+            .iter()
+            .any(|v| v.is_view() && where_sql.contains(&table_ref(&v.name))))
+    .then(|| crate::count_cache::CountCache::key(&count_sql, &count_params.0))
+    .flatten();
+    let generation = core.counts.generation();
+    let cached = count_key.as_deref().and_then(|key| core.counts.get(key));
+
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    // pipelined on the same connection
+    let (rows, total) = match (skip_total, cached) {
+        (true, _) => (
+            client
+                .query_text(&items_sql, &params)
+                .await
+                .map_err(db_error)?,
+            -1,
+        ),
+        (false, Some(total)) => (
+            client
+                .query_text(&items_sql, &params)
+                .await
+                .map_err(db_error)?,
+            total,
+        ),
+        (false, None) => {
+            let (rows, count) = tokio::try_join!(
+                client.query_text(&items_sql, &params),
+                client.query_text_one(&count_sql, &count_params)
+            )
+            .map_err(db_error)?;
+            let total = count.get::<_, i64>(0);
+            if let Some(key) = count_key {
+                core.counts.put(key, generation, total);
+            }
+            (rows, total)
+        }
+    };
+
+    drop(client);
+    let total_pages = if total < 0 {
+        -1
+    } else {
+        (total + per_page - 1) / per_page
+    };
+    // nothing changes the records on the way out: written straight from the rows
+    if !core.hooks.on_records_list_request.has_handlers(Some(&c))
+        && !core.hooks.on_record_enrich.has_handlers(Some(&c))
+        && !query.contains_key("expand")
+        && query.get("fields").is_none_or(|f| f.trim().is_empty())
+    {
+        let items: Vec<_> = rows
+            .iter()
+            .map(|row| super::super::access::RecordRow::new(&c, &fields, row, &email_visible))
+            .collect();
+        return Ok(Json(ListPage {
+            page,
+            per_page,
+            total_items: total,
+            total_pages,
+            items,
+        })
+        .into_response());
+    }
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| output_record(&c, &fields, row, &email_visible))
+        .collect();
+    let e = RecordsListEvent {
+        core: core.clone(),
+        collection: c.clone(),
+        records: items,
+        page,
+        per_page,
+        total_items: total,
+        total_pages,
+        auth,
+        request: Arc::new(request),
+        response: None,
+    };
+    let mut e = core
+        .hooks
+        .on_records_list_request
+        .trigger(Some(&c), e, |e| async { Ok(e) })
+        .await?;
+    if let Some(response) = e.response {
+        return Ok(response);
+    }
+    enrich(&core, &e.request, &c, &mut e.records).await?;
+    expand_records(&core, &e.auth, &e.request, &c, &mut e.records, &query).await?;
+    // `fields` here rather than in `picker::layer`, which would parse the answer again
+    let mut items = Value::Array(e.records);
+    let picked = match fields_param(&query)? {
+        Some(fields) => {
+            items = fields.pick_items_off_thread(items).await;
+            true
+        }
+        None => false,
+    };
+    let Value::Array(items) = items else {
+        unreachable!()
+    };
+    let mut response = Json(ListPage {
+        page: e.page,
+        per_page: e.per_page,
+        total_items: e.total_items,
+        total_pages: e.total_pages,
+        items,
+    })
+    .into_response();
+    if picked {
+        response.extensions_mut().insert(crate::picker::Picked);
+    }
+    Ok(response)
+}
+
+/// A page of a records list.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ListPage<T> {
+    page: i64,
+    per_page: i64,
+    total_items: i64,
+    total_pages: i64,
+    items: Vec<T>,
+}
+
+/// `GET /api/collections/{collection}/records/{id}`
+pub async fn view(
+    State(app): State<Arc<App>>,
+    Path((collection, id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let c = find_collection(&core.registry(), &collection)?;
+    let request = request_info(&method, &query, &headers, None, &auth, &core.registry());
+
+    let mut params = Params::default();
+    let id_param = params.push(id);
+    let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
+    if let Some(rule) = rule_sql(&c, RuleAction::View, &auth, &request, &mut params)? {
+        where_sql = format!("{where_sql} AND {rule}");
+    }
+    let email_visible = email_visible_sql(&c, &auth, &request, &mut params)?;
+
+    let fields = visible_fields(&c, auth.is_superuser());
+    let sql = format!(
+        "SELECT {} FROM {} {ALIAS} WHERE {where_sql} LIMIT 1",
+        output_select(&fields, &email_visible),
+        table_ref(&c.name)
+    );
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let row = client
+        .query_text_opt(&sql, &params)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(ApiError::not_found)?;
+
+    drop(client);
+    // nothing changes the record on the way out: written straight from the row, as lists are
+    // (`fields` is applied to the answer by `picker::layer` either way)
+    if !core.hooks.on_record_view_request.has_handlers(Some(&c))
+        && !core.hooks.on_record_enrich.has_handlers(Some(&c))
+        && !query.contains_key("expand")
+    {
+        return Ok(Json(super::super::access::RecordRow::new(
+            &c,
+            &fields,
+            &row,
+            &email_visible,
+        ))
+        .into_response());
+    }
+    let record = output_record(&c, &fields, &row, &email_visible);
+    let e = RecordRequestEvent {
+        core: core.clone(),
+        collection: c.clone(),
+        record: into_map(record),
+        auth,
+        request: Arc::new(request),
+        response: None,
+    };
+    let e = core
+        .hooks
+        .on_record_view_request
+        .trigger(Some(&c), e, |e| async { Ok(e) })
+        .await?;
+    record_response(&core, e, &query).await
+}
+/// The request's parsed `fields` parameter; a 400 like PocketBase's when it can't be parsed.
+pub(super) fn fields_param(
+    query: &HashMap<String, String>,
+) -> Result<Option<crate::picker::Fields>, ApiError> {
+    match query.get("fields").filter(|f| !f.is_empty()) {
+        None => Ok(None),
+        Some(raw) => crate::picker::Fields::parse(raw).map(Some).map_err(|_| {
+            ApiError::bad_request("Something went wrong while processing your request.")
+        }),
+    }
+}

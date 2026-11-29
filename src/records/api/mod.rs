@@ -1,0 +1,543 @@
+//! The records REST API (`/api/collections/{collection}/records`), compatible with PocketBase.
+//!
+//! API rules: `null` means superusers only, `""` means anyone, anything else is a filter the
+//! record must match. Superusers bypass rules. List requests apply the rule as an extra
+//! filter; view/update/delete answer 404 for records the rule hides; create checks the rule
+//! against the inserted row inside the transaction and rolls back on failure.
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use deadpool_postgres::{GenericClient, Transaction};
+use serde_json::{Map, Value, json};
+
+use super::access::{email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql};
+use super::expand;
+use super::files::{self, RecordBody};
+use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
+use super::values::{self, Changes, Values};
+use crate::app::App;
+use crate::auth::RequestAuth;
+use crate::collections::indexes::Index;
+use crate::collections::model::{
+    Collection, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED, FieldKind, RuleAction,
+};
+use crate::collections::schema::table_ref;
+use crate::collections::store::Registry;
+use crate::core::Core;
+use crate::db::TextQuery;
+use crate::db::describe_pool_error;
+use crate::error::ApiError;
+use crate::filter::{Params, RequestInfo, Scope, compile_sort, quote_ident, to_sql};
+use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
+use crate::realtime::Action;
+use crate::validation::Errors;
+
+mod cascade;
+mod hooks;
+mod read;
+mod write;
+
+use cascade::*;
+use hooks::*;
+pub use read::*;
+pub(crate) use write::*;
+
+const DEFAULT_PER_PAGE: i64 = 30;
+const MAX_PER_PAGE: i64 = 1000;
+const MAX_CASCADE_DEPTH: usize = 32;
+
+fn find_collection(registry: &Registry, name: &str) -> Result<Arc<Collection>, ApiError> {
+    registry
+        .get(name)
+        .cloned()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Missing collection context."))
+}
+
+pub(crate) fn request_info(
+    method: &Method,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+    auth: &RequestAuth,
+    registry: &Arc<Registry>,
+) -> RequestInfo {
+    let mut info = RequestInfo::new(method.as_str());
+    info.registry = Some(registry.clone());
+    info.auth = auth.info();
+    info.query = query.clone();
+    info.headers = headers
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str().ok().map(|v| {
+                (
+                    k.as_str().to_ascii_lowercase().replace('-', "_"),
+                    v.to_string(),
+                )
+            })
+        })
+        .collect();
+    if let Some(body) = body {
+        info.body = body.clone();
+    }
+    info
+}
+
+/// Checks only that the action is allowed at all (non-null rule or superuser).
+pub(crate) fn ensure_allowed(
+    c: &Collection,
+    action: RuleAction,
+    auth: &RequestAuth,
+) -> Result<(), ApiError> {
+    if c.is_view() && !matches!(action, RuleAction::List | RuleAction::View) {
+        return Err(ApiError::bad_request("View collections are read-only."));
+    }
+    if !auth.is_superuser() && c.rule(action).is_none() {
+        return Err(ApiError::superusers_only());
+    }
+    Ok(())
+}
+
+fn db_error(err: tokio_postgres::Error) -> ApiError {
+    ApiError::internal(err.into())
+}
+
+fn bad_filter(e: impl std::fmt::Display) -> ApiError {
+    ApiError::bad_request(format!("Invalid filter parameters: {e}."))
+}
+
+/// Applies the `expand` query parameter to response records.
+async fn expand_records(
+    core: &Arc<Core>,
+    auth: &RequestAuth,
+    request: &RequestInfo,
+    c: &Arc<Collection>,
+    records: &mut [Value],
+    query: &HashMap<String, String>,
+) -> Result<(), ApiError> {
+    let Some(raw) = query.get("expand") else {
+        return Ok(());
+    };
+    let tree = expand::Tree::parse(raw);
+    let ctx = expand::Context {
+        core,
+        auth,
+        request,
+    };
+    expand::apply(&ctx, c.clone(), records, &tree).await
+}
+
+/// Runs the [`Hooks::on_record_enrich`] handlers on records of `c` about to be sent to a
+/// client, in place.
+pub(crate) async fn enrich(
+    core: &Arc<Core>,
+    request: &RequestInfo,
+    c: &Collection,
+    records: &mut [Value],
+) -> Result<(), ApiError> {
+    let hook = &core.hooks.on_record_enrich;
+    if records.is_empty() || !hook.has_handlers(Some(c)) {
+        return Ok(());
+    }
+    // superusers see every field, whatever the handlers hide (like PocketBase)
+    let superuser = request.auth.as_ref().is_some_and(|a| {
+        a.collection_name == crate::collections::model::SUPERUSERS_COLLECTION_NAME
+    });
+    let (collection, request) = (Arc::new(c.clone()), Arc::new(request.clone()));
+    for record in records.iter_mut() {
+        let Value::Object(values) = std::mem::take(record) else {
+            continue;
+        };
+        let original = superuser.then(|| values.clone());
+        let e = crate::hooks::RecordEnrichEvent {
+            core: core.clone(),
+            collection: collection.clone(),
+            record: values,
+            request: request.clone(),
+        };
+        let mut e = hook.trigger(Some(c), e, |e| async { Ok(e) }).await?;
+        for (key, value) in original.into_iter().flatten() {
+            if c.field(&key).is_some() {
+                e.record.entry(key).or_insert(value);
+            }
+        }
+        *record = Value::Object(e.record);
+    }
+    Ok(())
+}
+
+/// A single record response, enriched and with `expand` applied.
+pub(crate) async fn respond(
+    core: &Arc<Core>,
+    auth: &RequestAuth,
+    request: &RequestInfo,
+    c: &Arc<Collection>,
+    record: Value,
+    query: &HashMap<String, String>,
+) -> Result<Value, ApiError> {
+    let mut records = [record];
+    enrich(core, request, c, &mut records).await?;
+    expand_records(core, auth, request, c, &mut records, query).await?;
+    let [record] = records;
+    Ok(record)
+}
+
+/// The response of a create, update or view request: the hook's response, or the record
+/// with `expand` and `fields` applied.
+async fn record_response(
+    core: &Arc<Core>,
+    e: RecordRequestEvent,
+    query: &HashMap<String, String>,
+) -> Result<Response, ApiError> {
+    if let Some(response) = e.response {
+        return Ok(response);
+    }
+    let record = respond(
+        core,
+        &e.auth,
+        &e.request,
+        &e.collection,
+        Value::Object(e.record),
+        query,
+    )
+    .await?;
+    // (`fields` is applied by `picker::layer`)
+    Ok(Json(record).into_response())
+}
+
+/// `POST /api/collections/{collection}/records`
+pub async fn create(
+    State(app): State<Arc<App>>,
+    Path(collection): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    input: RecordBody,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let e = create_request(&core, &collection, &query, &method, &headers, auth, input).await?;
+    record_response(&core, e, &query).await
+}
+
+/// Creates a record as a create request does, request hooks included.
+pub(crate) async fn create_request(
+    core: &Arc<Core>,
+    collection: &str,
+    query: &HashMap<String, String>,
+    method: &Method,
+    headers: &HeaderMap,
+    auth: RequestAuth,
+    mut input: RecordBody,
+) -> Result<RecordRequestEvent, ApiError> {
+    let registry = core.registry();
+    let c = find_collection(&registry, collection)?;
+    ensure_allowed(&c, RuleAction::Create, &auth)?;
+    input.normalize_form_values(&c);
+    let request = Arc::new(request_info(
+        method,
+        query,
+        headers,
+        Some(&input.data),
+        &auth,
+        &registry,
+    ));
+    let e = RecordRequestEvent {
+        core: core.clone(),
+        collection: c.clone(),
+        record: input.data,
+        auth,
+        request,
+        response: None,
+    };
+    let uploads = input.uploads;
+    core.hooks
+        .on_record_create_request
+        .trigger(Some(&c), e, move |mut e| async move {
+            let body = std::mem::take(&mut e.record);
+            let ctx = WriteContext {
+                core: &e.core,
+                registry: &registry,
+                auth: &e.auth,
+                request: &e.request,
+            };
+            let mut effects = FileEffects::default();
+            let outcome = async {
+                let mut client = pooled(ctx.core).await?;
+                if creates_without_transaction(ctx.core, &e.collection, &e.auth) {
+                    // one statement (after any reads): BEGIN and COMMIT would only add round
+                    // trips
+                    return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
+                        .await;
+                }
+                let tx = transaction(&mut client).await?;
+                let record =
+                    create_in(&ctx, &tx, &e.collection, body, uploads, &mut effects).await?;
+                tx.commit().await.map_err(db_error)?;
+                Ok(record)
+            }
+            .await;
+            let record = effects.settle(&e.core, outcome).await?;
+            e.record = into_map(record);
+            Ok(e)
+        })
+        .await
+}
+
+/// Whether a create writes with one statement and nothing after it that could undo it, so
+/// it can run outside a transaction (autocommit is the same as BEGIN, the statement, COMMIT,
+/// minus two round trips). Its reads before the INSERT (relation checks) see the same
+/// committed data either way. Not when an execute hook runs around the INSERT (it can fail
+/// after it) or the create rule is checked against the inserted record (a failed check rolls
+/// the INSERT back).
+fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) -> bool {
+    let rule_checked = !auth.is_superuser()
+        && c.rule(RuleAction::Create)
+            .is_some_and(|r| !r.trim().is_empty());
+    // (a record created verified may be left unverified after its insert, by the manage rule:
+    // both are written together)
+    let manager_checked = c.is_auth()
+        && !auth.is_superuser()
+        && c.auth_options()
+            .and_then(|a| a.manage_rule.as_deref())
+            .is_some_and(|r| !r.trim().is_empty());
+    !rule_checked && !manager_checked && !core.hooks.on_record_create_execute.has_handlers(Some(c))
+}
+
+/// `PATCH /api/collections/{collection}/records/{id}`
+#[allow(clippy::too_many_arguments)]
+pub async fn update(
+    State(app): State<Arc<App>>,
+    Path((collection, id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    mut input: RecordBody,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let registry = core.registry();
+    let c = find_collection(&registry, &collection)?;
+    input.normalize_form_values(&c);
+    let request = Arc::new(request_info(
+        &method,
+        &query,
+        &headers,
+        Some(&input.data),
+        &auth,
+        &registry,
+    ));
+    let hook = &core.hooks.on_record_update_request;
+    // hooks see the current record with the submitted data applied
+    let (record, current) = if hook.has_handlers(Some(&c)) {
+        ensure_allowed(&c, RuleAction::Update, &auth)?;
+        let current = current_for_hook(&core, &c, &id, RuleAction::Update, &auth, &request).await?;
+        let mut record = current.clone();
+        record.extend(input.data);
+        (record, Some(current))
+    } else {
+        (input.data, None)
+    };
+    let e = RecordRequestEvent {
+        core: core.clone(),
+        collection: c.clone(),
+        record,
+        auth,
+        request,
+        response: None,
+    };
+    let uploads = input.uploads;
+    let e = hook
+        .trigger(Some(&c), e, move |mut e| async move {
+            let mut body = std::mem::take(&mut e.record);
+            if let Some(current) = current {
+                // only what the request or the hooks changed
+                body.retain(|k, v| current.get(k) != Some(v));
+            }
+            let ctx = WriteContext {
+                core: &e.core,
+                registry: &registry,
+                auth: &e.auth,
+                request: &e.request,
+            };
+            let mut effects = FileEffects::default();
+            let outcome = async {
+                let mut client = pooled(ctx.core).await?;
+                let tx = transaction(&mut client).await?;
+                let record =
+                    update_in(&ctx, &tx, &e.collection, &id, body, uploads, &mut effects).await?;
+                tx.commit().await.map_err(db_error)?;
+                Ok(record)
+            }
+            .await;
+            let record = effects.settle(&e.core, outcome).await?;
+            e.record = into_map(record);
+            Ok(e)
+        })
+        .await?;
+    record_response(&core, e, &query).await
+}
+
+/// `DELETE /api/collections/{collection}/records/{id}`
+pub async fn delete(
+    State(app): State<Arc<App>>,
+    Path((collection, id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let registry = core.registry();
+    let c = find_collection(&registry, &collection)?;
+    let request = Arc::new(request_info(
+        &method, &query, &headers, None, &auth, &registry,
+    ));
+    let hook = &core.hooks.on_record_delete_request;
+    let record = if hook.has_handlers(Some(&c)) {
+        ensure_allowed(&c, RuleAction::Delete, &auth)?;
+        current_for_hook(&core, &c, &id, RuleAction::Delete, &auth, &request).await?
+    } else {
+        Map::new()
+    };
+    let e = RecordRequestEvent {
+        core: core.clone(),
+        collection: c.clone(),
+        record,
+        auth,
+        request,
+        response: None,
+    };
+    let e = hook
+        .trigger(Some(&c), e, move |e| async move {
+            let ctx = WriteContext {
+                core: &e.core,
+                registry: &registry,
+                auth: &e.auth,
+                request: &e.request,
+            };
+            let mut effects = FileEffects::default();
+            let outcome = async {
+                let mut client = pooled(ctx.core).await?;
+                let tx = transaction(&mut client).await?;
+                delete_in(&ctx, &tx, &e.collection, &id, &mut effects).await?;
+                tx.commit().await.map_err(db_error)?;
+                Ok(())
+            }
+            .await;
+            effects.settle(&e.core, outcome).await?;
+            Ok(e)
+        })
+        .await?;
+    Ok(e.response
+        .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
+}
+
+/// Maps unique violations to field errors (like PocketBase's "Value must be unique.").
+fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
+    let Some(db) = err.as_db_error() else {
+        return db_error(err);
+    };
+    if *db.code() != tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
+        return db_error(err);
+    }
+    let constraint = db.constraint().unwrap_or_default();
+    let mut errors = Errors::new();
+    if constraint.ends_with("_pkey") {
+        errors.add("id", "validation_not_unique", "Value must be unique.");
+    } else if constraint == crate::collections::schema::email_index_name(&c.id) {
+        errors.add("email", "validation_not_unique", "Value must be unique.");
+    } else if constraint == crate::collections::schema::token_key_index_name(&c.id) {
+        errors.add("tokenKey", "validation_not_unique", "Value must be unique.");
+    } else {
+        for raw in &c.indexes {
+            if let Ok(index) = Index::parse(raw) {
+                if index.name == constraint {
+                    for (column, _) in &index.columns {
+                        errors.add(
+                            column.clone(),
+                            "validation_not_unique",
+                            "Value must be unique.",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        errors.add("id", "validation_not_unique", "Value must be unique.");
+    }
+    ApiError::invalid_data(message, &errors)
+}
+
+/// `DELETE /api/collections/{collection}/truncate` (superusers): deletes every record,
+/// with the same cascades, realtime events and file cleanup as deleting them one by one.
+pub async fn truncate(
+    State(app): State<Arc<App>>,
+    Path(collection): Path<String>,
+    auth: RequestAuth,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    auth.require_superuser()?;
+    let registry = core.registry();
+    let c = find_collection(&registry, &collection)?;
+    if c.is_superusers() {
+        return Err(ApiError::bad_request(
+            "The superusers collection can't be truncated.",
+        ));
+    }
+    if c.is_view() {
+        return Err(ApiError::bad_request("View collections are read-only."));
+    }
+
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let tx = client.transaction().await.map_err(db_error)?;
+    let ids: Vec<String> = tx
+        .query(
+            &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
+            &[],
+        )
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut visited = HashSet::new();
+    let mut changes = Vec::new();
+    for id in ids {
+        delete_with_references(
+            &core,
+            &tx,
+            &registry,
+            c.clone(),
+            id,
+            0,
+            &mut visited,
+            &mut changes,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(db_error)?;
+    Hooks::committed(&core, changes);
+
+    for (collection_id, record_id) in &visited {
+        if let Err(err) = core
+            .storage()
+            .delete_prefix(&files::record_prefix(collection_id, record_id))
+            .await
+        {
+            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+        }
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}

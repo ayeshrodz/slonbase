@@ -1,0 +1,313 @@
+//! Importing collection definitions (`PUT /api/collections/import`).
+
+use super::*;
+
+/// `PUT /api/collections/import` (`{"collections": [...], "deleteMissing": bool}`): creates
+/// and updates collections (matched by id, then name) in one transaction, and with
+/// `deleteMissing` deletes the non-system collections that aren't in the list.
+pub async fn import(
+    State(app): State<Arc<App>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    JsonObject(body): JsonObject,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    auth.require_superuser()?;
+    // the collections as this request reads them, before the schema lock: one snapshot, for
+    // the owner check and for what is left as it was (so a change between them can't pass)
+    let read = core.registry();
+    // whether this request may write view queries, checked again under the schema lock against
+    // the collections as they are then (a view can appear between the two)
+    let views_allowed = require_view_owner(&core, &auth).is_ok();
+    let failed = "Failed to import collections.";
+    let delete_missing = body
+        .get("deleteMissing")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let items = match body.get("collections") {
+        Some(Value::Array(items)) if !items.is_empty() => items.clone(),
+        _ => {
+            let mut errors = crate::validation::Errors::new();
+            errors.add("collections", "validation_required", "Cannot be blank.");
+            return Err(ApiError::invalid_data(failed, &errors));
+        }
+    };
+    // an import is a way of changing collections: a restricted dashboard role can't change the
+    // superusers collection with it, whatever it calls it (the guard saw only /collections/import)
+    if auth.role.is_some() {
+        let touches_superusers = items.iter().any(|item| {
+            ["id", "name"].into_iter().any(|key| {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(super::super::model::names_superusers)
+            })
+        });
+        if touches_superusers {
+            return Err(ApiError::forbidden(
+                "Your role doesn't allow changing the superusers collection.",
+            ));
+        }
+        // nor a view's query, by import any more than directly: each definition as the import
+        // applies it, over the collection it replaces
+        let changes_a_view = items.iter().any(|item| {
+            let Value::Object(map) = item else {
+                return false;
+            };
+            let stored = import_target(&read, map);
+            let merged = Value::Object(merged_over(stored.as_deref(), map.clone()));
+            new_view_query(&merged, stored.as_deref())
+        });
+        if changes_a_view {
+            require_view_owner(&core, &auth)?;
+        }
+    }
+    let request = request_info(&core, &auth, &Method::PUT, &query, &headers, Some(&body));
+    request_hook(
+        &core,
+        |h| &h.on_collections_import_request,
+        auth,
+        request,
+        hooks::data([
+            ("collectionsData", Value::Array(items)),
+            ("deleteMissing", delete_missing.into()),
+        ]),
+        move |mut e| async move {
+            let mut items = match &e.data["collectionsData"] {
+                Value::Array(items) => items.clone(),
+                _ => return Err(ApiError::bad_request("collectionsData must be a list.")),
+            };
+            // a view's query that the import leaves as it was read isn't sent on: the import
+            // keeps the query stored when it takes the schema lock, which an owner may have
+            // changed since (as for a PATCH, see `update`)
+            for item in &mut items {
+                if let Value::Object(map) = item
+                    && let Some(stored) = import_target(&read, map)
+                    && stored.is_view()
+                    && map.get("viewQuery").and_then(Value::as_str) == stored.view_query.as_deref()
+                {
+                    map.remove("viewQuery");
+                }
+            }
+            let delete_missing = e.data["deleteMissing"].as_bool().unwrap_or(false);
+            import_with_migrations(&e.core, items, delete_missing, views_allowed).await?;
+            e.response = Some(StatusCode::NO_CONTENT.into_response());
+            Ok(e)
+        },
+    )
+    .await
+}
+
+/// [`import_definitions`], plus the automigrate files of what changed.
+pub(super) async fn import_with_migrations(
+    core: &Arc<Core>,
+    items: Vec<Value>,
+    delete_missing: bool,
+    views_allowed: bool,
+) -> Result<(), ApiError> {
+    let before = fresh_registry(core).await?;
+    let saved = import_definitions_as(core, items, delete_missing, views_allowed).await?;
+    #[cfg(feature = "js")]
+    {
+        use crate::js::migrate::Change as Written;
+        let after = core.registry();
+        let mut changes: Vec<Written> = Vec::new();
+        for c in &saved {
+            match before.by_id(&c.id) {
+                Some(old) if old.as_ref() == c.as_ref() => {}
+                Some(old) => changes.push(Written::Updated { old, new: c }),
+                None => changes.push(Written::Created(c)),
+            }
+        }
+        for c in before.all() {
+            if !c.system && after.by_id(&c.id).is_none() {
+                changes.push(Written::Deleted(c));
+            }
+        }
+        crate::js::migrate::automigrate(core, changes).await;
+    }
+    #[cfg(not(feature = "js"))]
+    let _ = (before, saved);
+    Ok(())
+}
+
+/// Creates or updates collections from their PocketBase JSON definitions (and deletes the
+/// other non-system collections with `delete_missing`), all in one transaction: the
+/// collection hooks run around [`super::super::tx::import`].
+pub(crate) async fn import_definitions(
+    core: &Arc<Core>,
+    items: Vec<Value>,
+    delete_missing: bool,
+) -> Result<Vec<Arc<Collection>>, ApiError> {
+    import_definitions_as(core, items, delete_missing, true).await
+}
+
+/// [`import_definitions`] for a caller that may write view queries only with `views_allowed`.
+pub(super) async fn import_definitions_as(
+    core: &Arc<Core>,
+    items: Vec<Value>,
+    delete_missing: bool,
+    views_allowed: bool,
+) -> Result<Vec<Arc<Collection>>, ApiError> {
+    let guard = core.schema_lock.acquire().await;
+    guard
+        .scope(import_locked(core, items, delete_missing, views_allowed))
+        .await
+}
+
+/// [`import_definitions_as`] with the lock held.
+pub(super) async fn import_locked(
+    core: &Arc<Core>,
+    items: Vec<Value>,
+    delete_missing: bool,
+    views_allowed: bool,
+) -> Result<Vec<Arc<Collection>>, ApiError> {
+    let failed = "Failed to import collections.";
+    let since = core.schema_lock.writes();
+    let registry = fresh_registry(core).await?;
+
+    // the collection hooks see each definition merged over the stored one it matches
+    let mut definitions = Vec::with_capacity(items.len());
+    let mut olds: Vec<Option<Arc<Collection>>> = Vec::with_capacity(items.len());
+    for (i, item) in items.into_iter().enumerate() {
+        let Value::Object(mut map) = item else {
+            return Err(ApiError::bad_request(format!(
+                "{failed} Collection {i} must be an object."
+            )));
+        };
+        if !super::super::tx::importable_system(&registry, &mut map) {
+            continue;
+        }
+        let old = import_target(&registry, &map);
+        let merged = merged_over(old.as_deref(), map);
+        let mut c = parse(merged).map_err(|e| {
+            ApiError::bad_request(format!("{failed} Collection {i}: {}", e.message))
+        })?;
+        match &old {
+            Some(old) => c.id = old.id.clone(),
+            None if c.id.is_empty() => {
+                c.id = format!("pbc_{}", crate::ids::random_id(10));
+            }
+            None => {}
+        }
+        // the definition as merged over what is stored now: a view query it writes needs an
+        // owner, even where the collection became a view after the request's own check
+        if !views_allowed
+            && c.is_view()
+            && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
+        {
+            return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
+        }
+        let hook = if old.is_some() {
+            &core.hooks.on_collection_update
+        } else {
+            &core.hooks.on_collection_create
+        };
+        let c = before_hook(core, hook, c).await?;
+        if c.is_view()
+            && !core.sql_console
+            && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
+        {
+            return Err(ApiError::forbidden(
+                "View queries run SQL with the database role's privileges, so creating or changing \
+                 them needs the SQL console: start slonbase with --sql-console.",
+            ));
+        }
+        definitions.push(serde_json::to_value(&c).expect("serializes"));
+        olds.push(old);
+    }
+    let missing = |registry: &Registry| -> Vec<Arc<Collection>> {
+        if !delete_missing {
+            return Vec::new();
+        }
+        let ids: Vec<&str> = definitions
+            .iter()
+            .filter_map(|d| d.get("id").and_then(Value::as_str))
+            .collect();
+        registry
+            .all()
+            .iter()
+            .filter(|c| !c.system && !ids.contains(&c.id.as_str()))
+            .cloned()
+            .collect()
+    };
+    let deleted = missing(&registry);
+    for c in &deleted {
+        before_hook(core, &core.hooks.on_collection_delete, c.as_ref().clone()).await?;
+    }
+    // A hook changed collections: the import builds on them as they are now, as long as what
+    // it matched and what it deletes are still as the hooks saw them.
+    let registry = reread(core, registry, since).await?;
+    for (definition, old) in definitions.iter().zip(&olds) {
+        let id = definition
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let name = definition
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let unchanged = match old {
+            Some(old) => registry.by_id(&old.id) == Some(old),
+            None => registry.by_id(id).is_none() && registry.get(name).is_none(),
+        };
+        if !unchanged {
+            return Err(ApiError::bad_request(format!(
+                "{failed} A hook changed collection {name:?} while it was being imported."
+            )));
+        }
+    }
+    // (whole collections: one a hook changed isn't the one its delete hook was shown)
+    if missing(&registry) != deleted {
+        return Err(ApiError::bad_request(format!(
+            "{failed} A hook changed the collections the import deletes."
+        )));
+    }
+
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| ApiError::internal(e.into()))?;
+    let imported = super::super::tx::import(
+        &tx,
+        &registry,
+        definitions,
+        delete_missing,
+        false,
+        core.secrets_key(),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::internal(e.into()))?;
+    // (no hook runs between reading the collections again and the transaction)
+
+    for (old, saved) in olds.iter().zip(&imported.saved) {
+        match old {
+            Some(old) if old.as_ref() == saved.as_ref() => {}
+            Some(_) => after_hook(core, |h| &h.on_collection_after_update_success, saved),
+            None => after_hook(core, |h| &h.on_collection_after_create_success, saved),
+        }
+    }
+    for c in &imported.deleted {
+        after_hook(core, |h| &h.on_collection_after_delete_success, c);
+    }
+    core.set_registry(imported.registry);
+    for c in &imported.deleted {
+        if let Err(err) = core.storage().delete_prefix(&c.id).await {
+            tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
+        }
+    }
+    crate::records::files::remove_field_files(core, &imported.removed_files).await;
+    tracing::info!(
+        imported = imported.saved.len(),
+        deleted = imported.deleted.len(),
+        "imported collections"
+    );
+    Ok(imported.saved)
+}
