@@ -705,6 +705,11 @@ impl Collection {
         self.kind == CollectionKind::View
     }
 
+    /// The superusers collection: its records sign in to the dashboard.
+    pub fn is_superusers(&self) -> bool {
+        self.id == SUPERUSERS_COLLECTION_ID
+    }
+
     /// The auth options, for auth collections.
     pub fn auth_options(&self) -> Option<&AuthOptions> {
         self.auth.as_ref().filter(|_| self.is_auth())

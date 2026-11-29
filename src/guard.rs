@@ -19,7 +19,6 @@ use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
 use crate::auth::{RequestAuth, authenticate, token_from_header};
-use crate::collections::model::SUPERUSERS_COLLECTION_ID;
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
@@ -654,9 +653,7 @@ fn targets_superusers(path: &str, registry: &Registry) -> bool {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["api", "collections", c, ..] => registry
-            .get(c)
-            .is_some_and(|c| c.id == SUPERUSERS_COLLECTION_ID),
+        ["api", "collections", c, ..] => registry.get(c).is_some_and(|c| c.is_superusers()),
         _ => false,
     }
 }
@@ -996,7 +993,7 @@ mod tests {
             "/api/collections/_superusers/auth-with-password",
             &{
                 let c: Collection = serde_json::from_value(json!({
-                    "id": SUPERUSERS_COLLECTION_ID, "name": "_superusers", "type": "auth",
+                    "id": crate::collections::model::SUPERUSERS_COLLECTION_ID, "name": "_superusers", "type": "auth",
                 }))
                 .unwrap();
                 Registry::new(vec![c])

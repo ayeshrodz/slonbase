@@ -254,7 +254,7 @@ pub(crate) async fn overview(
     let mut installations = futures_util::future::join_all(pending).await;
     // a viewer sees what runs and how it does, not the servers, databases, roles and mail host
     // behind it (as in `GET /api/settings`)
-    if auth.role == Some(crate::roles::Role::Viewer) {
+    if crate::roles::is_viewer(&auth) {
         for item in &mut installations {
             redact_for_viewer(item);
         }
@@ -303,7 +303,7 @@ pub(crate) async fn settings(
     require_superuser(&auth)?;
     let core = project_core(&app, &name)?;
     // a viewer sees what is on, not the infrastructure behind it (as in `GET /api/settings`)
-    Ok(Json(if auth.role == Some(crate::roles::Role::Viewer) {
+    Ok(Json(if crate::roles::is_viewer(&auth) {
         core.settings().viewer_json()
     } else {
         core.settings().public_json()

@@ -113,6 +113,13 @@ pub(crate) fn does(def: &JobDef, kinds: &[&str]) -> bool {
     }
 }
 
+/// Whether a job runs SQL, as its type or as a step: making, changing, starting, previewing
+/// and deleting it, and seeing its settings, take a role that may run SQL
+/// ([`crate::roles::RUNS_SQL`]).
+pub(crate) fn runs_sql(def: &JobDef) -> bool {
+    does(def, &["sql"])
+}
+
 /// The name of an automation that sends the template `id`, if one does.
 pub(crate) fn using_template(jobs: &[JobDef], id: &str) -> Option<String> {
     jobs.iter()

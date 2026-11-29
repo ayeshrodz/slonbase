@@ -263,7 +263,7 @@ pub struct RequestAuth {
 impl RequestAuth {
     fn from_record(record: Option<AuthRecord>) -> Self {
         match record {
-            Some(r) if r.collection.id == SUPERUSERS_COLLECTION_ID => Self {
+            Some(r) if r.collection.is_superusers() => Self {
                 superuser: Some(r),
                 record: None,
                 role: None,

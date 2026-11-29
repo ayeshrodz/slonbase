@@ -8,7 +8,6 @@
 use serde_json::Value;
 
 use crate::core::Core;
-use crate::roles::Role;
 
 use super::Failure;
 use super::access::Access;
@@ -51,7 +50,7 @@ pub async fn query(
     statement: &str,
     max_rows: usize,
 ) -> Result<Value, Failure> {
-    if !access.allows(Role::Owner) {
+    if !access.allows(crate::roles::RUNS_SQL) {
         return Err(Failure::permanent("Only owners can run SQL."));
     }
     crate::sql_console::execute(core, statement, max_rows)

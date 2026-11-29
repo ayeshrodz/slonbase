@@ -110,7 +110,7 @@ pub async fn ensure_with(pool: &Pool, key: Option<&crate::secrets::SecretsKey>) 
             "invalid system collection {}: {errors:?}",
             c.name
         );
-        if c.id == SUPERUSERS_COLLECTION_ID {
+        if c.is_superusers() {
             if let Some(FieldKind::Password(o)) = c
                 .fields
                 .iter_mut()
