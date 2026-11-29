@@ -884,7 +884,7 @@ async fn create_checked<C: TextQuery + GenericClient>(
         .map(str::trim);
     let check_manager = c.is_auth()
         && !auth.is_superuser()
-        // (whatever the value: `1`, `"true"` or `"on"` from a form all become true)
+        // (whatever its form: `1` and `"true"` become true as well)
         && body.contains_key(FIELD_VERIFIED)
         && manage_rule.is_some_and(|r| !r.is_empty());
     if c.is_auth() && !auth.is_superuser() && manage_rule.is_none() {

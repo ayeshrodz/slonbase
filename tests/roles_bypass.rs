@@ -536,6 +536,19 @@ async fn only_owners_use_the_sql_console() {
         )
         .await;
         assert!(status.is_success(), "{who}: a view's rule: {res}");
+        // also when the whole collection is sent back, its query unchanged, as the dashboard does
+        let (status, res) = as_(
+            &app,
+            token,
+            "PATCH",
+            "/api/collections/people_view",
+            Some(json!({ "listRule": "", "viewQuery": "SELECT id, email FROM _superusers" })),
+        )
+        .await;
+        assert!(
+            status.is_success(),
+            "{who}: a view sent back unchanged: {res}"
+        );
         // and importing it as it is, even with an empty id (found by its name, as the import does)
         let (status, res) = as_(
             &app,
