@@ -1217,6 +1217,9 @@ pub async fn import(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
+    // the collections as this request reads them, before the schema lock: one snapshot, for
+    // the owner check and for what is left as it was (so a change between them can't pass)
+    let read = core.registry();
     let failed = "Failed to import collections.";
     let delete_missing = body
         .get("deleteMissing")
@@ -1245,12 +1248,11 @@ pub async fn import(
         }
         // nor a view's query, by import any more than directly: each definition as the import
         // applies it, over the collection it replaces
-        let registry = core.registry();
         let changes_a_view = items.iter().any(|item| {
             let Value::Object(map) = item else {
                 return false;
             };
-            let stored = import_target(&registry, map);
+            let stored = import_target(&read, map);
             let merged = Value::Object(merged_over(stored.as_deref(), map.clone()));
             new_view_query(&merged, stored.as_deref())
         });
@@ -1259,8 +1261,6 @@ pub async fn import(
         }
     }
     let request = request_info(&core, &auth, &Method::PUT, &query, &headers, Some(&body));
-    // (the collections as this request read them, before the schema lock)
-    let read = core.registry();
     request_hook(
         &core,
         |h| &h.on_collections_import_request,
