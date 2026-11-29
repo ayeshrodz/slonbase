@@ -1480,9 +1480,10 @@ async fn restricted_roles_cannot_change_the_oauth2_links() {
                 None,
             )
             .await;
-            assert!(
-                status.is_client_error(),
-                "{who}: truncate {target}: {status} {res}"
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: truncate {target}: {res}"
             );
             // nor open the collection to everyone, which would let anyone link
             let (status, res) = as_(

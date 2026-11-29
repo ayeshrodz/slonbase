@@ -669,6 +669,18 @@ pub async fn unlink_external_auth(
     let core = app.core()?;
     let c = auth_collection(&core, &collection)?;
     owner_or_superuser(&auth, &c, &id)?;
+    // a link to a superuser signs in as them: a restricted role unlinks only its own account
+    // (as the guard allows), an owner anyone's
+    if c.is_superusers()
+        && auth
+            .role
+            .is_some_and(|role| role != crate::roles::Role::Owner)
+        && auth.superuser.as_ref().is_some_and(|me| me.id() != id)
+    {
+        return Err(ApiError::forbidden(
+            "Only owners can unlink another superuser's account.",
+        ));
+    }
     let client = core.db().get().await.map_err(pool_error)?;
     let deleted = client
         .execute(
