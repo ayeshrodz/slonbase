@@ -6201,6 +6201,8 @@ a.section-title:hover {
   animation-delay: calc(var(--i, 0) * 20ms);
 }
 .coll-card:hover {
+  /* the whole card is a link: its text isn't underlined (the global link style would) */
+  text-decoration: none;
   border-color: color-mix(in srgb, var(--accent), transparent 55%);
   box-shadow: var(--shadow-2);
   transform: translateY(-1px);

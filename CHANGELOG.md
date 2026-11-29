@@ -53,6 +53,9 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **A live demo is linked from the website and the README**, with a new guide, "Live demo"
+  (`docs/demo.md`): the demo's sign-in, what can be tried there and what the demo deployment
+  switches off. The restrictions belong to that deployment, not to the software.
 - **No realtime event, and no `record.updated` automation, for an update of secret fields only**
   (a password reset of a verified account, signing out everywhere): nothing that is seen changed,
   so subscribers aren't told it happened. An update that changes nothing still writes one, as
@@ -68,6 +71,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **The collection cards on the Data page underlined all their text when the pointer was over
+  them.** The whole card is a link, and the dashboard's link style applied to everything in it;
+  the card now only lifts and takes its accent border, as the Overview cards do.
 - **Two settings saves at once could undo one another.** `PATCH /api/settings` saved every
   section as it was read before the lock, so a change to another section, on this instance or
   another, could be put back. It now applies what the request sent (and what a hook changed of

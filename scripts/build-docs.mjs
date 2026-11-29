@@ -20,7 +20,7 @@ const out = path.resolve(process.argv[2] || "site-out/docs");
 
 // the guides, in reading order
 const SECTIONS = [
-  { title: "About slonbase", pages: ["about", "features", "licensing", "privacy"] },
+  { title: "About slonbase", pages: ["about", "features", "demo", "licensing", "privacy"] },
   { title: "Get started", pages: ["quickstart", "installation", "configuration", "deployment", "scaling", "platforms"] },
   { title: "Build", pages: ["api", "extending", "automations", "migrations", "projects"] },
   { title: "Move over", pages: ["migrating-from-pocketbase"] },
@@ -31,6 +31,7 @@ const SECTIONS = [
 const SHORT = {
   about: "About",
   features: "Features",
+  demo: "Live demo",
   licensing: "License",
   privacy: "Privacy",
   quickstart: "Quickstart",
@@ -60,6 +61,7 @@ const BLURB = {
   licensing: "slonbase is licensed under Apache 2.0: what you can do, the trademark policy, the contributor agreement and what stays free.",
   privacy: "What slonbase collects (nothing) and how this website counts visits, with consent.",
   features: "Everything it does: data and API, auth, realtime, files, dashboard, projects, scale and operations.",
+  demo: "Try the slonbase dashboard in your browser, with the demo sign-in, what you can do there and what the demo switches off.",
   quickstart: "From a bare Linux server to a working backend with an API, sign-in and realtime in five minutes.",
   "slonbase-and-pocketbase": "What slonbase and PocketBase share, how they differ, and which to choose.",
   "slonbase-vs-postgrest": "A whole backend platform against a lean REST layer, with measured differences.",
@@ -88,6 +90,7 @@ const SEO_TITLE = {
   licensing: "slonbase license: Apache 2.0, free to use, modify and host",
   privacy: "slonbase privacy: no telemetry in the software, consent-based analytics on the website",
   features: "slonbase features: API, auth, realtime, files and a dashboard on PostgreSQL",
+  demo: "slonbase live demo: try the dashboard in your browser",
   quickstart: "Quickstart: a self-hosted backend on PostgreSQL in five minutes",
   "slonbase-and-pocketbase": "slonbase and PocketBase: how they differ",
   "slonbase-vs-postgrest": "slonbase vs PostgREST: a backend platform or a REST layer",
