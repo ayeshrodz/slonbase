@@ -61,7 +61,9 @@ console: on slonbase's own connection, a statement can switch back with `RESET R
 *Run SQL* step (or a cron job of that type) is the console on a schedule: owners only, only with the console on, writes only
 when the console allows them, as the console's role and with its limits. A view's query runs SQL
 too: writing one, or trying one, is also an owner's, and so is writing the links of accounts to
-OAuth2 providers (`_externalAuths`), since a link to a superuser signs in as them.
+OAuth2 providers (`_externalAuths`), since a link to a superuser signs in as them. That covers
+the collection itself: an import is checked, definition by definition, as a direct change of the
+collection it replaces. A superuser of any role can unlink their own account from a provider.
 
 **Outbound calls.** The OAuth2 avatar download and the *Call a URL* and *Send a signed
 webhook* steps of automations (and cron jobs of those types) only reach public addresses: every address a name resolves to must be public (no loopback, private,

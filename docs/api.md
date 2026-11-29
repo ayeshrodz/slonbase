@@ -158,8 +158,8 @@ the reason.
 
 **System collections:** superusers are records of the `_superusers` auth collection, and linked
 OAuth2 accounts are records of `_externalAuths`, so both are managed with the
-records API. System collections can't be renamed or deleted, and the last superuser can't be
-deleted.
+records API (writing either is an owner's). System collections can't be renamed, deleted or
+truncated, and the last superuser can't be deleted.
 
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause.

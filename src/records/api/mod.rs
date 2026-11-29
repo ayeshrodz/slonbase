@@ -492,6 +492,14 @@ pub async fn truncate(
             "The superusers collection can't be truncated.",
         ));
     }
+    // the system collections hold the accounts' sign-in data (the OAuth2 links): their records
+    // come and go with the accounts and their sign-ins, never all at once
+    if c.system {
+        return Err(ApiError::bad_request(format!(
+            "The {} collection can't be truncated.",
+            c.name
+        )));
+    }
     if c.is_view() {
         return Err(ApiError::bad_request("View collections are read-only."));
     }

@@ -683,5 +683,7 @@ pub async fn unlink_external_auth(
     if deleted == 0 {
         return Err(ApiError::not_found());
     }
+    // the link's record is gone: totals and subscribers hear of it, as of any delete
+    crate::realtime::written(&core);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
