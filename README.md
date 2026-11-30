@@ -25,6 +25,7 @@
   <a href="https://slonbase.com/">Website</a> ·
   <a href="https://slonbase.com/docs/features/">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="https://demo.slonbase.com/_/">Live demo</a> ·
   <a href="docs/installation.md">Install</a> ·
   <a href="docs/api.md">API</a> ·
   <a href="docs/extending.md">Hooks</a> ·
