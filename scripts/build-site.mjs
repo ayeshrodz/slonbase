@@ -100,6 +100,12 @@ function test() {
   check(compare(version("2.8.0-rc.2"), version("2.8.0")) < 0 && compare(version("2.8.0-rc.2"), version("2.8.0-rc.10")) < 0, "versions order");
   const n = notes(rel("v2.7.1").body);
   check(n.lead === "A lead" && n.summary === "A summary." && n.items.join() === "One,Two,Three", "notes are read");
+  // a release without enough "Added" lists the headlines of its security fixes, changes or fixes instead
+  const fixes = (extra) => notes(`**A lead.** A summary.\n\n${extra}`).items.join();
+  check(fixes("### Security\n\n- **S1.** a\n- **S2.** b\n- **S3.** c\n\n### Fixed\n\n- **F1.** a\n- **F2.** b\n- **F3.** c\n") === "S1,S2,S3", "a release of fixes lists its security headlines");
+  check(fixes("### Added\n\n- **A1.** a\n- **A2.** b\n\n### Fixed\n\n- **F1.** a\n- **F2.** b\n- **F3.** c\n") === "F1,F2,F3", "too few added: the first section with three");
+  check(fixes("### Added\n\n- **A1.** a\n- **A2.** b\n- **A3.** c\n\n### Security\n\n- **S1.** a\n- **S2.** b\n- **S3.** c\n") === "A1,A2,A3", "enough added: only those");
+  check(fixes("### Added\n\n- **A1.** a\n- **A2.** b\n\n### Fixed\n\n- **F1.** a\n") === "A1,A2", "fewer than three anywhere: the added ones, as before (the card shows none)");
   // the page itself fills, with and without a candidate, and its regions survive a second fill
   const page = fs.readFileSync(path.join(ROOT, "site/index.html"), "utf8");
   const one = fill(page, pick([rel("v2.7.1")]));

@@ -43,19 +43,30 @@ export function pick(releases) {
 
 /**
  * What a release says, from its notes: the bold lead of the first paragraph, the rest of that
- * paragraph, and the bold headlines under "Added" (the changelog's own layout).
+ * paragraph, and the bold headlines of its changes (the changelog's own layout): those under
+ * "Added" when there are at least three, else the first of "Security", "Changed" and "Fixed" that
+ * has three (a release of fixes has no "Added").
  */
 export function notes(body) {
   body = String(body || "");
   const first = body.split(/\n\s*\n/)[0] || "";
   const lead = ((first.match(/^\*\*([^*]+?)\*\*/) || [])[1] || "").replace(/[:.]$/, "");
   const summary = first.replace(/^\*\*[^*]+\*\*\s*/, "").replace(/\s+/g, " ").trim();
-  const added = (body.split(/^### Added\s*$/m)[1] || "").split(/^### /m)[0];
-  const items = [];
-  for (const chunk of added.split(/^- /m)) {
-    const m = chunk.match(/^\*\*([^*]+?)\*\*/);
-    if (m) items.push(m[1].replace(/[:.]$/, ""));
+  const headlines = (section) => {
+    const text = (body.split(new RegExp(`^### ${section}\\s*$`, "m"))[1] || "").split(/^### /m)[0];
+    const found = [];
+    for (const chunk of text.split(/^- /m)) {
+      const m = chunk.match(/^\*\*([^*]+?)\*\*/);
+      if (m) found.push(m[1].replace(/[:.]$/, ""));
+    }
+    return found;
+  };
+  let items = [];
+  for (const section of ["Added", "Security", "Changed", "Fixed"]) {
+    items = headlines(section);
+    if (items.length >= 3) break;
   }
+  if (items.length < 3) items = headlines("Added");
   return { lead, summary, items };
 }
 
