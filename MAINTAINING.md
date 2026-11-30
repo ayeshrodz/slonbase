@@ -115,7 +115,12 @@ The project page, its 404 page and the documentation share the dashboard's desig
 are out of date, or when a colour is written outside them). The release pill, the release cards and the version-dependent install commands of the project
 page are filled at deploy time by `scripts/build-site.mjs` from the releases (a release candidate
 newer than the release gets a Preview card and switch); the page refreshes them from GitHub's API
-with the same rules (`site/release.js`). `site/test/run.sh` checks the pages on
+with the same rules (`site/release.js`). A release card carries a label beside the version, the kind of
+update it is, worked out from the release's notes: *Security update* (a "Security" section and fewer than
+three headlines under "Added"), *Feature update* (three or more under "Added"), *Full release* (both),
+else *Maintenance update*. To name the type yourself, put `<!-- release-type: security -->` (or `feature`,
+`full`, `maintenance`) anywhere in the release's changelog section: it is invisible in the notes.
+`site/test/run.sh` checks the pages on
 phones, a tablet and desktops in both themes (CI runs it too).
 
 The build fails on a link to a page or heading that doesn't exist (CI runs it). A new guide goes

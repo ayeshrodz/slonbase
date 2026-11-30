@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { REPO, pick, regions, softwareFacts, notes, version, compare, commands } from "../site/release.js";
+import { REPO, pick, regions, softwareFacts, notes, releaseType, version, compare, commands } from "../site/release.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REGIONS = ["pill", "release", "channel", "cmd-linux", "cmd-bin", "cmd-mac", "cmd-win", "cmd-docker", "cmd-apt", "cmd-dnf"];
@@ -100,6 +100,16 @@ function test() {
   check(compare(version("2.8.0-rc.2"), version("2.8.0")) < 0 && compare(version("2.8.0-rc.2"), version("2.8.0-rc.10")) < 0, "versions order");
   const n = notes(rel("v2.7.1").body);
   check(n.lead === "A lead" && n.summary === "A summary." && n.items.join() === "One,Two,Three", "notes are read");
+  // what kind of update a release is, from its notes (or its own say-so)
+  const kind = (extra) => releaseType(`**A lead.** A summary.\n\n${extra}`).key;
+  const added3 = "### Added\n\n- **A1.** a\n- **A2.** b\n- **A3.** c\n\n";
+  const sec = "### Security\n\n- **S1.** a\n\n";
+  check(kind(sec + "### Fixed\n\n- **F1.** a\n") === "security", "security fixes, few features: a security update");
+  check(kind(added3 + "### Changed\n\n- **C1.** a\n") === "feature", "three or more features: a feature update");
+  check(kind(added3 + sec) === "full", "features and security fixes: a full release");
+  check(kind("### Fixed\n\n- **F1.** a\n") === "maintenance" && kind("### Added\n\n- **A1.** a\n- **A2.** b\n") === "maintenance", "fixes, or under three features: a maintenance update");
+  check(kind(sec + "<!-- release-type: feature -->\n") === "feature" && kind(sec + "<!-- release-type: nonsense -->\n") === "security", "a release can name its type; an unknown one is ignored");
+  check(/<span class="rel-type" data-type="feature">Feature update<\/span>/.test(regions(pick([rel("v2.7.1")])).release), "the card shows the type beside the version");
   // a release without enough "Added" lists the headlines of its security fixes, changes or fixes instead
   const fixes = (extra) => notes(`**A lead.** A summary.\n\n${extra}`).items.join();
   check(fixes("### Security\n\n- **S1.** a\n- **S2.** b\n- **S3.** c\n\n### Fixed\n\n- **F1.** a\n- **F2.** b\n- **F3.** c\n") === "S1,S2,S3", "a release of fixes lists its security headlines");
