@@ -52,22 +52,43 @@ export function notes(body) {
   const first = body.split(/\n\s*\n/)[0] || "";
   const lead = ((first.match(/^\*\*([^*]+?)\*\*/) || [])[1] || "").replace(/[:.]$/, "");
   const summary = first.replace(/^\*\*[^*]+\*\*\s*/, "").replace(/\s+/g, " ").trim();
-  const headlines = (section) => {
-    const text = (body.split(new RegExp(`^### ${section}\\s*$`, "m"))[1] || "").split(/^### /m)[0];
-    const found = [];
-    for (const chunk of text.split(/^- /m)) {
-      const m = chunk.match(/^\*\*([^*]+?)\*\*/);
-      if (m) found.push(m[1].replace(/[:.]$/, ""));
-    }
-    return found;
-  };
   let items = [];
   for (const section of ["Added", "Security", "Changed", "Fixed"]) {
-    items = headlines(section);
+    items = headlines(body, section);
     if (items.length >= 3) break;
   }
-  if (items.length < 3) items = headlines("Added");
+  if (items.length < 3) items = headlines(body, "Added");
   return { lead, summary, items };
+}
+
+/** The bold headlines of the entries under a changelog heading (`### Added`, say). */
+function headlines(body, section) {
+  const text = (body.split(new RegExp(`^### ${section}\\s*$`, "m"))[1] || "").split(/^### /m)[0];
+  const found = [];
+  for (const chunk of text.split(/^- /m)) {
+    const m = chunk.match(/^\*\*([^*]+?)\*\*/);
+    if (m) found.push(m[1].replace(/[:.]$/, ""));
+  }
+  return found;
+}
+
+const TYPES = { security: "Security update", feature: "Feature update", full: "Full release", maintenance: "Maintenance update" };
+
+/**
+ * What kind of update a release is, for the label beside its version: a *security update* (security
+ * fixes, and fewer than three new features), a *feature update* (three or more under "Added"), a
+ * *full release* (both), else a *maintenance update* (fixes and changes). A release's notes can say
+ * it themselves, with `<!-- release-type: security|feature|full|maintenance -->` anywhere in them
+ * (invisible where the notes are shown).
+ */
+export function releaseType(body) {
+  body = String(body || "");
+  const marked = (body.match(/<!--\s*release-type:\s*([a-z]+)\s*-->/) || [])[1];
+  if (marked && TYPES[marked]) return { key: marked, label: TYPES[marked] };
+  const security = /^### Security\s*$/m.test(body);
+  const features = headlines(body, "Added").length >= 3;
+  const key = features ? (security ? "full" : "feature") : security ? "security" : "maintenance";
+  return { key, label: TYPES[key] };
 }
 
 export function escape(s) {
@@ -220,11 +241,12 @@ export function regions({ stable, preview }) {
 
   const card = (rel, kind) => {
     const n = notes(rel.body);
+    const type = releaseType(rel.body);
     const items = n.items.length >= 3 ? n.items.slice(0, 6) : [];
     return `<div class="release${kind === "preview" ? " preview" : ""}">
       <div class="rel-head">
         <div class="kind">${kind === "preview" ? "Preview: a release candidate" : "Latest release"}</div>
-        <div class="ver">${escape(rel.tag_name)}</div>
+        <div class="ver">${escape(rel.tag_name)}<span class="rel-type" data-type="${type.key}">${type.label}</span></div>
         <div class="date">${escape(longDate(rel.published_at))}</div>
         <p>${inline(n.summary || n.lead)}</p>
         <a class="btn" href="${escape(rel.html_url)}">Release notes →</a>

@@ -515,12 +515,16 @@ table.cmp { width: 100%; border-collapse: collapse; min-width: 720px; font-size:
 .rel-head .kind { font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 12px; }
 .rel-list p { margin: 0; color: var(--muted); }
 .rel-head { padding: 32px; border-right: 1px solid var(--line); background: linear-gradient(160deg, var(--accent-soft), transparent 60%); }
-.rel-head .ver { font: 650 44px/1 var(--font); font-stretch: 85%; letter-spacing: .01em; }
+.rel-head .ver { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font: 650 44px/1 var(--font); font-stretch: 85%; letter-spacing: .01em; }
+.rel-type { --c: var(--muted); display: inline-flex; align-items: center; padding: 5px 11px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--c), transparent 68%); background: color-mix(in srgb, var(--c), transparent 90%); color: color-mix(in srgb, var(--c), var(--ink) 25%); font: 600 11px/1 var(--mono); font-stretch: 100%; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+.rel-type[data-type="security"] { --c: var(--warn); }
+.rel-type[data-type="feature"] { --c: var(--accent); }
+.rel-type[data-type="full"] { --c: var(--info); }
 .rel-head .date { font: 500 12px var(--mono); color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin: 10px 0 14px; }
 .rel-head p { color: var(--ink-3); font-size: 15px; margin: 0 0 22px; }
-.rel-list { list-style: none; margin: 0; padding: 26px 30px; display: grid; gap: 12px; align-content: start; }
-.rel-list li { position: relative; padding-left: 26px; color: var(--ink-3); font-size: 15px; }
-.rel-list li::before { content: ""; position: absolute; left: 0; top: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.rel-list { list-style: none; margin: 0; padding: 32px 36px; display: grid; gap: 20px; align-content: center; }
+.rel-list li { position: relative; padding-left: 28px; color: var(--ink-3); font-size: 15px; line-height: 1.5; }
+.rel-list li::before { content: ""; position: absolute; left: 0; top: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 @media (max-width: 860px) { .release { grid-template-columns: 1fr; } .rel-head { border-right: 0; border-bottom: 1px solid var(--line); } }
 .story { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 26px 30px; }
 .story h3 { font-size: 20px; } .story p { color: var(--muted); margin: 6px 0 0; max-width: 560px; }

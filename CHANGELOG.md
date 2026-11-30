@@ -8,6 +8,13 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Changed
+
+- **The project page's release card says what kind of update a release is**, with a label beside
+  its version: a security update, a feature update, a full release or a maintenance update, worked
+  out from the release's notes (a release's changelog section can name its type with
+  `<!-- release-type: ... -->`). The card's list is centred in its panel and more spaced.
+
 ### Fixed
 
 - **The project page's release card was empty for a release without an "Added" section**, such as
