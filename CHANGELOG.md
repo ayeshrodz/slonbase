@@ -8,6 +8,10 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.7.2] - 2026-11-30
+
+**Security fixes for restricted roles, and fixes to settings, hooks and filters.** Developers and admins can no longer link an OAuth2 account to a superuser or write a view's query, connecting an existing database and deleting SQL automations take an owner, and checked outbound requests never go through a proxy. Two settings saves at once no longer undo each other, idle JavaScript runtimes stop, and several filters, rules and hook responses are corrected. The website now links a live demo.
+
 ### Security
 
 - **Developers and admins could link an OAuth2 account to a superuser.** They could write records
@@ -27,7 +31,8 @@ changes, listed in its **Upgrading** section.
   one through the API runs the new query as the role (for no rows) and refuses it if the role may
   not read the tables and views it names. Saved views are still read as slonbase's role, views
   saved before keep working and their rules still change, and imports by the server itself
-  (hooks, `import-pocketbase`) are unchanged.
+  (hooks, `import-pocketbase`) are unchanged. As for the console, the role is a guard against
+  mistakes, not a boundary against owners.
 - **Connecting a database that already holds an installation checks its owner's credentials.**
   `POST /api/projects` with a `databaseUrl` attached an existing installation without checking
   the superuser credentials sent with it, unlike the first-run setup. They are now checked, the
@@ -2247,7 +2252,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...HEAD
+[2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
 [2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
