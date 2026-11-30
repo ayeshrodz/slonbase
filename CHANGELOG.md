@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ## [2.7.2] - 2026-11-30
 
+**Security fixes for restricted roles, and fixes to settings, hooks and filters.** Developers and admins can no longer link an OAuth2 account to a superuser or write a view's query, connecting an existing database and deleting SQL automations take an owner, and checked outbound requests never go through a proxy. Two settings saves at once no longer undo each other, idle JavaScript runtimes stop, and several filters, rules and hook responses are corrected. The website now links a live demo.
+
 ### Security
 
 - **Developers and admins could link an OAuth2 account to a superuser.** They could write records
