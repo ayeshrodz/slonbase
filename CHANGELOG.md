@@ -31,7 +31,8 @@ changes, listed in its **Upgrading** section.
   one through the API runs the new query as the role (for no rows) and refuses it if the role may
   not read the tables and views it names. Saved views are still read as slonbase's role, views
   saved before keep working and their rules still change, and imports by the server itself
-  (hooks, `import-pocketbase`) are unchanged.
+  (hooks, `import-pocketbase`) are unchanged. As for the console, the role is a guard against
+  mistakes, not a boundary against owners.
 - **Connecting a database that already holds an installation checks its owner's credentials.**
   `POST /api/projects` with a `databaseUrl` attached an existing installation without checking
   the superuser credentials sent with it, unlike the first-run setup. They are now checked, the
