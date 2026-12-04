@@ -576,7 +576,7 @@ impl MigrationRuntime {
                 let started = new_runtime(&shared);
                 for job in receiver {
                     let result = match &started {
-                        Ok((rt, ctx)) => run_file(rt, ctx, &job),
+                        Ok((_rt, ctx)) => run_file(ctx, &job),
                         Err(err) => Err(err.clone()),
                     };
                     let _ = job.reply.send(result);
@@ -664,7 +664,7 @@ fn new_runtime(shared: &Arc<Shared>) -> Result<(Runtime, Context), String> {
 
 /// Evaluates a migration file and runs its up or down function, with the native calls
 /// routed to the migration's transaction.
-fn run_file(rt: &Runtime, ctx: &Context, job: &Job) -> Result<(), String> {
+fn run_file(ctx: &Context, job: &Job) -> Result<(), String> {
     CURRENT.with(|c| *c.borrow_mut() = Some(job.ctx.clone()));
     let result = ctx.with(|ctx| -> Result<(), String> {
         let mut options = rquickjs::context::EvalOptions::default();
@@ -693,11 +693,8 @@ fn run_file(rt: &Runtime, ctx: &Context, job: &Job) -> Result<(), String> {
             None => Ok(()),
         }
     });
-    while rt.is_job_pending() {
-        if rt.execute_pending_job().is_err() {
-            break;
-        }
-    }
+    // promises the migration created (draining stops at the first job that throws)
+    let _ = ctx.with(|ctx| ctx.drain_jobs());
     CURRENT.with(|c| c.borrow_mut().take());
     super::native::set_uploads(Vec::new());
     result

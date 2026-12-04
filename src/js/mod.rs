@@ -591,13 +591,8 @@ fn worker(
         // promises created by the handler
         // (one that fails leaves the others unrun and the runtime in a state nobody chose,
         // out of memory among the causes: the runtime is replaced)
-        let mut drained = true;
-        while rt.is_job_pending() {
-            if rt.execute_pending_job().is_err() {
-                drained = false;
-                break;
-            }
-        }
+        // (draining stops at the first job that throws)
+        let drained = ctx.with(|ctx| ctx.drain_jobs().is_ok());
         slot.borrow_mut().take();
         native::set_uploads(Vec::new());
         crate::origin::set_thread(None);
