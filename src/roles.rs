@@ -106,26 +106,70 @@ fn superuser_action(rest: &str) -> bool {
         && !rest.starts_with("impersonate")
 }
 
-/// The path with a collection's id replaced by its name (`/api/collections/pbc_…/records` becomes
-/// `/api/collections/_superusers/records`), so that a role's rules, which are written for names,
-/// apply however the collection is addressed.
-pub fn canonical_path(path: &str, registry: &crate::collections::store::Registry) -> String {
-    const PREFIX: &str = "/api/collections/";
-    if let Some(rest) = path.strip_prefix(PREFIX) {
+/// The path with its collection segment as the handlers see it: percent-decoded, as the router
+/// decodes a path parameter, and with a collection's id replaced by its name
+/// (`/api/collections/pbc_…/records` and `/api/collections/%5Fsuperusers/records` both become
+/// `/api/collections/_superusers/records`), so that a role's rules, the superusers' IP allowlist,
+/// rate limits and upload caps, which are written for names, apply however the collection is
+/// addressed. The segment after `/api/collections/` and `/api/files/` is the one rewritten.
+///
+/// `None` when that segment can't be what a handler reads as a collection: not UTF-8 once
+/// decoded, or holding an encoded `/`. The guard refuses such a request.
+pub fn canonical_path(
+    path: &str,
+    registry: &crate::collections::store::Registry,
+) -> Option<String> {
+    for prefix in ["/api/collections/", "/api/files/"] {
+        let Some(rest) = path.strip_prefix(prefix) else {
+            continue;
+        };
         let (segment, tail) = match rest.split_once('/') {
             Some((segment, tail)) => (segment, Some(tail)),
             None => (rest, None),
         };
-        if let Some(collection) = registry.get(segment) {
-            if collection.name != segment {
-                return match tail {
-                    Some(tail) => format!("{PREFIX}{}/{tail}", collection.name),
-                    None => format!("{PREFIX}{}", collection.name),
-                };
-            }
+        let decoded = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .ok()?;
+        if decoded.contains('/') {
+            return None;
         }
+        let name = match registry.get(&decoded) {
+            Some(collection) => collection.name.clone(),
+            None => decoded.into_owned(),
+        };
+        if name == segment {
+            return Some(path.to_string());
+        }
+        return Some(match tail {
+            Some(tail) => format!("{prefix}{name}/{tail}"),
+            None => format!("{prefix}{name}"),
+        });
     }
-    path.to_string()
+    Some(path.to_string())
+}
+
+/// Whether `auth`, a superuser with a role less than owner's, may write a record of `c` in a
+/// handler: the superusers and their OAuth2 links are an owner's to write, but for a superuser
+/// updating their own record. The guard decides this first from the request's path; this check
+/// is where the write happens, so a path the guard read differently can't get past it.
+pub fn may_write_record(
+    c: &crate::collections::model::Collection,
+    auth: &RequestAuth,
+    own_update: Option<&str>,
+) -> bool {
+    let Some(role) = auth.role else {
+        return true;
+    };
+    if role == Role::Owner {
+        return true;
+    }
+    if c.name == crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME {
+        return false;
+    }
+    if !c.is_superusers() {
+        return true;
+    }
+    own_update.is_some_and(|id| auth.superuser.as_ref().is_some_and(|su| su.id() == id))
 }
 
 /// Whether `role` may make a request (`method` and the installation's `path`).

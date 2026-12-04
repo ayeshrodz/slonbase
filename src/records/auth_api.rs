@@ -710,6 +710,17 @@ pub async fn impersonate(
     let core = app.core()?;
     ctx.auth.require_superuser()?;
     let c = auth_collection(&core, &collection)?;
+    // (the guard decides this first from the path; checked here too, where the token is made)
+    if let Some(role) = ctx.auth.role {
+        let allowed = role == crate::roles::Role::Owner
+            || (role >= crate::roles::Role::Admin && !c.is_superusers());
+        if !allowed {
+            return Err(ApiError::forbidden(format!(
+                "Your role ({}) doesn't allow this.",
+                role.as_str()
+            )));
+        }
+    }
     let duration = match body.get("duration").and_then(Value::as_i64) {
         None | Some(0) => None,
         Some(d) if (1..=365 * 86_400).contains(&d) => Some(d),

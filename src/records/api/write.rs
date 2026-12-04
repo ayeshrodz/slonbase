@@ -245,6 +245,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
 ) -> Result<Value, ApiError> {
     let (core, auth, request) = (ctx.core, ctx.auth, ctx.request);
     ensure_allowed(c, RuleAction::Create, auth)?;
+    ensure_role_may_write(c, auth, None)?;
     let failed = "Failed to create record.";
 
     // only superusers and managers can create verified records: with a manage rule that is a
@@ -423,6 +424,7 @@ pub(super) async fn update_checked(
 ) -> Result<Value, ApiError> {
     let (core, auth, request) = (ctx.core, ctx.auth, ctx.request);
     ensure_allowed(c, RuleAction::Update, auth)?;
+    ensure_role_may_write(c, auth, Some(id))?;
     let failed = "Failed to update record.";
 
     // the rule is checked against the current record (with @request.body available)
@@ -642,6 +644,7 @@ pub(super) async fn delete_checked(
 ) -> Result<(), ApiError> {
     let (auth, request) = (ctx.auth, ctx.request);
     ensure_allowed(c, RuleAction::Delete, auth)?;
+    ensure_role_may_write(c, auth, None)?;
     let mut params = Params::default();
     let id_param = params.push(id.to_string());
     let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
@@ -831,4 +834,20 @@ pub(super) async fn check_relations(
         }
     }
     Ok(())
+}
+
+/// A dashboard role's limit on writing the superusers and their OAuth2 links, where the write
+/// happens (see [`crate::roles::may_write_record`]).
+fn ensure_role_may_write(
+    c: &Collection,
+    auth: &RequestAuth,
+    own_update: Option<&str>,
+) -> Result<(), ApiError> {
+    if crate::roles::may_write_record(c, auth, own_update) {
+        return Ok(());
+    }
+    let role = auth.role.map(|r| r.as_str()).unwrap_or_default();
+    Err(ApiError::forbidden(format!(
+        "Your role ({role}) doesn't allow this."
+    )))
 }

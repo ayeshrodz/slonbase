@@ -699,9 +699,13 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         Some(token) => authenticate(&core, &token).await,
         None => RequestAuth::default(),
     };
-    let path = request.uri().path().to_string();
-    // roles are written for collection names: a collection's id means the same thing
-    let role_path = crate::roles::canonical_path(&path, &core.registry());
+    // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and
+    // upload caps are written for collection names, and a collection's id or a percent-encoded
+    // name means the same thing to the handler
+    let Some(path) = crate::roles::canonical_path(request.uri().path(), &core.registry()) else {
+        return ApiError::bad_request("Invalid collection in the request path.").into_response();
+    };
+    let role_path = path.clone();
     // held until the response is ready when a superuser is deleted (see below)
     // a delete of a superuser that has committed is settled (its files, its hooks) even when the
     // client goes away while that happens

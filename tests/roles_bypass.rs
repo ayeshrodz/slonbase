@@ -115,7 +115,12 @@ async fn restricted_roles_cannot_reach_superusers_another_way() {
         ("admin", &admin),
         ("viewer", &viewer),
     ] {
-        for target in ["_superusers", SUPERUSERS_ID] {
+        for target in [
+            "_superusers",
+            SUPERUSERS_ID,
+            "%5Fsuperusers",
+            "_%73uperusers",
+        ] {
             n += 1;
             let (status, res) = as_(
                 &app,
@@ -180,7 +185,12 @@ async fn restricted_roles_cannot_reach_superusers_another_way() {
         ("admin", &admin),
         ("viewer", &viewer),
     ] {
-        for target in ["_superusers", SUPERUSERS_ID] {
+        for target in [
+            "_superusers",
+            SUPERUSERS_ID,
+            "%5Fsuperusers",
+            "_%73uperusers",
+        ] {
             n += 1;
             let (status, res) = as_(
                 &app,
@@ -215,7 +225,7 @@ async fn restricted_roles_cannot_reach_superusers_another_way() {
         "providerId": "planted",
     });
     for (who, token) in [("developer", &developer), ("admin", &admin)] {
-        for target in ["_externalAuths", "pbc_2281828961"] {
+        for target in ["_externalAuths", "pbc_2281828961", "%5FexternalAuths"] {
             let (status, res) = as_(
                 &app,
                 token,
@@ -365,7 +375,12 @@ async fn api_keys_cannot_edit_their_owner() {
         .await;
         assert_eq!(status, StatusCode::OK, "{key}");
         let key = key["key"].as_str().unwrap().to_string();
-        for target in ["_superusers", SUPERUSERS_ID] {
+        for target in [
+            "_superusers",
+            SUPERUSERS_ID,
+            "%5Fsuperusers",
+            "_%73uperusers",
+        ] {
             let uri = format!("/api/collections/{target}/records/{owner_id}");
             let (status, res) = as_(
                 &app,
@@ -405,6 +420,132 @@ async fn api_keys_cannot_edit_their_owner() {
         "PATCH",
         &format!("/api/collections/_superusers/records/{owner_id}"),
         Some(json!({ "password": "new-owner-password-1", "passwordConfirm": "new-owner-password-1", "oldPassword": ADMIN_PASSWORD })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    tdb.drop_db().await;
+}
+
+/// A percent-encoded collection name is the same collection to the guard as to the handler:
+/// a restricted role can't make an owner, change one, or sign in as one by encoding a letter of
+/// `_superusers` (the router decodes it; the guard once read it as written).
+#[tokio::test]
+async fn an_encoded_collection_name_is_the_same_collection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let developer = member(&app, &owner, "dev@example.com", "developer").await;
+    let admin = member(&app, &owner, "lead@example.com", "admin").await;
+    let (status, key) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "admin key", "role": "admin" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let admin_key = key["key"].as_str().unwrap().to_string();
+    let before = superuser_count(&app, &owner).await;
+    for (who, token) in [
+        ("developer", &developer),
+        ("admin", &admin),
+        ("admin key", &admin_key),
+    ] {
+        for target in [
+            "%5Fsuperusers",
+            "%5fsuperusers",
+            "_super%75sers",
+            "%5F%73%75%70%65%72%75%73%65%72%73",
+        ] {
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                &format!("/api/collections/{target}/records"),
+                Some(json!({ "email": "planted@example.com", "password": "planted-password-1", "passwordConfirm": "planted-password-1" })),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: create via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "PATCH",
+                &format!("/api/collections/{target}/records/{owner_id}"),
+                Some(json!({ "password": "hijacked-password-1", "passwordConfirm": "hijacked-password-1" })),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: change owner via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "DELETE",
+                &format!("/api/collections/{target}/records/{owner_id}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: delete owner via {target}: {res}"
+            );
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                &format!("/api/collections/{target}/impersonate/{owner_id}"),
+                Some(json!({})),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{who}: impersonate owner via {target}: {res}"
+            );
+        }
+        // a segment the handler couldn't read as a collection is refused outright
+        for target in ["%FF", "_superusers%2Frecords"] {
+            let (status, res) = as_(
+                &app,
+                token,
+                "POST",
+                &format!("/api/collections/{target}/records"),
+                Some(json!({})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{who}: {target}: {res}");
+        }
+    }
+    assert_eq!(superuser_count(&app, &owner).await, before);
+    // the owner's password is unchanged
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/auth-with-password",
+        &[],
+        Some(json!({ "identity": ADMIN_EMAIL, "password": ADMIN_PASSWORD })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // an owner addresses the collection however they like
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/%5Fsuperusers/records",
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
@@ -1466,7 +1607,7 @@ async fn restricted_roles_cannot_change_the_oauth2_links() {
     let owner_link = &links[0];
 
     for (who, token) in [("developer", &developer), ("admin", &admin)] {
-        for target in ["_externalAuths", "pbc_2281828961"] {
+        for target in ["_externalAuths", "pbc_2281828961", "%5FexternalAuths"] {
             // re-point the owner's link at their own provider account
             let uri = format!("/api/collections/{target}/records/{owner_link}");
             let (status, res) = as_(

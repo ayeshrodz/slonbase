@@ -2222,6 +2222,7 @@ dependencies = [
  "memchr",
  "mimalloc",
  "minijinja",
+ "percent-encoding",
  "rand",
  "regex",
  "regex-syntax",

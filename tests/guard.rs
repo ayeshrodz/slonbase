@@ -99,6 +99,19 @@ async fn rate_limits() {
     .await;
     assert_eq!(body["message"], "Too Many Requests.");
     assert_eq!(body["status"], 429);
+    // the same collection written another way counts against the same rule
+    for target in ["%75sers", "u%73ers"] {
+        let (status, _) = call(
+            &app,
+            "203.0.113.1",
+            None,
+            "POST",
+            &format!("/api/collections/{target}/auth-with-password"),
+            Some(login.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{target}");
+    }
     // per client, and excluded IPs aren't limited
     assert_eq!(sign_in("203.0.113.2").await, StatusCode::BAD_REQUEST);
     for _ in 0..4 {
@@ -237,6 +250,19 @@ async fn superuser_ips() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // however the collection is written
+    for target in ["%5Fsuperusers", "_super%75sers", "pbc_3142635823"] {
+        let (status, _) = call(
+            &app,
+            "8.8.8.8",
+            None,
+            "POST",
+            &format!("/api/collections/{target}/auth-with-password"),
+            Some(login.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{target}");
+    }
     let (status, _) = call(
         &app,
         "10.1.2.3",
