@@ -1521,7 +1521,7 @@ pub fn thumbs_made(suffix: &str) -> u32 {
 /// The largest image (in bytes, as stored) a thumbnail is made of; a larger one is served as it is.
 const MAX_THUMB_SOURCE: u64 = 100 << 20;
 
-/// Thumbnails that can't be made (a document, a corrupt or enormous image), by thumbnail key and
+/// Thumbnails that can't be made (a document, a corrupt or enormous image), by the file's key and
 /// with the reason, so a request for one again isn't another read of the file. Bounded: it is
 /// emptied when it is full (a client can name files, but not make more of them than exist).
 static NOT_THUMBABLE: std::sync::Mutex<Option<HashMap<String, String>>> =
@@ -1563,13 +1563,15 @@ async fn make_missing_thumb(
     {
         return Ok(Ok(key.to_string()));
     }
-    if let Some(reason) = not_thumbable(key) {
+    // (a file that can't be resized can't be at any size: remembered by the file, not the size)
+    let original_key = file_key(collection_id, record_id, filename);
+    if let Some(reason) = not_thumbable(&original_key) {
         return Ok(Err(reason));
     }
-    let original_key = file_key(collection_id, record_id, filename);
     // what the file is comes from its first bytes, and how large it is from the storage, before
     // a permit is taken or the file is read: a request for a thumbnail of a file that can't have
     // one (a document, an enormous file) costs a short read, however many are sent
+    let mut head_error = None;
     let head = match core
         .storage()
         .open_range(&original_key, 0, SNIFF_BYTES - 1)
@@ -1585,8 +1587,12 @@ async fn make_missing_thumb(
             Some((head, size))
         }
         Ok(None) => return Ok(Err("the file was not found".into())),
-        // (an empty file has no byte to read a range of: it is no image)
-        Err(_) => None,
+        // (an empty file has no byte to read a range of: it is no image, which is checked below
+        // once the size is known; any other failure is the storage's, not the file's)
+        Err(e) => {
+            head_error = Some(e);
+            None
+        }
     };
     let total = core
         .storage()
@@ -1596,19 +1602,25 @@ async fn make_missing_thumb(
     let Some(total) = total else {
         return Ok(Err("the file was not found".into()));
     };
+    if let Some(e) = head_error {
+        if total > 0 {
+            // not remembered as an unsupported file: the storage may answer next time
+            return Err(ApiError::internal(e));
+        }
+    }
     let mime = detect_mime(
         head.as_ref().map(|(h, _)| h.as_slice()).unwrap_or_default(),
         filename,
     );
     if !THUMBABLE.contains(&mime.as_str()) {
         return Ok(Err(remember_not_thumbable(
-            key,
+            &original_key,
             format!("{mime} files can't be resized (PNG, JPEG, GIF and WebP images can)"),
         )));
     }
     if total > MAX_THUMB_SOURCE {
         return Ok(Err(remember_not_thumbable(
-            key,
+            &original_key,
             "the image is too large to be resized".into(),
         )));
     }
@@ -1648,7 +1660,7 @@ async fn make_missing_thumb(
             // a corrupt or unsupported image: serve the original instead
             tracing::debug!(error = %format!("{err:#}"), "failed to create a thumbnail");
             Ok(Err(remember_not_thumbable(
-                key,
+                &original_key,
                 "the image could not be decoded".into(),
             )))
         }

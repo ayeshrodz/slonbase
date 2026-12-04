@@ -472,7 +472,8 @@ async fn log_settings() {
     settings(
         &app,
         &token,
-        json!({ "logs": { "minLevel": 0, "slowRequestMs": 0, "maxRows": 2 } }),
+        // (the counting requests themselves are not logged, or they would be the entries counted)
+        json!({ "logs": { "minLevel": 0, "slowRequestMs": 0, "maxRows": 2, "excludePaths": ["/api/logs"] } }),
     )
     .await;
     for _ in 0..5 {
@@ -481,15 +482,20 @@ async fn log_settings() {
     assert!(eventually(async || count("").await >= 5).await);
     // the writer flushes in batches: let the earlier requests' entries land first, or one
     // arriving after the cleanup would be counted
+    // (the writer commits a batch at least every 500 ms: two equal counts that far apart mean
+    // nothing is waiting)
     let mut seen = count("").await;
-    loop {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let mut settled = false;
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
         let now = count("").await;
         if now == seen {
+            settled = true;
             break;
         }
         seen = now;
     }
+    assert!(settled, "the log entries kept arriving");
     slonbase::logs::cleanup(&tdb.pool(), 5, 2).await.unwrap();
     assert_eq!(count("").await, 2);
     tdb.drop_db().await;
