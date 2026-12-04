@@ -12,6 +12,15 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **The package scripts followed a symlink as root** ([#182](https://github.com/ayeshrodz/slonbase/issues/182)).
+  `/etc/slonbase` belongs to the service user, which could replace `config.toml` with a link and
+  have the installer change the owner and mode of its target. The post-install script now leaves a
+  link alone and never follows one.
+- **The installer put passwords in the process list** ([#202](https://github.com/ayeshrodz/slonbase/issues/202)).
+  The generated database password and the first superuser's password were command-line arguments,
+  readable by any local user while the installer ran. They now go in on standard input and in the
+  environment. `slonbase setup` reads `SLONBASE_SETUP_DATABASE_URL` for this (saved to the
+  configuration, like `--database-url`).
 - **A template filter could use gigabytes of memory** ([#200](https://github.com/ayeshrodz/slonbase/issues/200)).
   Chaining `| tojson` on a string with backslashes doubled it at every step, and the limits
   checked the result only at the end. `tojson` now refuses an input or a result over the output

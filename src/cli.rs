@@ -474,15 +474,20 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         Command::Setup { email, password } => {
             // a URL given on the command line is meant to be saved,
             // so treat it like one entered in the wizard
+            // (SLONBASE_SETUP_DATABASE_URL does the same without putting the password in the
+            // process list, which any local user can read; the installer uses it)
+            let setup_env_url = std::env::var("SLONBASE_SETUP_DATABASE_URL")
+                .ok()
+                .filter(|u| !u.trim().is_empty());
             let request_url = if url_from_flag {
                 overrides.database_url.clone()
             } else {
-                None
+                setup_env_url
             };
             let loaded = config::load(
                 &cli.config,
                 Overrides {
-                    database_url: if url_from_flag {
+                    database_url: if request_url.is_some() {
                         None
                     } else {
                         overrides.database_url.clone()
