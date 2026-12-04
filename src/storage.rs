@@ -39,8 +39,8 @@ fn valid_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// The first change count of the next local storage made (see [`Local::changes`]).
-static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The id of the next local storage made (see [`Local::changes`]).
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn check_key(key: &str) -> Result<()> {
     anyhow::ensure!(
@@ -54,11 +54,10 @@ impl Storage {
     pub fn local(root: impl Into<PathBuf>) -> Self {
         Self::Local(Local {
             root: root.into(),
-            // (each storage starts at a number no other has had, so a figure measured under an
-            // earlier one, when the settings replaced it, is never taken for current)
-            changes: std::sync::atomic::AtomicU64::new(
-                NEXT_EPOCH.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed),
-            ),
+            // (each storage has an id of its own, so a figure measured under an earlier one,
+            // when the settings replaced it, is never taken for current)
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            changes: Default::default(),
         })
     }
 
@@ -330,6 +329,7 @@ pub struct Local {
     /// Counts the writes and deletes made through this storage, so that the settings page's
     /// usage figures know when they are out of date (see `storage_info`).
     changes: std::sync::atomic::AtomicU64,
+    id: u64,
 }
 
 impl Local {
@@ -375,9 +375,13 @@ impl Local {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// How many writes and deletes were made through this storage so far.
-    pub fn changes(&self) -> u64 {
-        self.changes.load(std::sync::atomic::Ordering::Relaxed)
+    /// Which storage this is and how many writes and deletes were made through it so far: two
+    /// equal values mean nothing was written or deleted in between.
+    pub fn changes(&self) -> (u64, u64) {
+        (
+            self.id,
+            self.changes.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 }
 
@@ -427,6 +431,30 @@ mod tests {
             tokio::task::yield_now().await;
         }
         churn.await.unwrap();
+    }
+
+    /// A storage made by a settings reload never reports the change count of an earlier one, so
+    /// a usage figure measured under the old one is not taken for current.
+    #[tokio::test]
+    async fn change_counts_differ_between_storages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (Storage::local(dir.path()), Storage::local(dir.path()));
+        let counts = |s: &Storage| match s {
+            Storage::Local(l) => l.changes(),
+            _ => unreachable!(),
+        };
+        let before = counts(&old);
+        assert_ne!(before, counts(&new));
+        old.put("c/r/a.txt", Bytes::from_static(b"x"))
+            .await
+            .unwrap();
+        new.put("c/r/b.txt", Bytes::from_static(b"x"))
+            .await
+            .unwrap();
+        // one write each: the counts are equal, the storages are not
+        assert_eq!(counts(&old).1, counts(&new).1);
+        assert_ne!(counts(&old), counts(&new));
+        assert_ne!(counts(&old), before);
     }
 
     #[tokio::test]

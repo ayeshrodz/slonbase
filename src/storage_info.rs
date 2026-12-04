@@ -43,7 +43,7 @@ enum Slot {
     /// Being measured, with the last numbers meanwhile.
     Measuring(Option<Usage>),
     /// Measured at this time, when the storage had seen this many changes.
-    Done(Instant, u64, Usage),
+    Done(Instant, (u64, u64), Usage),
 }
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, Slot>> {
@@ -96,7 +96,7 @@ fn walk(root: &Path, skip: &[PathBuf]) -> Usage {
 }
 
 /// The last measured usage of `root`, measuring it again in the background when it's old.
-fn usage(root: &Path, changes: u64, skip: Vec<PathBuf>, refresh: bool) -> Option<Usage> {
+fn usage(root: &Path, changes: (u64, u64), skip: Vec<PathBuf>, refresh: bool) -> Option<Usage> {
     let mut map = cache().lock().expect("usage lock");
     let stale = match map.get(root) {
         Some(Slot::Measuring(_)) => false,
@@ -173,7 +173,7 @@ pub async fn info(
     let absolute = |p: &Path| crate::fsutil::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let changes = match storage.as_ref() {
         Storage::Local(l) => l.changes(),
-        _ => 0,
+        _ => (0, 0),
     };
     let skip = backup_skips(&core);
     let measured = path.as_deref().and_then(|p| {
