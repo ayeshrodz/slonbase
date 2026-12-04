@@ -38,6 +38,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 hex = "0.4.3"
 libc = "0.2.190"
 memchr = "2.8.3"
+# the guard decodes a path's collection segment as the router does (see `roles::canonical_path`)
+percent-encoding = "2.3.2"
 hmac = "0.13.0"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 infer = "0.22.0"
