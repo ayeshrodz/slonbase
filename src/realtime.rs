@@ -1042,6 +1042,7 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         return;
     };
     let settings = core.settings();
+    let registry = core.registry();
     let now = chrono::Utc::now().timestamp();
     let mut ended = Vec::new();
     for target in targets.iter_mut() {
@@ -1063,13 +1064,19 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         let Some(account) = account else {
             continue;
         };
+        // the collection as it is now: one changed or removed since the stream opened would make
+        // the read below fail (and so vouch for the session), or read columns that are gone
+        let Some(current_collection) = registry.by_id(&account.collection.id).cloned() else {
+            ended.push(target.client_id.clone());
+            continue;
+        };
         let key = (account.collection.id.clone(), account.id().to_string());
         let current = match accounts.get(&key) {
             Some(current) => current.clone(),
             None => {
                 // (an error: can't tell, don't cut anyone off)
                 let loaded =
-                    crate::records::store::find_by_id(&client, &account.collection, &key.1)
+                    crate::records::store::find_by_id(&client, &current_collection, &key.1)
                         .await
                         .ok();
                 accounts.insert(key, loaded.clone());
@@ -1085,6 +1092,7 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
                     .and_then(Value::as_str)
                     == Some(account.token_key());
                 if same_session {
+                    account.collection = current_collection;
                     account.values = values;
                 } else {
                     ended.push(target.client_id.clone());
