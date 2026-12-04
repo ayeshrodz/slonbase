@@ -430,6 +430,9 @@ pub fn from_query(query: Option<&str>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// The most bytes of a response read into memory to apply `fields` to it.
+const MAX_PICKED_BODY: usize = 64 << 20;
+
 /// Applies `fields` to successful JSON responses. A request that would change something is
 /// refused before it runs when its `fields` can't be parsed (PocketBase makes the change, then
 /// answers 400); other requests get the 400 in place of their JSON answer, as in PocketBase.
@@ -459,7 +462,15 @@ pub async fn layer(request: Request, next: Next) -> Response {
         Err(_) => return invalid_fields(),
     };
     let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+    // the API's answers are sized (a list of records, a record); a body that isn't, or is
+    // larger than the most that is read into memory here, goes out as it is
+    let sized = axum::body::HttpBody::size_hint(&body)
+        .upper()
+        .is_some_and(|n| n <= MAX_PICKED_BODY as u64);
+    if !sized {
+        return Response::from_parts(parts, body);
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_PICKED_BODY).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {

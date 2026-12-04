@@ -27,6 +27,10 @@ const INLINE: &[&str] = &[
 /// tree construction takes time quadratic in the nesting.
 const MAX_DEPTH: u32 = 512;
 
+/// The most child-list entries the tree's construction may look through or shift (see
+/// [`Dom::spend`]): far more than ordinary documents take, and about a tenth of a second.
+const MAX_WORK: u64 = 20_000_000;
+
 /// HTML nested deeper than [`MAX_DEPTH`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooDeep;
@@ -203,8 +207,11 @@ struct Node {
 
 struct Dom {
     nodes: RefCell<Vec<Node>>,
-    /// Set once an element is nested deeper than [`MAX_DEPTH`]
+    /// Set once an element is nested deeper than [`MAX_DEPTH`], or the tree took more work to
+    /// build than [`MAX_WORK`]
     too_deep: std::rc::Rc<Cell<bool>>,
+    /// The entries of child lists looked through or shifted so far.
+    work: Cell<u64>,
 }
 
 impl Default for Dom {
@@ -217,11 +224,24 @@ impl Default for Dom {
                 depth: 0,
             }]),
             too_deep: Default::default(),
+            work: Cell::new(0),
         }
     }
 }
 
 impl Dom {
+    /// Counts `n` entries of a child list looked through or shifted. Flat siblings that HTML's
+    /// rules move around (`<table>` with text and elements before its rows) make a parser look
+    /// through and shift the whole list of a parent for each one, which is quadratic: past the
+    /// budget the tree is given up on, as when it is nested too deeply.
+    fn spend(&self, n: usize) {
+        let work = self.work.get().saturating_add(n as u64);
+        self.work.set(work);
+        if work > MAX_WORK {
+            self.too_deep.set(true);
+        }
+    }
+
     fn add(&self, kind: Kind) -> usize {
         let mut nodes = self.nodes.borrow_mut();
         nodes.push(Node {
@@ -236,7 +256,13 @@ impl Dom {
     fn detach(&self, id: usize) {
         let mut nodes = self.nodes.borrow_mut();
         if let Some(parent) = nodes[id].parent.take() {
-            nodes[parent].children.retain(|&c| c != id);
+            let len = nodes[parent].children.len();
+            // (the node is most often at the end: the one just made)
+            if let Some(at) = nodes[parent].children.iter().rposition(|&c| c == id) {
+                nodes[parent].children.remove(at);
+                drop(nodes);
+                self.spend(len - at);
+            }
         }
     }
 
@@ -256,14 +282,19 @@ impl Dom {
                 let id = self.add(Kind::Text(text.to_string()));
                 let mut nodes = self.nodes.borrow_mut();
                 nodes[id].parent = Some(parent);
+                let shifted = nodes[parent].children.len().saturating_sub(index);
                 nodes[parent].children.insert(index, id);
+                drop(nodes);
+                self.spend(shifted);
             }
             NodeOrText::AppendNode(id) => {
                 self.detach(id);
                 let mut nodes = self.nodes.borrow_mut();
                 let index = index.min(nodes[parent].children.len());
                 nodes[id].parent = Some(parent);
+                let shifted = nodes[parent].children.len() - index;
                 nodes[parent].children.insert(index, id);
+                self.spend(shifted);
                 if matches!(nodes[id].kind, Kind::Element { .. }) {
                     let depth = nodes[parent].depth + 1;
                     nodes[id].depth = depth;
@@ -365,17 +396,23 @@ impl TreeSink for Dom {
         let Some(parent) = self.nodes.borrow()[*sibling].parent else {
             return;
         };
-        let index = self.nodes.borrow()[parent]
-            .children
-            .iter()
-            .position(|c| c == sibling)
-            .unwrap_or(0);
+        // (the sibling is most often near the end: foster parenting puts nodes before a table)
+        let (index, scanned) = {
+            let nodes = self.nodes.borrow();
+            let children = &nodes[parent].children;
+            let index = children.iter().rposition(|c| c == sibling);
+            (index.unwrap_or(0), children.len() - index.unwrap_or(0))
+        };
+        self.spend(scanned);
         // a node moving within the same parent shifts the position
         if let NodeOrText::AppendNode(id) = &new_node {
             let nodes = self.nodes.borrow();
             if nodes[*id].parent == Some(parent) {
-                let old = nodes[parent].children.iter().position(|c| c == id);
+                let children = &nodes[parent].children;
+                let old = children.iter().rposition(|c| c == id);
+                let scanned = children.len() - old.unwrap_or(0);
                 drop(nodes);
+                self.spend(scanned);
                 self.detach(*id);
                 let index = match old {
                     Some(old) if old < index => index - 1,
@@ -408,6 +445,50 @@ use html5ever::ns;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Flat siblings that the parser moves before a `<table>` (and, in the other shape, flat
+    /// siblings it moves one by one within their parent) took time quadratic in their number.
+    #[test]
+    fn flat_foster_parented_siblings_take_bounded_time() {
+        for html in [
+            format!("<table>{}</table>", "<div>a</div>".repeat(100_000)),
+            format!(
+                "<table><tr><td>x</td></tr>{}</table>",
+                "<b>a</b><i>b</i>".repeat(60_000)
+            ),
+            format!("<p>x</p><table>{}", "text<div>a</div>".repeat(60_000)),
+        ] {
+            let started = std::time::Instant::now();
+            let result = excerpt(&html, 20, true);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "took {:?}",
+                started.elapsed()
+            );
+            // (either cut at the limit or given up on as too much)
+            assert!(result.is_ok() || result == Err(TooDeep));
+        }
+    }
+
+    #[test]
+    fn the_work_budget_is_enforced() {
+        let dom = Dom::default();
+        dom.spend(MAX_WORK as usize);
+        assert!(!dom.too_deep.get(), "the budget itself is allowed");
+        dom.spend(1);
+        assert!(dom.too_deep.get(), "one entry more is not");
+    }
+
+    #[test]
+    fn ordinary_tables_are_read_in_full() {
+        let html = format!(
+            "<p>before</p><table>{}</table><p>after</p>",
+            "<tr><td>cell</td></tr>".repeat(2000)
+        );
+        let text = excerpt(&html, 1_000_000, false).unwrap();
+        assert!(text.starts_with("before cell cell"), "{}", &text[..40]);
+        assert!(text.ends_with("after"));
+    }
 
     #[test]
     fn plain_text_of_html() {

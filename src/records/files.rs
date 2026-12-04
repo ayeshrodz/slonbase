@@ -896,6 +896,20 @@ async fn view_file_owner(
 /// `GET /api/files/{collection}/{recordId}/{filename}` with optional `thumb`, `token`
 /// and `download` query parameters.
 pub async fn serve(
+    state: State<Arc<App>>,
+    path: Path<(String, String, String)>,
+    query: Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
+    client_ip: Option<axum::Extension<crate::guard::ClientIp>>,
+) -> Result<Response, ApiError> {
+    let mut response = serve_file(state, path, query, headers, client_ip).await?;
+    // a stored file is the client's file as it is, even when it is JSON: `fields` is for the API's
+    // own answers, and applying it would read the whole file into memory and change it
+    response.extensions_mut().insert(crate::picker::Picked);
+    Ok(response)
+}
+
+async fn serve_file(
     State(app): State<Arc<App>>,
     Path((collection, record_id, filename)): Path<(String, String, String)>,
     Query(query): Query<HashMap<String, String>>,
@@ -1504,6 +1518,34 @@ pub fn thumbs_made(suffix: &str) -> u32 {
         })
 }
 
+/// The largest image (in bytes, as stored) a thumbnail is made of; a larger one is served as it is.
+const MAX_THUMB_SOURCE: u64 = 100 << 20;
+
+/// Thumbnails that can't be made (a document, a corrupt or enormous image), by the file's key and
+/// with the reason, so a request for one again isn't another read of the file. Bounded: it is
+/// emptied when it is full (a client can name files, but not make more of them than exist).
+static NOT_THUMBABLE: std::sync::Mutex<Option<HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+const MAX_NOT_THUMBABLE: usize = 4096;
+
+fn not_thumbable(key: &str) -> Option<String> {
+    NOT_THUMBABLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(key).cloned())
+}
+
+fn remember_not_thumbable(key: &str, reason: String) -> String {
+    let mut cache = NOT_THUMBABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = cache.get_or_insert_with(HashMap::new);
+    if map.len() >= MAX_NOT_THUMBABLE {
+        map.clear();
+    }
+    map.insert(key.to_string(), reason.clone());
+    reason
+}
+
 async fn make_missing_thumb(
     core: &Core,
     collection_id: &str,
@@ -1521,6 +1563,67 @@ async fn make_missing_thumb(
     {
         return Ok(Ok(key.to_string()));
     }
+    // (a file that can't be resized can't be at any size: remembered by the file, not the size)
+    let original_key = file_key(collection_id, record_id, filename);
+    if let Some(reason) = not_thumbable(&original_key) {
+        return Ok(Err(reason));
+    }
+    // what the file is comes from its first bytes, and how large it is from the storage, before
+    // a permit is taken or the file is read: a request for a thumbnail of a file that can't have
+    // one (a document, an enormous file) costs a short read, however many are sent
+    let mut head_error = None;
+    let head = match core
+        .storage()
+        .open_range(&original_key, 0, SNIFF_BYTES - 1)
+        .await
+    {
+        Ok(Some(object)) => {
+            let size = object.size;
+            let mut head = Vec::new();
+            let mut chunks = object.stream;
+            while let Some(chunk) = chunks.next().await {
+                head.extend_from_slice(&chunk.map_err(|e| ApiError::internal(e.into()))?);
+            }
+            Some((head, size))
+        }
+        Ok(None) => return Ok(Err("the file was not found".into())),
+        // (an empty file has no byte to read a range of: it is no image, which is checked below
+        // once the size is known; any other failure is the storage's, not the file's)
+        Err(e) => {
+            head_error = Some(e);
+            None
+        }
+    };
+    let total = core
+        .storage()
+        .size(&original_key)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some(total) = total else {
+        return Ok(Err("the file was not found".into()));
+    };
+    if let Some(e) = head_error {
+        if total > 0 {
+            // not remembered as an unsupported file: the storage may answer next time
+            return Err(ApiError::internal(e));
+        }
+    }
+    let mime = detect_mime(
+        head.as_ref().map(|(h, _)| h.as_slice()).unwrap_or_default(),
+        filename,
+    );
+    if !THUMBABLE.contains(&mime.as_str()) {
+        return Ok(Err(remember_not_thumbable(
+            &original_key,
+            format!("{mime} files can't be resized (PNG, JPEG, GIF and WebP images can)"),
+        )));
+    }
+    if total > MAX_THUMB_SOURCE {
+        return Ok(Err(remember_not_thumbable(
+            &original_key,
+            "the image is too large to be resized".into(),
+        )));
+    }
     // decoding an image can take hundreds of megabytes: a few at a time, so parallel
     // requests can't exhaust the memory
     let _permit = thumb_permits()
@@ -1529,18 +1632,12 @@ async fn make_missing_thumb(
         .map_err(|e| ApiError::internal(e.into()))?;
     let Some(original) = core
         .storage()
-        .read(&file_key(collection_id, record_id, filename))
+        .read(&original_key)
         .await
         .map_err(ApiError::internal)?
     else {
         return Ok(Err("the file was not found".into()));
     };
-    let mime = detect_mime(&original, filename);
-    if !THUMBABLE.contains(&mime.as_str()) {
-        return Ok(Err(format!(
-            "{mime} files can't be resized (PNG, JPEG, GIF and WebP images can)"
-        )));
-    }
     if let Some(made) = THUMBS_MADE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1562,7 +1659,10 @@ async fn make_missing_thumb(
         Err(err) => {
             // a corrupt or unsupported image: serve the original instead
             tracing::debug!(error = %format!("{err:#}"), "failed to create a thumbnail");
-            Ok(Err("the image could not be decoded".into()))
+            Ok(Err(remember_not_thumbable(
+                &original_key,
+                "the image could not be decoded".into(),
+            )))
         }
     }
 }

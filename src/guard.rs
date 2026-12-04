@@ -87,8 +87,10 @@ fn labels(
         for tag in tags {
             labels.push(vec![format!("*:{tag}")]);
         }
-        // like PocketBase, collection rules count per collection and endpoint
-        collection_key = Some(format!("{}{}{}", c.id, segments.join("/"), tags.join("")));
+        // like PocketBase, collection rules count per collection and endpoint: the endpoint is
+        // its tags, not the path, which holds a record's id or a file's name that a client picks
+        // (one counter, and so one more entry kept, for every one it tries)
+        collection_key = Some(format!("{}:{}", c.id, tags.join(",")));
     }
     let mut with_method = vec![format!("{method} {path}")];
     let mut bare = vec![path.to_string()];
@@ -894,6 +896,25 @@ mod tests {
             duration: 10,
             max_requests: 2,
         }
+    }
+
+    #[test]
+    fn collection_rules_count_an_endpoint_not_a_record_or_file() {
+        let key = |method: &Method, path: &str| labels(method, path, path, &registry()).1;
+        let view = key(&Method::GET, "/api/collections/posts/records/aaa");
+        assert!(view.is_some());
+        assert_eq!(
+            view,
+            key(&Method::GET, "/api/collections/posts/records/bbb")
+        );
+        assert_ne!(view, key(&Method::GET, "/api/collections/posts/records"));
+        assert_ne!(
+            view,
+            key(&Method::DELETE, "/api/collections/posts/records/aaa")
+        );
+        let file = key(&Method::GET, "/api/files/posts/r1/a.png");
+        assert_eq!(file, key(&Method::GET, "/api/files/posts/r2/b.png"));
+        assert_ne!(file, view);
     }
 
     #[test]
