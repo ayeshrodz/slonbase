@@ -612,7 +612,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # the one check a pull request needs: every job that ran passed. A job that was skipped wasn't
-  # needed for this change (see `plan`), which a required check named after the job can't say
+  # needed for this change (see `plan`), which a required check named after the job can't say.
+  # Runs even when the run is cancelled, so that a cancelled run fails this check: a skipped
+  # required check counts as passing, and a run stopped by hand or by the runner would let a pull
+  # request merge with its tests unfinished. A newer push replaces the run in progress and its
+  # own `CI passed` reports the result.
   passed:
     name: CI passed
     if: ${{ always() }}
