@@ -613,6 +613,29 @@ async fn passwords_emails_and_managers() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let user_token = env.token("user@example.com", "new-password").await;
 
+    // a modifier key isn't a way round those checks
+    for body in [
+        json!({ "password+": "stolen-password" }),
+        json!({ "+password": "stolen-password" }),
+        json!({ "password-": "stolen-password" }),
+        json!({ "verified+": true }),
+    ] {
+        let (status, res) = env
+            .call(Some(&user_token), "PATCH", &user_uri, Some(body.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+    }
+    let (status, res) = env
+        .call(
+            None,
+            "POST",
+            "/api/collections/users/records",
+            Some(json!({ "email": "new@example.com", "password+": "password-123" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    env.token("user@example.com", "new-password").await;
+
     // users can't change their email or verify themselves directly
     let (status, res) = env
         .call(

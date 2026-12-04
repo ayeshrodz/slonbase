@@ -1288,3 +1288,151 @@ async fn truncating_a_collection_sends_every_delete() {
     );
     tdb.drop_db().await;
 }
+
+/// What a stream is held to is the session it opened with, as it is now: an API key that is
+/// deleted stops its stream, two sessions of one account are each checked against their own
+/// token key, and what a rule reads of the account (its role, say) is the account as it is now.
+#[tokio::test]
+async fn open_streams_end_with_their_credential() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "users", "type": "auth", "createRule": "",
+            "fields": [{ "name": "level", "type": "text" }]
+        })),
+    )
+    .await;
+    assert!(users["id"].is_string(), "{users}");
+    for (name, rule) in [
+        ("signed", "@request.auth.id != ''"),
+        ("levelled", "@request.auth.level = 'a'"),
+    ] {
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections",
+            Some(json!({
+                "name": name, "fields": [{ "name": "text", "type": "text" }],
+                "listRule": rule, "viewRule": rule
+            })),
+        )
+        .await;
+    }
+    let (_, user) = request(
+        &app,
+        "POST",
+        "/api/collections/users/records",
+        &[],
+        Some(json!({
+            "email": "one@example.com", "password": "12345678", "passwordConfirm": "12345678"
+        })),
+    )
+    .await;
+    let user_id = user["id"].as_str().unwrap().to_string();
+    let login = || async {
+        let (_, login) = request(
+            &app,
+            "POST",
+            "/api/collections/users/auth-with-password",
+            &[],
+            Some(json!({ "identity": "one@example.com", "password": "12345678" })),
+        )
+        .await;
+        login["token"].as_str().unwrap().to_string()
+    };
+    let post = |collection: &'static str, text: &'static str| {
+        let (app, admin) = (app.clone(), admin.clone());
+        async move {
+            as_admin(
+                &app,
+                &admin,
+                "POST",
+                &format!("/api/collections/{collection}/records"),
+                Some(json!({ "text": text })),
+            )
+            .await;
+        }
+    };
+
+    // an API key: its stream stops when the key is deleted
+    let key = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "stream", "role": "owner" })),
+    )
+    .await;
+    let secret = key["key"].as_str().unwrap().to_string();
+    let mut by_key = Stream::open(&app).await;
+    let status = subscribe(&app, Some(&secret), &by_key.client_id, &["signed/*"]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    post("signed", "with the key").await;
+    assert_eq!(by_key.expect().await.1["record"]["text"], "with the key");
+    as_admin(
+        &app,
+        &admin,
+        "DELETE",
+        &format!("/api/team/keys/{}", key["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    post("signed", "after the key").await;
+    by_key.expect_none().await;
+
+    // two sessions of one account: ending the older leaves the newer
+    let old_token = login().await;
+    let mut old = Stream::open(&app).await;
+    subscribe(&app, Some(&old_token), &old.client_id, &["signed/*"]).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        &format!("/api/collections/users/records/{user_id}/revoke-tokens"),
+        None,
+    )
+    .await;
+    let new_token = login().await;
+    let mut new = Stream::open(&app).await;
+    subscribe(&app, Some(&new_token), &new.client_id, &["signed/*"]).await;
+    post("signed", "after the sessions ended").await;
+    assert_eq!(
+        new.expect().await.1["record"]["text"],
+        "after the sessions ended"
+    );
+    old.expect_none().await;
+
+    // what a rule reads of the account is the account as it is now
+    as_admin(
+        &app,
+        &admin,
+        "PATCH",
+        &format!("/api/collections/users/records/{user_id}"),
+        Some(json!({ "level": "a" })),
+    )
+    .await;
+    let mut levelled = Stream::open(&app).await;
+    subscribe(&app, Some(&new_token), &levelled.client_id, &["levelled/*"]).await;
+    post("levelled", "level a").await;
+    assert_eq!(levelled.expect().await.1["record"]["text"], "level a");
+    as_admin(
+        &app,
+        &admin,
+        "PATCH",
+        &format!("/api/collections/users/records/{user_id}"),
+        Some(json!({ "level": "b" })),
+    )
+    .await;
+    post("levelled", "level b").await;
+    levelled.expect_none().await;
+
+    tdb.drop_db().await;
+}

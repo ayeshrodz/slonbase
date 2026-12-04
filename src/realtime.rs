@@ -1029,47 +1029,67 @@ async fn prepare(
     messages
 }
 
-/// Removes the targets whose account no longer has the session they subscribed with: the account
-/// was deleted, or its tokens were revoked (its token key changed, as when its password
-/// changes). Their streams are closed, so that ending a session also ends what it receives.
+/// Removes the targets whose session has ended, so that ending a session also ends what it
+/// receives: its token has expired, its API key was deleted or has expired, or its account was
+/// deleted or had its tokens revoked (its token key changed, as when its password changes). The
+/// streams of those are closed. The others get their account as it is now, so that rules (and
+/// what an event shows) follow a change of role or membership while the stream is open.
 async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
-    let mut seen: HashMap<(String, String), bool> = HashMap::new();
+    // each account is read once per event; each target's own token key is compared to it (two
+    // sessions of an account have two, and the newer must not vouch for the older)
+    let mut accounts: HashMap<(String, String), Option<Option<Values>>> = HashMap::new();
     let Ok(client) = core.db().get().await else {
         return;
     };
+    let settings = core.settings();
+    let now = chrono::Utc::now().timestamp();
     let mut ended = Vec::new();
-    for target in targets.iter() {
-        let Some(account) = target
+    for target in targets.iter_mut() {
+        let credential = &target.auth.credential;
+        let expired = credential.token_expires.is_some_and(|exp| exp <= now)
+            || credential
+                .api_key
+                .as_deref()
+                .is_some_and(|id| !crate::roles::key_is_live(&settings, id));
+        if expired {
+            ended.push(target.client_id.clone());
+            continue;
+        }
+        let account = target
             .auth
             .superuser
-            .as_ref()
-            .or(target.auth.record.as_ref())
-        else {
+            .as_mut()
+            .or(target.auth.record.as_mut());
+        let Some(account) = account else {
             continue;
         };
         let key = (account.collection.id.clone(), account.id().to_string());
-        let valid = match seen.get(&key) {
-            Some(valid) => *valid,
+        let current = match accounts.get(&key) {
+            Some(current) => current.clone(),
             None => {
-                let valid =
-                    match crate::records::store::find_by_id(&client, &account.collection, &key.1)
+                // (an error: can't tell, don't cut anyone off)
+                let loaded =
+                    crate::records::store::find_by_id(&client, &account.collection, &key.1)
                         .await
-                    {
-                        Ok(Some(values)) => {
-                            values
-                                .get(crate::collections::model::FIELD_TOKEN_KEY)
-                                .and_then(Value::as_str)
-                                == Some(account.token_key())
-                        }
-                        Ok(None) => false,
-                        Err(_) => true, // can't tell: don't cut anyone off
-                    };
-                seen.insert(key, valid);
-                valid
+                        .ok();
+                accounts.insert(key, loaded.clone());
+                loaded
             }
         };
-        if !valid {
-            ended.push(target.client_id.clone());
+        match current {
+            None => {}
+            Some(None) => ended.push(target.client_id.clone()),
+            Some(Some(values)) => {
+                let same_session = values
+                    .get(crate::collections::model::FIELD_TOKEN_KEY)
+                    .and_then(Value::as_str)
+                    == Some(account.token_key());
+                if same_session {
+                    account.values = values;
+                } else {
+                    ended.push(target.client_id.clone());
+                }
+            }
         }
     }
     for id in &ended {

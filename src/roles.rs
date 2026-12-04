@@ -298,7 +298,7 @@ pub async fn authenticate_key(
     core: &Core,
     token: &str,
     ip: Option<std::net::IpAddr>,
-) -> Option<(AuthRecord, Role)> {
+) -> Option<(AuthRecord, Role, String)> {
     let settings = core.settings();
     let digest = hash(token);
     let key = settings
@@ -333,7 +333,17 @@ pub async fn authenticate_key(
         .lock()
         .expect("keys lock")
         .insert(key.id.clone(), crate::datetime::format(&chrono::Utc::now()));
-    Some((record, role))
+    Some((record, role, key.id.clone()))
+}
+
+/// Whether the API key `id` still works: it exists and hasn't expired.
+pub fn key_is_live(settings: &crate::settings::Settings, id: &str) -> bool {
+    settings.api_keys.iter().any(|k| {
+        k.id == id
+            && (k.expires.is_empty()
+                || chrono::DateTime::parse_from_rfc3339(&k.expires)
+                    .is_ok_and(|expires| expires >= chrono::Utc::now()))
+    })
 }
 
 // ---------------------------------------------------------------------------

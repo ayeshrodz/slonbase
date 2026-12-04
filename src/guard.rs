@@ -515,7 +515,9 @@ pub fn typed_identity(identity: &str) -> String {
 }
 
 fn lockout_key(collection: &str, identity: &str, ip: Option<IpAddr>) -> String {
-    let ip = ip.map(|i| i.to_string()).unwrap_or_default();
+    // counted per network like the rate limits, so a client can't start over from another
+    // address of its own /64 after every failure
+    let ip = ip.map(|i| limit_key(i).to_string()).unwrap_or_default();
     format!("lockout|{collection}|{}|{ip}", identity.to_lowercase())
 }
 
@@ -719,10 +721,14 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
                 return ApiError::forbidden("API keys can't make file tokens.").into_response();
             }
             match crate::roles::authenticate_key(&core, &token, ip).await {
-                Some((record, role)) => RequestAuth {
+                Some((record, role, key)) => RequestAuth {
                     superuser: Some(record),
                     record: None,
                     role: Some(role),
+                    credential: crate::auth::Credential {
+                        token_expires: None,
+                        api_key: Some(key),
+                    },
                 },
                 None => RequestAuth::default(),
             }
@@ -744,6 +750,18 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     let mut run_to_the_end = false;
     // what the superuser's role allows (owners: everything)
     if let Some(su) = &auth.superuser {
+        // a key may expire and be limited to some addresses: if it could make or delete keys
+        // (whatever its role, an owner's too), it would make itself a key that doesn't
+        if via_key
+            && !matches!(
+                *request.method(),
+                Method::GET | Method::HEAD | Method::OPTIONS
+            )
+            && (role_path == "/api/team/keys" || role_path.starts_with("/api/team/keys/"))
+        {
+            return ApiError::forbidden("An API key can't create or delete API keys.")
+                .into_response();
+        }
         let role = auth
             .role
             .unwrap_or_else(|| crate::roles::role_of(&core, su.id()));
@@ -1067,6 +1085,21 @@ mod tests {
             limit_key(mapped),
             limit_key(other),
             "mapped IPv4 stay apart"
+        );
+    }
+
+    #[test]
+    fn lockout_counts_a_network_not_an_address() {
+        let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+        let elsewhere: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(
+            lockout_key("users", "Me@x.io", Some(a)),
+            lockout_key("users", "me@x.io", Some(b))
+        );
+        assert_ne!(
+            lockout_key("users", "me@x.io", Some(a)),
+            lockout_key("users", "me@x.io", Some(elsewhere))
         );
     }
 
