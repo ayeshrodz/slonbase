@@ -64,6 +64,10 @@ step "B1. setup fails after the role exists"
 : >/tmp/cmdlines
 ( while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >>/tmp/cmdlines; done ) &
 watcher=$!
+# the watcher must catch a command line that holds a secret, or "none found" means nothing
+sleep 2 canary-secret-value &
+wait $!
+grep -q 'canary-secret-value' /tmp/cmdlines || { kill "$watcher" 2>/dev/null; fail "the process watcher can't see command lines"; }
 if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&1; then
     kill "$watcher" 2>/dev/null; cat /tmp/b1.log; fail "setup with an invalid email succeeded"
 fi
@@ -84,7 +88,7 @@ watcher=$!
 SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=owner@example.com SLONBASE_PASSWORD=owner-password-1 installer >/tmp/b2.log 2>&1 \
     || { kill "$watcher" 2>/dev/null; cat /tmp/b2.log; fail "the rerun failed"; }
 kill "$watcher" 2>/dev/null || true
-grep -q 'slonbase setup' /tmp/cmdlines || echo "note: the watcher didn't catch slonbase setup (too quick), so that part is only partly checked"
+grep -q 'slonbase setup' /tmp/cmdlines || fail "the process watcher never saw slonbase setup, so the check below proves nothing"
 if grep -q 'owner-password-1' /tmp/cmdlines; then fail "the superuser password was on a command line"; fi
 if grep -q 'postgres://itest' /tmp/cmdlines; then fail "the database URL was on a command line"; fi
 grep -q "Continuing an earlier install" /tmp/b2.log || fail "the rerun didn't reuse the saved password"
