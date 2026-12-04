@@ -596,6 +596,8 @@ async fn backups_in_s3() {
     let Ok(endpoint) = std::env::var("SLONBASE_TEST_S3_ENDPOINT") else {
         return;
     };
+    // the test server runs on this machine, which is a private address
+    slonbase::s3::allow_private_hosts(&["127.0.0.1".into(), "localhost".into()]);
     let Some(tdb) = TestDb::create().await else {
         return;
     };

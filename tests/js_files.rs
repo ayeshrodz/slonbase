@@ -41,6 +41,10 @@ routerAdd("GET", "/api/ft/paths", (e) => attempt(e, () => ({
 routerAdd("GET", "/api/ft/tpl", (e) => attempt(e, () =>
   $template.loadFiles(e.request.url.query().get("path")).render({ who: "you" })
 ));
+routerAdd("GET", "/api/ft/frompath", (e) => attempt(e, () => {
+  const file = $filesystem.fileFromPath(e.request.url.query().get("path"));
+  return { name: file.name, size: file.size };
+}));
 routerAdd("GET", "/api/ft/serve/{name}", (e) => {
   e.fileFS($os.dirFS("public"), e.request.pathValue("name"));
 });
@@ -124,6 +128,14 @@ async fn hooks_read_files_only_inside_the_configured_directory() {
         res["error"].as_str().unwrap().contains("hooks.files_dir"),
         "{res}"
     );
+    // fileFromPath keeps working anywhere while the directory is not set (PocketBase's behavior)
+    let elsewhere = outside.path().join("secret.txt");
+    let res = get(
+        &app,
+        &format!("/api/ft/frompath?path={}", elsewhere.display()),
+    )
+    .await;
+    assert_eq!(res["ok"]["name"], "secret.txt", "{res}");
     drop(app);
     tdb.drop_db().await;
 
@@ -131,6 +143,22 @@ async fn hooks_read_files_only_inside_the_configured_directory() {
         return;
     };
     let (app, _dir) = app_with(&tdb, Some(files.path())).await;
+    // ... and stays inside it once it is set
+    let res = get(&app, "/api/ft/frompath?path=note.txt").await;
+    assert_eq!(res["ok"]["name"], "note.txt", "{res}");
+    for path in [
+        elsewhere.display().to_string(),
+        "../secret.txt".to_string(),
+        "link.txt".to_string(),
+    ] {
+        let res = get(&app, &format!("/api/ft/frompath?path={path}")).await;
+        assert!(
+            res["error"].as_str().unwrap().contains("outside")
+                || res["error"].as_str().unwrap().contains("can't read"),
+            "{path}: {res}"
+        );
+        assert!(!res.to_string().contains("TOP-SECRET"), "{res}");
+    }
     // read: relative to the directory, or absolute inside it
     let res = get(&app, "/api/ft/read?path=note.txt").await;
     assert_eq!(res["ok"], json!({ "length": 5, "text": "hello" }));

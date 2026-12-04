@@ -71,19 +71,63 @@ pub struct Client {
     part_size: u64,
 }
 
-/// Resolves the S3 endpoint's name without the addresses of instance-metadata services: the
-/// endpoint is set by whoever may change the settings (a project's admin too), and a name that
-/// points at `169.254.169.254` would make the server fetch its own credentials for them.
-struct NoMetadata;
+/// Hosts (lowercase) that may be private, from `storage.s3_allow_hosts`.
+static ALLOWED_PRIVATE: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
-impl reqwest::dns::Resolve for NoMetadata {
+/// Adds hosts an S3 endpoint may have although they are private (see `storage.s3_allow_hosts`).
+/// The list only grows: the configuration is read once per process (projects share it).
+pub fn allow_private_hosts(hosts: &[String]) {
+    let mut allowed = ALLOWED_PRIVATE.write().expect("allow list lock");
+    for host in hosts {
+        let host = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+        if !host.is_empty() && !allowed.contains(&host) {
+            allowed.push(host);
+        }
+    }
+}
+
+fn private_host_allowed(host: &str) -> bool {
+    // (the unit tests talk to servers on this machine)
+    cfg!(test) || host_listed(host, &ALLOWED_PRIVATE.read().expect("allow list lock"))
+}
+
+/// Whether `host` is one of `list`, or a name under one of its names (with a bucket in the host
+/// name, `bucket.minio.internal`, the listed host is the part after the bucket). An address is
+/// matched whole, never as the tail of another name.
+fn host_listed(host: &str, list: &[String]) -> bool {
+    let host = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    list.iter().any(|h| {
+        let h = h.trim_matches(['[', ']']).trim_end_matches('.');
+        host == h || (h.parse::<std::net::IpAddr>().is_err() && host.ends_with(&format!(".{h}")))
+    })
+}
+
+const PRIVATE_ENDPOINT: &str = "the S3 endpoint is on a private address: add its host to storage.s3_allow_hosts in the configuration if that is intended";
+
+/// Resolves the S3 endpoint's name without the addresses of instance-metadata services, and
+/// without private ones unless the host is in `storage.s3_allow_hosts`: the endpoint is set by
+/// whoever may change the settings (a project's admin too), and a name that points at
+/// `169.254.169.254` would make the server fetch its own credentials for them, one that points
+/// at a local address would let them reach what only this machine can.
+struct GuardedResolver;
+
+impl reqwest::dns::Resolve for GuardedResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let addrs: Vec<std::net::SocketAddr> =
-                found.filter(|a| !crate::ip::is_metadata(a.ip())).collect();
+            let allowed = private_host_allowed(name.as_str());
+            let addrs: Vec<std::net::SocketAddr> = found
+                .filter(|a| {
+                    !crate::ip::is_metadata(a.ip()) && (allowed || crate::ip::is_public(a.ip()))
+                })
+                .collect();
             if addrs.is_empty() {
-                return Err("the S3 endpoint resolves only to metadata-service addresses".into());
+                return Err(
+                    "the S3 endpoint resolves only to private or metadata-service addresses (see storage.s3_allow_hosts)".into(),
+                );
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
@@ -92,13 +136,13 @@ impl reqwest::dns::Resolve for NoMetadata {
 
 /// The client for S3 requests. A redirect isn't followed: the requests are signed for their host,
 /// so one to another host can't succeed, and an endpoint that redirects is a way to reach hosts
-/// that were never approved. Metadata-service addresses aren't connected to (a private address
-/// is: MinIO and the like run on them).
+/// that were never approved. Metadata-service addresses aren't connected to, and private ones
+/// only for the hosts `storage.s3_allow_hosts` lists (MinIO and the like).
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         crate::http::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(std::sync::Arc::new(NoMetadata))
+            .dns_resolver(std::sync::Arc::new(GuardedResolver))
             .build()
             .expect("valid HTTP client configuration")
     });
@@ -118,6 +162,9 @@ impl Client {
         {
             if crate::ip::is_metadata(ip) {
                 bail!("the S3 endpoint can't be a link-local or metadata-service address");
+            }
+            if !crate::ip::is_public(ip) && !private_host_allowed(&ip.to_string()) {
+                bail!("{PRIVATE_ENDPOINT}");
             }
         }
         if config.bucket.is_empty() || config.bucket.contains('/') {
@@ -892,6 +939,19 @@ fn xml_values(xml: &str, tag: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn allowed_hosts_match_names_and_whole_addresses() {
+        let list = ["minio.internal".to_string(), "10.0.0.5".to_string()];
+        assert!(host_listed("minio.internal", &list));
+        assert!(host_listed("Bucket.MinIO.internal.", &list));
+        assert!(host_listed("10.0.0.5", &list));
+        assert!(!host_listed("evil-minio.internal", &list));
+        // an address entry is not a suffix: `x.10.0.0.5` is a name someone else controls
+        assert!(!host_listed("x.10.0.0.5", &list));
+        assert!(!host_listed("10.0.0.50", &list));
+    }
+
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 

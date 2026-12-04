@@ -84,6 +84,8 @@ struct Job {
     chain: Option<String>,
     /// The collection change the handler runs inside (see [`crate::collections::lock`]).
     schema: Option<u64>,
+    /// How many handlers are waiting on this one's chain (see [`crate::nest`]).
+    depth: usize,
     out: tokio::sync::mpsc::UnboundedSender<FromJs>,
     resume: mpsc::Receiver<String>,
 }
@@ -154,15 +156,27 @@ struct Pool {
 /// lock while they sleep: a runtime waiting with no time limit doesn't keep the others, which
 /// stop after a while without work, from ever getting to wait.
 struct Queue<T> {
-    /// The jobs, and whether the pool is gone (then nothing more comes).
-    state: Mutex<(std::collections::VecDeque<T>, bool)>,
+    state: Mutex<QueueState<T>>,
     ready: std::sync::Condvar,
+}
+
+struct QueueState<T> {
+    jobs: std::collections::VecDeque<T>,
+    /// The pool is gone (then nothing more comes).
+    closed: bool,
+    /// Jobs taken and not yet finished (counted here, under the lock that decides who may take
+    /// one, so that two runtimes can't both take the last slot).
+    busy: usize,
 }
 
 impl<T> Queue<T> {
     fn new() -> Self {
         Self {
-            state: Mutex::new((std::collections::VecDeque::new(), false)),
+            state: Mutex::new(QueueState {
+                jobs: std::collections::VecDeque::new(),
+                closed: false,
+                busy: 0,
+            }),
             ready: std::sync::Condvar::new(),
         }
     }
@@ -170,10 +184,10 @@ impl<T> Queue<T> {
     /// Adds a job; gives it back when the pool is gone.
     fn push(&self, job: T) -> Result<(), T> {
         let mut state = self.state.lock().expect("jobs lock");
-        if state.1 {
+        if state.closed {
             return Err(job);
         }
-        state.0.push_back(job);
+        state.jobs.push_back(job);
         drop(state);
         self.ready.notify_one();
         Ok(())
@@ -181,14 +195,27 @@ impl<T> Queue<T> {
 
     /// The next job, waiting for one for at most `timeout` (`None`: as long as it takes).
     /// `None` when the time is up, or the pool is gone and no job is left.
+    #[cfg(test)]
     fn pop(&self, timeout: Option<std::time::Duration>) -> Option<T> {
+        self.pop_if(timeout, |_, _| true)
+    }
+
+    /// The first job `admit` accepts (it is given the job and how many are busy), waiting for
+    /// one for at most `timeout`. The job counts as busy until [`Queue::finished`].
+    fn pop_if(
+        &self,
+        timeout: Option<std::time::Duration>,
+        admit: impl Fn(&T, usize) -> bool,
+    ) -> Option<T> {
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         let mut state = self.state.lock().expect("jobs lock");
         loop {
-            if let Some(job) = state.0.pop_front() {
-                return Some(job);
+            let busy = state.busy;
+            if let Some(i) = state.jobs.iter().position(|job| admit(job, busy)) {
+                state.busy += 1;
+                return state.jobs.remove(i);
             }
-            if state.1 {
+            if state.closed && state.jobs.is_empty() {
                 return None;
             }
             state = match deadline {
@@ -204,8 +231,21 @@ impl<T> Queue<T> {
         }
     }
 
+    /// A job taken with [`Queue::pop_if`] is done: its slot is free, which may let a waiting
+    /// job start.
+    fn finished(&self) {
+        let mut state = self.state.lock().expect("jobs lock");
+        state.busy = state.busy.saturating_sub(1);
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    fn busy(&self) -> usize {
+        self.state.lock().expect("jobs lock").busy
+    }
+
     fn close(&self) {
-        self.state.lock().expect("jobs lock").1 = true;
+        self.state.lock().expect("jobs lock").closed = true;
         self.ready.notify_all();
     }
 }
@@ -216,6 +256,18 @@ struct Sender(Arc<Queue<Job>>);
 impl Drop for Sender {
     fn drop(&mut self) {
         self.0.close();
+    }
+}
+
+/// A taken job's slot in the pool's busy count, given back when this is dropped (on a panic too).
+struct BusySlot(Option<Arc<Queue<Job>>>);
+
+impl Drop for BusySlot {
+    fn drop(&mut self) {
+        if let Some(jobs) = self.0.take() {
+            jobs.finished();
+            crate::nest::set_thread(0);
+        }
     }
 }
 
@@ -254,8 +306,18 @@ impl Workers {
         report: Option<tokio::sync::oneshot::Sender<Result<String, String>>>,
         idle_timeout: Option<std::time::Duration>,
     ) -> std::io::Result<()> {
+        self.total.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.spawn_counted(name, report, idle_timeout)
+    }
+
+    /// [`Workers::spawn`] for a runtime already counted in `total`.
+    fn spawn_counted(
+        self: &Arc<Self>,
+        name: String,
+        report: Option<tokio::sync::oneshot::Sender<Result<String, String>>>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> std::io::Result<()> {
         use std::sync::atomic::Ordering;
-        self.total.fetch_add(1, Ordering::SeqCst);
         let workers = self.clone();
         let spawned = std::thread::Builder::new()
             .name(name)
@@ -267,15 +329,33 @@ impl Workers {
     }
 
     /// Starts an extra runtime when no idle one is left for the queued jobs.
-    fn grow_if_needed(self: &Arc<Self>) {
+    fn grow_if_needed(self: &Arc<Self>, depth: usize) {
         use std::sync::atomic::Ordering;
         if self.idle.load(Ordering::SeqCst) >= self.queued.load(Ordering::SeqCst)
-            || self.total.load(Ordering::SeqCst) >= MAX_RUNTIMES
+            // (a job that may not start yet gets no runtime of its own: see [`crate::nest`])
+            || self.jobs.busy() >= crate::nest::limit(depth, MAX_RUNTIMES)
         {
             return;
         }
-        let n = self.total.load(Ordering::SeqCst);
-        if let Err(err) = self.spawn(format!("slonbase-js-extra-{n}"), None, Some(EXTRA_IDLE)) {
+        // (the cap is claimed in one step: callers that race may not all pass it)
+        // (a compare-and-swap loop, which every Rust version has: `fetch_update` is renamed in
+        // the newest)
+        let mut n = self.total.load(Ordering::SeqCst);
+        loop {
+            if n >= MAX_RUNTIMES {
+                return;
+            }
+            match self
+                .total
+                .compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => break,
+                Err(current) => n = current,
+            }
+        }
+        if let Err(err) =
+            self.spawn_counted(format!("slonbase-js-extra-{n}"), None, Some(EXTRA_IDLE))
+        {
             tracing::warn!(error = %err, "failed to start an extra JavaScript runtime");
         }
     }
@@ -359,6 +439,13 @@ impl Pool {
         uploads: Vec<(String, Upload)>,
         limit: Option<std::time::Duration>,
     ) -> Result<Value, ApiError> {
+        let depth = crate::nest::current();
+        if depth >= crate::nest::MAX_DEPTH {
+            return Err(ApiError::bad_request(format!(
+                "JavaScript handlers are nested too deeply (more than {} levels of handlers waiting on handlers).",
+                crate::nest::MAX_DEPTH
+            )));
+        }
         let (out, mut from_js) = tokio::sync::mpsc::unbounded_channel();
         let (resume_tx, resume) = mpsc::channel();
         self.workers
@@ -373,18 +460,19 @@ impl Pool {
                 limit,
                 chain: crate::origin::current(),
                 schema: crate::collections::lock::current(),
+                depth,
                 out,
                 resume,
             })
             .map_err(|_| ApiError::internal(anyhow::anyhow!("the JavaScript runtimes stopped")))?;
-        self.workers.grow_if_needed();
+        self.workers.grow_if_needed(depth);
         let mut next = next;
         loop {
             match from_js.recv().await {
                 Some(FromJs::Next(state)) => {
                     let state = serde_json::from_str(&state).unwrap_or_default();
                     let result = match next.take() {
-                        Some(next) => next(state).await,
+                        Some(next) => crate::nest::scope(depth + 1, next(state)).await,
                         None => Err(ApiError::internal(anyhow::anyhow!(
                             "e.next() was called more than once"
                         ))),
@@ -566,17 +654,23 @@ fn worker(
     };
     loop {
         workers.idle.fetch_add(1, Ordering::SeqCst);
-        let received = workers.jobs.pop(idle_timeout);
+        let received = workers.jobs.pop_if(idle_timeout, |job, busy| {
+            busy < crate::nest::limit(job.depth, MAX_RUNTIMES)
+        });
         workers.idle.fetch_sub(1, Ordering::SeqCst);
         let Some(job) = received else {
             return; // the pool is gone, or an extra runtime had nothing to do
         };
         workers.queued.fetch_sub(1, Ordering::SeqCst);
+        // (the slot is given back even if the run panics: a count that stayed raised would
+        // shut handlers of every depth out of the pool for good)
+        let busy = BusySlot(Some(workers.jobs.clone()));
         *slot.borrow_mut() = Some((job.out.clone(), job.resume));
         native::set_uploads(job.uploads);
         limits.start(job.limit);
         crate::origin::set_thread(job.chain);
         crate::collections::lock::set_thread(job.schema);
+        crate::nest::set_thread(job.depth + 1);
         let result = ctx.with(|ctx| {
             let run = || -> rquickjs::Result<String> {
                 let dispatch: Function = ctx.globals().get("__dispatch")?;
@@ -597,6 +691,7 @@ fn worker(
         native::set_uploads(Vec::new());
         crate::origin::set_thread(None);
         crate::collections::lock::set_thread(None);
+        crate::nest::set_thread(0);
         // a handler stopped midway, or one that ran out of memory, leaves the runtime in a
         // state nobody chose (half-changed globals, a heap at its limit): the runtime is
         // not used again, a fresh one takes its place
@@ -619,6 +714,7 @@ fn worker(
             _ => result,
         };
         let _ = job.out.send(FromJs::Done(result));
+        drop(busy);
         if stopped || exhausted {
             if exhausted {
                 tracing::error!(
@@ -2069,6 +2165,35 @@ mod tests {
         assert_eq!(queue.push(9), Err(9));
     }
     use super::*;
+
+    /// A job that may not start yet waits, and a deeper one goes ahead of it; a finished job
+    /// makes room.
+    #[test]
+    fn jobs_start_only_with_room_for_their_depth() {
+        let queue = Queue::<usize>::new(); // the jobs are their depths
+        let admit = |depth: &usize, busy: usize| busy < 2 + *depth; // room: 2 for depth 0, 3 for 1
+        for depth in [0, 0, 0, 1] {
+            queue.push(depth).unwrap();
+        }
+        assert_eq!(queue.pop_if(None, admit), Some(0));
+        assert_eq!(queue.pop_if(None, admit), Some(0));
+        // two are busy: the third depth-0 job waits, the depth-1 one starts
+        assert_eq!(queue.pop_if(None, admit), Some(1));
+        assert_eq!(queue.busy(), 3);
+        assert_eq!(
+            queue.pop_if(Some(std::time::Duration::from_millis(50)), admit),
+            None
+        );
+        queue.finished();
+        assert_eq!(queue.busy(), 2);
+        // still no room for depth 0 (2 busy), until another one finishes
+        assert_eq!(
+            queue.pop_if(Some(std::time::Duration::from_millis(50)), admit),
+            None
+        );
+        queue.finished();
+        assert_eq!(queue.pop_if(None, admit), Some(0));
+    }
 
     #[test]
     fn paths() {

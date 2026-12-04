@@ -60,6 +60,8 @@ impl TxHandle {
             work.await;
             drop(held);
         };
+        // (and at the same depth of nested handlers, see [`crate::nest`])
+        let work = crate::nest::scope(crate::nest::current(), work);
         let worker = match crate::origin::current() {
             Some(chain) => tokio::spawn(crate::origin::scope(chain, work)),
             None => tokio::spawn(work),

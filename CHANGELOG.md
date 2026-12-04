@@ -12,6 +12,24 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **Hook handlers waiting on handlers could deadlock the runtime pool**
+  ([#195](https://github.com/ayeshrodz/slonbase/issues/195)). A handler waiting in `e.next()` or a
+  nested `$app.save` holds a runtime, so enough chains at once left every runtime waiting for a
+  runtime. The pool now counts how deeply handlers are nested and keeps the last runtimes for the
+  deeper ones, so some chain can always finish; a chain more than 16 levels deep fails with an
+  error instead of waiting. Nothing changes for chains that were working.
+- **Realtime had no connection limits** ([#196](https://github.com/ayeshrodz/slonbase/issues/196)).
+  New settings, off unless set: `server.realtime_max_connections`,
+  `server.realtime_max_connections_per_ip`, `server.realtime_idle_timeout_seconds` and
+  `server.realtime_max_timeout_seconds`.
+- **A project's admin could point the S3 endpoint at a private address**
+  ([#199](https://github.com/ayeshrodz/slonbase/issues/199)). **Upgrading:** an S3 endpoint on a
+  private address (MinIO on `127.0.0.1` or the internal network, say) now needs its host listed in
+  the new `storage.s3_allow_hosts` setting of the configuration file. Public endpoints need
+  nothing.
+- **`$filesystem.fileFromPath` read any file** ([#204](https://github.com/ayeshrodz/slonbase/issues/204)).
+  With `hooks.files_dir` set it stays inside that directory (or the hooks directory), like the
+  other file functions; without it nothing changes.
 - **The package scripts followed a symlink as root** ([#182](https://github.com/ayeshrodz/slonbase/issues/182)).
   `/etc/slonbase` belongs to the service user, which could replace `config.toml` with a link and
   have the installer change the owner and mode of its target. The post-install script now leaves a

@@ -15,8 +15,11 @@ use slonbase::app::App;
 use slonbase::s3;
 
 fn s3_config(bucket: &str) -> Option<s3::Config> {
+    let endpoint = std::env::var("SLONBASE_TEST_S3_ENDPOINT").ok()?;
+    // the test server runs on this machine, which is a private address
+    s3::allow_private_hosts(&["127.0.0.1".into(), "localhost".into()]);
     Some(s3::Config {
-        endpoint: std::env::var("SLONBASE_TEST_S3_ENDPOINT").ok()?,
+        endpoint,
         bucket: bucket.into(),
         region: std::env::var("SLONBASE_TEST_S3_REGION").unwrap_or_else(|_| "us-east-1".into()),
         access_key: std::env::var("SLONBASE_TEST_S3_ACCESS_KEY").unwrap_or_default(),

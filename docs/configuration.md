@@ -34,6 +34,11 @@ file, and then the defaults.
 | `--sql-console-writes` | `SLONBASE_SQL_CONSOLE_WRITES` | `server.sql_console_writes` | off (the console only reads) |
 | `--sql-console-role` | `SLONBASE_SQL_CONSOLE_ROLE` | `server.sql_console_role` | none (slonbase's own role) |
 | `--no-compression` | `SLONBASE_NO_COMPRESSION` | `server.compression` | on ([gzip for JSON](api.md#compression)) |
+| | | `storage.s3_allow_hosts` | `[]` (S3 endpoints that may be on a private address, such as a MinIO on the internal network; see [files in S3](configuration.md#s3-endpoints-on-private-networks)) |
+| | | `server.realtime_max_connections` | `0` (most open realtime connections on this instance; a new one gets `429`; `0`: no limit) |
+| | | `server.realtime_max_connections_per_ip` | `0` (most from one client address; set the trusted proxy settings first when behind a proxy; `0`: no limit) |
+| | | `server.realtime_idle_timeout_seconds` | `0` (closes a connection that got no event for this long; the default of the hook's `idleTimeout`; `0`: never) |
+| | | `server.realtime_max_timeout_seconds` | `0` (closes a connection after this long; the default of `maxTimeout`; `0`: never) |
 | `--hooks-dir` | `SLONBASE_HOOKS_DIR` | `hooks.dir` | `slonbase_hooks` |
 | `--hooks-pool` | `SLONBASE_HOOKS_POOL` | `hooks.pool_size` | `10` |
 | `--hooks-watch` | `SLONBASE_HOOKS_WATCH` | `hooks.watch` | `true` |
@@ -69,6 +74,10 @@ sql_console = false
 # metrics_bind = "127.0.0.1:9090"   # Prometheus metrics at /metrics (not authenticated)
 # http_ca_file = "/etc/slonbase/private-ca.pem"   # extra CAs for S3 and OAuth2 providers
 # encryption_key = "..."   # encrypts the settings in the database; prefer SLONBASE_ENCRYPTION_KEY
+# realtime_max_connections = 0            # most open realtime connections (0: no limit)
+# realtime_max_connections_per_ip = 0     # most from one client address (0: no limit)
+# realtime_idle_timeout_seconds = 0       # close a stream with no event for this long (0: never)
+# realtime_max_timeout_seconds = 0        # close a stream after this long (0: never)
 
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
@@ -79,6 +88,7 @@ max_connections = 16
 
 [storage]
 path = "slonbase_data/storage"
+# s3_allow_hosts = ["minio.internal"]   # S3 endpoints that may be on a private address (default: none)
 
 [backups]
 path = "slonbase_data/backups"
@@ -436,3 +446,19 @@ configuration, never in the database, since the database is what's backed up.
 `authAlert` (per auth collection, on by default) emails a record when it signs in from an IP
 address and user agent it hasn't used before. It isn't sent on the first sign-in, nor on the
 first sign-in after a password change. The last 5 devices per record are remembered.
+
+## S3 endpoints on private networks
+
+The S3 endpoint is a setting, and a project's admin can change it. So that it can't be used to
+reach what only the server can (other services on its network, its own loopback), an endpoint on
+a private address (`127.0.0.1`, `10.x`, `192.168.x`, a name that resolves to one...) is refused
+unless its host is listed in `storage.s3_allow_hosts` in the configuration file, which only
+whoever runs the server can edit:
+
+```toml
+[storage]
+s3_allow_hosts = ["minio.internal", "10.0.0.5"]
+```
+
+Public endpoints (AWS, Cloudflare R2, Backblaze...) need nothing. Metadata-service addresses
+(`169.254.169.254` and the like) are never allowed.

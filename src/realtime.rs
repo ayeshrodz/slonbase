@@ -180,10 +180,33 @@ struct Subscriptions {
 struct Client {
     sender: mpsc::Sender<Message>,
     subscriptions: Mutex<Subscriptions>,
+    /// The client's address, kept only while a per-address limit is set.
+    ip: Option<std::net::IpAddr>,
+}
+
+/// What `server.realtime_*` limits (all 0 = off: nothing is limited unless asked).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    pub max_connections: usize,
+    pub max_per_ip: usize,
+    pub idle_timeout: u64,
+    pub max_timeout: u64,
+}
+
+impl From<&crate::config::ServerConfig> for Limits {
+    fn from(server: &crate::config::ServerConfig) -> Self {
+        Self {
+            max_connections: server.realtime_max_connections,
+            max_per_ip: server.realtime_max_connections_per_ip,
+            idle_timeout: server.realtime_idle_timeout_seconds,
+            max_timeout: server.realtime_max_timeout_seconds,
+        }
+    }
 }
 
 pub struct Hub {
     clients: Mutex<HashMap<String, Arc<Client>>>,
+    limits: Limits,
     /// This instance's id in `_slonbase.instances`.
     instance: String,
     /// Subscribe requests forwarded to the other instances, waiting for their answers: `true`
@@ -225,6 +248,7 @@ impl Default for Hub {
     fn default() -> Self {
         Self {
             clients: Mutex::default(),
+            limits: Limits::default(),
             instance: ids::random_id(15),
             forwards: Mutex::default(),
             others: Default::default(),
@@ -252,6 +276,13 @@ pub fn written(core: &Core) {
 }
 
 impl Hub {
+    pub fn with_limits(limits: Limits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
     /// A transaction committed that may have written records without saying so (SQL run in
     /// it): the reader here looks now, and the other instances are told (both coalesce, and the
     /// totals go stale only if events turn up).
@@ -261,16 +292,37 @@ impl Hub {
         self.announce.notify_one();
     }
 
-    fn register(&self, id: &str) -> mpsc::Receiver<Message> {
+    /// Adds a client, unless a limit (`server.realtime_max_connections` and
+    /// `..._per_ip`) is reached; the check and the insert are one step, so concurrent
+    /// connections can't pass it together.
+    fn register(
+        &self,
+        id: &str,
+        ip: Option<std::net::IpAddr>,
+    ) -> Result<mpsc::Receiver<Message>, ApiError> {
         let (sender, receiver) = mpsc::channel(CLIENT_BUFFER);
-        self.clients.lock().expect("hub lock").insert(
+        let mut clients = self.clients.lock().expect("hub lock");
+        let limits = &self.limits;
+        let busy = (limits.max_connections > 0 && clients.len() >= limits.max_connections)
+            || (limits.max_per_ip > 0
+                && ip.is_some_and(|ip| {
+                    clients.values().filter(|c| c.ip == Some(ip)).count() >= limits.max_per_ip
+                }));
+        if busy {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many realtime connections.",
+            ));
+        }
+        clients.insert(
             id.to_string(),
             Arc::new(Client {
                 sender,
                 subscriptions: Mutex::new(Subscriptions::default()),
+                ip: if limits.max_per_ip > 0 { ip } else { None },
             }),
         );
-        receiver
+        Ok(receiver)
     }
 
     fn remove(&self, id: &str) {
@@ -348,14 +400,26 @@ pub async fn connect(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
     Query(query): Query<HashMap<String, String>>,
-    headers: HeaderMap,
+    parts: axum::http::request::Parts,
 ) -> Result<Response, ApiError> {
+    let headers = &parts.headers;
     let core = app.core()?;
     let id = ids::random_id(40);
+    let ip = if core.realtime.limits.max_per_ip > 0 {
+        crate::ip::user_ip(
+            headers,
+            crate::ip::remote_ip(&parts.extensions),
+            &core.settings().trusted_proxy,
+        )
+    } else {
+        None
+    };
+    let limits = core.realtime.limits;
+    let nanos_of = |seconds: u64| serde_json::Value::from(seconds.saturating_mul(1_000_000_000));
     let request = Arc::new(crate::records::api::request_info(
         &Method::GET,
         &query,
-        &headers,
+        headers,
         None,
         &auth,
         &core.registry(),
@@ -368,8 +432,8 @@ pub async fn connect(
         request: Some(request.clone()),
         data: hooks::data([
             ("client", client_json(&id, &[], None)),
-            ("idleTimeout", 0.into()),
-            ("maxTimeout", 0.into()),
+            ("idleTimeout", nanos_of(limits.idle_timeout)),
+            ("maxTimeout", nanos_of(limits.max_timeout)),
         ]),
         response: None,
     };
@@ -379,7 +443,7 @@ pub async fn connect(
             .clone()
             .on_realtime_connect_request
             .trigger(None, e, move |e| async move {
-                *opened.lock().expect("connect lock") = Some(core.realtime.register(&id));
+                *opened.lock().expect("connect lock") = Some(core.realtime.register(&id, ip)?);
                 Ok(e)
             })
             .await

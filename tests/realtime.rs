@@ -1474,3 +1474,126 @@ async fn open_streams_end_with_their_credential() {
 
     tdb.drop_db().await;
 }
+
+/// The connection cap and the default timeouts are off unless set (`server.realtime_*`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connection_limits_are_off_unless_set() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let open = |app: &Arc<App>| {
+        let app = app.clone();
+        async move {
+            server::router(app)
+                .oneshot(Request::get("/api/realtime").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+
+    // nothing set: no limit
+    let (app, _token, _dir) = ready_app(&tdb).await;
+    let mut open_streams = Vec::new();
+    for _ in 0..5 {
+        let res = open(&app).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        open_streams.push(res);
+    }
+    drop((open_streams, app));
+    tdb.drop_db().await;
+
+    // two at most: the third is refused, and a closed one makes room
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) =
+        ready_app_with_file(&tdb, "[server]\nrealtime_max_connections = 2\n").await;
+    let first = open(&app).await;
+    let second = open(&app).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    let refused = open(&app).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    drop(first);
+    let mut again = None;
+    for _ in 0..50 {
+        let res = open(&app).await;
+        if res.status() == StatusCode::OK {
+            again = Some(res);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(again.is_some(), "a closed stream should make room");
+    drop((second, again, app));
+    tdb.drop_db().await;
+
+    // a default maximum duration ends the stream by itself
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) =
+        ready_app_with_file(&tdb, "[server]\nrealtime_max_timeout_seconds = 1\n").await;
+    let res = open(&app).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut stream = Stream {
+        body: res.into_body(),
+        buffer: String::new(),
+        client_id: String::new(),
+    };
+    let (event, _) = stream
+        .next(Duration::from_secs(5))
+        .await
+        .expect("PB_CONNECT");
+    assert_eq!(event, "PB_CONNECT");
+    assert!(
+        stream.next(Duration::from_secs(10)).await.is_none(),
+        "the stream should have ended after its maximum duration"
+    );
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// `server.realtime_max_connections_per_ip` counts the client's address (behind a proxy, the one
+/// it forwards), so one address can't fill the stream slots of the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_are_limited_per_address() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_with_file(&tdb, "[server]\nrealtime_max_connections_per_ip = 1\n").await;
+    // (a request in these tests has no socket, so the address comes from the proxy header)
+    as_admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "trustedProxy": { "headers": ["X-Forwarded-For"] } })),
+    )
+    .await;
+    let open = |ip: &'static str| {
+        let app = app.clone();
+        async move {
+            server::router(app)
+                .oneshot(
+                    Request::get("/api/realtime")
+                        .header("x-forwarded-for", ip)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let first = open("203.0.113.1").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(
+        open("203.0.113.1").await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let other = open("203.0.113.2").await;
+    assert_eq!(other.status(), StatusCode::OK);
+    drop((first, other, app));
+    tdb.drop_db().await;
+}
