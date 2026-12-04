@@ -61,15 +61,17 @@ fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
     }
 }
 
-/// The rule labels of a request, most specific first, and the limiter key prefix. `path` is the
-/// canonical path (see [`crate::roles::canonical_path`]); `sent` is the path as the client wrote
-/// it, whose labels follow, so a path rule written with a collection's id still applies.
+/// The rule labels of a request in groups, most specific first, and the limiter key prefix.
+/// `path` is the canonical path (see [`crate::roles::canonical_path`]); `sent` is the path as the
+/// client wrote it. A group holds a label of each (`POST /api/collections/posts/records` and
+/// `POST /api/collections/pbc_…/records`), so a rule written with a collection's id still
+/// applies, and with the precedence it had: see [`find_rule`].
 fn labels(
     method: &Method,
     path: &str,
     sent: &str,
     registry: &Registry,
-) -> (Vec<String>, Option<String>) {
+) -> (Vec<Vec<String>>, Option<String>) {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let mut labels = Vec::new();
     let mut collection_key = None;
@@ -80,39 +82,53 @@ fn labels(
     };
     if let (Some(c), false) = (collection.and_then(|c| registry.get(c)), tags.is_empty()) {
         for tag in tags {
-            labels.push(format!("{}:{tag}", c.name));
+            labels.push(vec![format!("{}:{tag}", c.name)]);
         }
         for tag in tags {
-            labels.push(format!("*:{tag}"));
+            labels.push(vec![format!("*:{tag}")]);
         }
         // like PocketBase, collection rules count per collection and endpoint
         collection_key = Some(format!("{}{}{}", c.id, segments.join("/"), tags.join("")));
     }
-    labels.push(format!("{method} {path}"));
-    labels.push(path.to_string());
+    let mut with_method = vec![format!("{method} {path}")];
+    let mut bare = vec![path.to_string()];
     if sent != path {
-        labels.push(format!("{method} {sent}"));
-        labels.push(sent.to_string());
+        with_method.push(format!("{method} {sent}"));
+        bare.push(sent.to_string());
     }
+    labels.push(with_method);
+    labels.push(bare);
     (labels, collection_key)
 }
 
-/// PocketBase's rule lookup: exact labels in order, then prefix rules (labels ending in `/`).
+/// PocketBase's rule lookup: for each group of labels in order, a rule naming one of them
+/// exactly, then a prefix rule (a label ending in `/`) one of them starts with. The labels of a
+/// group (a path as the handler reads it and as it was sent) are looked up together, so neither
+/// form's rule loses to a broader rule matched through the other.
 fn find_rule<'a>(
     rules: &'a RateLimits,
-    labels: &[String],
+    labels: &[Vec<String>],
     audiences: &[&str],
 ) -> Option<&'a RateLimitRule> {
     let allowed = |rule: &RateLimitRule| audiences.contains(&rule.audience.as_str());
-    for label in labels {
-        if let Some(rule) = rules.rules.iter().find(|r| r.label == *label && allowed(r)) {
+    for group in labels {
+        if let Some(rule) = rules
+            .rules
+            .iter()
+            .find(|r| group.contains(&r.label) && allowed(r))
+        {
             return Some(rule);
         }
         if let Some(rule) = rules
             .rules
             .iter()
             .filter(|r| r.label.ends_with('/'))
-            .find(|r| format!("{label}/").starts_with(&r.label) && allowed(r))
+            .find(|r| {
+                group
+                    .iter()
+                    .any(|label| format!("{label}/").starts_with(&r.label))
+                    && allowed(r)
+            })
         {
             return Some(rule);
         }
@@ -646,7 +662,7 @@ pub async fn explain(
     let rule = find_rule(&settings.rate_limits, &labels, audiences);
     Ok(axum::Json(serde_json::json!({
         "enabled": settings.rate_limits.enabled,
-        "labels": labels,
+        "labels": labels.concat(),
         "rule": rule,
         "index": rule.and_then(|r| settings.rate_limits.rules.iter().position(|x| std::ptr::eq(x, r))),
     })))
@@ -871,7 +887,7 @@ mod tests {
             &registry(),
         );
         assert_eq!(
-            create_labels,
+            create_labels.concat(),
             vec![
                 "posts:create",
                 "*:create",
@@ -882,7 +898,7 @@ mod tests {
         assert!(key.is_some());
         let (auth_labels, _) = labels_for_auth();
         assert_eq!(
-            &auth_labels[..4],
+            &auth_labels.concat()[..4],
             &[
                 "posts:authWithPassword",
                 "posts:auth",
@@ -948,8 +964,8 @@ mod tests {
         );
         assert!(find_rule(&method_rule, &token_get, &[""]).is_none());
 
-        // a path rule written with a collection's id still applies to the path as sent, after
-        // the canonical labels
+        // a path rule written with a collection's id still applies to the path as sent: each
+        // label of the canonical path is grouped with the same label of the path as sent
         let (by_id, _) = labels(
             &Method::POST,
             "/api/collections/posts/records",
@@ -957,11 +973,11 @@ mod tests {
             &registry(),
         );
         assert_eq!(
-            &by_id[2..],
+            &by_id.concat()[2..],
             &[
                 "POST /api/collections/posts/records",
-                "/api/collections/posts/records",
                 "POST /api/collections/pbc_posts/records",
+                "/api/collections/posts/records",
                 "/api/collections/pbc_posts/records"
             ]
         );
@@ -971,9 +987,31 @@ mod tests {
             enabled: true,
         };
         assert!(find_rule(&id_rule, &by_id, &[""]).is_some());
+        // and keeps its precedence over a broader rule matched through the canonical path
+        let both = RateLimits {
+            rules: vec![
+                rule("/api/", ""),
+                rule("POST /api/collections/pbc_posts/records", ""),
+                rule("/api/collections/pbc_posts/", ""),
+            ],
+            excluded_ips: vec![],
+            enabled: true,
+        };
+        assert_eq!(
+            find_rule(&both, &by_id, &[""]).unwrap().label,
+            "POST /api/collections/pbc_posts/records"
+        );
+        let prefixes = RateLimits {
+            rules: vec![rule("/api/collections/pbc_posts/", ""), rule("/api/", "")],
+            ..both
+        };
+        assert_eq!(
+            find_rule(&prefixes, &by_id, &[""]).unwrap().label,
+            "/api/collections/pbc_posts/"
+        );
     }
 
-    fn labels_for_auth() -> (Vec<String>, Option<String>) {
+    fn labels_for_auth() -> (Vec<Vec<String>>, Option<String>) {
         labels(
             &Method::POST,
             "/api/collections/posts/auth-with-password",
