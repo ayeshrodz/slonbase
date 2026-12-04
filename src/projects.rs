@@ -1529,6 +1529,7 @@ pub(crate) async fn update(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
     headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
     axum::extract::Path(name): axum::extract::Path<String>,
     Json(req): Json<UpdateRequest>,
 ) -> Result<Json<Value>, ApiError> {
@@ -1536,6 +1537,8 @@ pub(crate) async fn update(
     let used: Vec<String> = headers
         .get(axum::http::header::HOST)
         .and_then(|h| h.to_str().ok())
+        // (over HTTP/2 the host is the URI's authority, as `host_dispatch` reads it)
+        .or_else(|| uri.host())
         .map(normalize_host)
         .into_iter()
         .collect();
