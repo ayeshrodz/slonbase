@@ -1434,5 +1434,43 @@ async fn open_streams_end_with_their_credential() {
     post("levelled", "level b").await;
     levelled.expect_none().await;
 
+    // a change of the account's collection while a stream is open (a field removed, here) doesn't
+    // leave the stream unchecked: the session is read with the collection as it is now
+    let fresh_token = login().await;
+    let mut kept = Stream::open(&app).await;
+    subscribe(&app, Some(&fresh_token), &kept.client_id, &["signed/*"]).await;
+    let current = as_admin(&app, &admin, "GET", "/api/collections/users", None).await;
+    let without_level: Vec<Value> = current["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["name"] != "level")
+        .cloned()
+        .collect();
+    let changed = as_admin(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "fields": without_level })),
+    )
+    .await;
+    assert!(changed["id"].is_string(), "{changed}");
+    post("signed", "collection changed").await;
+    assert_eq!(
+        kept.expect().await.1["record"]["text"],
+        "collection changed"
+    );
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        &format!("/api/collections/users/records/{user_id}/revoke-tokens"),
+        None,
+    )
+    .await;
+    post("signed", "after the revoke").await;
+    kept.expect_none().await;
+
     tdb.drop_db().await;
 }
