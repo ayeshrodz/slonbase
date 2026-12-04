@@ -141,6 +141,14 @@ pub(crate) fn disk_space(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
+/// The backups directory, which isn't uploads when it is kept inside the storage directory.
+fn backup_skips(core: &crate::core::Core) -> Vec<PathBuf> {
+    vec![
+        crate::fsutil::canonicalize(&core.backups_dir).unwrap_or_else(|_| core.backups_dir.clone()),
+        core.backups_dir.clone(),
+    ]
+}
+
 /// `GET /api/settings/storage` (`?refresh=1` measures the usage again)
 pub async fn info(
     State(app): State<Arc<App>>,
@@ -167,7 +175,7 @@ pub async fn info(
         Storage::Local(l) => l.changes(),
         _ => 0,
     };
-    let skip = vec![absolute(&core.backups_dir), core.backups_dir.clone()];
+    let skip = backup_skips(&core);
     let measured = path.as_deref().and_then(|p| {
         usage(
             &absolute(p),
@@ -271,7 +279,7 @@ pub async fn clear_thumbs(
     usage(
         &crate::fsutil::canonicalize(local.root()).unwrap_or_else(|_| local.root().to_path_buf()),
         local.changes(),
-        Vec::new(),
+        backup_skips(&core),
         true,
     );
     tracing::info!(

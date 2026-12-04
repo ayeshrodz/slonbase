@@ -39,6 +39,9 @@ fn valid_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
+/// The first change count of the next local storage made (see [`Local::changes`]).
+static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn check_key(key: &str) -> Result<()> {
     anyhow::ensure!(
         key.split('/').all(valid_part),
@@ -51,7 +54,11 @@ impl Storage {
     pub fn local(root: impl Into<PathBuf>) -> Self {
         Self::Local(Local {
             root: root.into(),
-            changes: Default::default(),
+            // (each storage starts at a number no other has had, so a figure measured under an
+            // earlier one, when the settings replaced it, is never taken for current)
+            changes: std::sync::atomic::AtomicU64::new(
+                NEXT_EPOCH.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed),
+            ),
         })
     }
 
@@ -231,20 +238,26 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
-                // (counted as a change whether or not it succeeds: part of it may be written)
+                // (counted when it starts and again when it ends, however it ends: a figure
+                // measured meanwhile may have counted a partly written file)
                 local.changed();
-                let target = local.path(key);
-                if let Some(dir) = target.parent() {
-                    tokio::fs::create_dir_all(dir).await?;
+                let result = async {
+                    let target = local.path(key);
+                    if let Some(dir) = target.parent() {
+                        tokio::fs::create_dir_all(dir).await?;
+                    }
+                    if tokio::fs::rename(path, &target).await.is_err() {
+                        // another file system: copy, then remove the source
+                        let tmp = target.with_extension("tmp-copy");
+                        tokio::fs::copy(path, &tmp).await?;
+                        tokio::fs::rename(&tmp, &target).await?;
+                        let _ = tokio::fs::remove_file(path).await;
+                    }
+                    Ok(())
                 }
-                if tokio::fs::rename(path, &target).await.is_err() {
-                    // another file system: copy, then remove the source
-                    let tmp = target.with_extension("tmp-copy");
-                    tokio::fs::copy(path, &tmp).await?;
-                    tokio::fs::rename(&tmp, &target).await?;
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                Ok(())
+                .await;
+                local.changed();
+                result
             }
             Self::S3(client) => client.put_file(key, path).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
