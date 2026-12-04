@@ -69,7 +69,7 @@ fn too_large() -> minijinja::Error {
 
 /// `replace`, refused when what it would make is larger than [`MAX_OUTPUT`].
 fn bounded_replace(
-    state: &minijinja::State,
+    state: &mut minijinja::State,
     value: minijinja::value::StringInput<'_>,
     from: minijinja::value::StringInput<'_>,
     to: minijinja::value::StringInput<'_>,
@@ -88,7 +88,7 @@ fn bounded_replace(
 
 /// `join`, refused when what it would make is larger than [`MAX_OUTPUT`].
 fn bounded_join(
-    state: &minijinja::State,
+    state: &mut minijinja::State,
     value: &Jinja,
     joiner: Option<minijinja::value::StringInput<'_>>,
 ) -> Result<Jinja, minijinja::Error> {
@@ -107,7 +107,9 @@ fn bounded_join(
             }
         }
     }
-    minijinja::filters::join(state, value, joiner)
+    // (no `attribute`, and no keyword arguments: the size above is of the items themselves)
+    let no_kwargs: minijinja::value::Kwargs = std::iter::empty::<(&str, Jinja)>().collect();
+    minijinja::filters::join(state, value, joiner, None, no_kwargs)
 }
 
 /// Operators that can make a text larger than its parts (`*`, `**`, `~`, `+`), and blocks that
@@ -338,7 +340,7 @@ pub fn render(source: &str, data: &Value, mode: Mode) -> Result<String, String> 
     let template = env.template_from_str(source).map_err(describe)?;
     let mut out = Limited::default();
     let rendered = template
-        .render_captured_to(Jinja::from_serialize(data), &mut out)
+        .render_captured_to(Jinja::from(minijinja::value::Serde(data)), &mut out)
         .map(|_| ());
     if out.full {
         return Err(format!(
@@ -356,7 +358,7 @@ pub fn eval(expression: &str, data: &Value) -> Result<Value, String> {
     let env = environment(Mode::Text);
     let compiled = env.compile_expression(expression).map_err(describe)?;
     let value = compiled
-        .eval(Jinja::from_serialize(data))
+        .eval(Jinja::from(minijinja::value::Serde(data)))
         .map_err(describe)?;
     if value.is_undefined() {
         return Ok(Value::Null);
@@ -371,7 +373,7 @@ pub fn holds(expression: &str, data: &Value) -> Result<bool, String> {
     let env = environment(Mode::Text);
     let compiled = env.compile_expression(expression).map_err(describe)?;
     compiled
-        .eval(Jinja::from_serialize(data))
+        .eval(Jinja::from(minijinja::value::Serde(data)))
         .map(|v| v.is_true())
         .map_err(describe)
 }
