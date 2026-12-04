@@ -258,20 +258,37 @@ pub struct RequestAuth {
     /// The superuser's role when it's known to be less than owner's (an API key's, or set by
     /// the guard); `None` for an owner or when not looked up (see [`crate::roles`]).
     pub role: Option<crate::roles::Role>,
+    /// What the caller signed in with, for a long-lived stream to tell when it ends.
+    pub credential: Credential,
+}
+
+/// How a request was authenticated: the token's expiry (Unix seconds) or the API key it came
+/// with. A request is over before either ends, but a realtime stream outlives it, and must
+/// close when the credential stops working.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Credential {
+    pub token_expires: Option<i64>,
+    pub api_key: Option<String>,
 }
 
 impl RequestAuth {
-    fn from_record(record: Option<AuthRecord>) -> Self {
+    fn from_record(record: Option<AuthRecord>, token_expires: Option<i64>) -> Self {
+        let credential = Credential {
+            token_expires,
+            api_key: None,
+        };
         match record {
             Some(r) if r.collection.is_superusers() => Self {
                 superuser: Some(r),
                 record: None,
                 role: None,
+                credential,
             },
             record => Self {
                 superuser: None,
                 record,
                 role: None,
+                credential,
             },
         }
     }
@@ -294,6 +311,7 @@ impl RequestAuth {
             }),
             record: None,
             role: None,
+            credential: Credential::default(),
         }
     }
 
@@ -331,11 +349,13 @@ pub async fn authenticate(core: &Core, token: &str) -> RequestAuth {
 
 /// Resolves a token of the given type (`auth` or `file`) of a superuser or a record.
 pub async fn authenticate_as(core: &Core, token: &str, kind: TokenType) -> RequestAuth {
-    RequestAuth::from_record(
-        verify_record_token(core, token, kind)
-            .await
-            .map(|(record, _)| record),
-    )
+    match verify_record_token(core, token, kind).await {
+        Some((record, claims)) => {
+            let expires = claims.get("exp").and_then(Value::as_i64);
+            RequestAuth::from_record(Some(record), expires)
+        }
+        None => RequestAuth::from_record(None, None),
+    }
 }
 
 /// Extracts the token from an `Authorization` header value (`Bearer` prefix optional).

@@ -12,6 +12,27 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **A password could be changed without the old one through a field modifier**
+  ([#187](https://github.com/ayeshrodz/slonbase/issues/187)). Sending `password+`, `+password` or
+  `password-` instead of `password` skipped the `oldPassword` and `passwordConfirm` checks (on
+  update and on sign-up) while still setting the password and ending the account's sessions. A
+  modifier on a password field is now refused.
+- **Realtime streams outlived the session that opened them**
+  ([#186](https://github.com/ayeshrodz/slonbase/issues/186)). A stream kept receiving events
+  after its API key was deleted or expired, or its token expired, and the check for revoked
+  tokens used the first session of an account it met for all of that account's streams. Rules
+  also kept reading the account as it was when the stream opened, so a role or membership taken
+  away had no effect on it. Each event now checks each stream's own credential and reads the
+  account as it is.
+- **An API key could make a key that doesn't expire**
+  ([#198](https://github.com/ayeshrodz/slonbase/issues/198)). An expiring or address-limited
+  admin or owner key could create (or delete) keys, and so replace itself with an unlimited one.
+  API keys can no longer create or delete API keys; use a dashboard sign-in for that.
+- **Failed sign-ins from an IPv6 address were counted per address, not per network**
+  ([#191](https://github.com/ayeshrodz/slonbase/issues/191)). `loginLockout` now counts a client
+  per /64 like the rate limits do, so a client with a whole /64 can't start over after every
+  attempt.
+
 - **A crafted backup could read files from the server or run extra SQL when restored**
   ([#183](https://github.com/ayeshrodz/slonbase/issues/183),
   [#184](https://github.com/ayeshrodz/slonbase/issues/184)). A backup's manifest named each

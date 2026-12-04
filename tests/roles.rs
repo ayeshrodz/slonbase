@@ -398,7 +398,29 @@ async fn api_keys() {
         Some(json!({ "name": "escalate", "role": "owner" })),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    // nor a key that outlives it: a key makes and deletes no keys (an expiring or
+    // address-limited one could otherwise replace itself with one that is neither)
+    let (status, res) = as_(
+        &app,
+        &writer_key,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "forever", "role": "admin", "expiresDays": 0, "allowedIPs": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    let (status, _) = as_(
+        &app,
+        &writer_key,
+        "DELETE",
+        &format!("/api/team/keys/{}", key["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, team) = as_(&app, &writer_key, "GET", "/api/team", None).await;
+    assert!(team["apiKeys"].as_array().unwrap().len() >= 3);
     let (status, _) = as_(
         &app,
         &writer_key,

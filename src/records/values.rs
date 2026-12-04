@@ -108,6 +108,12 @@ pub fn apply_body(
         if let FieldKind::File(_) = field.kind {
             continue;
         }
+        // the checks of a password change (`oldPassword`, `passwordConfirm`) read the plain key,
+        // so a modifier key (`password+`, `+password`, `password-`) mustn't set one
+        if !matches!(modifier, Modifier::Set) && matches!(field.kind, FieldKind::Password(_)) {
+            errors.invalid(&field.name, "Modifiers aren't supported for this field.");
+            continue;
+        }
         if let FieldKind::Password(_) = field.kind {
             match raw {
                 Value::String(plain) if !plain.is_empty() => {
