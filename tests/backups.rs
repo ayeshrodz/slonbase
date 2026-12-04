@@ -809,3 +809,114 @@ async fn encrypted_backups() {
     other_db.drop_db().await;
     third_db.drop_db().await;
 }
+
+/// Rewrites the entries of a backup archive (a zip) through `edit(name, data)`.
+fn rewrite_archive(archive: &[u8], edit: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut input = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut entry = input.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        out.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&edit(&name, data)).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn a_crafted_backup_is_refused_before_anything_is_replaced() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    for body in [
+        json!({ "name": "posts", "listRule": "", "fields": [{ "name": "title", "type": "text" }] }),
+        json!({ "name": "titles", "type": "view", "listRule": "", "viewQuery": "SELECT id, title FROM posts" }),
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let (status, _) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "base.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let archive = download(&app, &token, "base.zip").await;
+
+    let crafted = [
+        // a table whose file leaves the archive: a path above it, or an absolute one
+        ("../../etc/passwd", "etc"),
+        ("/etc/passwd", "etc"),
+        ("db/../../x", "etc"),
+        ("storage/x", "etc"),
+    ]
+    .map(|(file, _)| {
+        rewrite_archive(&archive, |name, data| {
+            if name != "slonbase-backup.json" {
+                return data;
+            }
+            let mut manifest: Value = serde_json::from_slice(&data).unwrap();
+            manifest["tables"][0]["file"] = json!(file);
+            serde_json::to_vec(&manifest).unwrap()
+        })
+    });
+    // a view query with a second statement
+    let stacked = rewrite_archive(&archive, |name, data| {
+        if !name.starts_with("db/_slonbase") || !name.contains("collections") {
+            return data;
+        }
+        let text = String::from_utf8(data).unwrap();
+        assert!(text.contains("SELECT id, title FROM posts"), "{text}");
+        text.replace(
+            "SELECT id, title FROM posts",
+            "SELECT id, title FROM posts; CREATE TABLE public.pwned (x int)",
+        )
+        .into_bytes()
+    });
+
+    let mut n = 0;
+    for bad in crafted.iter().chain([&stacked]) {
+        n += 1;
+        let key = format!("bad{n}.zip");
+        let (status, res) = upload_backup(&app, &token, &key, bad).await;
+        if status == StatusCode::BAD_REQUEST {
+            // refused as it comes in
+            continue;
+        }
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+        let (status, res) = admin(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/backups/{key}/restore"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {res}");
+    }
+
+    // nothing was run or replaced: the installation still works and no table was made
+    let (status, res) = admin(&app, &token, "GET", "/api/collections", None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (client, conn) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let row = client
+        .query_one("SELECT to_regclass('public.pwned')::text", &[])
+        .await
+        .unwrap();
+    assert!(row.get::<_, Option<String>>(0).is_none());
+
+    drop(app);
+    tdb.drop_db().await;
+}

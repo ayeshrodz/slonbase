@@ -538,7 +538,44 @@ fn read_manifest(path: &Path) -> Result<Manifest, BackupError> {
             manifest.slonbase
         )));
     }
+    for table in &manifest.tables {
+        check_table_file(&table.file)?;
+    }
     Ok(manifest)
+}
+
+/// A manifest's `file` names an entry of the archive's `db/` folder. It's joined onto the
+/// extraction directory and read by `COPY`, so it must stay inside it: relative, no `..`, no
+/// root or drive prefix.
+fn check_table_file(file: &str) -> Result<(), BackupError> {
+    use std::path::Component;
+    let path = Path::new(file);
+    let inside = path.components().next() == Some(Component::Normal("db".as_ref()))
+        && path.components().count() > 1
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+        && !file.contains(['\\', '\0']);
+    if inside {
+        Ok(())
+    } else {
+        Err(BackupError::Invalid(
+            "The file isn't a slonbase backup: a table points outside the archive.".into(),
+        ))
+    }
+}
+
+/// The path of a table's data file in the extracted backup, which must be a regular file (not
+/// a link) inside `dir`.
+fn table_file(dir: &Path, file: &str) -> Result<PathBuf, Unreadable> {
+    check_table_file(file).map_err(|e| Unreadable(e.to_string()))?;
+    let path = dir.join(file);
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|_| Unreadable("The backup is missing a table's data.".into()))?;
+    if !meta.is_file() {
+        return Err(Unreadable(
+            "The file isn't a slonbase backup: a table's data isn't a file.".into(),
+        ));
+    }
+    Ok(path)
 }
 
 /// The most entries a backup may hold.
@@ -810,7 +847,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
                 table.table,
                 column_list(&table.columns)
             ),
-            &dir.join(&table.file),
+            &table_file(dir, &table.file)?,
         )
         .await
         .with_context(|| format!("failed to restore _slonbase.{}", table.table))?;
@@ -854,6 +891,18 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     let restored = store::load_with(&tx, core.secrets_key()).await?;
     let mut create_order: Vec<_> = restored.all().iter().collect();
     create_order.sort_by_key(|c| c.is_view());
+    // a view's query becomes SQL as it is: it must pass the check the API applies
+    for c in create_order.iter().filter(|c| c.is_view()) {
+        if let Err(err) =
+            crate::collections::view::check_query(c.view_query.as_deref().unwrap_or_default())
+        {
+            return Err(Unreadable(format!(
+                "The backup holds an invalid view query for {}: {err}",
+                c.name
+            ))
+            .into());
+        }
+    }
     for c in create_order {
         for statement in schema::create(c) {
             tx.batch_execute(&statement).await?;
@@ -870,7 +919,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
                 table_ref(&table.table),
                 column_list(&table.columns)
             ),
-            &dir.join(&table.file),
+            &table_file(dir, &table.file)?,
         )
         .await
         .with_context(|| format!("failed to restore the {} collection", table.table))?;
