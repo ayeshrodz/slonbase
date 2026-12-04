@@ -471,6 +471,15 @@ mod tests {
     }
 
     #[test]
+    fn the_work_budget_is_enforced() {
+        let dom = Dom::default();
+        dom.spend(MAX_WORK as usize);
+        assert!(!dom.too_deep.get(), "the budget itself is allowed");
+        dom.spend(1);
+        assert!(dom.too_deep.get(), "one entry more is not");
+    }
+
+    #[test]
     fn ordinary_tables_are_read_in_full() {
         let html = format!(
             "<p>before</p><table>{}</table><p>after</p>",

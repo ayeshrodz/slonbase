@@ -169,6 +169,12 @@ pub fn is_metadata(ip: IpAddr) -> bool {
             Some(v4) => is_metadata(IpAddr::V4(v4)),
             None => {
                 let s = v6.segments();
+                // (NAT64, 64:ff9b::/96, embeds an IPv4 address as `is_public` reads it)
+                if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                    let [a, b] = s[6].to_be_bytes();
+                    let [c, d] = s[7].to_be_bytes();
+                    return is_metadata(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
+                }
                 (s[0] & 0xffc0) == 0xfe80 || (s[0] == 0xfd00 && s[1] == 0x0ec2)
             }
         },
@@ -231,6 +237,7 @@ mod tests {
             "fe80::1",
             "fd00:ec2::254",
             "::ffff:169.254.169.254",
+            "64:ff9b::169.254.169.254",
         ] {
             assert!(is_metadata(ip.parse().unwrap()), "{ip}");
         }

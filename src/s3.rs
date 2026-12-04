@@ -718,22 +718,38 @@ impl Client {
 const MAX_ANSWER: usize = 16 << 20;
 
 /// A response's body as text, as far as [`MAX_ANSWER`] (an endpoint that sends on without end
-/// must not fill the memory).
-async fn limited_text(mut response: reqwest::Response) -> String {
+/// must not fill the memory). `whole`: the body is the answer (a listing), so one cut short, by
+/// its size or a failed read, is an error and not a part passed on as the whole; without it
+/// (an error's text) what was read is enough.
+async fn limited_text(mut response: reqwest::Response, whole: bool) -> Result<String> {
     let mut body = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        body.extend_from_slice(&chunk);
-        if body.len() > MAX_ANSWER {
-            break;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if body.len() + chunk.len() > MAX_ANSWER {
+                    if whole {
+                        bail!("the S3 answer is larger than {} MB", MAX_ANSWER >> 20);
+                    }
+                    break;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                if whole {
+                    bail!("reading the S3 answer failed: {e}");
+                }
+                break;
+            }
         }
     }
-    String::from_utf8_lossy(&body).into_owned()
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Returns the body of a successful response, or the S3 error.
 async fn ensure_success(response: reqwest::Response, action: &str) -> Result<String> {
     let status = response.status();
-    let body = limited_text(response).await;
+    let body = limited_text(response, status.is_success()).await?;
     if status.is_success() {
         return Ok(body);
     }
