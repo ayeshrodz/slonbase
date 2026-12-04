@@ -48,22 +48,54 @@ fn file_from_bytes(data: &Value, name: &str) -> Result<Value, ApiError> {
     keep_file("fileFromBytes", bytes, name)
 }
 
-/// `$filesystem.fileFromPath(path)`: a file on the server's disk.
-fn file_from_path(path: &str) -> Result<Value, ApiError> {
-    let path = std::path::Path::new(path);
-    let meta = std::fs::metadata(path)
-        .map_err(|e| bad(format!("fileFromPath: can't read {}: {e}", path.display())))?;
+/// `$filesystem.fileFromPath(path)`: a file on the server's disk. With `hooks.files_dir` set it
+/// stays inside that directory (or the hooks directory), like the other file functions; without
+/// it any path can be read, as in PocketBase.
+fn file_from_path(shared: &Shared, path: &str) -> Result<Value, ApiError> {
+    let confined;
+    let path = if let Some(root) = &shared.files_dir {
+        let given = Path::new(path);
+        let joined = if given.is_absolute() {
+            given.to_path_buf()
+        } else {
+            root.join(given)
+        };
+        // (one answer for a path that can't be resolved and one that leads out: neither the
+        // server's directories nor which paths exist are told to the handler)
+        let refused = || {
+            bad(format!(
+                "fileFromPath: {path} can't be read: it is missing or outside the hooks directory and hooks.files_dir."
+            ))
+        };
+        let real = crate::fsutil::canonicalize(&joined).map_err(|_| refused())?;
+        if !inside(&shared.dir, &real) && !crate::fsutil::is_within(&real, root) {
+            return Err(refused());
+        }
+        confined = real;
+        confined.as_path()
+    } else {
+        Path::new(path)
+    };
+    // (opened once: the checks and the read are of the same file, whatever happens to the path
+    // meanwhile, and a file that grows or has no size is read only up to the limit)
+    let read_failed = |e: std::io::Error| bad(format!("fileFromPath: can't read {path:?}: {e}"));
+    let file = std::fs::File::open(path).map_err(read_failed)?;
+    let meta = file.metadata().map_err(read_failed)?;
     if !meta.is_file() {
-        return Err(bad(format!(
-            "fileFromPath: {} isn't a file.",
-            path.display()
-        )));
+        return Err(bad(format!("fileFromPath: {path:?} isn't a file.")));
     }
     if meta.len() > MAX_FILE_BYTES as u64 {
         return Err(bad("fileFromPath: the file is too large."));
     }
-    let bytes = std::fs::read(path)
-        .map_err(|e| bad(format!("fileFromPath: can't read {}: {e}", path.display())))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_FILE_BYTES as u64 + 1),
+        &mut bytes,
+    )
+    .map_err(read_failed)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(bad("fileFromPath: the file is too large."));
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -317,7 +349,7 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
         "fsResolve" => return fs_path(shared, &a.str(0)).map(|p| json!(p.to_string_lossy())),
         "readTextFile" => return read_text_file(shared, &a.str(0)),
         "fileFromBytes" => return file_from_bytes(&a.value(0), &a.str(1)),
-        "fileFromPath" => return file_from_path(&a.str(0)),
+        "fileFromPath" => return file_from_path(shared, &a.str(0)),
         "fileFromURL" => {
             return handle.block_on(file_from_url(&a.str(0), &shared.http_guard));
         }

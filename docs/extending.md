@@ -102,6 +102,8 @@ those collections.
 - `$template`: Go templates, rendered to HTML (see [below](#templates)).
 - `$filesystem`: `fileFromBytes`, `fileFromPath`, `fileFromURL` (`http(s)` only); in routes,
   `e.findUploadedFiles(key)` returns a multipart request's files. Files are limited to 32 MiB.
+  With `hooks.files_dir` set, `fileFromPath` reads only inside it (or the hooks directory);
+  without it any path can be read, as in PocketBase.
 - `$http.send({url, method, headers, body, timeout})`.
 - `$security`: `randomString`, `randomStringWithAlphabet`, `randomStringByRegex`, `sha256`, `sha512`, `hs256`,
   `md5`, `equal`, ...

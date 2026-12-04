@@ -58,6 +58,7 @@ pub mod logs;
 pub mod mail;
 pub mod metrics;
 pub mod migrations;
+pub mod nest;
 pub mod oauth2;
 pub mod origin;
 pub mod picker;

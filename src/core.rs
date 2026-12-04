@@ -215,6 +215,7 @@ impl Core {
         config: &Config,
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
+        crate::s3::allow_private_hosts(&config.storage.s3_allow_hosts);
         let local_storage = config.storage.path.clone();
         let client = pool.get().await.map_err(describe_pool_error)?;
         let secrets_key = secrets_key(config)?;
@@ -257,7 +258,7 @@ impl Core {
             settings_generation: std::sync::Mutex::new(0),
             stored_check: Default::default(),
             mailer: RwLock::new(Arc::new(SmtpMailer)),
-            realtime: Hub::default(),
+            realtime: Hub::with_limits((&config.server).into()),
             logs,
             rate_limiter: Default::default(),
             mail_throttle: Default::default(),

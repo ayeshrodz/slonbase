@@ -144,12 +144,19 @@ impl Default for BackupsConfig {
 pub struct StorageConfig {
     /// Directory for uploaded files. Instances sharing a database must share it too.
     pub path: PathBuf,
+    /// S3 endpoints (host names or addresses) that may be private, such as a MinIO on the
+    /// internal network. The S3 endpoint is a setting that a project's admin can change, so
+    /// an endpoint on a private address (loopback, 10.x, 192.168.x...) is refused unless its
+    /// host is listed here; metadata-service addresses are never allowed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub s3_allow_hosts: Vec<String>,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             path: PathBuf::from("slonbase_data/storage"),
+            s3_allow_hosts: Vec::new(),
         }
     }
 }
@@ -192,6 +199,24 @@ pub struct ServerConfig {
     /// AES-256-GCM, PocketBase's `PB_ENCRYPTION` format). Every instance needs the same one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption_key: Option<String>,
+    /// Most realtime connections (`/api/realtime`) this instance keeps open at once; a new one
+    /// is refused with 429 beyond it. 0 (the default): no limit.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub realtime_max_connections: usize,
+    /// Most realtime connections from one client address (as the trusted proxy settings tell
+    /// it); 0 (the default): no limit. Behind a proxy, set the trusted proxy settings first:
+    /// every client would share the proxy's address otherwise.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub realtime_max_connections_per_ip: usize,
+    /// Closes a realtime connection that got no event for this many seconds (the default
+    /// of `onRealtimeConnectRequest`'s `idleTimeout`, which a hook can still change);
+    /// 0 (the default): never.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub realtime_idle_timeout_seconds: u64,
+    /// Closes a realtime connection after this many seconds, whatever happens (the default
+    /// of `maxTimeout`); 0 (the default): never.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub realtime_max_timeout_seconds: u64,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -220,6 +245,10 @@ impl Default for ServerConfig {
             metrics_bind: None,
             http_ca_file: None,
             encryption_key: None,
+            realtime_max_connections: 0,
+            realtime_max_connections_per_ip: 0,
+            realtime_idle_timeout_seconds: 0,
+            realtime_max_timeout_seconds: 0,
         }
     }
 }
@@ -584,6 +613,11 @@ mod tests {
             "memory_limit_mb",
             "guard_http",
             "allow_hosts",
+            "s3_allow_hosts",
+            "realtime_max_connections",
+            "realtime_max_connections_per_ip",
+            "realtime_idle_timeout_seconds",
+            "realtime_max_timeout_seconds",
             "db_wait_seconds",
             "files_dir",
             "job_connections",
