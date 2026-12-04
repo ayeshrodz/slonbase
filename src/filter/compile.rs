@@ -1034,6 +1034,14 @@ impl Compiler<'_, '_> {
         self.apply_modifier(val, modifier)
     }
 
+    /// Whether the field `key` of the caller's auth collection may not be read by this filter:
+    /// it is secret, or hidden and the filter is a client's.
+    fn auth_field_hidden(&self, collection_id: &str, key: &str) -> bool {
+        self.related_collection(collection_id)
+            .and_then(|c| c.field(key).cloned())
+            .is_some_and(|f| f.is_secret() || (f.hidden && !self.scope.allow_hidden))
+    }
+
     fn related_collection(&self, collection_id: &str) -> Option<std::sync::Arc<Collection>> {
         if collection_id == self.scope.collection.id {
             return Some(std::sync::Arc::new(self.scope.collection.clone()));
@@ -1237,6 +1245,10 @@ impl Compiler<'_, '_> {
                         "collectionName" => Val::Lit(Lit::Text(auth.collection_name.clone())),
                         // secrets are never exposed to rules
                         "password" | "tokenKey" => Val::Null,
+                        // nor are the other secret fields (a custom password field), or, to a
+                        // client's filter, the hidden ones: a filter on them would tell their
+                        // value, one prefix at a time
+                        _ if self.auth_field_hidden(&auth.collection_id, key) => Val::Null,
                         _ => json_val(auth.values.get(key)),
                     },
                 }
@@ -1284,7 +1296,12 @@ impl Compiler<'_, '_> {
     fn auth_path(&mut self, key: &str, modifier: Option<&str>) -> Result<Val, CompileError> {
         let (first, rest) = key.split_once('.').expect("a path");
         let rest: Vec<&str> = rest.split('.').collect();
-        let usable = |c: &Collection| c.field(first).filter(|f| !f.is_secret()).cloned();
+        let allow_hidden = self.scope.allow_hidden;
+        let usable = |c: &Collection| {
+            c.field(first)
+                .filter(|f| !f.is_secret() && (!f.hidden || allow_hidden))
+                .cloned()
+        };
         let Some(auth) = self.scope.request.auth.clone() else {
             let registry = self.scope.request.registry.clone();
             let checked = self.params.0.len();

@@ -12,6 +12,17 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **An admin could bind the main installation's host name to a project**
+  ([#185](https://github.com/ayeshrodz/slonbase/issues/185)). Projects are dispatched by host
+  before the main routes run, and only other projects' host names were refused, so an admin could
+  create a project and give it the host the dashboard is served on, taking over every request
+  to it. A project can no longer take the host of the installation's app URL, or the host the
+  request was made to.
+- **Filters could read hidden fields of the signed-in user** ([#190](https://github.com/ayeshrodz/slonbase/issues/190)).
+  A client's `filter`, `sort` or realtime filter on `@request.auth.<field>` could test a hidden
+  field of the caller's own record, a prefix at a time. Hidden fields now read as null there
+  (rules written by a superuser still read them), as do secret fields.
+
 - **A password could be changed without the old one through a field modifier**
   ([#187](https://github.com/ayeshrodz/slonbase/issues/187)). Sending `password+`, `+password` or
   `password-` instead of `password` skipped the `oldPassword` and `passwordConfirm` checks (on
