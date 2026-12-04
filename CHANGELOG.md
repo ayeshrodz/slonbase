@@ -12,6 +12,26 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **A template filter could use gigabytes of memory** ([#200](https://github.com/ayeshrodz/slonbase/issues/200)).
+  Chaining `| tojson` on a string with backslashes doubled it at every step, and the limits
+  checked the result only at the end. `tojson` now refuses an input or a result over the output
+  limit (512 KB).
+- **`$http.send` read a response without a limit** ([#194](https://github.com/ayeshrodz/slonbase/issues/194)).
+  A response is now read as it arrives, up to 64 MB.
+- **S3 requests followed redirects and could reach a cloud metadata address**
+  ([#199](https://github.com/ayeshrodz/slonbase/issues/199)). The S3 endpoint is set by whoever may
+  change the settings, a project's admin included. Its requests no longer follow redirects
+  (they are signed for one host), the endpoint can't be a link-local or metadata-service address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, Alibaba's), and a name that resolves only to
+  one is refused. Private addresses still work (MinIO and the like), and the bodies of S3
+  answers are read up to 16 MB.
+- **`$template.loadFiles` could read any file** ([#204](https://github.com/ayeshrodz/slonbase/issues/204)).
+  A path a hook built from a request (absolute, or with `..`) was read as it was. It must now
+  resolve, links included, inside the hooks directory or `hooks.files_dir`, as `require` does.
+- **A bound value ending in `$sb` could end its SQL literal early in a hook query**
+  ([#203](https://github.com/ayeshrodz/slonbase/issues/203)). The dollar-quote tag is now chosen
+  so it can't be completed by the end of the text.
+
 - **A client could grow the server's memory with made-up HTTP methods**
   ([#188](https://github.com/ayeshrodz/slonbase/issues/188)). Every distinct method name got its
   own request counter for the life of the process. Methods other than the standard ones are now

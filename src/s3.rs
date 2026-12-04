@@ -71,12 +71,54 @@ pub struct Client {
     part_size: u64,
 }
 
+/// Resolves the S3 endpoint's name without the addresses of instance-metadata services: the
+/// endpoint is set by whoever may change the settings (a project's admin too), and a name that
+/// points at `169.254.169.254` would make the server fetch its own credentials for them.
+struct NoMetadata;
+
+impl reqwest::dns::Resolve for NoMetadata {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let addrs: Vec<std::net::SocketAddr> =
+                found.filter(|a| !crate::ip::is_metadata(a.ip())).collect();
+            if addrs.is_empty() {
+                return Err("the S3 endpoint resolves only to metadata-service addresses".into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// The client for S3 requests. A redirect isn't followed: the requests are signed for their host,
+/// so one to another host can't succeed, and an endpoint that redirects is a way to reach hosts
+/// that were never approved. Metadata-service addresses aren't connected to (a private address
+/// is: MinIO and the like run on them).
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        crate::http::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(NoMetadata))
+            .build()
+            .expect("valid HTTP client configuration")
+    });
+    &CLIENT
+}
+
 impl Client {
     pub fn new(config: Config) -> Result<Self> {
         let mut base = Url::parse(config.endpoint.trim_end_matches('/'))
             .with_context(|| format!("invalid S3 endpoint {:?}", config.endpoint))?;
         if !matches!(base.scheme(), "http" | "https") || base.host_str().is_none() {
             bail!("the S3 endpoint must be an http(s) URL");
+        }
+        if let Some(ip) = base
+            .host_str()
+            .and_then(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+        {
+            if crate::ip::is_metadata(ip) {
+                bail!("the S3 endpoint can't be a link-local or metadata-service address");
+            }
         }
         if config.bucket.is_empty() || config.bucket.contains('/') {
             bail!("invalid S3 bucket {:?}", config.bucket);
@@ -196,7 +238,7 @@ impl Client {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let mut request = crate::http::client()
+            let mut request = http_client()
                 .request(method.clone(), &url)
                 .header("authorization", &authorization);
             for (name, value) in &headers {
@@ -672,10 +714,26 @@ impl Client {
     }
 }
 
+/// The most of an S3 answer (a listing, an error) read into memory.
+const MAX_ANSWER: usize = 16 << 20;
+
+/// A response's body as text, as far as [`MAX_ANSWER`] (an endpoint that sends on without end
+/// must not fill the memory).
+async fn limited_text(mut response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_ANSWER {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 /// Returns the body of a successful response, or the S3 error.
 async fn ensure_success(response: reqwest::Response, action: &str) -> Result<String> {
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = limited_text(response).await;
     if status.is_success() {
         return Ok(body);
     }
@@ -820,6 +878,31 @@ mod tests {
     use chrono::TimeZone;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_metadata_endpoint_is_refused() {
+        for endpoint in [
+            "http://169.254.169.254",
+            "http://169.254.169.254:80/latest",
+            "https://[fe80::1]",
+            "http://[fd00:ec2::254]",
+        ] {
+            let config = Config {
+                endpoint: endpoint.into(),
+                force_path_style: true,
+                ..example_config()
+            };
+            let err = Client::new(config).err().expect(endpoint).to_string();
+            assert!(err.contains("metadata"), "{endpoint}: {err}");
+        }
+        // a private one is fine (MinIO)
+        let config = Config {
+            endpoint: "http://10.0.0.5:9000".into(),
+            force_path_style: true,
+            ..example_config()
+        };
+        assert!(Client::new(config).is_ok());
+    }
 
     fn example_config() -> Config {
         Config {

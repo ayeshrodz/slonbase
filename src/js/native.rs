@@ -71,6 +71,9 @@ fn file_from_path(path: &str) -> Result<Value, ApiError> {
     keep_file("fileFromPath", bytes, &name)
 }
 
+/// The most bytes of a response `$http.send` reads.
+const MAX_HTTP_RESPONSE: usize = 64 << 20;
+
 /// Longest download of `$filesystem.fileFromURL` (seconds).
 const FILE_URL_TIMEOUT: u64 = 60;
 
@@ -564,7 +567,28 @@ const MAX_TEMPLATE_BYTES: u64 = 8 << 20;
 /// A text file for `$template.loadFiles()` (relative paths are relative to the hooks
 /// directory).
 fn read_text_file(shared: &Shared, path: &str) -> Result<Value, ApiError> {
-    let path = shared.dir.join(path);
+    let given = Path::new(path);
+    let joined = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        shared.dir.join(given)
+    };
+    // as modules are: the real path (links followed) must be inside the hooks directory, or the
+    // one `hooks.files_dir` names, so a path a hook builds from what a client sent (`..`, an
+    // absolute path) can't read other files
+    let path = crate::fsutil::canonicalize(&joined)
+        .map_err(|e| bad(format!("Failed to read {}: {e}.", joined.display())))?;
+    let allowed = inside(&shared.dir, &path)
+        || shared
+            .files_dir
+            .as_ref()
+            .is_some_and(|root| crate::fsutil::is_within(&path, root));
+    if !allowed {
+        return Err(bad(format!(
+            "{} is outside the hooks directory (and hooks.files_dir).",
+            joined.display()
+        )));
+    }
     let size = std::fs::metadata(&path)
         .map_err(|e| bad(format!("Failed to read {}: {e}.", path.display())))?
         .len();
@@ -754,7 +778,7 @@ async fn http(a: &Args<'_>, guard: &HttpGuard) -> Result<Value, ApiError> {
         .map_err(|_| bad("Invalid HTTP method."))?;
     let timeout = (a.int(4).max(1) as u64).min(MAX_HTTP_TIMEOUT);
     let body = a.str(3);
-    let response = if guard.enabled {
+    let mut response = if guard.enabled {
         let headers: Vec<(String, String)> = a
             .object(2)
             .into_iter()
@@ -794,10 +818,33 @@ async fn http(a: &Args<'_>, guard: &HttpGuard) -> Result<Value, ApiError> {
             headers.insert(name.to_string(), Value::String(value.to_string()));
         }
     }
-    let raw = response
-        .text()
+    // read as it comes, up to a limit: the response is a text in the hook's memory (which
+    // `hooks.memory_limit_mb` bounds), but it is read here, outside of that, and a server that
+    // sends without end would fill the process's
+    let too_large = || {
+        bad(format!(
+            "The HTTP response is larger than {} MB.",
+            MAX_HTTP_RESPONSE >> 20
+        ))
+    };
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_HTTP_RESPONSE as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| bad(format!("Failed to read the HTTP response: {e}")))?;
+        .map_err(|e| bad(format!("Failed to read the HTTP response: {e}")))?
+    {
+        if body.len() + chunk.len() > MAX_HTTP_RESPONSE {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let raw = String::from_utf8_lossy(&body).into_owned();
     Ok(json!({ "statusCode": status, "headers": headers, "raw": raw }))
 }
 
@@ -820,10 +867,18 @@ fn literal(value: &Value) -> String {
 
 fn dollar_quote(text: &str) -> String {
     let mut tag = String::from("$sb$");
-    while text.contains(&tag) {
+    while closes_early(text, &tag) {
         tag = format!("$sb{}$", crate::ids::random_id(8));
     }
     format!("{tag}{text}{tag}")
+}
+
+/// Whether `tag` would close a dollar quote of `text` before its end: the tag is in the text, or
+/// it is made of the end of the text and the start of the closing tag (`$sb` then `$sb$` makes
+/// `$sb$` at the end of the text).
+fn closes_early(text: &str, tag: &str) -> bool {
+    text.contains(tag)
+        || (1..tag.len()).any(|k| text.ends_with(&tag[..k]) && tag[k..] == tag[..tag.len() - k])
 }
 
 /// Quotes `{{table}}` and `[[column]]` names, as PocketBase's dbx does (`a.b` becomes
@@ -1028,6 +1083,20 @@ async fn run_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_ending_in_the_tag_cannot_close_its_quote() {
+        for text in ["foo$sb", "$sb", "x$", "$", "foo$sb$", "$s"] {
+            let quoted = dollar_quote(text);
+            let tag_end = quoted[1..].find('$').unwrap() + 2;
+            let tag = &quoted[..tag_end];
+            assert!(quoted.ends_with(tag));
+            let inner = &quoted[tag.len()..quoted.len() - tag.len()];
+            assert_eq!(inner, text);
+            // the first closing tag PostgreSQL finds is the last thing in the quote
+            assert_eq!(quoted[tag.len()..].find(tag), Some(inner.len()), "{text:?}");
+        }
+    }
 
     #[test]
     fn binds_literals() {

@@ -38,6 +38,9 @@ routerAdd("GET", "/api/ft/paths", (e) => attempt(e, () => ({
   base: $filepath.base("a/b/c.txt"),
   ext: $filepath.ext("a/b/c.tar.gz"),
 })));
+routerAdd("GET", "/api/ft/tpl", (e) => attempt(e, () =>
+  $template.loadFiles(e.request.url.query().get("path")).render({ who: "you" })
+));
 routerAdd("GET", "/api/ft/serve/{name}", (e) => {
   e.fileFS($os.dirFS("public"), e.request.pathValue("name"));
 });
@@ -191,5 +194,37 @@ async fn hooks_read_files_only_inside_the_configured_directory() {
         StatusCode::NOT_FOUND,
         "a name that leaves the directory"
     );
+    tdb.drop_db().await;
+}
+
+/// `$template.loadFiles` reads from the hooks directory (and `hooks.files_dir`), as `require`
+/// does: a path built from a request, absolute or with `..`, can't read another file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn template_files_are_read_only_from_the_hooks_directories() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let files = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(files.path().join("page.html"), "<p>Hello {{.who}}</p>").unwrap();
+    std::fs::write(outside.path().join("secret.html"), "SECRET {{.who}}").unwrap();
+    let (app, _dir) = app_with(&tdb, Some(files.path())).await;
+
+    let inside = files.path().join("page.html");
+    let res = get(&app, &format!("/api/ft/tpl?path={}", inside.display())).await;
+    assert_eq!(res["ok"], "<p>Hello you</p>", "{res}");
+    for path in [
+        outside.path().join("secret.html").display().to_string(),
+        "../../../../../../../../../etc/hostname".to_string(),
+    ] {
+        let res = get(&app, &format!("/api/ft/tpl?path={path}")).await;
+        let error = res["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("outside the hooks directory"),
+            "{path}: {res}"
+        );
+        assert!(!res.to_string().contains("SECRET"), "{res}");
+    }
+    drop(app);
     tdb.drop_db().await;
 }

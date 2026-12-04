@@ -179,3 +179,32 @@ async fn a_database_call_from_a_hook_waits_only_as_long_as_allowed() {
     connection.abort();
     tdb.drop_db().await;
 }
+
+/// `$http.send` reads a response up to a limit, not as long as the server sends.
+#[tokio::test]
+async fn a_response_is_read_only_up_to_a_limit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let router = axum::Router::new().route(
+            "/big",
+            axum::routing::get(|| async {
+                // 80 MiB in 1 MiB pieces, with no length announced
+                let pieces = futures_util::stream::iter((0..80).map(|_| {
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'a'; 1 << 20]))
+                }));
+                axum::body::Body::from_stream(pieces)
+            }),
+        );
+        axum::serve(listener, router).await.unwrap();
+    });
+    let (app, _dir, _hooks) = app_with_guard(&tdb, false, &[]).await;
+    let res = get(&app, "/api/guard/send", &format!("http://{address}/big")).await;
+    let error = res["error"].as_str().unwrap_or_default();
+    assert!(error.contains("larger than 64 MB"), "{res}");
+    drop(app);
+    tdb.drop_db().await;
+}
