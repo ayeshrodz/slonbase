@@ -1561,8 +1561,17 @@ async fn connections_are_limited_per_address() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let (app, _token, _dir) =
+    let (app, token, _dir) =
         ready_app_with_file(&tdb, "[server]\nrealtime_max_connections_per_ip = 1\n").await;
+    // (a request in these tests has no socket, so the address comes from the proxy header)
+    as_admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "trustedProxy": { "headers": ["X-Forwarded-For"] } })),
+    )
+    .await;
     let open = |ip: &'static str| {
         let app = app.clone();
         async move {
