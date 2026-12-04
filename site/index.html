@@ -256,6 +256,7 @@ section.alt { background: color-mix(in srgb, var(--surface), transparent 12%); b
 .menu nav { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; padding: 12px 0 20px; }
 .menu a { display: flex; align-items: center; padding: 12px 2px; border-bottom: 1px solid var(--line); color: var(--ink); font-size: 16px; }
 .menu a:hover { text-decoration: none; color: var(--accent); }
+.menu a[aria-current="true"] { color: color-mix(in srgb, var(--accent), var(--ink) 15%); box-shadow: inset 3px 0 0 var(--accent); padding-left: 12px; }
 .menu:not([hidden]) a { animation: rise .35s cubic-bezier(.2,.7,.2,1) both; }
 @media (max-width: 1060px) { .links { display: none; } .icon-btn.menu-btn { display: inline-flex; } }
 @media (min-width: 1061px) { .menu { display: none; } }
@@ -596,7 +597,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .reveal { opacity: 1; transform: none; transition: none; }
-  .install-line .caret, .diagram .flow, .hero-copy > *, .qa[open] p { animation: none; }
+  .install-line .caret, .diagram .flow, .hero-copy > *, .qa[open] p, .menu:not([hidden]) a { animation: none; }
   .track > i { transition: none; width: var(--w); }
   .head::before, .head::after { transform: none; transition: none; }
   .card, .btn, .pill .arrow, .sound { transition: none; }
@@ -1536,7 +1537,8 @@ slonbase serve</pre>
       film.classList.toggle("unmuted", !video.muted);
     };
     ["play", "pause", "volumechange"].forEach(function (ev) { video.addEventListener(ev, mark); });
-    video.addEventListener("pause", function () { if (!autoPausing) userPaused = true; });
+    // (the pause event comes later than pause(): the flag is cleared when it arrives)
+    video.addEventListener("pause", function () { if (autoPausing) autoPausing = false; else userPaused = true; });
     video.addEventListener("play", function () { userPaused = false; });
     var autoPausing = false;
     sound.addEventListener("click", function () {
@@ -1549,7 +1551,7 @@ slonbase serve</pre>
         entries.forEach(function (e) {
           if (e.isIntersecting && e.intersectionRatio >= 0.5) {
             if (!userPaused) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
-          } else if (!video.paused) { autoPausing = true; video.pause(); autoPausing = false; }
+          } else if (!video.paused) { autoPausing = true; video.pause(); }
         });
       }, { threshold: 0.5 }).observe(video);
     }
@@ -1559,14 +1561,20 @@ slonbase serve</pre>
   var links = document.getElementById("links");
   if (links && "IntersectionObserver" in window) {
     var ink = links.querySelector(".ink");
+    // a section's links in both lists: the desktop one places the underline, both are marked
     var byId = {};
-    links.querySelectorAll('a[href^="#"]').forEach(function (a) { byId[a.getAttribute("href").slice(1)] = a; });
-    var current = null;
-    var place = function (a) {
-      if (current) current.removeAttribute("aria-current");
-      current = a;
+    document.querySelectorAll('#links a[href^="#"], #menu a[href^="#"]').forEach(function (a) {
+      var id = a.getAttribute("href").slice(1);
+      (byId[id] = byId[id] || []).push(a);
+    });
+    var current = null, marked = [];
+    var place = function (id) {
+      marked.forEach(function (a) { a.removeAttribute("aria-current"); });
+      marked = (id && byId[id]) || [];
+      marked.forEach(function (a) { a.setAttribute("aria-current", "true"); });
+      var a = marked.filter(function (l) { return links.contains(l); })[0] || null;
+      current = id;
       if (!a) { ink.style.opacity = 0; return; }
-      a.setAttribute("aria-current", "true");
       ink.style.opacity = 1;
       ink.style.width = (a.offsetWidth - 20) + "px";
       ink.style.transform = "translateX(" + (a.offsetLeft + 10) + "px)";
@@ -1576,7 +1584,7 @@ slonbase serve</pre>
       entries.forEach(function (e) { visible[e.target.id] = e.isIntersecting; });
       var pick = null;
       document.querySelectorAll("main section[id]").forEach(function (sec) { if (!pick && visible[sec.id]) pick = sec.id; });
-      place(pick && byId[pick] ? byId[pick] : null);
+      place(pick);
     }, { rootMargin: "-45% 0px -50% 0px" });
     document.querySelectorAll("main section[id]").forEach(function (sec) { spy.observe(sec); });
     addEventListener("resize", function () { if (current) place(current); });
