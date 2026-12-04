@@ -952,6 +952,17 @@ impl Projects {
 
     /// Sets the host names a project is served on (besides `/p/{name}/`).
     pub async fn set_hosts(&self, name: &str, hosts: &[String]) -> Result<Arc<Project>, ApiError> {
+        self.set_hosts_except(name, hosts, &[]).await
+    }
+
+    /// [`Self::set_hosts`] for a request: the host it came to may not be given away either (a
+    /// project on the host a caller is using would take the installation they are using).
+    pub async fn set_hosts_except(
+        &self,
+        name: &str,
+        hosts: &[String],
+        reserved: &[String],
+    ) -> Result<Arc<Project>, ApiError> {
         let mut clean: Vec<String> = Vec::new();
         for host in hosts {
             let host = normalize_host(host);
@@ -975,6 +986,18 @@ impl Projects {
                 .upgrade()
                 .ok_or_else(|| ApiError::unavailable("slonbase is stopping."))?;
             let core = root.core()?;
+            // the host names of the main installation stay its own: projects are dispatched
+            // before its routes, so a project on one would shadow the dashboard and the API
+            let main = app_url_host(&core.settings().meta.app_url);
+            if let Some(host) = clean
+                .iter()
+                .find(|h| Some(h.as_str()) == main.as_deref() || reserved.contains(h))
+            {
+                return Err(ApiError::validation(FieldErrors::from([(
+                    "hosts",
+                    format!("{host} is the host name of the main installation."),
+                )])));
+            }
             let client = core
                 .db()
                 .get()
@@ -1021,6 +1044,15 @@ pub fn normalize_host(host: &str) -> String {
         _ => host,
     };
     host.trim_end_matches('.').to_string()
+}
+
+/// The host name of an app URL (`https://app.example.com:8090/x`), as projects match it.
+fn app_url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = normalize_host(authority);
+    (!host.is_empty()).then_some(host)
 }
 
 fn valid_host(host: &str) -> bool {
@@ -1496,12 +1528,19 @@ pub(crate) struct UpdateRequest {
 pub(crate) async fn update(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(name): axum::extract::Path<String>,
     Json(req): Json<UpdateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     require_superuser(&auth)?;
+    let used: Vec<String> = headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(normalize_host)
+        .into_iter()
+        .collect();
     let project = match req.hosts {
-        Some(hosts) => app.projects.set_hosts(&name, &hosts).await?,
+        Some(hosts) => app.projects.set_hosts_except(&name, &hosts, &used).await?,
         None => app.projects.get(&name).ok_or_else(ApiError::not_found)?,
     };
     Ok(Json(project.to_json()))

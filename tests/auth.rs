@@ -1324,3 +1324,94 @@ async fn new_device_alerts() {
 
     env.finish().await;
 }
+
+/// A client's filter can't read hidden fields of the caller's own record through
+/// `@request.auth` (a filter on them would tell their value, a prefix at a time); the rules the
+/// superuser writes can read hidden ones.
+#[tokio::test]
+async fn filters_cant_read_hidden_fields_of_the_caller() {
+    let Some(env) = Env::new().await else { return };
+    users_collection(
+        &env,
+        json!({
+            "fields": [
+                { "name": "note", "type": "text", "hidden": true },
+                { "name": "city", "type": "text" },
+            ],
+            "listRule": "",
+        }),
+    )
+    .await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "things", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "title", "type": "text" }],
+        })),
+    )
+    .await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "mine", "viewRule": "", "fields": [{ "name": "title", "type": "text" }],
+            "listRule": "@request.auth.note = 'alpha'",
+        })),
+    )
+    .await;
+    for collection in ["things", "mine"] {
+        env.ok(
+            Some(&env.admin.clone()),
+            "POST",
+            &format!("/api/collections/{collection}/records"),
+            Some(json!({ "title": "one" })),
+        )
+        .await;
+    }
+    let user = env.signup("user@example.com", "user-password").await;
+    let token = env.token("user@example.com", "user-password").await;
+    env.ok(
+        Some(&token),
+        "PATCH",
+        &format!(
+            "/api/collections/users/records/{}",
+            user["id"].as_str().unwrap()
+        ),
+        Some(json!({ "note": "alpha", "city": "paris" })),
+    )
+    .await;
+    let count = |filter: &'static str| {
+        let (env, token) = (&env, token.clone());
+        async move {
+            let uri = format!(
+                "/api/collections/things/records?filter={}",
+                filter
+                    .replace('%', "%25")
+                    .replace(' ', "%20")
+                    .replace('@', "%40")
+                    .replace('\'', "%27")
+                    .replace('~', "%7E")
+            );
+            let (status, res) = env.call(Some(&token), "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{filter}: {res}");
+            res["totalItems"].as_u64().unwrap()
+        }
+    };
+    // what isn't hidden can be read
+    assert_eq!(count("@request.auth.city = 'paris'").await, 1);
+    // a hidden field, and a path into one, can't
+    assert_eq!(count("@request.auth.note = 'alpha'").await, 0);
+    assert_eq!(count("@request.auth.note ~ 'al%'").await, 0);
+    assert_eq!(count("@request.auth.password != ''").await, 0);
+    assert_eq!(count("@request.auth.note.x = 'alpha'").await, 0);
+    // a rule of the superuser's can
+    let (status, res) = env
+        .call(Some(&token), "GET", "/api/collections/mine/records", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
+    env.finish().await;
+}

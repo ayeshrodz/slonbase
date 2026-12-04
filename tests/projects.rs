@@ -573,6 +573,27 @@ async fn host_names() {
         StatusCode::BAD_REQUEST,
         "another project has it: {res}"
     );
+    // the main installation's own host names stay its own: its app URL, and the host this
+    // request came to (a project on those would shadow the dashboard and the API)
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        "/api/projects/blog",
+        &admin,
+        Some(json!({ "hosts": ["LocalHost:8090"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the app URL's host: {res}");
+    assert!(res["data"]["hosts"].is_object(), "{res}");
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        "/api/projects/blog",
+        &[admin[0], ("host", "main.example.com")],
+        Some(json!({ "hosts": ["blog.example.com", "Main.Example.com"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the request's host: {res}");
 
     // the project answers on its host name, at the root path
     let (status, res) = request(
