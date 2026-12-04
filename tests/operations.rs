@@ -479,6 +479,17 @@ async fn log_settings() {
         request(&app, "GET", "/api/collections/x/records", &[], None).await;
     }
     assert!(eventually(async || count("").await >= 5).await);
+    // the writer flushes in batches: let the earlier requests' entries land first, or one
+    // arriving after the cleanup would be counted
+    let mut seen = count("").await;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let now = count("").await;
+        if now == seen {
+            break;
+        }
+        seen = now;
+    }
     slonbase::logs::cleanup(&tdb.pool(), 5, 2).await.unwrap();
     assert_eq!(count("").await, 2);
     tdb.drop_db().await;
