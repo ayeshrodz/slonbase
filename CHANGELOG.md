@@ -12,6 +12,16 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **A crafted backup could read files from the server or run extra SQL when restored**
+  ([#183](https://github.com/ayeshrodz/slonbase/issues/183),
+  [#184](https://github.com/ayeshrodz/slonbase/issues/184)). A backup's manifest named each
+  table's data file as a path that was joined onto the extracted folder unchecked, so a path
+  like `../../etc/passwd` could load a host file into a table, and a restored view's query went
+  to PostgreSQL without the checks the API applies, so a second statement in it ran. Restoring
+  and uploading now refuse a table file that isn't inside the archive's `db/` folder or isn't a
+  regular file, and a view query that isn't a single `SELECT`, before anything is replaced.
+  Only an owner can restore a backup, so this matters if you restore backups you didn't make.
+
 - **A restricted dashboard role could make itself an owner with a percent-encoded collection
   name** ([#181](https://github.com/ayeshrodz/slonbase/issues/181)). The request guard checked
   roles against the path as written, while the router decodes the collection in it, so a
