@@ -8,6 +8,23 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+<!-- release-type: security -->
+
+### Security
+
+- **A restricted dashboard role could make itself an owner with a percent-encoded collection
+  name** ([#181](https://github.com/ayeshrodz/slonbase/issues/181)). The request guard checked
+  roles against the path as written, while the router decodes the collection in it, so a
+  developer or admin (or their API key) could create, change or delete owners, or sign in as one,
+  through `/api/collections/%5Fsuperusers/...`, and write `_externalAuths` the same way. The guard
+  now decodes the collection and reads it by name before any check, and record writes and
+  impersonation check the role again where they happen. Upgrade, then review your superusers for
+  accounts you don't recognise.
+- **The superusers' IP allowlist, rate limits and upload caps could be skipped the same way**
+  ([#192](https://github.com/ayeshrodz/slonbase/issues/192)), by anyone: signing in to
+  `%5Fsuperusers` from outside `superuserIPs`, or getting round a collection's rate-limit rule.
+  A collection segment that isn't valid once decoded is now refused with 400.
+
 ### Changed
 
 - **The project page's release card says what kind of update a release is**, with a label beside
