@@ -1567,13 +1567,13 @@ slonbase serve</pre>
       var id = a.getAttribute("href").slice(1);
       (byId[id] = byId[id] || []).push(a);
     });
-    var current = null, marked = [];
+    var spyId = null, marked = [];
     var place = function (id) {
       marked.forEach(function (a) { a.removeAttribute("aria-current"); });
       marked = (id && byId[id]) || [];
       marked.forEach(function (a) { a.setAttribute("aria-current", "true"); });
       var a = marked.filter(function (l) { return links.contains(l); })[0] || null;
-      current = id;
+      spyId = id;
       if (!a) { ink.style.opacity = 0; return; }
       ink.style.opacity = 1;
       ink.style.width = (a.offsetWidth - 20) + "px";
@@ -1587,7 +1587,7 @@ slonbase serve</pre>
       place(pick);
     }, { rootMargin: "-45% 0px -50% 0px" });
     document.querySelectorAll("main section[id]").forEach(function (sec) { spy.observe(sec); });
-    addEventListener("resize", function () { if (current) place(current); });
+    addEventListener("resize", function () { if (spyId) place(spyId); });
   }
 
   // the menu on narrow screens: Esc or a link closes it, and focus goes back to the button
