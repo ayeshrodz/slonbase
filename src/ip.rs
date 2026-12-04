@@ -159,6 +159,28 @@ pub fn in_any(ranges: &[String], ip: IpAddr) -> bool {
         .any(|r| r.contains(ip))
 }
 
+/// Whether an address is one where cloud platforms serve their instance metadata (and so the
+/// credentials of the machine): link-local (`169.254.0.0/16`, `fe80::/10`, which holds AWS's,
+/// Google's, Azure's and DigitalOcean's), AWS's IPv6 one (`fd00:ec2::/32`) and Alibaba's.
+pub fn is_metadata(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_metadata(IpAddr::V4(v4)),
+            None => {
+                let s = v6.segments();
+                // (NAT64, 64:ff9b::/96, embeds an IPv4 address as `is_public` reads it)
+                if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                    let [a, b] = s[6].to_be_bytes();
+                    let [c, d] = s[7].to_be_bytes();
+                    return is_metadata(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
+                }
+                (s[0] & 0xffc0) == 0xfe80 || (s[0] == 0xfd00 && s[1] == 0x0ec2)
+            }
+        },
+    }
+}
+
 /// Whether an address is on the public internet: not loopback, private, link-local
 /// (cloud metadata services), shared, reserved, documentation or multicast.
 pub fn is_public(ip: IpAddr) -> bool {
@@ -205,6 +227,32 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn metadata_addresses() {
+        for ip in [
+            "169.254.169.254",
+            "169.254.0.1",
+            "100.100.100.200",
+            "fe80::1",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+            "64:ff9b::169.254.169.254",
+        ] {
+            assert!(is_metadata(ip.parse().unwrap()), "{ip}");
+        }
+        // private addresses are not (self-hosted S3 lives on them)
+        for ip in [
+            "10.0.0.5",
+            "127.0.0.1",
+            "192.168.1.1",
+            "::1",
+            "93.184.216.34",
+            "fd12::1",
+        ] {
+            assert!(!is_metadata(ip.parse().unwrap()), "{ip}");
+        }
+    }
 
     #[test]
     fn ranges() {

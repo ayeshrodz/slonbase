@@ -50,6 +50,7 @@ fn environment(mode: Mode) -> Environment<'static> {
     env.remove_global("debug");
     env.add_filter("replace", bounded_replace);
     env.add_filter("join", bounded_join);
+    env.add_filter("tojson", bounded_tojson);
     // (a value that isn't there, or anything under it, is nothing: not an error)
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Chainable);
     env.set_auto_escape_callback(move |_| match mode {
@@ -110,6 +111,22 @@ fn bounded_join(
     // (no `attribute`, and no keyword arguments: the size above is of the items themselves)
     let no_kwargs: minijinja::value::Kwargs = std::iter::empty::<(&str, Jinja)>().collect();
     minijinja::filters::join(state, value, joiner, None, no_kwargs)
+}
+
+/// `tojson`, refused when its input or its result is larger than [`MAX_OUTPUT`]: it makes a
+/// string up to six times as long (`\` becomes `\\`, `<` becomes `\u003c`), so a chain of them
+/// would grow it without end in a single step of the fuel. (No indent: a text that is no larger
+/// than what it was given, plus what the quotes add.)
+fn bounded_tojson(value: &Jinja) -> Result<Jinja, minijinja::Error> {
+    if value.as_str().is_some_and(|s| s.len() > MAX_OUTPUT) {
+        return Err(too_large());
+    }
+    let no_kwargs: minijinja::value::Kwargs = std::iter::empty::<(&str, Jinja)>().collect();
+    let json = minijinja::filters::tojson(value, None, no_kwargs)?;
+    if json.as_str().is_some_and(|s| s.len() > MAX_OUTPUT) {
+        return Err(too_large());
+    }
+    Ok(json)
 }
 
 /// Operators that can make a text larger than its parts (`*`, `**`, `~`, `+`), and blocks that
@@ -454,6 +471,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, "1,2");
+    }
+
+    #[test]
+    fn tojson_cannot_be_chained_into_a_huge_text() {
+        // each hop doubles a backslash: thirty of them would be a gigabyte
+        let chain = " | tojson".repeat(40);
+        let err = render(&format!("{{{{ '\\\\' {chain} }}}}"), &json!({}), Mode::Text).unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+        // what it is for still works
+        assert_eq!(
+            render(
+                "{{ rows | tojson }} {{ name | tojson }}",
+                &json!({ "rows": [1, "a"], "name": "x\"y" }),
+                Mode::Text
+            )
+            .unwrap(),
+            "[1, \"a\"] \"x\\\"y\""
+        );
     }
 
     #[test]
