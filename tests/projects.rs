@@ -1246,3 +1246,62 @@ async fn command_center_and_connected_databases() {
     .await;
     tdb.drop_db().await;
 }
+
+/// `slonbase setup` takes the database URL from `SLONBASE_SETUP_DATABASE_URL` and saves it, as
+/// `--database-url` does (the installer uses it so the password is not on the command line);
+/// `SLONBASE_DATABASE_URL` is still not saved, and a blank value counts as unset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_database_url_from_the_environment() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let setup = |dir: &std::path::Path, var: &str, value: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+            .args([
+                "setup",
+                "--email",
+                ADMIN_EMAIL,
+                "--password",
+                ADMIN_PASSWORD,
+            ])
+            .arg("--config")
+            .arg(dir.join("slonbase.toml"))
+            .arg("--projects-path")
+            .arg(dir.join("projects"))
+            .env_remove("SLONBASE_DATABASE_URL")
+            .env_remove("SLONBASE_SETUP_DATABASE_URL")
+            .env(var, value)
+            .env("RUST_LOG", "error")
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    };
+
+    // the setup variable is saved to the configuration file
+    let saved = tempfile::tempdir().unwrap();
+    let (ok, out) = setup(saved.path(), "SLONBASE_SETUP_DATABASE_URL", &tdb.url);
+    assert!(ok, "{out}");
+    let config = std::fs::read_to_string(saved.path().join("slonbase.toml")).unwrap();
+    assert!(config.contains(&tdb.url), "{config}");
+
+    // the ordinary variable is used but not written down
+    let plain = tempfile::tempdir().unwrap();
+    let (ok, out) = setup(plain.path(), "SLONBASE_DATABASE_URL", &tdb.url);
+    assert!(ok, "{out}");
+    let config = std::fs::read_to_string(plain.path().join("slonbase.toml")).unwrap_or_default();
+    assert!(!config.contains(&tdb.url), "{config}");
+
+    // a blank setup variable is ignored: with no other URL there is nothing to set up
+    let blank = tempfile::tempdir().unwrap();
+    let (ok, out) = setup(blank.path(), "SLONBASE_SETUP_DATABASE_URL", "  ");
+    assert!(!ok && out.contains("no database configured"), "{out}");
+
+    tdb.drop_db().await;
+}

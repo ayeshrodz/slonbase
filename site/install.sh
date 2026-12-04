@@ -175,7 +175,8 @@ else
         ( umask 077 && printf 'DB_USER=%s\nDB_NAME=%s\nDB_PASSWORD=%s\n' "$DB_USER" "$DB_NAME" "$DB_PASSWORD" >"$STATE" )
     fi
     if [ "$role_exists" != 1 ]; then
-        pg -d postgres -c "CREATE ROLE \"$DB_USER\" LOGIN PASSWORD '$DB_PASSWORD'"
+        # the SQL goes in on stdin: a password in the command line shows in the process list
+        printf 'CREATE ROLE "%s" LOGIN PASSWORD '"'%s'"'\n' "$DB_USER" "$DB_PASSWORD" | pg -d postgres
     fi
     if [ "$db_exists" != 1 ]; then
         pg -d postgres -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
@@ -219,8 +220,11 @@ if [ -n "$EMAIL" ]; then
     if [ "$SYSTEMD" = yes ]; then
         systemctl stop slonbase >/dev/null 2>&1 || true
     fi
-    run_as slonbase env RUST_LOG=warn SLONBASE_SUPERUSER_PASSWORD="$PASSWORD" \
-        slonbase setup --config "$CONFIG" --database-url "$DATABASE_URL" --email "$EMAIL"
+    # secrets travel in the environment, not the command line (the process list is world-readable)
+    (
+        export RUST_LOG=warn SLONBASE_SUPERUSER_PASSWORD="$PASSWORD" SLONBASE_SETUP_DATABASE_URL="$DATABASE_URL"
+        run_as slonbase slonbase setup --config "$CONFIG" --email "$EMAIL"
+    )
     # the password is in the configuration now
     rm -f /etc/slonbase/install.env
     if [ "$SYSTEMD" = yes ]; then

@@ -15,13 +15,20 @@ chown slonbase:slonbase /etc/slonbase /var/lib/slonbase
 chmod 0750 /etc/slonbase /var/lib/slonbase
 # the service's environment may hold keys and a database URL: systemd reads it as root, and
 # no other local user needs it
-if [ -f /etc/default/slonbase ]; then
-    chown root:slonbase /etc/default/slonbase
+if [ -f /etc/default/slonbase ] && [ ! -L /etc/default/slonbase ]; then
+    chown -h root:slonbase /etc/default/slonbase
     chmod 0640 /etc/default/slonbase
 fi
-if [ -f /etc/slonbase/config.toml ]; then
-    chown slonbase:slonbase /etc/slonbase/config.toml
-    chmod 0600 /etc/slonbase/config.toml
+# /etc/slonbase is the service's own directory, so the service user could replace the file with
+# a symlink; chown/chmod would then act on its target, as root. A link is left alone.
+if [ -f /etc/slonbase/config.toml ] && [ ! -L /etc/slonbase/config.toml ]; then
+    chown -h slonbase:slonbase /etc/slonbase/config.toml
+    # the mode is set by the file's owner, not root: the link check above and chmod (which follows
+    # links) are two steps, and the service user could swap the file between them; as itself it can
+    # only change what it owns. (Without runuser the mode is left: slonbase writes it as 0600.)
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u slonbase -- chmod 0600 /etc/slonbase/config.toml || true
+    fi
 fi
 
 if [ -d /run/systemd/system ]; then

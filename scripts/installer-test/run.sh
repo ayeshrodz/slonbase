@@ -61,16 +61,36 @@ fi
 echo "ok: nothing created"
 
 step "B1. setup fails after the role exists"
+: >/tmp/cmdlines
+( while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >>/tmp/cmdlines; done ) &
+watcher=$!
+# the watcher must catch a command line that holds a secret, or "none found" means nothing
+sh -c 'sleep 2' canary-secret-value &
+wait $!
+grep -q 'canary-secret-value' /tmp/cmdlines || { kill "$watcher" 2>/dev/null; fail "the process watcher can't see command lines"; }
 if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&1; then
-    cat /tmp/b1.log; fail "setup with an invalid email succeeded"
+    kill "$watcher" 2>/dev/null; cat /tmp/b1.log; fail "setup with an invalid email succeeded"
 fi
+kill "$watcher" 2>/dev/null || true
+# the generated role password is saved privately in the state file; it must not be on a command line
+pw=$(sed -n 's/^DB_PASSWORD=//p' /etc/slonbase/install.env)
+[ -n "$pw" ] || fail "no saved role password to look for"
+if grep -qF "$pw" /tmp/cmdlines; then fail "the role's password was on a command line"; fi
 [ "$(psql_as "SELECT count(*) FROM pg_roles WHERE rolname = 'itest'")" = 1 ] || { cat /tmp/b1.log; fail "the role wasn't created"; }
 [ "$(stat -c %a /etc/slonbase/install.env)" = 600 ] || fail "the state file isn't private"
 echo "ok: role kept, password saved privately"
 
 step "B2. the rerun reuses the role"
+# watch every process's command line while the installer runs: no password may appear in one
+: >/tmp/cmdlines
+( while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >>/tmp/cmdlines; done ) &
+watcher=$!
 SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=owner@example.com SLONBASE_PASSWORD=owner-password-1 installer >/tmp/b2.log 2>&1 \
-    || { cat /tmp/b2.log; fail "the rerun failed"; }
+    || { kill "$watcher" 2>/dev/null; cat /tmp/b2.log; fail "the rerun failed"; }
+kill "$watcher" 2>/dev/null || true
+grep -q 'slonbase setup' /tmp/cmdlines || fail "the process watcher never saw slonbase setup, so the check below proves nothing"
+if grep -q 'owner-password-1' /tmp/cmdlines; then fail "the superuser password was on a command line"; fi
+if grep -q 'postgres://itest' /tmp/cmdlines; then fail "the database URL was on a command line"; fi
 grep -q "Continuing an earlier install" /tmp/b2.log || fail "the rerun didn't reuse the saved password"
 [ ! -e /etc/slonbase/install.env ] || fail "the state file outlived setup"
 grep -q '^url' /etc/slonbase/config.toml || fail "no database in the configuration"
@@ -105,6 +125,17 @@ for f in LICENSE NOTICE THIRD-PARTY-LICENSES.md; do
 done
 serve_check
 echo "ok: upgraded, configuration kept, data still there"
+
+step "D. the post-install script leaves a symlinked configuration alone"
+[ "$(stat -c %a /etc/slonbase/config.toml)" = 600 ] || fail "the configuration isn't mode 0600"
+decoy=/root/decoy.conf
+printf 'x\n' >"$decoy"; chown root:root "$decoy"; chmod 0644 "$decoy"
+mv /etc/slonbase/config.toml /etc/slonbase/config.real
+ln -s "$decoy" /etc/slonbase/config.toml
+sh /src/packaging/scripts/postinstall.sh >/tmp/d.log 2>&1 || { cat /tmp/d.log; fail "the post-install script failed"; }
+[ "$(stat -c '%U:%a' "$decoy")" = root:644 ] || fail "the post-install script changed the symlink's target"
+rm -f /etc/slonbase/config.toml; mv /etc/slonbase/config.real /etc/slonbase/config.toml
+echo "ok: a link is skipped"
 
 printf '\nall installer checks passed on %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
 INNER
