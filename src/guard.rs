@@ -61,8 +61,15 @@ fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
     }
 }
 
-/// The rule labels of a request, most specific first, and the limiter key prefix.
-fn labels(method: &Method, path: &str, registry: &Registry) -> (Vec<String>, Option<String>) {
+/// The rule labels of a request, most specific first, and the limiter key prefix. `path` is the
+/// canonical path (see [`crate::roles::canonical_path`]); `sent` is the path as the client wrote
+/// it, whose labels follow, so a path rule written with a collection's id still applies.
+fn labels(
+    method: &Method,
+    path: &str,
+    sent: &str,
+    registry: &Registry,
+) -> (Vec<String>, Option<String>) {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let mut labels = Vec::new();
     let mut collection_key = None;
@@ -83,6 +90,10 @@ fn labels(method: &Method, path: &str, registry: &Registry) -> (Vec<String>, Opt
     }
     labels.push(format!("{method} {path}"));
     labels.push(path.to_string());
+    if sent != path {
+        labels.push(format!("{method} {sent}"));
+        labels.push(sent.to_string());
+    }
     (labels, collection_key)
 }
 
@@ -627,7 +638,11 @@ pub async fn explain(
         _ => &["", "@guest"],
     };
     let settings = core.settings();
-    let (labels, _) = labels(&method, &path, &core.registry());
+    let registry = core.registry();
+    let Some(canonical) = crate::roles::canonical_path(&path, &registry) else {
+        return Err(ApiError::bad_request("Invalid collection in the path."));
+    };
+    let (labels, _) = labels(&method, &canonical, &path, &registry);
     let rule = find_rule(&settings.rate_limits, &labels, audiences);
     Ok(axum::Json(serde_json::json!({
         "enabled": settings.rate_limits.enabled,
@@ -702,7 +717,8 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and
     // upload caps are written for collection names, and a collection's id or a percent-encoded
     // name means the same thing to the handler
-    let Some(path) = crate::roles::canonical_path(request.uri().path(), &core.registry()) else {
+    let sent = request.uri().path().to_string();
+    let Some(path) = crate::roles::canonical_path(&sent, &core.registry()) else {
         return ApiError::bad_request("Invalid collection in the request path.").into_response();
     };
     let role_path = path.clone();
@@ -782,7 +798,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     let excluded = ip.is_some_and(|ip| crate::ip::in_any(&limits.excluded_ips, ip));
     if limits.enabled && !auth.is_superuser() && !excluded {
         if let Some(ip) = ip {
-            let (labels, collection_key) = labels(request.method(), &path, &registry);
+            let (labels, collection_key) = labels(request.method(), &path, &sent, &registry);
             let audiences: &[&str] = if auth.any_record().is_some() {
                 &["", "@auth"]
             } else {
@@ -848,8 +864,12 @@ mod tests {
 
     #[test]
     fn labels_and_rules() {
-        let (create_labels, key) =
-            labels(&Method::POST, "/api/collections/posts/records", &registry());
+        let (create_labels, key) = labels(
+            &Method::POST,
+            "/api/collections/posts/records",
+            "/api/collections/posts/records",
+            &registry(),
+        );
         assert_eq!(
             create_labels,
             vec![
@@ -880,7 +900,12 @@ mod tests {
             excluded_ips: vec![],
             enabled: true,
         };
-        let (create, _) = labels(&Method::POST, "/api/collections/posts/records", &registry());
+        let (create, _) = labels(
+            &Method::POST,
+            "/api/collections/posts/records",
+            "/api/collections/posts/records",
+            &registry(),
+        );
         assert_eq!(
             find_rule(&limits, &create, &["", "@guest"]).unwrap().label,
             "*:create"
@@ -889,29 +914,69 @@ mod tests {
             find_rule(&limits, &create, &["", "@auth"]).unwrap().label,
             "posts:create"
         );
-        let (list, _) = labels(&Method::GET, "/api/collections/posts/records", &registry());
+        let (list, _) = labels(
+            &Method::GET,
+            "/api/collections/posts/records",
+            "/api/collections/posts/records",
+            &registry(),
+        );
         assert_eq!(
             find_rule(&limits, &list, &["", "@guest"]).unwrap().label,
             "/api/"
         );
-        let (health, _) = labels(&Method::GET, "/api/health", &registry());
+        let (health, _) = labels(&Method::GET, "/api/health", "/api/health", &registry());
         assert_eq!(find_rule(&limits, &health, &[""]).unwrap().label, "/api/");
-        let (other, _) = labels(&Method::GET, "/_/", &registry());
+        let (other, _) = labels(&Method::GET, "/_/", "/_/", &registry());
         assert!(find_rule(&limits, &other, &[""]).is_none());
 
         let method_rule = RateLimits {
             rules: vec![rule("POST /api/files/token", "")],
             ..limits
         };
-        let (token, _) = labels(&Method::POST, "/api/files/token", &registry());
+        let (token, _) = labels(
+            &Method::POST,
+            "/api/files/token",
+            "/api/files/token",
+            &registry(),
+        );
         assert!(find_rule(&method_rule, &token, &[""]).is_some());
-        let (token_get, _) = labels(&Method::GET, "/api/files/token", &registry());
+        let (token_get, _) = labels(
+            &Method::GET,
+            "/api/files/token",
+            "/api/files/token",
+            &registry(),
+        );
         assert!(find_rule(&method_rule, &token_get, &[""]).is_none());
+
+        // a path rule written with a collection's id still applies to the path as sent, after
+        // the canonical labels
+        let (by_id, _) = labels(
+            &Method::POST,
+            "/api/collections/posts/records",
+            "/api/collections/pbc_posts/records",
+            &registry(),
+        );
+        assert_eq!(
+            &by_id[2..],
+            &[
+                "POST /api/collections/posts/records",
+                "/api/collections/posts/records",
+                "POST /api/collections/pbc_posts/records",
+                "/api/collections/pbc_posts/records"
+            ]
+        );
+        let id_rule = RateLimits {
+            rules: vec![rule("/api/collections/pbc_posts/", "")],
+            excluded_ips: vec![],
+            enabled: true,
+        };
+        assert!(find_rule(&id_rule, &by_id, &[""]).is_some());
     }
 
     fn labels_for_auth() -> (Vec<String>, Option<String>) {
         labels(
             &Method::POST,
+            "/api/collections/posts/auth-with-password",
             "/api/collections/posts/auth-with-password",
             &registry(),
         )
