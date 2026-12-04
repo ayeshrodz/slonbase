@@ -44,14 +44,20 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(Metrics::default);
 /// When the process started (set when the server starts).
 pub static STARTED: LazyLock<std::time::SystemTime> = LazyLock::new(std::time::SystemTime::now);
 
+/// The most series kept: the labels are bounded (methods, route patterns, projects, statuses),
+/// and this keeps whatever slips past that from growing the maps without end.
+const MAX_SERIES: usize = 20_000;
+
 impl Metrics {
     fn record(&self, route: Route, status: u16, seconds: f64) {
-        *self
-            .requests
-            .lock()
-            .expect("metrics lock")
-            .entry((route.clone(), status))
-            .or_default() += 1;
+        {
+            let mut requests = self.requests.lock().expect("metrics lock");
+            let key = (route.clone(), status);
+            if requests.len() >= MAX_SERIES && !requests.contains_key(&key) {
+                return;
+            }
+            *requests.entry(key).or_default() += 1;
+        }
         let mut durations = self.durations.lock().expect("metrics lock");
         let h = durations.entry(route).or_default();
         for (i, bound) in BUCKETS.iter().enumerate() {
@@ -67,7 +73,7 @@ impl Metrics {
 /// Counts every request and its duration (realtime streams count when they end).
 pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let project = app.project().unwrap_or_default().to_string();
-    let method = request.method().to_string();
+    let method = method_label(request.method());
     let route = request
         .extensions()
         .get::<MatchedPath>()
@@ -81,6 +87,23 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         started.elapsed().as_secs_f64(),
     );
     response
+}
+
+/// The method as a label: HTTP allows any token as a method, and every distinct label is kept
+/// for the life of the process, so a client sending a new method each time would grow the maps
+/// without end. Only the standard ones are told apart.
+fn method_label(method: &axum::http::Method) -> String {
+    use axum::http::Method;
+    match *method {
+        Method::GET
+        | Method::HEAD
+        | Method::POST
+        | Method::PUT
+        | Method::PATCH
+        | Method::DELETE
+        | Method::OPTIONS => method.as_str().to_string(),
+        _ => "OTHER".to_string(),
+    }
 }
 
 /// Escapes a label value.
@@ -268,5 +291,41 @@ mod tests {
         assert_eq!(h.buckets[BUCKETS.len() - 1], 2, "<= 10s");
         assert_eq!(h.count, 2);
         assert_eq!(m.requests.lock().unwrap()[&(route(), 200)], 2);
+    }
+
+    #[test]
+    fn unusual_methods_share_one_label() {
+        use axum::http::Method;
+        assert_eq!(method_label(&Method::GET), "GET");
+        assert_eq!(method_label(&Method::PATCH), "PATCH");
+        for token in ["PURGE", "M1", "M2", "x-123"] {
+            let method = Method::from_bytes(token.as_bytes()).unwrap();
+            assert_eq!(method_label(&method), "OTHER");
+        }
+    }
+
+    #[test]
+    fn the_series_are_capped() {
+        let m = Metrics::default();
+        for n in 0..MAX_SERIES + 100 {
+            m.record(
+                (String::new(), "GET".to_string(), format!("/r{n}")),
+                200,
+                0.01,
+            );
+        }
+        assert_eq!(m.requests.lock().unwrap().len(), MAX_SERIES);
+        assert!(m.durations.lock().unwrap().len() <= MAX_SERIES);
+        // a series already kept is still counted
+        m.record(
+            (String::new(), "GET".to_string(), "/r0".to_string()),
+            200,
+            0.01,
+        );
+        assert_eq!(
+            m.requests.lock().unwrap()
+                [&((String::new(), "GET".to_string(), "/r0".to_string()), 200)],
+            2
+        );
     }
 }

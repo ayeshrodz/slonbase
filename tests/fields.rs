@@ -235,3 +235,59 @@ async fn fields_everywhere() {
     .await;
     assert_eq!(one, json!({ "title": "Again" }));
 }
+
+/// `fields` is for the API's own answers: a stored `.json` file is served as it is, not read into
+/// memory and cut down to the fields asked for.
+#[tokio::test]
+async fn a_stored_json_file_is_not_changed_by_fields() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &[("authorization", auth.as_str())],
+        Some(json!({ "name": "docs", "listRule": "", "viewRule": "",
+                     "fields": [{ "name": "file", "type": "file", "maxSelect": 1, "maxSize": 100000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let content = br#"{"id":"x","title":"keep me","extra":[1,2,3]}"#;
+    let (content_type, body) = multipart(&[], &[("file", "data.json", content)]);
+    let (status, _, bytes) = raw_request(
+        &app,
+        "POST",
+        "/api/collections/docs/records",
+        &[
+            ("content-type", content_type.as_str()),
+            ("authorization", auth.as_str()),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let record: Value = serde_json::from_slice(&bytes).unwrap();
+    let uri = format!(
+        "/api/files/docs/{}/{}?fields=id",
+        record["id"].as_str().unwrap(),
+        record["file"].as_str().unwrap()
+    );
+    let (status, headers, body) = raw_request(&app, "GET", &uri, &[], vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json")
+    );
+    assert_eq!(body, content, "served as stored");
+    tdb.drop_db().await;
+}

@@ -12,6 +12,33 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **A client could grow the server's memory with made-up HTTP methods**
+  ([#188](https://github.com/ayeshrodz/slonbase/issues/188)). Every distinct method name got its
+  own request counter for the life of the process. Methods other than the standard ones are now
+  counted as `OTHER`, and the number of counters is capped.
+- **`?fields=` read stored `.json` files into memory and changed them**
+  ([#189](https://github.com/ayeshrodz/slonbase/issues/189)). Downloading a `.json` file with a
+  `fields` parameter buffered all of it without a limit and returned a cut-down copy. Files are
+  now served as stored, and the API's own answers are only read into memory up to 64 MiB.
+- **Per-collection rate limits could be skipped, and a client could fill the limiter's memory, by
+  varying the record id or file name**
+  ([#193](https://github.com/ayeshrodz/slonbase/issues/193)). A rule such as `posts:view` or
+  `*:file` counted each record id or file name apart. It now counts one endpoint of a
+  collection per client.
+- **Realtime: the same subscription sent many times was checked for every copy**
+  ([#196](https://github.com/ayeshrodz/slonbase/issues/196)). Repeated topics are now one
+  subscription.
+- **Thumbnails of files that can't have one read the whole file under a shared lock**
+  ([#197](https://github.com/ayeshrodz/slonbase/issues/197)). The type and size are now checked
+  from the first bytes before the file is read or a decoding slot taken, an image over 100 MiB
+  is served as it is, and a file that can't be resized is remembered (bounded) so asking again
+  costs nothing.
+- **Crafted HTML could make `:excerpt` take quadratic time**
+  ([#201](https://github.com/ayeshrodz/slonbase/issues/201)). Many flat siblings next to a
+  `<table>` made the parser look through its whole list for each one. The lookups now start from
+  the end, and a tree that still takes too much work to build is refused like one nested too
+  deeply.
+
 - **An admin could bind the main installation's host name to a project**
   ([#185](https://github.com/ayeshrodz/slonbase/issues/185)). Projects are dispatched by host
   before the main routes run, and only other projects' host names were refused, so an admin could

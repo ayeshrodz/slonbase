@@ -920,7 +920,7 @@ async fn subscribe_here(
 
 /// Subscriptions (a list of topic strings) as topics, within the limits.
 fn parse_topics(value: &Value) -> Result<Vec<Topic>, ApiError> {
-    let raw: Vec<String> = match value {
+    let mut raw: Vec<String> = match value {
         Value::Null => vec![],
         Value::Array(items) => items
             .iter()
@@ -932,6 +932,10 @@ fn parse_topics(value: &Value) -> Result<Vec<Topic>, ApiError> {
     if raw.len() > MAX_SUBSCRIPTIONS || raw.iter().any(|t| t.len() > MAX_TOPIC_LENGTH) {
         return Err(ApiError::bad_request("Too many or too long subscriptions."));
     }
+    // a topic sent again is the same subscription (one event for it, not one per copy: a client
+    // sending one a thousand times would cost a thousand checks of every write)
+    let mut seen = std::collections::HashSet::new();
+    raw.retain(|t| seen.insert(t.clone()));
     raw.iter()
         .map(|t| {
             Topic::parse(t)
@@ -1939,5 +1943,23 @@ mod tests {
         for bad in ["", "/x", "posts/", "posts/a/b", "posts?options=notjson"] {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod topic_tests {
+    use super::*;
+
+    #[test]
+    fn a_topic_sent_again_is_one_subscription() {
+        let sent: Vec<String> = ["posts/*", "posts/*", "users/abc", "posts/*", "users/abc"]
+            .iter()
+            .cycle()
+            .take(MAX_SUBSCRIPTIONS)
+            .map(|t| t.to_string())
+            .collect();
+        let topics = parse_topics(&json!(sent)).unwrap();
+        let raw: Vec<&str> = topics.iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(raw, ["posts/*", "users/abc"]);
     }
 }
