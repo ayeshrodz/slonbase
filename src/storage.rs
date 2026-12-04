@@ -49,7 +49,10 @@ fn check_key(key: &str) -> Result<()> {
 
 impl Storage {
     pub fn local(root: impl Into<PathBuf>) -> Self {
-        Self::Local(Local { root: root.into() })
+        Self::Local(Local {
+            root: root.into(),
+            changes: Default::default(),
+        })
     }
 
     pub fn s3(config: s3::Config) -> Self {
@@ -88,7 +91,11 @@ impl Storage {
     pub async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         check_key(key)?;
         match self {
-            Self::Local(local) => local.put(key, &data).await,
+            Self::Local(local) => {
+                let result = local.put(key, &data).await;
+                local.changed();
+                result
+            }
             Self::S3(client) => client.put(key, data).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
         }
@@ -186,10 +193,14 @@ impl Storage {
     pub async fn delete(&self, key: &str) -> Result<()> {
         check_key(key)?;
         match self {
-            Self::Local(local) => match tokio::fs::remove_file(local.path(key)).await {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            },
+            Self::Local(local) => {
+                let result = tokio::fs::remove_file(local.path(key)).await;
+                local.changed();
+                match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }
+            }
             Self::S3(client) => client.delete(key).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
         }
@@ -199,10 +210,14 @@ impl Storage {
     pub async fn delete_prefix(&self, prefix: &str) -> Result<()> {
         check_key(prefix)?;
         match self {
-            Self::Local(local) => match tokio::fs::remove_dir_all(local.path(prefix)).await {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            },
+            Self::Local(local) => {
+                let result = tokio::fs::remove_dir_all(local.path(prefix)).await;
+                local.changed();
+                match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }
+            }
             Self::S3(client) => {
                 let keys = client.list(&format!("{prefix}/")).await?;
                 client.delete_many(&keys).await
@@ -216,6 +231,8 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
+                // (counted as a change whether or not it succeeds: part of it may be written)
+                local.changed();
                 let target = local.path(key);
                 if let Some(dir) = target.parent() {
                     tokio::fs::create_dir_all(dir).await?;
@@ -297,6 +314,9 @@ impl Storage {
 
 pub struct Local {
     root: PathBuf,
+    /// Counts the writes and deletes made through this storage, so that the settings page's
+    /// usage figures know when they are out of date (see `storage_info`).
+    changes: std::sync::atomic::AtomicU64,
 }
 
 impl Local {
@@ -335,6 +355,16 @@ impl Local {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn changed(&self) {
+        self.changes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many writes and deletes were made through this storage so far.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

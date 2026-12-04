@@ -60,6 +60,14 @@ function Where({ refreshKey }) {
   useEffect(() => {
     load(false);
   }, [refreshKey]);
+  // the figures follow uploads and deletions made meanwhile (the server measures again a couple
+  // of seconds after a change): ask again every few seconds while the page is open and visible
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden) load(false);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
   const copy = (text) => navigator.clipboard.writeText(text).then(() => toast("Copied."), toast.error);
   const clearThumbs = async () => {
     if (!(await confirmDialog({ title: "Delete the generated thumbnails?", message: "They're made again the next time they're asked for.", confirm: "Delete thumbnails" }))) return;
@@ -89,13 +97,13 @@ function Where({ refreshKey }) {
       </div>
       ${disk &&
       html`<div>
-        <div class="tiny muted">Disk</div>
+        <div class="tiny muted" title="The disk this project's files are on. Other projects on this server use the same disk.">Server disk (shared by all projects)</div>
         <div><b>${bytes(disk.free)}</b> free of ${bytes(disk.total)}</div>
         <${Meter} used=${disk.total - disk.free} total=${disk.total} />
       </div>`}
       ${u
         ? html`<div>
-            <div class="tiny muted">Uploads</div>
+            <div class="tiny muted">Uploads in this project</div>
             <div><b>${bytes(u.bytes)}</b> in ${u.files.toLocaleString()} files</div>
             <div class="tiny muted">${bytes(u.thumbBytes)} of it thumbnails · measured ${relativeTime(u.measured)}</div>
           </div>`

@@ -2,8 +2,11 @@
 //! left there, and how much they take; `POST /api/settings/storage/clear-thumbs` deletes the
 //! generated thumbnails (they're made again when asked for).
 //!
-//! The usage is measured by walking the storage directory in the background, at most once
-//! every five minutes per directory, never on the request's time.
+//! The usage is measured by walking the storage directory in the background, never on the
+//! request's time. A directory is measured again shortly (a couple of seconds) after a file was
+//! written or deleted through this server, so the figures follow uploads; files changed by other
+//! means (a restore, a copy by hand) are noticed within a minute. Each project has its own
+//! storage directory and so its own figures.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +22,11 @@ use crate::auth::RequestAuth;
 use crate::error::ApiError;
 use crate::storage::Storage;
 
-const USAGE_TTL: Duration = Duration::from_secs(300);
+/// The longest a measurement is kept when nothing was written through this server meanwhile.
+const USAGE_TTL: Duration = Duration::from_secs(60);
+/// The shortest time between two measurements after writes (a walk is not free on a large
+/// directory).
+const USAGE_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default)]
 struct Usage {
@@ -35,7 +42,8 @@ struct Usage {
 enum Slot {
     /// Being measured, with the last numbers meanwhile.
     Measuring(Option<Usage>),
-    Done(Instant, Usage),
+    /// Measured at this time, when the storage had seen this many changes.
+    Done(Instant, u64, Usage),
 }
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, Slot>> {
@@ -43,10 +51,14 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Slot>> {
     CACHE.get_or_init(Default::default)
 }
 
-fn walk(root: &Path) -> Usage {
+fn walk(root: &Path, skip: &[PathBuf]) -> Usage {
     let mut usage = Usage::default();
     let mut stack = vec![(root.to_path_buf(), None::<String>, false)];
     while let Some((dir, collection, thumbs)) = stack.pop() {
+        // (a directory kept inside the storage's, like the backups', isn't uploads)
+        if skip.iter().any(|s| s == &dir) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -84,15 +96,17 @@ fn walk(root: &Path) -> Usage {
 }
 
 /// The last measured usage of `root`, measuring it again in the background when it's old.
-fn usage(root: &Path, refresh: bool) -> Option<Usage> {
+fn usage(root: &Path, changes: u64, skip: Vec<PathBuf>, refresh: bool) -> Option<Usage> {
     let mut map = cache().lock().expect("usage lock");
     let stale = match map.get(root) {
         Some(Slot::Measuring(_)) => false,
-        Some(Slot::Done(at, _)) => refresh || at.elapsed() > USAGE_TTL,
+        Some(Slot::Done(at, seen, _)) => {
+            refresh || at.elapsed() > USAGE_TTL || (*seen != changes && at.elapsed() > USAGE_SETTLE)
+        }
         None => true,
     };
     let current = match map.get(root) {
-        Some(Slot::Done(_, u)) => Some(u.clone()),
+        Some(Slot::Done(_, _, u)) => Some(u.clone()),
         Some(Slot::Measuring(last)) => last.clone(),
         None => None,
     };
@@ -100,9 +114,9 @@ fn usage(root: &Path, refresh: bool) -> Option<Usage> {
         map.insert(root.to_path_buf(), Slot::Measuring(current.clone()));
         let root = root.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let measured = walk(&root);
+            let measured = walk(&root, &skip);
             let mut map = cache().lock().expect("usage lock");
-            map.insert(root, Slot::Done(Instant::now(), measured));
+            map.insert(root, Slot::Done(Instant::now(), changes, measured));
         });
     }
     current
@@ -149,9 +163,19 @@ pub async fn info(
         Storage::Unavailable(_) => ("unavailable", None),
     };
     let absolute = |p: &Path| crate::fsutil::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let measured = path
-        .as_deref()
-        .and_then(|p| usage(p, q.get("refresh").is_some_and(|v| v == "1" || v == "true")));
+    let changes = match storage.as_ref() {
+        Storage::Local(l) => l.changes(),
+        _ => 0,
+    };
+    let skip = vec![absolute(&core.backups_dir), core.backups_dir.clone()];
+    let measured = path.as_deref().and_then(|p| {
+        usage(
+            &absolute(p),
+            changes,
+            skip,
+            q.get("refresh").is_some_and(|v| v == "1" || v == "true"),
+        )
+    });
     // the nearest directory that exists (storage directories are made with the first upload)
     let space = path
         .as_deref()
@@ -186,7 +210,7 @@ pub async fn info(
         "localPath": absolute(&local).display().to_string(),
         "disk": space.map(|(free, total)| json!({ "free": free, "total": total })),
         "usage": usage_json,
-        "measuring": usage_json_pending(path.as_deref()),
+        "measuring": usage_json_pending(path.as_deref().map(absolute).as_deref()),
     })))
 }
 
@@ -229,7 +253,7 @@ pub async fn clear_thumbs(
                     continue;
                 }
                 if entry.file_name().to_string_lossy().starts_with("thumbs_") {
-                    let size = walk(&path).bytes;
+                    let size = walk(&path, &[]).bytes;
                     if std::fs::remove_dir_all(&path).is_ok() {
                         removed.0 += 1;
                         removed.1 += size;
@@ -244,7 +268,12 @@ pub async fn clear_thumbs(
     .await
     .map_err(|e| ApiError::internal(e.into()))?;
     // measure again
-    usage(local.root(), true);
+    usage(
+        &crate::fsutil::canonicalize(local.root()).unwrap_or_else(|_| local.root().to_path_buf()),
+        local.changes(),
+        Vec::new(),
+        true,
+    );
     tracing::info!(
         directories = dirs,
         bytes,

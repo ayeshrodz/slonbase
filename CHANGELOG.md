@@ -150,6 +150,12 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Settings → File storage showed out-of-date figures.** The upload size and the per-collection
+  table were measured at most every five minutes, so a new upload took that long to appear. They now
+  follow uploads and deletions within a couple of seconds, and the page refreshes them while it is
+  open. Files changed by other means (a restore, a copy by hand) show within a minute. The disk
+  figure is labelled as the server's disk, which all projects share; the upload figures are the
+  project's own, from its own storage directory.
 - **The project page's release card was empty for a release without an "Added" section**, such as
   one of security fixes. It now lists the headlines of the release's security fixes, changes or
   fixes (the first of them with at least three) when "Added" has fewer.
