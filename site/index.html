@@ -204,20 +204,23 @@ code { font-size: .88em; background: var(--surface-2); border: 1px solid var(--l
 .skip:focus { top: 10px; text-decoration: none; }
 
 /* small capitals over sections, as in the dashboard */
-.eyebrow { font: 600 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: color-mix(in srgb, var(--accent), var(--ink) 30%); display: inline-flex; align-items: center; gap: 10px; }
-.eyebrow::before { content: ""; width: 18px; height: 2px; background: var(--accent); border-radius: 2px; }
-.center .eyebrow::after { content: ""; width: 18px; height: 2px; background: var(--accent); border-radius: 2px; }
+.eyebrow { font: 600 11.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+.eyebrow svg { width: 15px; height: 15px; flex: none; color: color-mix(in srgb, var(--accent), var(--ink) 20%); }
 h1, h2, h3 { margin: 0; line-height: 1.1; letter-spacing: -.02em; }
-h2 { font-size: clamp(30px, 4.2vw, 46px); font-weight: 650; margin-top: 14px; }
-.sub { color: var(--muted); font-size: 18px; max-width: 680px; margin: 18px 0 0; }
+/* section titles in the dashboard's page-title style: condensed capitals */
+h2 { font-size: clamp(30px, 4.4vw, 50px); font-weight: 650; font-stretch: var(--display-stretch, 85%); text-transform: uppercase; letter-spacing: .005em; line-height: 1; margin-top: 16px; text-wrap: balance; }
+.sub { color: var(--muted); font-size: 17.5px; max-width: 640px; margin: 18px 0 0; text-wrap: pretty; }
 .center .sub { margin-inline: auto; }
-section { padding: 104px 0; position: relative; }
-/* a faint page texture behind everything: a dot grid fading out from the top, and two soft washes of the accent and PostgreSQL colours */
-body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background:
-  radial-gradient(60% 50% at 8% 0%, color-mix(in srgb, var(--accent), transparent 90%), transparent 70%),
-  radial-gradient(55% 45% at 100% 100%, color-mix(in srgb, var(--pg), transparent 92%), transparent 70%),
-  radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ink), transparent 91%) 1px, transparent 1.4px) 0 0 / 28px 28px;
-  -webkit-mask-image: linear-gradient(black, rgb(0 0 0 / .45)); mask-image: linear-gradient(black, rgb(0 0 0 / .45)); }
+section { padding: 112px 0; position: relative; }
+/* a section's header: eyebrow and title on the left, the summary beside them, a hairline that draws in under both */
+.head { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px 64px; align-items: end; padding-bottom: 28px; position: relative; }
+.head::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--line-2); transform: scaleX(0); transform-origin: 0 50%; transition: transform .9s var(--ease-out, cubic-bezier(.2,.7,.2,1)) .15s; }
+.head::before { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 56px; background: var(--accent); z-index: 1; transform: scaleX(0); transform-origin: 0 50%; transition: transform .5s var(--ease-out, cubic-bezier(.2,.7,.2,1)) .5s; }
+.head.in::after, .head.in::before { transform: none; }
+.head .sub { margin: 0; justify-self: end; }
+.head.stack { grid-template-columns: 1fr; }
+.head.stack .sub { justify-self: start; }
+@media (max-width: 860px) { .head { grid-template-columns: 1fr; } .head .sub { justify-self: start; } }
 /* alternate sections are a lighter band over the page, in both themes */
 section.alt { background: color-mix(in srgb, var(--surface), transparent 12%); border-block: 1px solid var(--line); }
 :root[data-theme="dark"] section.alt { background: color-mix(in srgb, color-mix(in srgb, var(--surface), var(--ink) 5%), transparent 12%); }
@@ -238,27 +241,37 @@ section.alt { background: color-mix(in srgb, var(--surface), transparent 12%); b
 .brand:hover { text-decoration: none; }
 .brand img { width: 26px; height: 26px; }
 .brand .word span { font-weight: 400; color: var(--muted); }
-.nav nav { margin-left: auto; display: flex; align-items: center; gap: 4px; }
-.nav nav a { color: var(--ink-3); font-size: 14px; padding: 7px 11px; border-radius: 7px; }
-.nav nav a:hover { background: var(--hover); text-decoration: none; color: var(--ink); }
+.nav .wrap { gap: 28px; }
+.links { position: relative; display: flex; align-items: center; gap: 2px; margin-left: 8px; }
+.links a { color: var(--muted); font-size: 14px; padding: 8px 10px; border-radius: 7px; transition: color var(--t-fast); }
+.links a:hover { color: var(--ink); text-decoration: none; }
+.links a[aria-current="true"] { color: var(--ink); }
+/* the current section's underline slides between the links */
+.links .ink { position: absolute; left: 0; bottom: -11px; height: 2px; width: 0; background: var(--accent); border-radius: 2px; opacity: 0; transition: transform .35s cubic-bezier(.2,.7,.2,1), width .35s cubic-bezier(.2,.7,.2,1), opacity .2s; pointer-events: none; }
+.nav-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.btn.sm { height: 34px; padding: 0 14px; font-size: 14px; margin-left: 6px; }
+.icon-btn.menu-btn { display: none; }
+.menu { border-top: 1px solid var(--line); background: var(--canvas); max-height: calc(100vh - 60px); overflow-y: auto; }
+.nav .menu nav.wrap { display: grid; height: auto; gap: 0 24px; }
+.menu nav { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; padding: 12px 0 20px; }
+.menu a { display: flex; align-items: center; padding: 12px 2px; border-bottom: 1px solid var(--line); color: var(--ink); font-size: 16px; }
+.menu a:hover { text-decoration: none; color: var(--accent); }
+.menu:not([hidden]) a { animation: rise .35s cubic-bezier(.2,.7,.2,1) both; }
+@media (max-width: 1060px) { .links { display: none; } .icon-btn.menu-btn { display: inline-flex; } }
+@media (min-width: 1061px) { .menu { display: none; } }
+@media (max-width: 420px) { .hide-xs { display: none !important; } .menu nav { grid-template-columns: 1fr; } }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 36px; min-width: 36px; padding: 0 10px; border-radius: var(--r-ctl-sm); border: 0; background: transparent; color: var(--muted); cursor: pointer; font: 500 14px var(--font); transition: background-color var(--t-fast), color var(--t-fast); }
 .icon-btn:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
-@media (max-width: 860px) { .hide-sm { display: none !important; } }
-@media (max-width: 900px) { .hide-md { display: none !important; } }
-@media (max-width: 760px) { .orb { display: none; } }
 
 
 /* hero */
-.hero { position: relative; padding: 88px 0 0; overflow: hidden; isolation: isolate; }
-.hero::before { content: ""; position: absolute; inset: 0; z-index: -2; background:
-  radial-gradient(70% 60% at 50% 0%, transparent 20%, var(--canvas) 78%),
-  linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 56px 56px,
-  linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 56px 56px; }
-.orb { position: absolute; z-index: -1; border-radius: 50%; opacity: .9; pointer-events: none; will-change: transform; }
-.orb.a { width: 520px; height: 520px; left: -120px; top: -140px; background: radial-gradient(circle, var(--glow), transparent 70%); animation: drift 18s ease-in-out infinite alternate; }
-.orb.b { width: 460px; height: 460px; right: -100px; top: 40px; background: radial-gradient(circle, color-mix(in srgb, var(--pg), transparent 78%), transparent 70%); animation: drift 22s ease-in-out infinite alternate-reverse; }
-@keyframes drift { to { transform: translate(60px, 40px) scale(1.12); } }
-.hero-copy { text-align: center; max-width: 860px; margin-inline: auto; }
+.hero { position: relative; padding: 84px 0 0; }
+.hero-copy { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 56px; align-items: end; }
+.hero-copy > .pill { grid-column: 1 / -1; justify-self: start; }
+.hero-copy > h1 { grid-column: 1; grid-row: 2 / span 4; align-self: end; }
+.hero-copy > :not(.pill):not(h1) { grid-column: 2; }
+.hero-copy .lede { margin-top: 0; }
+@media (max-width: 1000px) { .hero-copy { display: block; max-width: 760px; } .hero-copy .lede { margin-top: 26px; } }
 .pill { display: inline-flex; align-items: center; gap: 10px; padding: 5px 14px 5px 5px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink-3); font-size: 13.5px; box-shadow: var(--shadow-1); transition: border-color .15s; }
 .pill:hover { text-decoration: none; border-color: color-mix(in srgb, var(--accent), var(--line-2) 40%); }
 .pill .pill-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -268,11 +281,13 @@ section.alt { background: color-mix(in srgb, var(--surface), transparent 12%); b
 .pill b { flex: none; font: 600 12px var(--mono); background: var(--primary); color: var(--primary-ink); padding: 4px 9px; border-radius: var(--r-pill); }
 .pill .arrow { transition: transform .2s; }
 .pill:hover .arrow { transform: translateX(3px); }
-h1 { font-size: clamp(40px, 7vw, 76px); font-weight: 700; letter-spacing: -.035em; line-height: 1.03; margin: 24px 0 0; }
-h1 .pg { background: linear-gradient(100deg, var(--accent) 0%, var(--pg) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.lede { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 680px; margin: 22px auto 0; }
-.ctas { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px; }
-.install-line { margin: 28px auto 0; max-width: 680px; display: flex; align-items: center; gap: 0; background: var(--code-bg); color: var(--code-ink); border-radius: 10px; border: 1px solid var(--code-line); box-shadow: var(--shadow-2); overflow: hidden; text-align: left; }
+/* the headline in the product's display face: condensed capitals, one accent word */
+h1 { font-size: clamp(44px, 7.4vw, 90px); font-weight: 680; font-stretch: var(--display-stretch, 85%); text-transform: uppercase; letter-spacing: -.005em; line-height: .94; margin: 26px 0 0; text-wrap: balance; }
+h1 .pg { color: var(--accent); }
+:root[data-theme="light"] h1 .pg { color: color-mix(in srgb, var(--accent), var(--ink) 18%); }
+.lede { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 640px; margin: 26px 0 0; text-wrap: pretty; }
+.ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+.install-line { margin: 28px 0 0; max-width: 680px; display: flex; align-items: center; gap: 0; background: var(--code-bg); color: var(--code-ink); border-radius: 10px; border: 1px solid var(--code-line); box-shadow: var(--shadow-2); overflow: hidden; text-align: left; }
 .install-line code { flex: 1; background: none; border: 0; border-radius: 0; font-size: 14px; padding: 14px 16px; white-space: nowrap; overflow-x: auto; color: inherit; scrollbar-width: none; }
 .install-line .p { color: var(--accent); user-select: none; }
 .install-line .caret { display: inline-block; width: 8px; height: 1.1em; vertical-align: -3px; background: var(--accent); margin-left: 2px; animation: blink 1s steps(1) infinite; }
@@ -281,37 +296,60 @@ h1 .pg { background: linear-gradient(100deg, var(--accent) 0%, var(--pg) 100%); 
 .install-line button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M5 15V6a2 2 0 0 1 2-2h9'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M5 15V6a2 2 0 0 1 2-2h9'/%3E%3C/svg%3E") center / contain no-repeat; }
 .install-line button:hover { background: color-mix(in srgb, var(--accent), var(--code-bg) 40%); }
 .under { color: var(--muted); font-size: 14px; max-width: 640px; margin: 14px auto 0; }
+.hero .under { margin-left: 0; }
+.hero .install-line code { font-size: 13px; padding-inline: 14px; }
+.hero .install-line button { min-width: 88px; padding: 0 14px; }
 
-/* the dashboard in an app window */
-.stage { position: relative; margin: 64px auto 0; max-width: 1080px; perspective: 1600px; }
-.window { border-radius: 12px; overflow: hidden; background: var(--surface); box-shadow: var(--hero-shadow); transform: rotateX(var(--tilt, 7deg)) translateY(var(--lift, 0px)) scale(var(--scale, .965)); transform-origin: 50% 0; transition: transform .25s ease-out; will-change: transform; }
+/* the film: a plain 16:9 frame, no fake browser chrome */
+.stage { margin: 72px 0 0; }
+.film { position: relative; border-radius: 14px; overflow: hidden; background: var(--code-bg); border: 1px solid var(--line-2); box-shadow: var(--shadow-2); }
+.film video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--code-bg); }
+.sound { position: absolute; right: 18px; top: 18px; display: inline-flex; align-items: center; gap: 9px; height: 40px; padding: 0 16px 0 13px; border-radius: var(--r-pill); border: 1px solid rgb(255 255 255 / .22); background: rgb(10 16 14 / .62); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: var(--code-ink); font: 500 14px var(--font); cursor: pointer; transition: background-color var(--t-fast), opacity .3s, transform .3s; }
+.sound:hover { background: rgb(10 16 14 / .82); }
+.sound[hidden] { display: none; }
+@media (max-width: 620px) { .sound { display: none; } }
+.film.playing.unmuted .sound { opacity: 0; transform: translateY(-6px); pointer-events: none; }
+.shot-frame .window { border-radius: 12px; overflow: hidden; background: var(--surface); border: 1px solid var(--line-2); box-shadow: var(--shadow-2); }
 .window-bar { display: flex; align-items: center; gap: 7px; height: 38px; padding: 0 14px; background: var(--sidebar); border-bottom: 1px solid var(--line); }
 .window-bar i { width: 11px; height: 11px; border-radius: 50%; background: var(--line-2); }
-.window-bar i:nth-child(1) { background: var(--light-close); } .window-bar i:nth-child(2) { background: var(--light-min); } .window-bar i:nth-child(3) { background: var(--light-max); }
-.window-bar .url { margin: 0 auto; transform: translateX(-24px); font: 500 12px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 3px 38px; display: flex; align-items: center; gap: 8px; }
-.window-bar .url::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); animation: pulse 2.4s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .45; } }
-.window video, .window img { display: block; width: 100%; height: auto; aspect-ratio: 1280 / 800; background: var(--canvas); }
-.stage::after { content: ""; position: absolute; left: 6%; right: 6%; bottom: -40px; height: 80px; background: radial-gradient(50% 100% at 50% 0%, var(--glow), transparent 70%); filter: blur(24px); z-index: -1; pointer-events: none; }
-.video-note { text-align: center; color: var(--muted); font-size: 13.5px; margin: 26px 0 0; }
+.window-bar .url { margin: 0 auto; transform: translateX(-24px); font: 500 12px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 3px 38px; }
+.window img { display: block; width: 100%; height: auto; aspect-ratio: 1280 / 800; background: var(--canvas); }
+.video-note { color: var(--muted); font-size: 13.5px; margin: 14px 0 0; }
 
 /* the numbers */
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-1); margin: 72px 0 0; overflow: hidden; }
-.stat { padding: 26px 24px; border-right: 1px solid var(--line); position: relative; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); border-block: 1px solid var(--line-2); margin: 72px 0 0; }
+.stat { padding: 28px 24px 28px 0; margin-right: 24px; border-right: 1px solid var(--line); position: relative; }
 .stat:last-child { border-right: 0; }
 .stat b { display: block; font: 600 clamp(30px, 3.6vw, 42px)/1.05 var(--font); font-stretch: 85%; letter-spacing: .01em; color: var(--ink); font-variant-numeric: tabular-nums; }
 .stat b small { font-size: .5em; font-weight: 600; letter-spacing: 0; color: var(--muted); margin-left: 3px; }
 .stat > span { display: block; margin-top: 8px; font-size: 13.5px; color: var(--muted); line-height: 1.45; }
-.stat::before { content: attr(data-label); display: block; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: color-mix(in srgb, var(--accent), var(--ink) 30%); margin-bottom: 10px; }
+.stat::before { content: attr(data-label); display: block; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
 @media (max-width: 860px) { .stats { grid-template-columns: repeat(2, 1fr); } .stat:nth-child(2) { border-right: 0; } .stat:nth-child(-n+2) { border-bottom: 1px solid var(--line); } }
-@media (max-width: 420px) { .stats { grid-template-columns: 1fr; } .stat { border-right: 0; border-bottom: 1px solid var(--line); } .stat:last-child { border-bottom: 0; } }
+@media (max-width: 860px) { .stat { margin-right: 0; padding-inline: 0 20px; } .stat:nth-child(even) { padding-left: 20px; } }
+@media (max-width: 420px) { .stats { grid-template-columns: 1fr; } .stat, .stat:nth-child(even) { border-right: 0; border-bottom: 1px solid var(--line); padding-inline: 0; } .stat:last-child { border-bottom: 0; } }
 
 /* cards */
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 56px; }
-.card { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 26px; box-shadow: var(--shadow-1); transition: transform .2s, border-color .2s, box-shadow .2s; overflow: hidden; }
-.card::before { content: ""; position: absolute; inset: 0; background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 0%), var(--accent-soft), transparent 60%); opacity: 0; transition: opacity .25s; pointer-events: none; }
-.card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--accent), var(--line) 55%); box-shadow: var(--shadow-2); }
-.card:hover::before { opacity: 1; }
+.card { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 26px; transition: border-color .2s; overflow: hidden; }
+.card:hover { border-color: var(--line-2); }
+/* spec-sheet cells: hairlines between items instead of a box around each */
+.cells { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 8px; }
+.cell { padding: 34px 32px 36px 0; border-bottom: 1px solid var(--line); position: relative; }
+.cell:not(:nth-child(3n+1)) { padding-left: 32px; border-left: 1px solid var(--line); }
+.cells > .cell:nth-last-child(-n+3):nth-child(3n+1), .cells > .cell:nth-last-child(-n+3):nth-child(3n+1) ~ .cell { border-bottom: 0; }
+.cell .i { width: 22px; height: 22px; color: color-mix(in srgb, var(--accent), var(--ink) 15%); margin-bottom: 18px; display: block; }
+.cell h3 { font-size: 18px; letter-spacing: -.01em; }
+.cell p { color: var(--muted); font-size: 15px; margin: 10px 0 0; }
+.cell .tag { display: block; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
+@media (max-width: 960px) {
+  .cells { grid-template-columns: 1fr 1fr; }
+  .cells .cell { padding: 30px 28px 30px 0; border-left: 0; border-bottom: 1px solid var(--line); }
+  .cells .cell:nth-child(even) { padding-left: 28px; border-left: 1px solid var(--line); }
+  .cells.three { grid-template-columns: 1fr; }
+  .cells.three .cell { padding: 26px 0; border-left: 0; }
+  .cells .cell:last-child { border-bottom: 0; }
+}
+@media (max-width: 620px) { .cells { grid-template-columns: 1fr; } .cells .cell, .cells .cell:nth-child(even) { padding: 26px 0; border-left: 0; } }
 :root[data-theme="dark"] .alt .card { background: var(--surface); }
 .ic { width: 42px; height: 42px; border-radius: var(--r-ctl-lg); display: grid; place-items: center; background: var(--accent-soft); color: color-mix(in srgb, var(--accent), var(--ink) 25%); margin-bottom: 18px; border: 1px solid color-mix(in srgb, var(--accent), transparent 78%); }
 .card h3 { font-size: 19px; letter-spacing: -.01em; }
@@ -319,7 +357,6 @@ h1 .pg { background: linear-gradient(100deg, var(--accent) 0%, var(--pg) 100%); 
 @media (max-width: 960px) { .grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 620px) { .grid { grid-template-columns: 1fr; } section { padding: 72px 0; } }
 /* the three "choose … when" cards read as one list once they can't sit side by side */
-@media (max-width: 960px) { .grid.choose { grid-template-columns: 1fr; } }
 
 /* bento (what's new) */
 .bento { display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; margin-top: 56px; }
@@ -358,10 +395,6 @@ h1 .pg { background: linear-gradient(100deg, var(--accent) 0%, var(--pg) 100%); 
 @media (max-width: 960px) {
   .split { grid-template-columns: 1fr; gap: 40px; }
   /* stacked, the text column reads like the other sections: centered heading, list kept left */
-  .split > :first-child { text-align: center; }
-  .split > :first-child .sub { margin-inline: auto; }
-  .split > :first-child .eyebrow::after { content: ""; width: 18px; height: 2px; background: var(--accent); border-radius: 2px; }
-  .split .checks { text-align: left; max-width: 560px; margin-inline: auto; }
 }
 .checks { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 13px; }
 .checks li { position: relative; padding-left: 32px; color: var(--ink-3); }
@@ -402,7 +435,7 @@ h1 .pg { background: linear-gradient(100deg, var(--accent) 0%, var(--pg) 100%); 
 .track { height: 12px; background: var(--surface-2); border-radius: 99px; position: relative; overflow: hidden; }
 .track > i { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: 99px; transition: width 1.1s cubic-bezier(.2,.8,.2,1); transition-delay: calc(var(--d, 0) * 90ms); }
 .in .track > i { width: var(--w); }
-.track .us { background: linear-gradient(90deg, var(--accent), var(--pg)); }
+.track .us { background: var(--accent); }
 .track .pb { background: color-mix(in srgb, var(--warn), var(--surface-2) 45%); }
 .track .pr { background: color-mix(in srgb, var(--info), var(--surface-2) 40%); }
 .bar-row .x { text-align: right; font: 600 22px/1 var(--font); font-stretch: 85%; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--accent), var(--ink) 25%); }
@@ -449,7 +482,6 @@ table.cmp { width: 100%; border-collapse: collapse; min-width: 720px; font-size:
 /* the deployment layouts: drawn in the page's colours, with requests travelling along the lines */
 .topo { max-width: 980px; margin: 0 auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-1); padding: 18px 18px 8px; overflow: hidden; position: relative; }
 .fleet { position: relative; border-radius: 10px; background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ink), transparent 90%) 1px, transparent 1.3px) 0 0 / 22px 22px; }
-.fleet::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: radial-gradient(75% 85% at 50% 50%, transparent 40%, var(--surface) 100%); }
 .fleet svg { position: relative; z-index: 1; display: block; width: 100%; height: auto; overflow: visible; animation: scene-in .45s var(--ease-out) both; }
 @keyframes scene-in { from { opacity: 0; transform: translateY(8px); } }
 .fleet .zone { fill: color-mix(in srgb, var(--accent), transparent 95%); stroke: color-mix(in srgb, var(--accent), transparent 62%); stroke-width: 1.2; stroke-dasharray: 5 6; }
@@ -511,10 +543,10 @@ table.cmp { width: 100%; border-collapse: collapse; min-width: 720px; font-size:
 .install-note { color: var(--muted); font-size: 15px; text-align: center; margin: 22px 0 0; }
 .releases { margin-top: 48px; display: grid; gap: 16px; }
 .release { display: grid; grid-template-columns: 1fr 1.2fr; gap: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; box-shadow: var(--shadow-1); }
-.release.preview .rel-head { background: linear-gradient(160deg, var(--warn-soft), transparent 60%); }
+.release.preview .rel-head { box-shadow: inset 3px 0 0 var(--warn); }
 .rel-head .kind { font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 12px; }
 .rel-list p { margin: 0; color: var(--muted); }
-.rel-head { padding: 32px; border-right: 1px solid var(--line); background: linear-gradient(160deg, var(--accent-soft), transparent 60%); }
+.rel-head { padding: 32px; border-right: 1px solid var(--line); box-shadow: inset 3px 0 0 var(--accent); }
 .rel-head .ver { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font: 650 44px/1 var(--font); font-stretch: 85%; letter-spacing: .01em; }
 .rel-type { --c: var(--muted); display: inline-flex; align-items: center; padding: 5px 11px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--c), transparent 68%); background: color-mix(in srgb, var(--c), transparent 90%); color: color-mix(in srgb, var(--c), var(--ink) 25%); font: 600 11px/1 var(--mono); font-stretch: 100%; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
 .rel-type[data-type="security"] { --c: var(--warn); }
@@ -538,25 +570,36 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 @media (max-width: 760px) { .foot { grid-template-columns: 1fr 1fr; } }
 
 /* FAQ */
-.faq { max-width: 820px; margin: 48px auto 0; display: grid; gap: 10px; }
-.qa { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 20px; transition: border-color .15s; }
-.qa[open] { border-color: color-mix(in srgb, var(--accent), var(--line) 55%); }
-.qa summary { cursor: pointer; list-style: none; padding: 16px 28px 16px 0; font-weight: 600; font-size: 16.5px; position: relative; }
+.faq-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 40px 72px; align-items: start; }
+.faq-grid .head { position: sticky; top: 96px; padding-bottom: 0; }
+.faq-grid .head::after, .faq-grid .head::before { display: none; }
+.faq-grid .head .sub { margin-top: 18px; }
+@media (max-width: 960px) { .faq-grid { grid-template-columns: 1fr; } .faq-grid .head { position: static; } }
+.faq { display: grid; border-top: 1px solid var(--line-2); }
+.qa { border-bottom: 1px solid var(--line); }
+.qa summary { cursor: pointer; list-style: none; padding: 20px 40px 20px 0; font-weight: 600; font-size: 17px; position: relative; transition: color .15s; }
+.qa summary:hover { color: color-mix(in srgb, var(--accent), var(--ink) 25%); }
 .qa summary::-webkit-details-marker { display: none; }
-.qa summary::after { content: "+"; position: absolute; right: 2px; top: 50%; transform: translateY(-50%); font: 500 22px var(--mono); color: var(--accent); transition: transform .2s; }
-.qa[open] summary::after { content: "\2212"; }
-.qa p { margin: 0 0 18px; color: var(--ink-3); }
+.qa summary::after { content: "+"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font: 400 24px/1 var(--mono); color: var(--muted); transition: transform .25s var(--ease-out, ease); }
+.qa[open] summary::after { transform: translateY(-50%) rotate(45deg); color: var(--accent); }
+.qa p { margin: 0 0 22px; color: var(--ink-3); max-width: 640px; }
+.qa[open] p { animation: qa-in .35s var(--ease-out, ease) both; }
+@keyframes qa-in { from { opacity: 0; transform: translateY(-4px); } }
 
 /* scroll reveal */
-.reveal { opacity: 0; transform: translateY(22px); transition: opacity .7s cubic-bezier(.2,.7,.2,1), transform .7s cubic-bezier(.2,.7,.2,1); transition-delay: calc(var(--i, 0) * 70ms); }
+/* scroll reveal: short and quiet; items in a row follow each other by a beat */
+.reveal { opacity: 0; transform: translateY(14px); transition: opacity .6s cubic-bezier(.2,.7,.2,1), transform .6s cubic-bezier(.2,.7,.2,1); transition-delay: calc(var(--i, 0) * 60ms); }
 .reveal.in { opacity: 1; transform: none; }
+/* the hero sets itself on load, line by line */
+.hero-copy > * { animation: rise .7s cubic-bezier(.2,.7,.2,1) both; animation-delay: calc(var(--n, 0) * 80ms + 60ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .reveal { opacity: 1; transform: none; transition: none; }
-  .orb, .install-line .caret, .window-bar .url::before, .diagram .flow { animation: none; }
+  .install-line .caret, .diagram .flow, .hero-copy > *, .qa[open] p { animation: none; }
   .track > i { transition: none; width: var(--w); }
-  .window { transform: none; transition: none; }
-  .card, .btn, .pill .arrow { transition: none; }
+  .head::before, .head::after { transform: none; transition: none; }
+  .card, .btn, .pill .arrow, .sound { transition: none; }
 }
 /* long commands wrap on a phone rather than hide past the edge */
 @media (max-width: 620px) { #install .code pre { white-space: pre-wrap; overflow-wrap: anywhere; } }
@@ -565,18 +608,18 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
   .install-line code { white-space: pre-wrap; overflow-wrap: anywhere; }
   .install-line button { min-height: 44px; padding: 12px; border-left: 0; border-top: 1px solid var(--code-line); }
 }
-@media (max-width: 760px) { .window { transform: none; } }
-@media print { .nav, .orb { display: none; } }
+@media print { .nav, .sound { display: none; } }
 /* fingers need 44px: the dashboard's sizes stay for a mouse (last, so it wins over the rules above) */
 @media (pointer: coarse) {
-  .nav nav a, .icon-btn, .btn, .brand, .pill { min-height: 44px; }
+  .links a, .icon-btn, .btn, .brand, .pill { min-height: 44px; }
   .icon-btn { min-width: 44px; }
-  .nav nav a { display: inline-flex; align-items: center; }
+  .links a { display: inline-flex; align-items: center; }
   .shot-tabs button, .tabs button[role="tab"] { min-height: 44px; }
   .tabs .copy, .install-line button { min-height: 44px; min-width: 64px; }
   .channel button { min-height: 44px; }
   .bento .more a { display: inline-flex; align-items: center; min-height: 44px; }
-  .video-note button { min-height: 44px; min-width: 44px; }
+  .sound { min-height: 44px; }
+  .menu a { min-height: 44px; }
   .foot a { display: flex; align-items: center; min-height: 44px; padding: 0; }
   .qa summary { padding-block: 18px; }
 }
@@ -593,34 +636,56 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 <header class="nav">
   <div class="wrap">
     <a class="brand" href="#"><img src="assets/logo.svg" alt=""><span class="word">slon<span>base</span></span></a>
-    <nav aria-label="Main">
-      <a class="hide-sm" href="#tour">Tour</a>
-      <a class="hide-sm hide-md" href="https://demo.slonbase.com/_/">Live demo</a>
-      <a class="hide-sm" href="#features">Features</a>
-      <a class="hide-sm" href="#performance">Performance</a>
-      <a class="hide-sm" href="#compare">Compare</a>
-      <a class="hide-sm" href="#install">Install</a>
+    <nav aria-label="Main" class="links" id="links">
+      <a href="#features">Platform</a>
+      <a href="#tour">Dashboard</a>
+      <a href="#developers">Developers</a>
+      <a href="#performance">Performance</a>
+      <a href="#compare">Compare</a>
+      <a href="#scale">Scale</a>
+      <a href="#faq">FAQ</a>
       <a href="docs/">Docs</a>
+      <i class="ink" aria-hidden="true"></i>
+    </nav>
+    <div class="nav-end">
       <button class="icon-btn" id="theme" aria-label="Dark theme" aria-pressed="false">
         <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       </button>
       <a class="icon-btn" href="https://github.com/ayeshrodz/slonbase" aria-label="slonbase on GitHub">
         <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-        <span class="hide-sm">GitHub</span>
       </a>
+      <a class="btn primary sm hide-xs" href="#install">Install</a>
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="menu">
+        <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="menu" id="menu" hidden>
+    <nav aria-label="Sections" class="wrap">
+      <a href="#features">Platform</a>
+      <a href="#tour">Dashboard</a>
+      <a href="#new">New in 2.7</a>
+      <a href="#developers">Developers</a>
+      <a href="#performance">Performance</a>
+      <a href="#compare">Compare</a>
+      <a href="#scale">Scale</a>
+      <a href="#faq">FAQ</a>
+      <a href="#release">Releases</a>
+      <a href="#install">Install</a>
+      <a href="docs/">Documentation</a>
+      <a href="https://demo.slonbase.com/_/">Live demo →</a>
     </nav>
   </div>
 </header>
 
 <main id="main">
 <div class="hero">
-  <div class="orb a"></div><div class="orb b"></div>
   <div class="wrap">
     <div class="hero-copy">
-      <a class="pill" id="release-pill" data-region="pill" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.7.2"><!-- @site:pill --><b>v2.7.2</b><span class="pill-title">Accurate figures, a clearer Data page and better thumbnails</span><span class="arrow" aria-hidden="true">→</span><!-- @site:end --></a>
-      <h1>Your whole backend,<br>built on <span class="pg">PostgreSQL.</span></h1>
-      <p class="lede">slonbase is an open-source backend platform on PostgreSQL: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real table, and every server you add shares it.</p>
-      <div class="ctas">
+      <a class="pill" id="release-pill" data-region="pill" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.7.2" style="--n:0"><!-- @site:pill --><b>v2.7.2</b><span class="pill-title">Accurate figures, a clearer Data page and better thumbnails</span><span class="arrow" aria-hidden="true">→</span><!-- @site:end --></a>
+      <h1 style="--n:1">Your whole backend,<br>built on <span class="pg">PostgreSQL.</span></h1>
+      <p class="lede" style="--n:2">slonbase is an open-source backend platform on PostgreSQL: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real table, and every server you add shares it.</p>
+      <div class="ctas" style="--n:3">
         <a class="btn primary" href="#install">Get started</a>
         <a class="btn" href="https://demo.slonbase.com/_/">Try the live demo<span aria-hidden="true"> →</span></a>
         <a class="btn" href="https://github.com/ayeshrodz/slonbase">
@@ -628,23 +693,23 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
           Star on GitHub<span class="count" id="stars" hidden></span>
         </a>
       </div>
-      <div class="install-line">
+      <div class="install-line" style="--n:4">
         <code id="quick"><span class="p" aria-hidden="true">$ </span><span class="sr">curl -fsSL https://slonbase.com/install.sh | sudo sh</span><span id="typed" aria-hidden="true" data-text="curl -fsSL https://slonbase.com/install.sh | sudo sh">curl -fsSL https://slonbase.com/install.sh | sudo sh</span><span class="caret" aria-hidden="true"></span></code>
         <button type="button" data-copy-text="curl -fsSL https://slonbase.com/install.sh | sudo sh" aria-label="Copy the install command">Copy</button>
       </div>
-      <p class="under">That script is for Linux (Debian, Ubuntu, Fedora, RHEL): it installs PostgreSQL if needed and sets everything up. slonbase runs on any system: for Docker, macOS, Windows or a plain binary, see <a href="#install">every way to install it</a>.</p>
+      <p class="under" style="--n:5">That script is for Linux (Debian, Ubuntu, Fedora, RHEL): it installs PostgreSQL if needed and sets everything up. slonbase runs on any system: for Docker, macOS, Windows or a plain binary, see <a href="#install">every way to install it</a>.</p>
     </div>
 
-    <div class="stage reveal">
-      <div class="window" id="window">
-        <div class="window-bar"><i></i><i></i><i></i><span class="url">localhost:8090/_/</span></div>
-        <video id="tour-video" muted loop playsinline preload="none" controls poster="assets/tour-poster.jpg" aria-label="A recorded tour of the slonbase dashboard: records, schema, automations, the SQL console, projects and settings">
-          <source src="assets/tour.webm" type="video/webm">
-          <source src="assets/tour.mp4" type="video/mp4">
+    <figure class="stage reveal">
+      <div class="film" id="film">
+        <video id="film-video" muted loop playsinline preload="none" controls poster="assets/commercial-poster.jpg" aria-label="slonbase in 60 seconds: what a backend is, what slonbase puts in one program, how an app talks to it, and how it grows from one server to a fleet">
+          <source src="assets/commercial.webm" type="video/webm">
+          <source src="assets/commercial.mp4" type="video/mp4">
         </video>
+        <button type="button" class="sound" id="film-sound"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>Watch with sound</button>
       </div>
-    </div>
-    <p class="video-note">A tour of the real dashboard, recorded from a running installation.</p>
+      <figcaption class="video-note">slonbase in 60 seconds: what it is, how an app uses it, and how it grows.</figcaption>
+    </figure>
 
     <div class="stats reveal"><!-- bench:site-stats --><div class="stat" data-label="Lists"><b><span data-count="4.4">4.4</span>×</b><span>the requests per second of PocketBase on a list of 30, at 7.8× lower p99 latency</span></div><div class="stat" data-label="Filtered"><b><span data-count="36">36</span>×</b><span>on a filtered list, where PostgreSQL plans the query and uses your index</span></div><div class="stat" data-label="Footprint"><b><span data-count="26">26</span><small>MB</small></b><span>one static binary with the dashboard built in; 41 MB of memory when idle</span></div><!-- bench:end --><div class="stat" data-label="Realtime"><b>Any<small>source</small></b><span>of change reaches subscribers: the API, SQL, or another program</span></div></div>
   </div>
@@ -652,54 +717,50 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 
 <section id="features">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">Why slonbase</div>
-      <h2>A backend in minutes.<br>Your data where it belongs.</h2>
-      <p class="sub">Define collections in a dashboard and get a REST API, auth, realtime and files right away, with every table a real PostgreSQL table you can query, replicate and back up.</p>
-    </div>
-    <div class="grid">
-      <div class="card reveal" style="--i:0">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>Platform</div><h2>Everything your app needs from a backend</h2></div><p class="sub">Define collections in a dashboard and get a REST API, auth, realtime and files right away, with every table a real PostgreSQL table you can query, replicate and back up.</p></div>
+    <div class="cells">
+      <div class="cell reveal" style="--i:0">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
         <h3>Auth and access rules</h3>
         <p>Password, OAuth2, one-time password and MFA sign-in, email flows, and per-collection API rules in one small filter language, compiled to SQL your indexes can use.</p>
       </div>
-      <div class="card reveal" style="--i:1">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+      <div class="cell reveal" style="--i:1">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
         <h3>Real PostgreSQL tables</h3>
         <p>Each collection is a table in the <code>slonbase</code> schema. Query it with SQL, replicate it, <code>pg_dump</code> it, or run it on a managed service.</p>
       </div>
-      <div class="card reveal" style="--i:2">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></div>
+      <div class="cell reveal" style="--i:2">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
         <h3>Realtime for every change</h3>
         <p>A trigger on each table announces every write, whoever makes it: the API, SQL, auth flows or another program. Subscribers see it, with their rules applied.</p>
       </div>
-      <div class="card reveal" style="--i:3">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M9.5 17l1.5-5M14.5 17L13 12"/></svg></div>
+      <div class="cell reveal" style="--i:3">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M9.5 17l1.5-5M14.5 17L13 12"/></svg>
         <h3>Scales out</h3>
         <p>Run several instances on one database behind any load balancer. Realtime, schema changes, settings and rate limits are shared through <code>LISTEN/NOTIFY</code>. No sticky sessions.</p>
       </div>
-      <div class="card reveal" style="--i:4">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg></div>
+      <div class="cell reveal" style="--i:4">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>
         <h3>Extend it your way</h3>
         <p>JavaScript hooks for requests, records, realtime, files and mail, plus routes, cron jobs, migrations, a query builder and functions your automations can call. Or embed it as a Rust library.</p>
       </div>
-      <div class="card reveal" style="--i:5">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
+      <div class="cell reveal" style="--i:5">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
         <h3>Operations built in</h3>
         <p>Rate limits, sign-in lockout, request logs, scheduled backups to S3 with a history, Prometheus metrics, projects on one server, roles and API keys, and upgrades tested from the first release.</p>
       </div>
-      <div class="card reveal" style="--i:6">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5M3 17.5l9 5 9-5" opacity=".6"/></svg></div>
+      <div class="cell reveal" style="--i:6">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5M3 17.5l9 5 9-5" opacity=".6"/></svg>
         <h3>Many projects, one server</h3>
         <p>Each project is an isolated installation with its own users, collections, settings and database, on one server or several, run from a command center that shows requests, errors and latency side by side.</p>
       </div>
-      <div class="card reveal" style="--i:7">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg></div>
+      <div class="cell reveal" style="--i:7">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
         <h3>An SQL console and designers</h3>
         <p>Query your data in the dashboard (read-only unless you allow writes), and design your emails and your sign-in page with a live preview, with your name, colours and logo everywhere.</p>
       </div>
-      <div class="card reveal" style="--i:8">
-        <div class="ic"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c.4-3.4 2.8-5.4 6-5.4s5.6 2 6 5.4M16 11l5 0M16 15l5 0"/></svg></div>
+      <div class="cell reveal" style="--i:8">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c.4-3.4 2.8-5.4 6-5.4s5.6 2 6 5.4M16 11l5 0M16 15l5 0"/></svg>
         <h3>Roles and API keys</h3>
         <p>Owner, Admin, Developer and Viewer roles for the people who run it, and API keys with a role, an expiry and allowed IPs for scripts and CI.</p>
       </div>
@@ -709,11 +770,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 
 <section id="tour" class="alt">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">The dashboard</div>
-      <h2>A dashboard you'll enjoy.</h2>
-      <p class="sub">Live grids, a schema editor, API rules, logs, an SQL console and a command center for every project. It follows your light or dark theme, takes your accent colour and your logo, and ⌘K jumps anywhere.</p>
-    </div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M3 9h6"/></svg>Dashboard</div><h2>A dashboard you'll enjoy</h2></div><p class="sub">Live grids, a schema editor, API rules, logs, an SQL console and a command center for every project. It follows your light or dark theme, takes your accent colour and your logo, and ⌘K jumps anywhere.</p></div>
     <div class="shots reveal">
       <div class="shot-tabs fade-x" role="tablist" aria-label="Dashboard screens">
         <button role="tab" aria-selected="true" aria-controls="shot-panel" data-shot="data">Data</button>
@@ -748,11 +805,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 
 <section id="new">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">New in 2.7</div>
-      <h2>Automations, without the glue code.</h2>
-      <p class="sub">Steps that run on a schedule or when a record changes and pass their data on: find records, check a condition, send an email template, call a signed webhook or a function of your own. Hooks got limits and guards, and the dashboard got a Data overview and a Health page per instance.</p>
-    </div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>New in 2.7</div><h2>Automations without the glue code</h2></div><p class="sub">Steps that run on a schedule or when a record changes and pass their data on: find records, check a condition, send an email template, call a signed webhook or a function of your own. Hooks got limits and guards, and the dashboard got a Data overview and a Health page per instance.</p></div>
     <div class="bento">
       <div class="card wide reveal">
         <span class="tag">Automations</span>
@@ -789,11 +842,11 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
   </div>
 </section>
 
-<section class="alt">
+<section id="developers" class="alt">
   <div class="wrap split">
     <div class="reveal">
-      <div class="eyebrow">Developer experience</div>
-      <h2>Write less backend.<br>Ship the app.</h2>
+      <div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>Developers</div>
+      <h2>Write less backend. Ship the app</h2>
       <p class="sub">A typed client SDK, a filter language your rules and queries share, hooks for the logic that's yours, and SQL whenever you want it. Use the PocketBase SDKs you may already know: they work with slonbase's API.</p>
       <ul class="checks">
         <li>Filters and API rules, relation paths, <code>@request.*</code> and <code>@collection.*</code></li>
@@ -871,22 +924,14 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
 
 <section id="performance">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">Performance</div>
-      <h2>Measured, not promised.</h2>
-      <p class="sub">The same seeded data and the same workloads, on the same machine, through the same HTTP API, against PocketBase and PostgREST. Every number below is from a run you can repeat: the scripts, the raw results and the caveats are in <a href="https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md">bench/</a>.</p>
-    </div>
-    <div class="perf reveal"><!-- bench:site-perf --><div class="perf-head"><div class="legend"><span><i style="background:linear-gradient(90deg,var(--accent),var(--pg))"></i>slonbase 2.7.1</span><span><i style="background:color-mix(in srgb,var(--warn),var(--surface-2) 45%)"></i>PocketBase 0.40.6</span><span><i style="background:color-mix(in srgb,var(--info),var(--surface-2) 40%)"></i>PostgREST 16.5</span></div><div class="meta">32 clients unless noted · loopback, medians of 5 runs of 10s</div></div><div class="bar-row"><div class="label">Filtered list<small>2,067 · PocketBase 57.4 · PostgREST 1,214</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:0"></i></div><div class="track"><i class="pb" style="--w:2.8%;--d:0"></i></div><div class="track"><i class="pr" style="--w:58.8%;--d:0"></i></div></div><div class="x">36×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">List 30 records<small>2,254 · PocketBase 513 · PostgREST 1,371</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:1"></i></div><div class="track"><i class="pb" style="--w:22.7%;--d:1"></i></div><div class="track"><i class="pr" style="--w:60.8%;--d:1"></i></div></div><div class="x">4.4×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">List, sorted<small>2,104 · PocketBase 502 · PostgREST 1,253</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:2"></i></div><div class="track"><i class="pb" style="--w:23.9%;--d:2"></i></div><div class="track"><i class="pr" style="--w:59.6%;--d:2"></i></div></div><div class="x">4.2×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">List with expand<small>1,209 · PocketBase 372 · PostgREST n/a</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:3"></i></div><div class="track"><i class="pb" style="--w:30.7%;--d:3"></i></div></div><div class="x">3.3×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">View one record<small>6,217 · PocketBase 4,835 · PostgREST 1,848</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:4"></i></div><div class="track"><i class="pb" style="--w:77.8%;--d:4"></i></div><div class="track"><i class="pr" style="--w:29.7%;--d:4"></i></div></div><div class="x">1.3×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">View one, one client<small>822 · PocketBase 1,500 · PostgREST 644</small></div><div class="tracks"><div class="track"><i class="us" style="--w:54.8%;--d:5"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:5"></i></div><div class="track"><i class="pr" style="--w:42.9%;--d:5"></i></div></div><div class="x">0.5×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">Create a record<small>2,575 · PocketBase 2,457 · PostgREST 1,436</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:6"></i></div><div class="track"><i class="pb" style="--w:95.4%;--d:6"></i></div><div class="track"><i class="pr" style="--w:55.8%;--d:6"></i></div></div><div class="x">1.0×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">Sign in (bcrypt), 8 clients<small>10.9 · PocketBase 10.9 · PostgREST n/a</small></div><div class="tracks"><div class="track"><i class="us" style="--w:99.6%;--d:7"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:7"></i></div></div><div class="x">1.0×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">p99 latency, filtered list<small>25.6 ms · PocketBase 820 ms · PostgREST 35.0 ms</small></div><div class="tracks"><div class="track"><i class="us" style="--w:3.1%;--d:8"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:8"></i></div><div class="track"><i class="pr" style="--w:4.3%;--d:8"></i></div></div><div class="x">32×<small>lower p99</small></div></div><div class="bar-row"><div class="label">p99 latency, list of 30<small>23.8 ms · PocketBase 185 ms · PostgREST 31.8 ms</small></div><div class="tracks"><div class="track"><i class="us" style="--w:12.9%;--d:9"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:9"></i></div><div class="track"><i class="pr" style="--w:17.2%;--d:9"></i></div></div><div class="x">7.8×<small>lower p99</small></div></div><!-- bench:end --></div><div class="foot-cards reveal"><!-- bench:site-cards --><div class="fc"><h3>Binary on disk</h3><table><tr><td>slonbase</td><td>26.1 MB</td></tr><tr><td>PocketBase</td><td>32.0 MB</td></tr><tr class="best"><td>PostgREST</td><td>19.6 MB</td></tr></table></div><div class="fc"><h3>Startup</h3><table><tr class="best"><td>slonbase</td><td>83 ms</td></tr><tr><td>PocketBase</td><td>83 ms</td></tr><tr><td>PostgREST</td><td>329 ms</td></tr></table></div><div class="fc"><h3>Memory, idle → under load</h3><table><tr><td>slonbase</td><td>41 MB → 61 MB</td></tr><tr><td>PocketBase</td><td>43 MB → 615 MB</td></tr><tr class="best"><td>PostgREST</td><td>14 MB → 66 MB</td></tr></table></div><!-- bench:end --></div><p class="under" style="text-align:center;margin-top:14px">Resident memory of the server process only. slonbase and PostgREST keep their data in a PostgreSQL server, whose memory is not counted; PocketBase's SQLite runs inside its process. The PostgreSQL server is shared by every instance.</p><div class="honest reveal"><svg aria-hidden="true" focusable="false" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><div><!-- bench:site-honest --><b>Where each one wins.</b> slonbase was ahead of PocketBase in 7 of 10 scenarios, up to 36× (filtered lists); level on creating records and sign-in, which bcrypt bounds; behind on single-record reads from one client (0.5×). Against PostgREST, it was ahead in every scenario measured, from 1.1× (the health check) to 3.4× (single-record reads). It isn't free: slonbase and PostgREST need a PostgreSQL server (its memory isn't counted in these figures), and PocketBase is one file with nothing else to run. PostgREST is much lighter, with a resident process of 14 MB, because it does much less: no sign-in, files, realtime or dashboard. Measured on one machine (11th Gen Intel Core i5-1135G7 @ 2.40GHz, 8 CPUs, 15 GB), loopback, the database on the same cores as the server: the numbers show how the three compare here, and they will differ on your hardware.<!-- bench:end --></div></div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Performance</div><h2>Benchmarks you can rerun</h2></div><p class="sub">The same seeded data and the same workloads, on the same machine, through the same HTTP API, against PocketBase and PostgREST. Every number below is from a run you can repeat: the scripts, the raw results and the caveats are in <a href="https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md">bench/</a>.</p></div>
+    <div class="perf reveal"><!-- bench:site-perf --><div class="perf-head"><div class="legend"><span><i style="background:var(--accent)"></i>slonbase 2.7.1</span><span><i style="background:color-mix(in srgb,var(--warn),var(--surface-2) 45%)"></i>PocketBase 0.40.6</span><span><i style="background:color-mix(in srgb,var(--info),var(--surface-2) 40%)"></i>PostgREST 16.5</span></div><div class="meta">32 clients unless noted · loopback, medians of 5 runs of 10s</div></div><div class="bar-row"><div class="label">Filtered list<small>2,067 · PocketBase 57.4 · PostgREST 1,214</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:0"></i></div><div class="track"><i class="pb" style="--w:2.8%;--d:0"></i></div><div class="track"><i class="pr" style="--w:58.8%;--d:0"></i></div></div><div class="x">36×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">List 30 records<small>2,254 · PocketBase 513 · PostgREST 1,371</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:1"></i></div><div class="track"><i class="pb" style="--w:22.7%;--d:1"></i></div><div class="track"><i class="pr" style="--w:60.8%;--d:1"></i></div></div><div class="x">4.4×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">List, sorted<small>2,104 · PocketBase 502 · PostgREST 1,253</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:2"></i></div><div class="track"><i class="pb" style="--w:23.9%;--d:2"></i></div><div class="track"><i class="pr" style="--w:59.6%;--d:2"></i></div></div><div class="x">4.2×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">List with expand<small>1,209 · PocketBase 372 · PostgREST n/a</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:3"></i></div><div class="track"><i class="pb" style="--w:30.7%;--d:3"></i></div></div><div class="x">3.3×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">View one record<small>6,217 · PocketBase 4,835 · PostgREST 1,848</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:4"></i></div><div class="track"><i class="pb" style="--w:77.8%;--d:4"></i></div><div class="track"><i class="pr" style="--w:29.7%;--d:4"></i></div></div><div class="x">1.3×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">View one, one client<small>822 · PocketBase 1,500 · PostgREST 644</small></div><div class="tracks"><div class="track"><i class="us" style="--w:54.8%;--d:5"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:5"></i></div><div class="track"><i class="pr" style="--w:42.9%;--d:5"></i></div></div><div class="x">0.5×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">Create a record<small>2,575 · PocketBase 2,457 · PostgREST 1,436</small></div><div class="tracks"><div class="track"><i class="us" style="--w:100.0%;--d:6"></i></div><div class="track"><i class="pb" style="--w:95.4%;--d:6"></i></div><div class="track"><i class="pr" style="--w:55.8%;--d:6"></i></div></div><div class="x">1.0×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">Sign in (bcrypt), 8 clients<small>10.9 · PocketBase 10.9 · PostgREST n/a</small></div><div class="tracks"><div class="track"><i class="us" style="--w:99.6%;--d:7"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:7"></i></div></div><div class="x">1.0×<small>vs PocketBase</small></div></div><div class="bar-row"><div class="label">p99 latency, filtered list<small>25.6 ms · PocketBase 820 ms · PostgREST 35.0 ms</small></div><div class="tracks"><div class="track"><i class="us" style="--w:3.1%;--d:8"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:8"></i></div><div class="track"><i class="pr" style="--w:4.3%;--d:8"></i></div></div><div class="x">32×<small>lower p99</small></div></div><div class="bar-row"><div class="label">p99 latency, list of 30<small>23.8 ms · PocketBase 185 ms · PostgREST 31.8 ms</small></div><div class="tracks"><div class="track"><i class="us" style="--w:12.9%;--d:9"></i></div><div class="track"><i class="pb" style="--w:100.0%;--d:9"></i></div><div class="track"><i class="pr" style="--w:17.2%;--d:9"></i></div></div><div class="x">7.8×<small>lower p99</small></div></div><!-- bench:end --></div><div class="foot-cards reveal"><!-- bench:site-cards --><div class="fc"><h3>Binary on disk</h3><table><tr><td>slonbase</td><td>26.1 MB</td></tr><tr><td>PocketBase</td><td>32.0 MB</td></tr><tr class="best"><td>PostgREST</td><td>19.6 MB</td></tr></table></div><div class="fc"><h3>Startup</h3><table><tr class="best"><td>slonbase</td><td>83 ms</td></tr><tr><td>PocketBase</td><td>83 ms</td></tr><tr><td>PostgREST</td><td>329 ms</td></tr></table></div><div class="fc"><h3>Memory, idle → under load</h3><table><tr><td>slonbase</td><td>41 MB → 61 MB</td></tr><tr><td>PocketBase</td><td>43 MB → 615 MB</td></tr><tr class="best"><td>PostgREST</td><td>14 MB → 66 MB</td></tr></table></div><!-- bench:end --></div><p class="under" style="text-align:center;margin-top:14px">Resident memory of the server process only. slonbase and PostgREST keep their data in a PostgreSQL server, whose memory is not counted; PocketBase's SQLite runs inside its process. The PostgreSQL server is shared by every instance.</p><div class="honest reveal"><svg aria-hidden="true" focusable="false" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><div><!-- bench:site-honest --><b>Where each one wins.</b> slonbase was ahead of PocketBase in 7 of 10 scenarios, up to 36× (filtered lists); level on creating records and sign-in, which bcrypt bounds; behind on single-record reads from one client (0.5×). Against PostgREST, it was ahead in every scenario measured, from 1.1× (the health check) to 3.4× (single-record reads). It isn't free: slonbase and PostgREST need a PostgreSQL server (its memory isn't counted in these figures), and PocketBase is one file with nothing else to run. PostgREST is much lighter, with a resident process of 14 MB, because it does much less: no sign-in, files, realtime or dashboard. Measured on one machine (11th Gen Intel Core i5-1135G7 @ 2.40GHz, 8 CPUs, 15 GB), loopback, the database on the same cores as the server: the numbers show how the three compare here, and they will differ on your hardware.<!-- bench:end --></div></div>
   </div>
 </section>
 
 <section id="compare" class="alt">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">How it compares</div>
-      <h2>Different tools,<br>different trade-offs.</h2>
-      <p class="sub">slonbase began with an idea from PocketBase and has grown into its own platform, built from scratch in Rust for PostgreSQL. It keeps the PocketBase SDK API, so existing apps, hooks and data carry over. PostgREST is the other thing people reach for on PostgreSQL: a very lean REST layer with nothing else attached. Read the full comparisons: <a href="docs/slonbase-and-pocketbase/">slonbase and PocketBase</a>, <a href="docs/slonbase-vs-postgrest/">slonbase vs PostgREST</a>.</p>
-    </div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>Compare</div><h2>Different tools, different trade-offs</h2></div><p class="sub">slonbase began with an idea from PocketBase and has grown into its own platform, built from scratch in Rust for PostgreSQL. It keeps the PocketBase SDK API, so existing apps, hooks and data carry over. PostgREST is the other thing people reach for on PostgreSQL: a very lean REST layer with nothing else attached. Read the full comparisons: <a href="docs/slonbase-and-pocketbase/">slonbase and PocketBase</a>, <a href="docs/slonbase-vs-postgrest/">slonbase vs PostgREST</a>.</p></div>
         <div class="table-wrap reveal">
       <table class="cmp">
         <thead><tr><th></th><th class="us">slonbase</th><th>PocketBase</th><th>PostgREST</th></tr></thead>
@@ -906,16 +951,16 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
         </tbody>
       </table>
     </div>
-    <div class="grid choose">
-      <div class="card reveal" style="--i:0">
+    <div class="cells three">
+      <div class="cell reveal" style="--i:0">
         <h3>Choose slonbase when</h3>
         <p>you want PocketBase's way of working on PostgreSQL: SQL access to your data, several instances, managed databases, replicas, and a bigger ceiling for lists and filters.</p>
       </div>
-      <div class="card reveal" style="--i:1">
+      <div class="cell reveal" style="--i:1">
         <h3>Choose PocketBase when</h3>
         <p>you want zero moving parts: one file, SQLite inside, nothing else to run, one small app on one small machine, or you extend it in Go.</p>
       </div>
-      <div class="card reveal" style="--i:2">
+      <div class="cell reveal" style="--i:2">
         <h3>Choose PostgREST when</h3>
         <p>you already manage your PostgreSQL schema and only need a fast REST layer in front of it, with row-level security, and you handle sign-in, files and realtime elsewhere.</p>
       </div>
@@ -926,11 +971,7 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
 
 <section id="scale">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">Scale out</div>
-      <h2>From one binary<br>to a fleet.</h2>
-      <p class="sub">Start with one instance. When you need more, add instances behind any load balancer, a pooler, or other PostgreSQL servers. Each layout below was run and tested, not just drawn.</p>
-    </div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M9.5 17l1.5-5M14.5 17L13 12"/></svg>Scale</div><h2>From one server to a fleet</h2></div><p class="sub">Start with one instance. When you need more, add instances behind any load balancer, a pooler, or other PostgreSQL servers. Each layout below was run and tested, not just drawn.</p></div>
     <div class="shot-tabs fade-x reveal" role="tablist" aria-label="Deployment layouts" style="margin-top:36px">
       <button role="tab" aria-selected="true" aria-controls="topo-panel" data-topo="single">One server</button>
       <button role="tab" aria-selected="false" aria-controls="topo-panel" data-topo="fleet">Several instances</button>
@@ -947,16 +988,16 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
       </div>
       <figcaption id="topo-cap"></figcaption>
     </figure>
-    <div class="grid" style="margin-top:36px">
-      <div class="card reveal" style="--i:0">
+    <div class="cells three" style="margin-top:36px">
+      <div class="cell reveal" style="--i:0">
         <h3>Shared through PostgreSQL</h3>
         <p>Tokens, schema, settings, rate limits, realtime events and cron all coordinate through the database. Any load balancer works with no sticky sessions: a sign-in on one instance is valid on all, and changing a password or "sign out everywhere" ends a token on every instance at once.</p>
       </div>
-      <div class="card reveal" style="--i:1">
+      <div class="cell reveal" style="--i:1">
         <h3>Mind the connections</h3>
         <p>Each instance and each project holds PostgreSQL connections: at most N&nbsp;×&nbsp;(18&nbsp;+&nbsp;5&nbsp;×&nbsp;projects). Lower the pools, raise <code>max_connections</code>, or put PgBouncer in front with a direct connection for <code>LISTEN</code>. Health warns before you run out.</p>
       </div>
-      <div class="card reveal" style="--i:2">
+      <div class="cell reveal" style="--i:2">
         <h3>Files need S3 or a shared volume</h3>
         <p>Local file storage belongs to one instance. Use S3 or one mounted directory, and stop all instances to upgrade: rolling upgrades are not supported yet. The guide says what was tested, and where the limits are.</p>
       </div>
@@ -967,11 +1008,8 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
 
 <section id="faq" class="alt">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">Questions</div>
-      <h2>Frequently asked.</h2>
-      <p class="sub">The short answers. The full ones are in the <a href="docs/about/">about page</a>, the <a href="docs/features/">feature list</a> and the <a href="docs/">documentation</a>.</p>
-    </div>
+    <div class="faq-grid">
+    <div class="head stack reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17h.01"/></svg>FAQ</div><h2>Frequently asked questions</h2></div><p class="sub">The short answers. The full ones are in the <a href="docs/about/">about page</a>, the <a href="docs/features/">feature list</a> and the <a href="docs/">documentation</a>.</p></div>
     <div class="faq">
       <details class="qa reveal"><summary>What is slonbase?</summary><p>slonbase is an open-source backend platform on PostgreSQL. One Rust binary gives you a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. Every collection is a real PostgreSQL table, and it is self-hosted under the Apache 2.0 license.</p></details>
       <details class="qa reveal"><summary>Is slonbase a PocketBase clone or fork?</summary><p>No. slonbase is a separate codebase written from scratch in Rust for PostgreSQL, with its own dashboard and features such as many projects in one installation, roles and API keys, an SQL console and scale-out across instances. PocketBase inspired the idea, and slonbase keeps its API shape on purpose, so the PocketBase SDKs, hooks and data carry over.</p></details>
@@ -983,15 +1021,13 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
       <details class="qa reveal"><summary>Can I run several slonbase instances behind a load balancer?</summary><p>Yes, with no sticky sessions: tokens, schema, settings, rate limits and realtime are shared through PostgreSQL, and a sign-in on one instance is valid on all. Plan the PostgreSQL connections (each instance and project holds some; PgBouncer in transaction mode works with a direct connection for LISTEN), keep files on S3 or a shared volume, and stop all instances to upgrade. The scaling guide lists the tested layouts and the limits.</p></details>
       <details class="qa reveal"><summary>What does it cost, and under which license?</summary><p>slonbase is free and open source under the Apache 2.0 license, with no limits on users, projects or instances. You host it yourself, so your costs are your own server and PostgreSQL.</p></details>
     </div>
+    </div>
   </div>
 </section>
 
 <section id="release">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">What's new</div>
-      <h2>The latest release.</h2>
-    </div>
+    <div class="head stack reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.2"/></svg>Releases</div><h2>The latest release</h2></div></div>
     <div class="releases reveal" data-region="release"><!-- @site:release --><div class="release">
       <div class="rel-head">
         <div class="kind">Latest release</div>
@@ -1007,11 +1043,7 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
 
 <section id="install" class="alt">
   <div class="wrap">
-    <div class="center reveal">
-      <div class="eyebrow">Install</div>
-      <h2>Every way to install it.</h2>
-      <p class="sub">slonbase connects to any PostgreSQL 14+ server, yours or a managed one. The <a href="docs/installation/">installation guide</a> starts from a bare server, and the <a href="docs/deployment/">production guide</a> covers the reverse proxy, backups and monitoring.</p>
-    </div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg>Install</div><h2>Every way to install it</h2></div><p class="sub">slonbase connects to any PostgreSQL 14+ server, yours or a managed one. The <a href="docs/installation/">installation guide</a> starts from a bare server, and the <a href="docs/deployment/">production guide</a> covers the reverse proxy, backups and monitoring.</p></div>
     <div class="install install-all reveal">
         <div class="install-head">
           <div data-region="channel"><!-- @site:channel --><!-- @site:end --></div>
@@ -1494,36 +1526,77 @@ slonbase serve</pre>
     setTimeout(tick, 600);
   }
 
-  // the recorded tour: plays muted while half on screen, on wide screens that allow motion
-  var video = document.getElementById("tour-video");
+  // the film plays muted while half on screen, on wide screens that allow motion; the button restarts it with sound
+  var film = document.getElementById("film"), video = document.getElementById("film-video"), sound = document.getElementById("film-sound");
   var saveData = navigator.connection && navigator.connection.saveData;
-  if (video && !reduce && !saveData && !matchMedia("(max-width: 760px)").matches && "IntersectionObserver" in window) {
-    new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) { if (e.isIntersecting && e.intersectionRatio >= 0.5) { var p = video.play(); if (p && p.catch) p.catch(function () {}); } else video.pause(); });
-    }, { threshold: 0.5 }).observe(video);
-  }
-
-  // the window flattens as it scrolls into place
-  var win = document.getElementById("window");
-  if (win && !reduce && !matchMedia("(max-width: 760px)").matches) {
-    var update = function () {
-      var r = win.getBoundingClientRect(), vh = window.innerHeight;
-      var t = Math.min(1, Math.max(0, (vh - r.top) / (vh * 0.75)));
-      win.style.setProperty("--tilt", (7 * (1 - t)).toFixed(2) + "deg");
-      win.style.setProperty("--scale", (0.965 + 0.035 * t).toFixed(3));
+  var userPaused = false;
+  if (video) {
+    var mark = function () {
+      film.classList.toggle("playing", !video.paused);
+      film.classList.toggle("unmuted", !video.muted);
     };
-    update();
-    addEventListener("scroll", function () { requestAnimationFrame(update); }, { passive: true });
+    ["play", "pause", "volumechange"].forEach(function (ev) { video.addEventListener(ev, mark); });
+    video.addEventListener("pause", function () { if (!autoPausing) userPaused = true; });
+    video.addEventListener("play", function () { userPaused = false; });
+    var autoPausing = false;
+    sound.addEventListener("click", function () {
+      video.muted = false; video.currentTime = 0;
+      var p = video.play(); if (p && p.catch) p.catch(function () {});
+      video.focus();
+    });
+    if (!reduce && !saveData && !matchMedia("(max-width: 760px)").matches && "IntersectionObserver" in window) {
+      new IntersectionObserver(function (entries) {
+        entries.forEach(function (e) {
+          if (e.isIntersecting && e.intersectionRatio >= 0.5) {
+            if (!userPaused) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
+          } else if (!video.paused) { autoPausing = true; video.pause(); autoPausing = false; }
+        });
+      }, { threshold: 0.5 }).observe(video);
+    }
   }
 
-  // cards follow the pointer with a soft light
-  document.querySelectorAll(".card").forEach(function (c) {
-    c.addEventListener("pointermove", function (e) {
-      var r = c.getBoundingClientRect();
-      c.style.setProperty("--mx", (e.clientX - r.left) + "px");
-      c.style.setProperty("--my", (e.clientY - r.top) + "px");
-    });
-  });
+  // the nav: the section in view is marked, and its underline slides to it
+  var links = document.getElementById("links");
+  if (links && "IntersectionObserver" in window) {
+    var ink = links.querySelector(".ink");
+    var byId = {};
+    links.querySelectorAll('a[href^="#"]').forEach(function (a) { byId[a.getAttribute("href").slice(1)] = a; });
+    var current = null;
+    var place = function (a) {
+      if (current) current.removeAttribute("aria-current");
+      current = a;
+      if (!a) { ink.style.opacity = 0; return; }
+      a.setAttribute("aria-current", "true");
+      ink.style.opacity = 1;
+      ink.style.width = (a.offsetWidth - 20) + "px";
+      ink.style.transform = "translateX(" + (a.offsetLeft + 10) + "px)";
+    };
+    var visible = {};
+    var spy = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { visible[e.target.id] = e.isIntersecting; });
+      var pick = null;
+      document.querySelectorAll("main section[id]").forEach(function (sec) { if (!pick && visible[sec.id]) pick = sec.id; });
+      place(pick && byId[pick] ? byId[pick] : null);
+    }, { rootMargin: "-45% 0px -50% 0px" });
+    document.querySelectorAll("main section[id]").forEach(function (sec) { spy.observe(sec); });
+    addEventListener("resize", function () { if (current) place(current); });
+  }
+
+  // the menu on narrow screens: Esc or a link closes it, and focus goes back to the button
+  var menuBtn = document.getElementById("menu-btn"), menu = document.getElementById("menu");
+  if (menuBtn && menu) {
+    var setMenu = function (open, restore) {
+      menu.hidden = !open;
+      menuBtn.setAttribute("aria-expanded", String(open));
+      menuBtn.setAttribute("aria-label", open ? "Close the menu" : "Menu");
+      if (open) { var f = menu.querySelector("a"); if (f) f.focus(); }
+      else if (restore) menuBtn.focus();
+    };
+    menuBtn.addEventListener("click", function () { setMenu(menu.hidden, false); });
+    menu.addEventListener("click", function (e) { if (e.target.closest("a")) setMenu(false, false); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !menu.hidden) setMenu(false, true); });
+    addEventListener("resize", function () { if (!menu.hidden && innerWidth > 1060) setMenu(false, false); });
+  }
 
   // reveal on scroll, bars grow and numbers count up when seen
   function countUp(el) {

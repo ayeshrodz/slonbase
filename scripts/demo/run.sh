@@ -49,6 +49,7 @@ if [ -n "${PUBLISH:-}" ]; then
   assets="../../docs/assets"
   mkdir -p "$assets/screenshots"
   [ -n "${SKIP_SCREENSHOTS:-}" ] || cp "$out"/screenshots/*.png "$out"/screenshots/*.webp "$assets/screenshots/"
-  cp "$out/tour.mp4" "$out/tour.webm" "$out/tour-poster.jpg" "$out/demo.webp" "$assets/"
+  # the site plays the commercial (docs/assets/commercial.*); the tour only feeds the README's animation
+  cp "$out/demo.webp" "$assets/"
   echo "published to docs/assets"
 fi

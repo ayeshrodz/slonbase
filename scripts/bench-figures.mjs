@@ -243,7 +243,7 @@ export function site(f = figures()) {
     const best = vals.reduce((m, v, i) => ((lower ? v.n < vals[m].n : v.n > vals[m].n) ? i : m), 0);
     return `<div class="fc"><h3>${title}</h3><table>${["slonbase", "PocketBase", "PostgREST"].map((name, i) => `<tr${i === best ? ' class="best"' : ""}><td>${name}</td><td>${vals[i].t}</td></tr>`).join("")}</table></div>`;
   };
-  const legend = `<div class="legend"><span><i style="background:linear-gradient(90deg,var(--accent),var(--pg))"></i>slonbase ${f.version}</span><span><i style="background:color-mix(in srgb,var(--warn),var(--surface-2) 45%)"></i>PocketBase ${n.pocketbase}</span><span><i style="background:color-mix(in srgb,var(--info),var(--surface-2) 40%)"></i>PostgREST ${n.postgrest}</span></div>`;
+  const legend = `<div class="legend"><span><i style="background:var(--accent)"></i>slonbase ${f.version}</span><span><i style="background:color-mix(in srgb,var(--warn),var(--surface-2) 45%)"></i>PocketBase ${n.pocketbase}</span><span><i style="background:color-mix(in srgb,var(--info),var(--surface-2) 40%)"></i>PostgREST ${n.postgrest}</span></div>`;
   const perf = `<div class="perf-head">${legend}<div class="meta">${clientsOf(f)} clients unless noted · loopback, medians of ${f.runs} runs of ${f.duration}</div></div>${rows.join("")}`;
   const cards = card("Binary on disk", (v) => ({ n: v.binaryBytes, t: mb(v.binaryBytes) })) +
     card("Startup", (v) => ({ n: v.startupMs, t: `${v.startupMs} ms` })) +
