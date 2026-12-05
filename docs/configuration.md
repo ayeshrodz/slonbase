@@ -279,8 +279,11 @@ S3, OAuth2 providers and webhooks.
   another machine must then be reached over TLS: `sslmode=prefer` (the default) is taken as
   `require`, so a server that declines TLS is refused, and `sslmode=disable` is an error (with
   `hostaddr`, it's that address that counts). An SMTP server on another machine must offer
-  STARTTLS, or the mail isn't sent, rather than going out in the clear. A Unix socket,
-  `localhost` or a loopback address is left as it is.
+  STARTTLS, or the mail isn't sent, rather than going out in the clear. SMTP's provider is set
+  once per process, so after switching to `pq_required` without a restart (or when a program
+  embedding slonbase installed its own provider first) mail to such a server is refused until
+  that provider offers only X25519MLKEM768. A Unix socket, `localhost` or a loopback address is
+  left as it is.
 - **`classical`** offers X25519, P-256 and P-384 only, as before 2.8. The Health page and
   `GET /api/settings/warnings` list it (`tlsClassical`).
 

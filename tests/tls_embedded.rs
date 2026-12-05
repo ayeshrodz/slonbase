@@ -1,12 +1,14 @@
 //! A program embedding slonbase that installed its own rustls provider first: SMTP uses that
-//! provider, so the key exchange slonbase reports (and requires) for SMTP must be its.
-//! (Its own test binary: the process's default provider can be set only once.)
+//! provider, so the key exchange slonbase reports for SMTP must be its, and under `pq_required`
+//! mail must be refused when that provider can't meet it.
+//! (Its own test binary, with one test: the process's default provider can be set only once.)
 
 use rustls::crypto::CryptoProvider;
+use slonbase::mail::{Mailer, Message, SmtpMailer};
 use slonbase::tls::{KeyExchange, configure, smtp_mode};
 
-#[test]
-fn smtp_follows_a_provider_installed_before_slonbase() {
+#[tokio::test]
+async fn smtp_follows_a_provider_installed_before_slonbase() {
     let mut classical = rustls::crypto::aws_lc_rs::default_provider();
     classical
         .kx_groups
@@ -16,6 +18,22 @@ fn smtp_follows_a_provider_installed_before_slonbase() {
     configure(KeyExchange::PqRequired);
     assert_eq!(smtp_mode(), KeyExchange::Classical);
     assert_eq!(slonbase::tls::mode(), KeyExchange::PqRequired);
+
+    // fails closed: nothing is sent, in the clear or with a classical key exchange
+    let mut settings = slonbase::settings::Settings::default();
+    settings.smtp.enabled = true;
+    settings.smtp.host = "smtp.example.com".into();
+    settings.meta.sender_address = "app@example.com".into();
+    let message = Message {
+        to: "user@example.com".into(),
+        subject: "hi".into(),
+        html: "hi".into(),
+    };
+    let err = SmtpMailer
+        .send(&settings, message)
+        .await
+        .expect_err("nothing is sent");
+    assert!(err.to_string().contains("pq_required"), "{err:#}");
 
     // a later load doesn't change what SMTP offers either
     configure(KeyExchange::Hybrid);
