@@ -1,8 +1,8 @@
-//! The outbound HTTP client (OAuth2 providers, S3), with rustls, ring and the Mozilla
+//! The outbound HTTP client (OAuth2 providers, S3), with rustls ([`crate::tls`]) and the Mozilla
 //! roots like the database and SMTP connections, so no OpenSSL or system roots are needed.
 
 use std::path::Path;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -82,13 +82,7 @@ pub fn builder() -> reqwest::ClientBuilder {
         // checked in `trust`
         let _ = roots.add(cert.clone());
     }
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("ring supports the default protocol versions")
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let tls = crate::tls::client_config(crate::tls::Peer::Http, roots);
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .connect_timeout(Duration::from_secs(10))

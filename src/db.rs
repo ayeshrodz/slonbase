@@ -1,7 +1,7 @@
 //! PostgreSQL connection pool and server checks.
 
 use std::path::Path;
-use std::sync::Arc;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -137,12 +137,7 @@ fn tls_connector(ca_file: Option<&Path>) -> Result<MakeRustlsConnect> {
         }
     }
 
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = crate::tls::client_config(crate::tls::Peer::Database, roots);
 
     Ok(MakeRustlsConnect::new(config))
 }

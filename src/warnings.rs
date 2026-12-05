@@ -68,6 +68,22 @@ pub fn collect(core: &Core) -> Vec<Warning> {
         });
     }
 
+    // connections out can be recorded now and decrypted later, once quantum computers break
+    // their classical key exchange
+    if crate::tls::mode() == crate::tls::KeyExchange::Classical {
+        warnings.push(Warning {
+            code: "tlsClassical",
+            title: "Connections out don't use post-quantum key exchange",
+            link: "",
+            subject: "security.tls_key_exchange".into(),
+            message: "security.tls_key_exchange is classical, so the connections to PostgreSQL, \
+                      SMTP, S3 and OAuth2 providers use X25519 or P-256 only: a recording of them \
+                      could be decrypted once quantum computers break those. Set it to hybrid \
+                      (the default), which costs a few kilobytes when a connection opens."
+                .into(),
+        });
+    }
+
     for collection in registry.all() {
         let Some(auth) = collection.auth_options().filter(|_| !collection.system) else {
             continue;
