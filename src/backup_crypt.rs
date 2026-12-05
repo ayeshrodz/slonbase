@@ -779,7 +779,20 @@ fn private_file_next_to(dst: &Path) -> std::io::Result<(std::fs::File, std::path
         // short, whatever the length of `dst`'s name
         let partial = dir.join(format!(".slonbase-{suffix}.partial"));
         match create_private(&partial) {
-            Ok(file) => return Ok((file, partial)),
+            Ok(file) => {
+                // a volume without file security (FAT, exFAT) ignores the owner-only descriptor:
+                // no plaintext is written there
+                #[cfg(windows)]
+                if let Err(e) = require_file_security(&file) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(std::io::Error::other(format!(
+                        "{}: {e}; decrypt to an NTFS or ReFS volume",
+                        dir.display()
+                    )));
+                }
+                return Ok((file, partial));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -1075,6 +1088,15 @@ mod tests {
 
     /// On Windows the decrypted archive is its owner's only too, inheriting nothing from its
     /// folder, even over an existing file.
+    /// The check that turns away volumes without file security passes on one that has it.
+    #[cfg(windows)]
+    #[test]
+    fn file_security_is_found_on_ntfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_private(&dir.path().join("f")).unwrap();
+        require_file_security(&file).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn decrypted_output_is_its_owners_only_on_windows() {
