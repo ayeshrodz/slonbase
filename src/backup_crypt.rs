@@ -751,11 +751,21 @@ fn open_header(
 /// `dst` is either the whole archive, private (even when a file was there before), or left as
 /// it was.
 pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), DecryptError> {
+    decrypt_file_checked(src, dst, keys, file_security)
+}
+
+/// [`decrypt_file`], with `check` run on the new output file before anything is written to it.
+fn decrypt_file_checked(
+    src: &Path,
+    dst: &Path,
+    keys: &Keys<'_>,
+    check: fn(&std::fs::File) -> std::io::Result<()>,
+) -> Result<(), DecryptError> {
     // read, not measured, so a pipe (`<(...)`) is checked the same way as a file
     let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, std::fs::File::open(src)?);
     let (header, key, prefix, ahead) = open_header(&mut input, keys)?;
 
-    let (output, partial) = private_file_next_to(dst)?;
+    let (output, partial) = private_file_next_to(dst, check)?;
     let mut input = (&ahead[..]).chain(input);
     let result = decrypt_chunks(&mut input, output, &header, &key, &prefix)
         .and_then(|()| std::fs::rename(&partial, dst).map_err(DecryptError::from));
@@ -766,8 +776,24 @@ pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), Decry
     result
 }
 
-/// A new file in `dst`'s directory that only its owner may read, and its path.
-fn private_file_next_to(dst: &Path) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+/// Whether `file` can be kept its owner's only where it is: on Windows, a volume without file
+/// security (FAT, exFAT) ignores the owner-only descriptor [`create_private`] gives it.
+#[cfg(windows)]
+fn file_security(file: &std::fs::File) -> std::io::Result<()> {
+    require_file_security(file)
+}
+
+#[cfg(not(windows))]
+fn file_security(_: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// A new file in `dst`'s directory that only its owner may read, and its path. `check` runs on
+/// it before it is returned: if it fails, the file is removed, so no plaintext is written there.
+fn private_file_next_to(
+    dst: &Path,
+    check: fn(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
     let dir = match dst.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -780,10 +806,7 @@ fn private_file_next_to(dst: &Path) -> std::io::Result<(std::fs::File, std::path
         let partial = dir.join(format!(".slonbase-{suffix}.partial"));
         match create_private(&partial) {
             Ok(file) => {
-                // a volume without file security (FAT, exFAT) ignores the owner-only descriptor:
-                // no plaintext is written there
-                #[cfg(windows)]
-                if let Err(e) = require_file_security(&file) {
+                if let Err(e) = check(&file) {
                     drop(file);
                     let _ = std::fs::remove_file(&partial);
                     return Err(std::io::Error::other(format!(
@@ -1125,6 +1148,33 @@ mod tests {
         for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
             assert!(!acl.contains(other), "{other} in {acl}");
         }
+    }
+
+    /// A volume that can't keep the output private (its check fails) gets nothing: an error,
+    /// an existing file left as it was, and no partial file.
+    #[test]
+    fn nothing_is_decrypted_where_the_output_cant_be_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, sealed, out) = (
+            dir.path().join("plain"),
+            dir.path().join("sealed"),
+            dir.path().join("out"),
+        );
+        std::fs::write(&plain, b"secret records").unwrap();
+        encrypt_file(&plain, &sealed, &pass()).unwrap();
+        std::fs::write(&out, b"old").unwrap();
+        fn no_security(_: &std::fs::File) -> std::io::Result<()> {
+            Err(std::io::Error::other("the volume has no file permissions"))
+        }
+        let err = decrypt_file_checked(&sealed, &out, &with_pass(), no_security).unwrap_err();
+        assert!(err.to_string().contains("no file permissions"), "{err}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"old");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["out", "plain", "sealed"]);
     }
 
     #[cfg(unix)]
