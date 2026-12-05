@@ -730,7 +730,13 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
     {
         // a partial identity is useless, and would make the next attempt refuse the path
         drop(file);
-        let _ = std::fs::remove_file(out);
+        if let Err(removing) = std::fs::remove_file(out) {
+            anyhow::bail!(
+                "writing {} failed ({err}), and so did removing the partial file ({removing}): \
+                 delete it before trying again",
+                out.display()
+            );
+        }
         return Err(err).with_context(|| format!("writing {}", out.display()));
     }
     println!(

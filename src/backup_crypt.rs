@@ -571,14 +571,16 @@ fn header_part(
 }
 
 /// Reads the rest of the header (the mode's `len` bytes and the nonce prefix) and checks that
-/// a chunk follows, so a cut-off file is turned away before any costly key derivation.
+/// the file (`size` bytes) still holds at least a chunk's tag after it, so a cut-off file is
+/// turned away before any costly key derivation.
 fn header_rest(
-    input: &mut impl BufRead,
+    input: &mut impl Read,
     header: &mut Vec<u8>,
     len: usize,
+    size: u64,
 ) -> Result<(), DecryptError> {
     header_part(input, header, len + NONCE_PREFIX)?;
-    if input.fill_buf()?.is_empty() {
+    if size < (header.len() + TAG) as u64 {
         return Err(DecryptError::Rejected);
     }
     Ok(())
@@ -586,7 +588,8 @@ fn header_rest(
 
 /// Reads the header and derives the content key; returns them with the nonce prefix.
 fn open_header(
-    input: &mut impl BufRead,
+    input: &mut impl Read,
+    size: u64,
     keys: &Keys<'_>,
 ) -> Result<(Vec<u8>, LessSafeKey, [u8; NONCE_PREFIX]), DecryptError> {
     let mut header = Vec::with_capacity(MAGIC.len() + 2 + 1200);
@@ -597,7 +600,7 @@ fn open_header(
     let key = match header[MAGIC.len()] {
         FORMAT_1 => {
             let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
-            header_rest(input, &mut header, 4 + SALT)?;
+            header_rest(input, &mut header, 4 + SALT, size)?;
             let at = MAGIC.len() + 1;
             let iterations = u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
             // a damaged header can't make the key derivation take forever
@@ -612,7 +615,7 @@ fn open_header(
             match header[MAGIC.len() + 1] {
                 MODE_PASSPHRASE => {
                     let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
-                    header_rest(input, &mut header, 4 + 4 + 1 + SALT)?;
+                    header_rest(input, &mut header, 4 + 4 + 1 + SALT, size)?;
                     let at = MAGIC.len() + 2;
                     let memory =
                         u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
@@ -640,6 +643,7 @@ fn open_header(
                         input,
                         &mut header,
                         FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT,
+                        size,
                     )?;
                     let at = MAGIC.len() + 2;
                     let recipient = &identity.recipient;
@@ -684,8 +688,10 @@ fn open_header(
 /// Decrypts `src` (an encrypted backup) into `dst` (blocking). Nothing of a file that fails
 /// to decrypt should be used: `dst` is incomplete then.
 pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), DecryptError> {
-    let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, std::fs::File::open(src)?);
-    let (header, key, prefix) = open_header(&mut input, keys)?;
+    let file = std::fs::File::open(src)?;
+    let size = file.metadata()?.len();
+    let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, file);
+    let (header, key, prefix) = open_header(&mut input, size, keys)?;
 
     let mut output = std::io::BufWriter::new(std::fs::File::create(dst)?);
     let mut counter: u32 = 0;
@@ -906,7 +912,7 @@ mod tests {
                 assert!(recipient_complete(raw.len() as u64));
                 assert!(!recipient_complete(raw.len() as u64 - 1));
             }
-            for cut in [header - NONCE_PREFIX, header] {
+            for cut in [header - NONCE_PREFIX, header, header + 1, header + TAG - 1] {
                 std::fs::write(&sealed, &raw[..cut]).unwrap();
                 assert!(matches!(
                     decrypt_file(&sealed, &out, &keys),
