@@ -738,12 +738,16 @@ mod tests {
             )
             .is_err()
         );
-        for local in [
+        let mut locals = vec![
             "postgres://u:p@localhost/app?sslmode=disable",
             "postgres://u:p@127.0.0.1/app",
             "postgres://u:p@[::1]:5433/app",
-            "host=/var/run/postgresql dbname=app",
-        ] {
+        ];
+        // a Unix socket (elsewhere, such a path is read as a host name)
+        if cfg!(unix) {
+            locals.push("host=/var/run/postgresql dbname=app");
+        }
+        for local in locals {
             let before: tokio_postgres::Config = local.parse().unwrap();
             assert_eq!(
                 mode_after(local, KeyExchange::PqRequired).unwrap(),
