@@ -72,7 +72,8 @@ struct Cli {
     security_profile: Option<String>,
 
     /// Key exchange of the TLS connections out (database, SMTP, S3, OAuth2, webhooks):
-    /// hybrid (post-quantum first, the default), pq_required or classical.
+    /// hybrid (post-quantum first), pq_required or classical [default: hybrid, or pq_required
+    /// with the hardened profile].
     #[arg(long, global = true, env = "SLONBASE_TLS_KEY_EXCHANGE")]
     tls_key_exchange: Option<String>,
 
