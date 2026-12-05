@@ -66,6 +66,9 @@ impl KeyExchange {
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
+/// The key exchange SMTP's provider (the process's default) was installed with, plus one; 0
+/// while none is.
+static SMTP_MODE: AtomicU8 = AtomicU8::new(0);
 
 /// Sets the key exchange of the connections made from now on, and makes the provider the
 /// process's default (which SMTP uses). Called when the configuration is loaded; the default
@@ -73,7 +76,26 @@ static MODE: AtomicU8 = AtomicU8::new(0);
 pub fn configure(mode: KeyExchange) {
     MODE.store(mode.code(), Ordering::Relaxed);
     // fails only when it is already set
-    let _ = CryptoProvider::install_default(provider(Peer::Smtp));
+    if CryptoProvider::install_default(provider(Peer::Smtp)).is_ok() {
+        SMTP_MODE.store(mode.code() + 1, Ordering::Relaxed);
+    } else if smtp_mode() != mode {
+        tracing::warn!(
+            "security.tls_key_exchange changed to {} without a restart: SMTP keeps {} until \
+             slonbase restarts",
+            mode.as_str(),
+            smtp_mode().as_str()
+        );
+    }
+}
+
+/// The key exchange SMTP connections offer: the one of the first [`configure`] in this
+/// process (its provider can't be replaced), or [`mode`] when none has installed it. What SMTP
+/// requires (STARTTLS under `pq_required`) follows this, so the two always agree.
+pub fn smtp_mode() -> KeyExchange {
+    match SMTP_MODE.load(Ordering::Relaxed) {
+        0 => mode(),
+        code => KeyExchange::from_code(code - 1),
+    }
 }
 
 /// The key exchange set by [`configure`].

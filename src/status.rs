@@ -96,7 +96,7 @@ fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
 
 /// What every database TLS check found out comes from: one test connection, which may since
 /// have changed (a server that stopped or started offering TLS).
-const PROBE_NOTE: &str = "Health checks this with a test connection of its own, made at most a minute ago, not each pooled connection, so a server that changed since may differ. With sslmode=prefer a connection falls back to plain text when the server doesn't offer TLS: set sslmode=require (or verify-full) in the database URL to rule that out.";
+const PROBE_NOTE: &str = "Health checks this with a test connection of its own, made at most a minute ago, not each pooled connection, so a server that changed since may differ. With sslmode=prefer a connection falls back to plain text when the server doesn't offer TLS: set sslmode=require in the database URL to rule that out.";
 
 /// This process's resident memory, from `/proc` (Linux), in bytes.
 pub(crate) fn memory() -> Option<u64> {

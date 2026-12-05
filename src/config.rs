@@ -429,7 +429,8 @@ pub struct Loaded {
 }
 
 /// [`read`], then makes its TLS key exchange the one of the connections made from now on (the
-/// database, HTTP, SMTP).
+/// database and HTTP). SMTP keeps the key exchange of the first load in the process, for both
+/// what it offers and whether it requires STARTTLS (see [`crate::tls::smtp_mode`]).
 pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     let loaded = read(path, overrides)?;
     crate::tls::configure(loaded.effective.security.key_exchange());
