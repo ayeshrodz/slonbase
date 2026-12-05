@@ -8,6 +8,8 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+**Security fixes across hooks, uploads, backups, sign-in and the installer, and File storage figures that follow uploads.** Handlers waiting on handlers can no longer deadlock the runtime pool, outbound requests, template filters and thumbnails have limits, backups are checked before they are restored, and Settings → File storage keeps up with uploads and deletions.
+
 <!-- release-type: security -->
 
 ### Security
@@ -161,6 +163,8 @@ changes, listed in its **Upgrading** section.
   fixes (the first of them with at least three) when "Added" has fewer.
 
 ## [2.7.3-rc.1] - 2026-12-05
+
+**Security fixes across hooks, uploads, backups, sign-in and the installer, and File storage figures that follow uploads.** Handlers waiting on handlers can no longer deadlock the runtime pool, outbound requests, template filters and thumbnails have limits, backups are checked before they are restored, and Settings → File storage keeps up with uploads and deletions.
 
 <!-- release-type: security -->
 
