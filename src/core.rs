@@ -219,8 +219,8 @@ impl Core {
         config: &Config,
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
-        crate::s3::allow_private_hosts(&config.storage.s3_allow_hosts);
         let backup_sealer = backup_sealer(config)?;
+        crate::s3::allow_private_hosts(&config.storage.s3_allow_hosts);
         let local_storage = config.storage.path.clone();
         let client = pool.get().await.map_err(describe_pool_error)?;
         let secrets_key = secrets_key(config)?;
