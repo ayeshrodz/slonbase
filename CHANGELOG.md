@@ -20,9 +20,10 @@ changes, listed in its **Upgrading** section.
   without it connect as before, with no extra round trip. The new `[security]` section chooses:
   `tls_key_exchange = "hybrid"` (the default), `"pq_required"` or `"classical"`, and
   `profile = "balanced"` (the default) or `"hardened"`, which requires post-quantum key exchange
-  (and then TLS to a database on another machine: `sslmode=prefer` is taken as `require`).
-  The Health page shows what the database connection negotiated (PostgreSQL 18 with OpenSSL 3.5
-  offers it). TLS now uses aws-lc-rs instead of ring: throughput is unchanged, and the binary is
+  (and then TLS to a database or SMTP server on another machine: `sslmode=prefer` is taken as
+  `require`, and STARTTLS is required). The Health page shows what slonbase's own connection to
+  the database negotiates (PostgreSQL 18 with OpenSSL 3.5 offers it), and warns when a database
+  on another machine is reached without TLS. TLS now uses aws-lc-rs instead of ring: throughput is unchanged, and the binary is
   about 2.5 MB larger.
 - **Backups only an offline key can decrypt.** `slonbase backup keygen` writes an identity file
   and prints a recipient; with `backups.recipient` (`SLONBASE_BACKUPS_RECIPIENT`) set, new backups

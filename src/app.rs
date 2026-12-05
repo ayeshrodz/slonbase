@@ -143,6 +143,8 @@ impl App {
             None => ids::random_secret(32),
         };
         crate::http::trust(config.effective.server.http_ca_file.as_deref())?;
+        // also for an embedder that built the configuration itself
+        crate::tls::configure(config.effective.security.key_exchange());
 
         Ok(Arc::new_cyclic(|app| Self {
             mode: RwLock::new(Mode::Starting {

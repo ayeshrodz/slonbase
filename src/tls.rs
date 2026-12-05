@@ -13,8 +13,8 @@
 //! - `pq_required`: X25519MLKEM768 only, so a server without it is refused;
 //! - `classical`: the classical groups only (X25519, P-256, P-384), as before 2.8.
 //!
-//! The group each database server, and each other kind of connection, last negotiated is kept
-//! for the Health page.
+//! For the Health page, a database connection reports its group once its handshake has
+//! succeeded (see `db`), and HTTP and SMTP keep the group their last key exchange used.
 
 use std::fmt;
 use std::sync::Arc;
@@ -81,12 +81,10 @@ pub fn mode() -> KeyExchange {
     KeyExchange::from_code(MODE.load(Ordering::Relaxed))
 }
 
-/// What a connection is to, for the record of what it negotiated.
+/// What a connection is to, for the record of what it negotiated. (A database connection
+/// reports its own, after its handshake: see `db`.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Peer<'a> {
-    /// A PostgreSQL server, by its address (`host:port`, see `db::server`): each is recorded
-    /// apart, so the main database and a project's on another server don't mix.
-    Database(&'a str),
+pub enum Peer {
     Http,
     Smtp,
 }
@@ -97,29 +95,18 @@ type Slot = &'static AtomicU32;
 static HTTP: AtomicU32 = AtomicU32::new(0);
 static SMTP: AtomicU32 = AtomicU32::new(0);
 
-/// The slot of `peer`: one per database server (a few, made once each).
-fn slot(peer: Peer<'_>) -> Slot {
-    use std::collections::HashMap;
-    use std::sync::{LazyLock, Mutex};
-    static DATABASES: LazyLock<Mutex<HashMap<String, Slot>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
+fn slot(peer: Peer) -> Slot {
     match peer {
         Peer::Http => &HTTP,
         Peer::Smtp => &SMTP,
-        Peer::Database(server) => {
-            let mut slots = DATABASES.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(slot) = slots.get(server) {
-                return slot;
-            }
-            let slot: Slot = Box::leak(Box::new(AtomicU32::new(0)));
-            slots.insert(server.to_string(), slot);
-            slot
-        }
     }
 }
 
-/// The group a connection to `peer` negotiated last, since this process started.
-pub fn negotiated(peer: Peer<'_>) -> Option<NamedGroup> {
+/// The group the last key exchange with `peer` used, since this process started. It's noted
+/// when the key exchange completes, before the server's certificate is checked, so a handshake
+/// that then fails can still have set it: it describes what was offered and chosen, not a
+/// connection that was used.
+pub fn negotiated(peer: Peer) -> Option<NamedGroup> {
     match slot(peer).load(Ordering::Relaxed) {
         0 => None,
         code => Some(NamedGroup::from(code as u16)),
@@ -128,8 +115,14 @@ pub fn negotiated(peer: Peer<'_>) -> Option<NamedGroup> {
 
 /// Whether a group is a post-quantum one.
 pub fn is_post_quantum(group: NamedGroup) -> bool {
-    // X25519MLKEM768, SECP256R1MLKEM768, MLKEM768, MLKEM1024
-    group_name(group).contains("MLKEM")
+    matches!(
+        group,
+        NamedGroup::X25519MLKEM768
+            | NamedGroup::secp256r1MLKEM768
+            | NamedGroup::MLKEM512
+            | NamedGroup::MLKEM768
+            | NamedGroup::MLKEM1024
+    )
 }
 
 /// A group's name, as TLS calls it (`X25519MLKEM768`, `X25519`).
@@ -138,11 +131,12 @@ pub fn group_name(group: NamedGroup) -> String {
 }
 
 /// The provider for connections to `peer`, with the groups [`mode`] allows.
-pub fn provider(peer: Peer<'_>) -> CryptoProvider {
-    provider_with(mode(), slot(peer))
+pub fn provider(peer: Peer) -> CryptoProvider {
+    provider_with(mode(), Some(slot(peer)))
 }
 
-fn provider_with(mode: KeyExchange, slot: Slot) -> CryptoProvider {
+/// `slot`: where the group a key exchange used is noted, if anywhere.
+fn provider_with(mode: KeyExchange, slot: Option<Slot>) -> CryptoProvider {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     let groups: Vec<&'static dyn SupportedKxGroup> = match mode {
         KeyExchange::Hybrid => {
@@ -158,18 +152,38 @@ fn provider_with(mode: KeyExchange, slot: Slot) -> CryptoProvider {
             .filter(|g| !is_post_quantum(g.name()))
             .collect(),
     };
-    provider.kx_groups = groups
-        .into_iter()
-        .map(|inner| recorded(inner, slot))
-        .collect();
+    if let Some(slot) = slot {
+        provider.kx_groups = groups
+            .into_iter()
+            .map(|inner| recorded(inner, slot))
+            .collect();
+    } else {
+        provider.kx_groups = groups;
+    }
     provider
 }
 
 /// A client config for connections to `peer`, trusting `roots`.
-pub fn client_config(peer: Peer<'_>, roots: rustls::RootCertStore) -> rustls::ClientConfig {
-    rustls::ClientConfig::builder_with_provider(Arc::new(provider(peer)))
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default protocol versions")
+pub fn client_config(peer: Peer, roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    config_with(provider(peer), roots)
+}
+
+/// A client config for database connections, trusting `roots` (they report their group
+/// themselves, after the handshake).
+pub fn database_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    config_with(provider_with(mode(), None), roots)
+}
+
+fn config_with(provider: CryptoProvider, roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    // the post-quantum groups are TLS 1.3's only: with nothing else offered, TLS 1.2 can't work
+    let versions: &[&SupportedProtocolVersion] = if mode() == KeyExchange::PqRequired {
+        &[&rustls::version::TLS13]
+    } else {
+        rustls::DEFAULT_VERSIONS
+    };
+    rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)
+        .expect("aws-lc-rs supports TLS 1.2 and 1.3")
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
@@ -290,16 +304,18 @@ mod tests {
 
     #[test]
     fn groups_follow_the_setting() {
-        let hybrid = names(&provider_with(KeyExchange::Hybrid, slot(Peer::Http)));
+        let hybrid = names(&provider_with(KeyExchange::Hybrid, None));
         assert_eq!(hybrid[0], "X25519MLKEM768");
         assert!(hybrid.contains(&"X25519".to_string()));
         assert_eq!(
-            names(&provider_with(KeyExchange::PqRequired, slot(Peer::Http))),
+            names(&provider_with(KeyExchange::PqRequired, None)),
             ["X25519MLKEM768"]
         );
-        let classical = names(&provider_with(KeyExchange::Classical, slot(Peer::Http)));
+        let classical = names(&provider_with(KeyExchange::Classical, None));
         assert!(classical.iter().all(|n| !n.contains("MLKEM")));
         assert_eq!(classical[0], "X25519");
+        assert!(is_post_quantum(NamedGroup::X25519MLKEM768));
+        assert!(!is_post_quantum(NamedGroup::X25519));
     }
 
     #[test]
@@ -322,7 +338,7 @@ mod tests {
     fn handshake(
         client: KeyExchange,
         server: &[&'static dyn SupportedKxGroup],
-        peer: Peer<'_>,
+        peer: Peer,
     ) -> Result<NamedGroup, Error> {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_file_iter(format!("{FIXTURES}/ca.pem")).unwrap() {
@@ -330,7 +346,7 @@ mod tests {
         }
         let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider_with(
             client,
-            slot(peer),
+            Some(slot(peer)),
         )))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -415,11 +431,5 @@ mod tests {
             handshake(KeyExchange::Classical, &modern, Peer::Smtp).unwrap(),
             NamedGroup::X25519
         );
-        // each database server is recorded apart
-        let (main, other) = (Peer::Database("main:5432"), Peer::Database("other:5432"));
-        handshake(KeyExchange::Hybrid, &classical, main).unwrap();
-        handshake(KeyExchange::Hybrid, &modern, other).unwrap();
-        assert_eq!(negotiated(main), Some(NamedGroup::X25519));
-        assert_eq!(negotiated(other), Some(NamedGroup::X25519MLKEM768));
     }
 }
