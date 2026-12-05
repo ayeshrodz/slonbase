@@ -17,8 +17,8 @@
 //! succeeded (see `db`), and HTTP and SMTP keep the group their last key exchange used.
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rustls::crypto::{ActiveKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
 use rustls::{Error, NamedGroup, ProtocolVersion, SupportedProtocolVersion};
@@ -66,18 +66,41 @@ impl KeyExchange {
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
-/// The key exchange SMTP's provider (the process's default) was installed with, plus one; 0
-/// while none is.
+/// The key exchange SMTP's provider (the process's default) offers, plus one; 0 while no
+/// default provider is known.
 static SMTP_MODE: AtomicU8 = AtomicU8::new(0);
+/// Makes [`configure`] calls one at a time, so the mode a provider is built with and the one
+/// recorded for it are the same.
+static CONFIGURING: Mutex<()> = Mutex::new(());
 
 /// Sets the key exchange of the connections made from now on, and makes the provider the
 /// process's default (which SMTP uses). Called when the configuration is loaded; the default
-/// provider is set once, so SMTP keeps the first setting for the process's life.
+/// provider is set once, so SMTP keeps the first setting for the process's life. When an
+/// embedding program installed a default provider before slonbase, SMTP uses that one, and
+/// [`smtp_mode`] describes the groups it offers.
 pub fn configure(mode: KeyExchange) {
+    let _one_at_a_time = CONFIGURING.lock().unwrap_or_else(|e| e.into_inner());
     MODE.store(mode.code(), Ordering::Relaxed);
     // fails only when it is already set
-    if CryptoProvider::install_default(provider(Peer::Smtp)).is_ok() {
+    if CryptoProvider::install_default(provider_with(mode, Some(slot(Peer::Smtp)))).is_ok() {
         SMTP_MODE.store(mode.code() + 1, Ordering::Relaxed);
+        return;
+    }
+    if SMTP_MODE.load(Ordering::Relaxed) == 0 {
+        // installed by someone else: SMTP offers what that provider offers
+        let groups: Vec<NamedGroup> = CryptoProvider::get_default()
+            .map(|p| p.kx_groups.iter().map(|g| g.name()).collect())
+            .unwrap_or_default();
+        let offered = mode_of_groups(&groups);
+        SMTP_MODE.store(offered.code() + 1, Ordering::Relaxed);
+        if offered != mode {
+            tracing::warn!(
+                "security.tls_key_exchange is {}, but the program embedding slonbase installed \
+                 its own TLS provider first: SMTP uses that one, which works as {}",
+                mode.as_str(),
+                offered.as_str()
+            );
+        }
     } else if smtp_mode() != mode {
         tracing::warn!(
             "security.tls_key_exchange changed to {} without a restart: SMTP keeps {} until \
@@ -88,9 +111,24 @@ pub fn configure(mode: KeyExchange) {
     }
 }
 
-/// The key exchange SMTP connections offer: the one of the first [`configure`] in this
-/// process (its provider can't be replaced), or [`mode`] when none has installed it. What SMTP
-/// requires (STARTTLS under `pq_required`) follows this, so the two always agree.
+/// The setting a provider offering `groups` (in its order of preference) amounts to: only
+/// post-quantum groups is `pq_required`, a post-quantum one among others `hybrid`, none
+/// `classical`.
+fn mode_of_groups(groups: &[NamedGroup]) -> KeyExchange {
+    let pq = groups.iter().filter(|g| is_post_quantum(**g)).count();
+    if pq == 0 {
+        KeyExchange::Classical
+    } else if pq == groups.len() {
+        KeyExchange::PqRequired
+    } else {
+        KeyExchange::Hybrid
+    }
+}
+
+/// The key exchange SMTP connections offer: that of the process's default provider (the first
+/// [`configure`]'s, as it can't be replaced, or the embedding program's), or [`mode`] while
+/// none is known. What SMTP requires (STARTTLS under `pq_required`) follows this, so the two
+/// always agree.
 pub fn smtp_mode() -> KeyExchange {
     match SMTP_MODE.load(Ordering::Relaxed) {
         0 => mode(),
@@ -213,7 +251,7 @@ fn config_with(provider: CryptoProvider, roots: rustls::RootCertStore) -> rustls
 /// The recording wrappers, one per group and slot, made once (a provider holds `&'static`).
 fn recorded(inner: &'static dyn SupportedKxGroup, slot: Slot) -> &'static dyn SupportedKxGroup {
     use std::collections::HashMap;
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::LazyLock;
     type Key = (u16, usize);
     static MADE: LazyLock<Mutex<HashMap<Key, &'static Recorded>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -338,6 +376,48 @@ mod tests {
         assert_eq!(classical[0], "X25519");
         assert!(is_post_quantum(NamedGroup::X25519MLKEM768));
         assert!(!is_post_quantum(NamedGroup::X25519));
+    }
+
+    #[test]
+    fn a_providers_groups_give_its_setting() {
+        for mode in [
+            KeyExchange::Hybrid,
+            KeyExchange::PqRequired,
+            KeyExchange::Classical,
+        ] {
+            let groups: Vec<NamedGroup> = provider_with(mode, None)
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect();
+            assert_eq!(mode_of_groups(&groups), mode);
+        }
+        assert_eq!(mode_of_groups(&[]), KeyExchange::Classical);
+        assert_eq!(
+            mode_of_groups(&[NamedGroup::X25519, NamedGroup::X25519MLKEM768]),
+            KeyExchange::Hybrid
+        );
+    }
+
+    #[test]
+    fn concurrent_configures_record_what_smtp_offers() {
+        let threads: Vec<_> = (0..24)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    configure(KeyExchange::from_code(i % 3));
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let offered: Vec<NamedGroup> = CryptoProvider::get_default()
+            .expect("configure installs a default provider")
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        assert_eq!(smtp_mode(), mode_of_groups(&offered));
     }
 
     #[test]
