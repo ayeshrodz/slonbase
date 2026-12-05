@@ -46,7 +46,7 @@ fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
                 "tls",
                 "warn",
                 "The database connection isn't encrypted",
-                "PostgreSQL is on another machine, and the connection to it doesn't use TLS: anyone on the network between them can read and change the data. Set sslmode=require (or verify-full) in the database URL, and turn on ssl in PostgreSQL.",
+                format!("PostgreSQL is on another machine, and the connection to it doesn't use TLS: anyone on the network between them can read and change the data. Turn on ssl in PostgreSQL. {PROBE_NOTE}"),
                 "",
             )
         });
@@ -94,8 +94,9 @@ fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
     Some(found)
 }
 
-/// What every database TLS check found out comes from: one test connection.
-const PROBE_NOTE: &str = "Health checks this with a test connection of its own, made at most a minute ago, not each pooled connection: with sslmode=prefer, a connection opened later could still fall back to plain text if the server stops offering TLS. Set sslmode=require (or verify-full) to rule that out.";
+/// What every database TLS check found out comes from: one test connection, which may since
+/// have changed (a server that stopped or started offering TLS).
+const PROBE_NOTE: &str = "Health checks this with a test connection of its own, made at most a minute ago, not each pooled connection, so a server that changed since may differ. With sslmode=prefer a connection falls back to plain text when the server doesn't offer TLS: set sslmode=require (or verify-full) in the database URL to rule that out.";
 
 /// This process's resident memory, from `/proc` (Linux), in bytes.
 pub(crate) fn memory() -> Option<u64> {
@@ -685,12 +686,13 @@ mod tests {
             .as_deref(),
             Some("ok")
         );
-        // what's found over TLS is labelled as a probe of one connection
+        // what's found, with TLS or without, is labelled as a probe of one connection
         for group in [
-            rustls::NamedGroup::X25519MLKEM768,
-            rustls::NamedGroup::X25519,
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            Some(rustls::NamedGroup::X25519),
+            None,
         ] {
-            let found = tls_check(Some(Some(group)), false).unwrap();
+            let found = tls_check(Some(group), false).unwrap();
             assert!(
                 found["detail"].as_str().unwrap().ends_with(PROBE_NOTE),
                 "{found}"
