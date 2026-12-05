@@ -39,6 +39,9 @@ fn valid_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
+/// The id of the next local storage made (see [`Local::changes`]).
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn check_key(key: &str) -> Result<()> {
     anyhow::ensure!(
         key.split('/').all(valid_part),
@@ -49,7 +52,13 @@ fn check_key(key: &str) -> Result<()> {
 
 impl Storage {
     pub fn local(root: impl Into<PathBuf>) -> Self {
-        Self::Local(Local { root: root.into() })
+        Self::Local(Local {
+            root: root.into(),
+            // (each storage has an id of its own, so a figure measured under an earlier one,
+            // when the settings replaced it, is never taken for current)
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            changes: Default::default(),
+        })
     }
 
     pub fn s3(config: s3::Config) -> Self {
@@ -88,7 +97,11 @@ impl Storage {
     pub async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         check_key(key)?;
         match self {
-            Self::Local(local) => local.put(key, &data).await,
+            Self::Local(local) => {
+                let result = local.put(key, &data).await;
+                local.changed();
+                result
+            }
             Self::S3(client) => client.put(key, data).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
         }
@@ -186,10 +199,14 @@ impl Storage {
     pub async fn delete(&self, key: &str) -> Result<()> {
         check_key(key)?;
         match self {
-            Self::Local(local) => match tokio::fs::remove_file(local.path(key)).await {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            },
+            Self::Local(local) => {
+                let result = tokio::fs::remove_file(local.path(key)).await;
+                local.changed();
+                match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }
+            }
             Self::S3(client) => client.delete(key).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
         }
@@ -199,10 +216,14 @@ impl Storage {
     pub async fn delete_prefix(&self, prefix: &str) -> Result<()> {
         check_key(prefix)?;
         match self {
-            Self::Local(local) => match tokio::fs::remove_dir_all(local.path(prefix)).await {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            },
+            Self::Local(local) => {
+                let result = tokio::fs::remove_dir_all(local.path(prefix)).await;
+                local.changed();
+                match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }
+            }
             Self::S3(client) => {
                 let keys = client.list(&format!("{prefix}/")).await?;
                 client.delete_many(&keys).await
@@ -216,18 +237,26 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
-                let target = local.path(key);
-                if let Some(dir) = target.parent() {
-                    tokio::fs::create_dir_all(dir).await?;
+                // (counted when it starts and again when it ends, however it ends: a figure
+                // measured meanwhile may have counted a partly written file)
+                local.changed();
+                let result = async {
+                    let target = local.path(key);
+                    if let Some(dir) = target.parent() {
+                        tokio::fs::create_dir_all(dir).await?;
+                    }
+                    if tokio::fs::rename(path, &target).await.is_err() {
+                        // another file system: copy, then remove the source
+                        let tmp = target.with_extension("tmp-copy");
+                        tokio::fs::copy(path, &tmp).await?;
+                        tokio::fs::rename(&tmp, &target).await?;
+                        let _ = tokio::fs::remove_file(path).await;
+                    }
+                    Ok(())
                 }
-                if tokio::fs::rename(path, &target).await.is_err() {
-                    // another file system: copy, then remove the source
-                    let tmp = target.with_extension("tmp-copy");
-                    tokio::fs::copy(path, &tmp).await?;
-                    tokio::fs::rename(&tmp, &target).await?;
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                Ok(())
+                .await;
+                local.changed();
+                result
             }
             Self::S3(client) => client.put_file(key, path).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
@@ -297,6 +326,10 @@ impl Storage {
 
 pub struct Local {
     root: PathBuf,
+    /// Counts the writes and deletes made through this storage, so that the settings page's
+    /// usage figures know when they are out of date (see `storage_info`).
+    changes: std::sync::atomic::AtomicU64,
+    id: u64,
 }
 
 impl Local {
@@ -335,6 +368,20 @@ impl Local {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn changed(&self) {
+        self.changes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Which storage this is and how many writes and deletes were made through it so far: two
+    /// equal values mean nothing was written or deleted in between.
+    pub fn changes(&self) -> (u64, u64) {
+        (
+            self.id,
+            self.changes.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 }
 
@@ -384,6 +431,30 @@ mod tests {
             tokio::task::yield_now().await;
         }
         churn.await.unwrap();
+    }
+
+    /// A storage made by a settings reload never reports the change count of an earlier one, so
+    /// a usage figure measured under the old one is not taken for current.
+    #[tokio::test]
+    async fn change_counts_differ_between_storages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (Storage::local(dir.path()), Storage::local(dir.path()));
+        let counts = |s: &Storage| match s {
+            Storage::Local(l) => l.changes(),
+            _ => unreachable!(),
+        };
+        let before = counts(&old);
+        assert_ne!(before, counts(&new));
+        old.put("c/r/a.txt", Bytes::from_static(b"x"))
+            .await
+            .unwrap();
+        new.put("c/r/b.txt", Bytes::from_static(b"x"))
+            .await
+            .unwrap();
+        // one write each: the counts are equal, the storages are not
+        assert_eq!(counts(&old).1, counts(&new).1);
+        assert_ne!(counts(&old), counts(&new));
+        assert_ne!(counts(&old), before);
     }
 
     #[tokio::test]

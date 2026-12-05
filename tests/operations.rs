@@ -236,6 +236,31 @@ async fn storage_info() {
     assert_eq!(res["bytes"], 200);
     assert!(!root.join("pbc_1/rec1/thumbs_a.png").exists());
     assert!(root.join("pbc_1/rec1/a.png").exists(), "the file stays");
+
+    // a file stored through the server shows in the figures without asking to measure again,
+    // and so does its removal
+    let storage = app.core().unwrap().storage();
+    storage
+        .put("pbc_1/rec2/b.txt", bytes::Bytes::from(vec![0u8; 500]))
+        .await
+        .unwrap();
+    assert!(
+        eventually(async || {
+            let (_, info) = admin(&app, &token, "GET", "/api/settings/storage", None).await;
+            info["usage"]["bytes"] == 1500
+        })
+        .await,
+        "an upload should show without a refresh"
+    );
+    storage.delete("pbc_1/rec2/b.txt").await.unwrap();
+    assert!(
+        eventually(async || {
+            let (_, info) = admin(&app, &token, "GET", "/api/settings/storage", None).await;
+            info["usage"]["bytes"] == 1000
+        })
+        .await,
+        "a deletion should show without a refresh"
+    );
     tdb.drop_db().await;
 }
 
