@@ -711,68 +711,29 @@ async fn migrate_command(
     anyhow::bail!("this build has no JavaScript engine, which migrations need")
 }
 
-/// Makes `path` readable and writable by its owner only, on Windows: the permissions it took
-/// from its folder are dropped and only its owner (`OWNER RIGHTS`) is granted access, with
-/// `icacls` from the system directory (not one found on the `PATH`).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn owner_only(path: &std::path::Path, folder: bool) -> Result<()> {
-    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let icacls = std::path::Path::new(&system)
-        .join("System32")
-        .join("icacls.exe");
-    let output = std::process::Command::new(&icacls)
-        .arg(path)
-        .args(["/inheritance:r", "/grant:r"])
-        // a folder passes its entry on to the files created in it
-        .arg(if folder {
-            "*S-1-3-4:(OI)(CI)F"
-        } else {
-            "*S-1-3-4:F"
-        })
-        .output()
-        .with_context(|| format!("running {}", icacls.display()))?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "could not make {} readable by its owner only ({})",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(())
-}
-
 /// `slonbase backup keygen`: writes a new identity file (readable by its owner only) and
 /// prints its recipient.
 fn backup_keygen(out: &std::path::Path) -> Result<()> {
+    use std::io::Write;
     let identity = crate::backup_crypt::Identity::generate()?;
     let text = identity.to_file()?;
-    if out.symlink_metadata().is_ok() {
-        anyhow::bail!("writing {}: it must not exist yet", out.display());
-    }
-    let staging = PrivateDir::next_to(out)?;
-    let written = staging.path.join("identity");
-    write_private(&written, text.as_bytes())
-        .with_context(|| format!("writing {}", out.display()))?;
-    // a hard link puts the finished file in place without replacing one that appeared meanwhile,
-    // and keeps its permissions
-    match std::fs::hard_link(&written, out) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(e)
-                .with_context(|| format!("writing {} (it must not exist yet)", out.display()));
+    let mut file = create_private(out)
+        .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
+    if let Err(err) = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        // a partial identity is useless, and would make the next attempt refuse the path
+        drop(file);
+        if let Err(removing) = std::fs::remove_file(out) {
+            anyhow::bail!(
+                "writing {} failed ({err}), and so did removing the partial file ({removing}): \
+                 delete it before trying again",
+                out.display()
+            );
         }
-        // a file system without hard links: moved instead, which keeps its permissions too
-        Err(_) => {
-            std::fs::rename(&written, out).with_context(|| format!("writing {}", out.display()))?
-        }
+        return Err(err).with_context(|| format!("writing {}", out.display()));
     }
-    // the entry inherited from the private folder becomes the file's own
-    #[cfg(windows)]
-    if let Err(err) = owner_only(out, false) {
-        let _ = std::fs::remove_file(out);
-        return Err(err);
-    }
-    drop(staging);
     println!(
         "Wrote the identity file {}: move it off this server and keep it safe; \
          restoring the backups encrypted for it needs it.\n\n\
@@ -784,66 +745,77 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Creates `path` (new, readable by its owner only) and writes `bytes` to it.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+/// Creates `path` (it must not exist) readable and writable by its owner only, from the moment
+/// it exists.
+#[cfg(not(windows))]
+fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    options.open(path)
 }
 
-/// A new folder next to a file being written that only its owner may open, removed with what is
-/// left in it when dropped. On Windows a new file takes its folder's permissions when it is
-/// created, so one created in here is its owner's only from the start: there is no moment in
-/// which another account could open it (and keep the handle once its permissions change).
-struct PrivateDir {
-    path: std::path::PathBuf,
-}
+/// Creates `path` (it must not exist) with a security descriptor that grants access to its
+/// owner only (`OWNER RIGHTS`) and inherits nothing from its folder, so no other account can
+/// open it at any moment, not even while it is being created.
+#[cfg(windows)]
+fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 
-impl PrivateDir {
-    fn next_to(file: &std::path::Path) -> Result<Self> {
-        let dir = match file.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => std::path::Path::new("."),
-        };
-        let name = file
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        loop {
-            let mut tag = [0u8; 6];
-            aws_lc_rs::rand::fill(&mut tag).map_err(|_| anyhow::anyhow!("no randomness"))?;
-            let suffix: String = tag.iter().map(|b| format!("{b:02x}")).collect();
-            let path = dir.join(format!(".{name}.{suffix}.partial"));
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            match builder.create(&path) {
-                Ok(()) => {
-                    let staging = Self { path };
-                    // only what is created after this inherits the owner-only entry
-                    #[cfg(windows)]
-                    owner_only(&staging.path, true)?;
-                    return Ok(staging);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    return Err(e)
-                        .with_context(|| format!("creating a folder in {}", dir.display()));
-                }
-            }
-        }
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
     }
-}
-
-impl Drop for PrivateDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+    // a protected DACL (`P`: nothing inherited) with one entry: full access for the owner
+    let sddl = wide(std::ffi::OsStr::new("D:P(A;;FA;;;OW)"));
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated and outlives the call; `descriptor` receives a buffer
+    // the system allocated, freed below with LocalFree
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let name = wide(path.as_os_str());
+    // SAFETY: every pointer is valid for the call; the handle is checked before it is owned
+    // no sharing: nothing else can open it while it is being written
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    // SAFETY: `descriptor` came from the conversion above and is not used after this
+    unsafe { LocalFree(descriptor) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(error);
+    }
+    // SAFETY: a valid handle that nothing else owns
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {
@@ -1379,26 +1351,23 @@ mod windows_tests {
         String::from_utf8_lossy(&listed.stdout).replace(&path.display().to_string(), "")
     }
 
-    /// A file is its owner's only from the moment it is created in the private folder, before
-    /// anything is written to it: no other account can open it in between.
+    /// The file is its owner's only, inheriting nothing, from the moment it is created and
+    /// before anything is written to it; while it is being written nothing else can open it.
     #[test]
     fn files_are_created_their_owners_only() {
         let dir = tempfile::tempdir().unwrap();
-        let staging = super::PrivateDir::next_to(&dir.path().join("backup.identity")).unwrap();
-        let file = staging.path.join("identity");
-        let _open = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&file)
-            .unwrap();
+        let file = dir.path().join("backup.identity");
+        let created = super::create_private(&file).unwrap();
+        let competing = std::fs::File::open(&file).unwrap_err();
+        // ERROR_SHARING_VIOLATION
+        assert_eq!(competing.raw_os_error(), Some(32), "{competing}");
         let acl = acl(&file);
         assert!(acl.contains("OWNER RIGHTS"), "{acl}");
-        for other in ["Users", "Everyone", "Administrators", "SYSTEM"] {
+        for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
             assert!(!acl.contains(other), "{other} in {acl}");
         }
-        let path = staging.path.clone();
-        drop(staging);
-        assert!(!path.exists());
+        drop(created);
+        assert!(super::create_private(&file).is_err());
     }
 
     #[test]
