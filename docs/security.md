@@ -111,6 +111,10 @@ change nothing by themselves:
   configuration file, so it keeps 0 until you set them (in the file, or with `--hooks-timeout`
   and `--hooks-memory`). slonbase lists it on the Health page and never changes the limits.
 
+- **Classical key exchange for connections out** (`tlsClassical`): with
+  `security.tls_key_exchange = "classical"`, the connections to PostgreSQL, SMTP, S3 and OAuth2
+  providers don't use post-quantum key exchange. See [post-quantum readiness](#post-quantum-readiness).
+
 - **A stored template or automation that no longer passes its checks:** validation runs when
   one is saved, so a rule that became stricter (or a collection or field an automation uses that
   was renamed) only shows when it runs. slonbase checks them again as the installation starts and
@@ -123,6 +127,29 @@ Two rule semantics catch people out, and slonbase keeps PocketBase's for compati
   as `@request.body`. A rule that must constrain the **new** value has to say so, for example
   `@request.auth.id = id && @request.body.role:isset = false`.
 - An empty rule is open to everyone; leave a rule `null` to keep it to superusers.
+
+## Post-quantum readiness
+
+A quantum computer large enough to run Shor's algorithm would break RSA and elliptic-curve
+cryptography. None is known to exist, and NIST plans to retire those algorithms by 2035. Data
+recorded now could still be decrypted then ("harvest now, decrypt later"), so what matters today
+is what is recorded or kept for long:
+
+- **Connections out** (PostgreSQL, SMTP, S3, OAuth2 providers, webhooks) use the hybrid
+  X25519MLKEM768 key exchange by default, wherever the server offers it, and
+  `security.tls_key_exchange = "pq_required"` refuses a server that doesn't (see
+  [configuration](configuration.md#security-profile-and-post-quantum-tls)). The Health page
+  shows what the database connection negotiated.
+- **Visitors' connections** are your reverse proxy's TLS; recent Caddy, nginx and HAProxy builds
+  offer X25519MLKEM768.
+- **What slonbase stores** uses symmetric cryptography, which quantum computers only weaken by
+  half (Grover's algorithm): 256-bit AES-GCM for encrypted settings and backups, HMAC-SHA256 for
+  tokens, bcrypt for passwords. RSA and elliptic curves appear only where others choose them: the
+  signatures of OAuth2 providers' tokens and the certificates of the servers slonbase connects
+  to, which authenticate a connection as it happens and protect nothing stored.
+
+Changing these costs some performance, so it's left to `[security]`: the `balanced` profile has
+what costs nothing measurable, and `hardened` adds the rest.
 
 ## Known limits
 

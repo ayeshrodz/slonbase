@@ -20,6 +20,59 @@ fn check(id: &str, status: &str, title: &str, detail: impl Into<String>, link: &
     json!({ "id": id, "status": status, "title": title, "detail": detail.into(), "link": link })
 }
 
+/// The key exchange of the TLS connections out, and what each kind last negotiated.
+fn tls_status() -> Value {
+    use crate::tls::{Peer, group_name, negotiated};
+    let group = |peer| negotiated(peer).map(group_name);
+    json!({
+        "keyExchange": crate::tls::mode().as_str(),
+        "database": group(Peer::Database),
+        "http": group(Peer::Http),
+        "smtp": group(Peer::Smtp),
+    })
+}
+
+/// Whether the database connection is post-quantum: nothing when it isn't over TLS (a local
+/// socket, say) or hasn't been opened by this process yet.
+fn tls_check() -> Option<Value> {
+    use crate::tls::{KeyExchange, Peer, group_name, is_post_quantum, negotiated};
+    let group = negotiated(Peer::Database)?;
+    Some(if is_post_quantum(group) {
+        check(
+            "tls",
+            "ok",
+            "Post-quantum database connection",
+            format!(
+                "The connection to PostgreSQL uses {}, so a recording of it can't be decrypted later by a quantum computer.",
+                group_name(group)
+            ),
+            "",
+        )
+    } else if crate::tls::mode() == KeyExchange::Classical {
+        check(
+            "tls",
+            "info",
+            "Classical database connection",
+            format!(
+                "The connection to PostgreSQL uses {}: security.tls_key_exchange is classical. Set it to hybrid to use post-quantum key exchange where PostgreSQL offers it.",
+                group_name(group)
+            ),
+            "",
+        )
+    } else {
+        check(
+            "tls",
+            "info",
+            "The database doesn't offer post-quantum TLS",
+            format!(
+                "slonbase offered X25519MLKEM768, and PostgreSQL chose {}. PostgreSQL 18 built with OpenSSL 3.5 or later offers it when ssl_groups lists it first (ssl_groups = 'X25519MLKEM768:X25519:prime256v1').",
+                group_name(group)
+            ),
+            "",
+        )
+    })
+}
+
 /// This process's resident memory, from `/proc` (Linux), in bytes.
 pub(crate) fn memory() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -174,6 +227,9 @@ pub async fn status(
             "",
         )
     });
+    if let Some(check) = tls_check() {
+        checks.push(check);
+    }
     let logs_off = core.settings().logs.max_days == 0;
     if logs_off {
         checks.push(check(
@@ -559,6 +615,7 @@ pub async fn status(
             "appMigrations": app_migrations,
             "pool": { "size": pool.size, "inUse": in_use, "idle": pool.available, "max": pool.max_size, "waiting": pool.waiting },
         },
+        "tls": tls_status(),
         "storage": { "kind": if local_files { "local" } else { "s3" }, "description": storage.describe() },
         "backups": {
             "count": backups.len(),

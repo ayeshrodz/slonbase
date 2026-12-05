@@ -239,6 +239,47 @@ slonbase serve
 Records themselves aren't encrypted: protect them with the database's own access control, and
 encrypted disks and backups.
 
+### Security profile and post-quantum TLS
+
+`[security]` weighs security against performance, for what has a cost. The `balanced` profile
+(the default) turns on what costs nothing measurable; `hardened` adds what costs CPU or memory,
+or refuses servers that are too old. A setting in the section wins over the profile, and a flag
+or an environment variable wins over the file.
+
+```toml
+[security]
+profile = "balanced"           # or "hardened"; --security-profile, SLONBASE_SECURITY_PROFILE
+tls_key_exchange = "hybrid"    # hybrid | pq_required | classical; --tls-key-exchange,
+                               # SLONBASE_TLS_KEY_EXCHANGE (hardened: pq_required)
+```
+
+`tls_key_exchange` is the key exchange of slonbase's TLS connections out: to PostgreSQL, SMTP,
+S3, OAuth2 providers and webhooks.
+
+- **`hybrid`** (the default) offers X25519MLKEM768 first: X25519 combined with ML-KEM-768
+  (FIPS 203), so a recording of the connection can't be decrypted later by a quantum computer as
+  long as one of the two holds. The same first message also carries a classical X25519 share,
+  so a server without it connects as before, with no extra round trip. It costs about 2 KB and
+  a few dozen microseconds when a connection opens; pooled connections stay open, so requests
+  don't pay it.
+- **`pq_required`** offers X25519MLKEM768 only: a server without it is refused, with a TLS
+  error. Use it once every server slonbase connects to supports it.
+- **`classical`** offers X25519, P-256 and P-384 only, as before 2.8. The Health page and
+  `GET /api/settings/warnings` list it (`tlsClassical`).
+
+The Health page shows which group the database connection negotiated. PostgreSQL offers
+X25519MLKEM768 from version 18, built with OpenSSL 3.5 or later, when `ssl_groups` lists it:
+
+```ini
+# postgresql.conf (PostgreSQL 18)
+ssl_groups = 'X25519MLKEM768:X25519:prime256v1'
+```
+
+PostgreSQL 17 and earlier use the one curve of `ssl_ecdh_curve` (P-256 by default), so they
+connect with it under `hybrid` and are refused under `pq_required`. slonbase serves plain HTTP:
+the TLS of the visitors' connections is your reverse proxy's. Caddy 2.10 and later, and nginx or
+HAProxy with OpenSSL 3.5 or later, offer X25519MLKEM768 to browsers that support it.
+
 ## Application settings
 
 These are the sections of `GET/PATCH /api/settings`, and of the dashboard's Settings pages.

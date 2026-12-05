@@ -12,6 +12,18 @@ changes, listed in its **Upgrading** section.
 
 <!-- release-type: security -->
 
+### Added
+
+- **Post-quantum TLS for slonbase's connections out.** The connections to PostgreSQL, SMTP, S3,
+  OAuth2 providers and webhooks offer the hybrid X25519MLKEM768 key exchange first (X25519 with
+  ML-KEM-768), so a recording of them can't be decrypted later by a quantum computer. Servers
+  without it connect as before, with no extra round trip. The new `[security]` section chooses:
+  `tls_key_exchange = "hybrid"` (the default), `"pq_required"` or `"classical"`, and
+  `profile = "balanced"` (the default) or `"hardened"`, which requires post-quantum key exchange.
+  The Health page shows what the database connection negotiated (PostgreSQL 18 with OpenSSL 3.5
+  offers it). TLS now uses aws-lc-rs instead of ring: throughput is unchanged, and the binary is
+  about 2.5 MB larger.
+
 ### Security
 
 - **Hook handlers waiting on handlers could deadlock the runtime pool**
