@@ -20,24 +20,37 @@ fn check(id: &str, status: &str, title: &str, detail: impl Into<String>, link: &
     json!({ "id": id, "status": status, "title": title, "detail": detail.into(), "link": link })
 }
 
-/// The key exchange of the TLS connections out, and what each kind last negotiated
-/// (`server`: this installation's database server, see `db::server`).
-fn tls_status(server: Option<&str>) -> Value {
+/// What a connection to this installation's database negotiates (see `db::tls_probe`): the
+/// group, `Some(None)` when it isn't TLS, `None` when that couldn't be found out.
+type DatabaseTls = Option<Option<rustls::NamedGroup>>;
+
+/// The key exchange of the TLS connections out, and what each kind negotiated.
+fn tls_status(database: DatabaseTls) -> Value {
     use crate::tls::{Peer, group_name, negotiated};
     let group = |peer| negotiated(peer).map(group_name);
     json!({
         "keyExchange": crate::tls::mode().as_str(),
-        "database": server.and_then(|server| group(Peer::Database(server))),
+        "database": database.flatten().map(group_name),
         "http": group(Peer::Http),
         "smtp": group(Peer::Smtp),
     })
 }
 
-/// Whether the database connection is post-quantum: nothing when it isn't over TLS (a local
-/// socket, say) or hasn't been opened by this process yet.
-fn tls_check(server: Option<&str>) -> Option<Value> {
-    use crate::tls::{KeyExchange, Peer, group_name, is_post_quantum, negotiated};
-    let group = negotiated(Peer::Database(server?))?;
+/// Whether the database connection is post-quantum, or a warning when it crosses the network
+/// without TLS; nothing for one that stays on this machine without it (a Unix socket, say).
+fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
+    use crate::tls::{KeyExchange, group_name, is_post_quantum};
+    let Some(group) = database? else {
+        return (!local).then(|| {
+            check(
+                "tls",
+                "warn",
+                "The database connection isn't encrypted",
+                "PostgreSQL is on another machine, and the connection to it doesn't use TLS: anyone on the network between them can read and change the data. Set sslmode=require (or verify-full) in the database URL, and turn on ssl in PostgreSQL.",
+                "",
+            )
+        });
+    };
     Some(if is_post_quantum(group) {
         check(
             "tls",
@@ -132,19 +145,13 @@ pub async fn status(
             "SELECT current_setting('server_version'), pg_database_size(current_database()),
                     current_database(),
                     (SELECT COALESCE(max(version), 0) FROM _slonbase.migrations),
-                    (SELECT count(*) FROM _slonbase.app_migrations),
-                    COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false)",
+                    (SELECT count(*) FROM _slonbase.app_migrations)",
             &[],
         )
         .await
         .map_err(db_error)?;
     let (pg_version, db_size, db_name, migration, app_migrations): (String, i64, String, i32, i64) =
         (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
-    // whether this very connection is TLS, as PostgreSQL sees it: a connection that fell back to
-    // plain text (`sslmode=prefer`) reports no key exchange, whatever an earlier one to the
-    // server negotiated (behind a pooler, this is the pooler's own connection, so it can only
-    // under-report)
-    let over_tls: bool = row.get(5);
     // every instance that reported in the last ten minutes (the heartbeat is every 20 seconds, a
     // row is deleted after ten): `live` when it reported in the last minute, the age as the
     // database's clock sees it (a browser's clock may differ from the server's)
@@ -234,19 +241,11 @@ pub async fn status(
             "",
         )
     });
-    let server = over_tls
-        .then(|| {
-            crate::db::server(
-                app.config()
-                    .effective
-                    .database
-                    .url
-                    .as_deref()
-                    .unwrap_or_default(),
-            )
-        })
-        .flatten();
-    if let Some(check) = tls_check(server.as_deref()) {
+    // a connection of this process's own, so what's between (a pooler) doesn't change it
+    let database = app.config().effective.database.clone();
+    let url = database.url.clone().unwrap_or_default();
+    let database_tls = crate::db::tls_probe(&url, &database).await.ok();
+    if let Some(check) = tls_check(database_tls, crate::db::is_local(&url)) {
         checks.push(check);
     }
     let logs_off = core.settings().logs.max_days == 0;
@@ -634,7 +633,7 @@ pub async fn status(
             "appMigrations": app_migrations,
             "pool": { "size": pool.size, "inUse": in_use, "idle": pool.available, "max": pool.max_size, "waiting": pool.waiting },
         },
-        "tls": tls_status(server.as_deref()),
+        "tls": tls_status(database_tls),
         "storage": { "kind": if local_files { "local" } else { "s3" }, "description": storage.describe() },
         "backups": {
             "count": backups.len(),
@@ -646,4 +645,27 @@ pub async fn status(
         "logs": { "requests24h": requests, "requestsPerHour": requests_per_hour, "errors24h": errors, "warnings24h": warnings },
         "checks": checks,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_without_tls_is_flagged_only_across_the_network() {
+        let id = |c: Option<Value>| c.map(|c| c["status"].as_str().unwrap().to_string());
+        // plain text to another machine: a warning
+        assert_eq!(id(tls_check(Some(None), false)).as_deref(), Some("warn"));
+        // plain text on this machine, or not found out: nothing
+        assert_eq!(id(tls_check(Some(None), true)), None);
+        assert_eq!(id(tls_check(None, false)), None);
+        assert_eq!(
+            id(tls_check(
+                Some(Some(rustls::NamedGroup::X25519MLKEM768)),
+                false
+            ))
+            .as_deref(),
+            Some("ok")
+        );
+    }
 }

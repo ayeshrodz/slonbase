@@ -428,7 +428,16 @@ pub struct Loaded {
     pub hook_memory_overridden: bool,
 }
 
+/// [`read`], then makes its TLS key exchange the one of the connections made from now on (the
+/// database, HTTP, SMTP).
 pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
+    let loaded = read(path, overrides)?;
+    crate::tls::configure(loaded.effective.security.key_exchange());
+    Ok(loaded)
+}
+
+/// Reads and checks the configuration, with no effect on the process (see [`load`]).
+pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     let file = match fs::read_to_string(path) {
         Ok(raw) => toml::from_str::<Config>(&raw)
             .with_context(|| format!("invalid config file {}", path.display()))?,
@@ -547,9 +556,6 @@ pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if effective.projects.max_connections == 0 {
         anyhow::bail!("projects.max_connections must be greater than 0");
     }
-    // connections made from now on (the database, HTTP, SMTP) use it
-    crate::tls::configure(effective.security.key_exchange());
-
     Ok(Loaded {
         path: path.to_path_buf(),
         file,
@@ -614,7 +620,7 @@ mod tests {
     #[test]
     fn missing_file_uses_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let loaded = load(&dir.path().join("config.toml"), Overrides::default()).unwrap();
+        let loaded = read(&dir.path().join("config.toml"), Overrides::default()).unwrap();
         assert_eq!(loaded.effective, Config::default());
         assert!(!loaded.database_url_locked);
     }
@@ -652,7 +658,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(&path, "[database]\nurll = \"typo\"\n").unwrap();
-        assert!(load(&path, Overrides::default()).is_err());
+        assert!(read(&path, Overrides::default()).is_err());
     }
 
     #[test]
@@ -708,7 +714,7 @@ mod tests {
         set.database.job_connections = Some(2);
         set.hooks.timeout_seconds = 30;
         save(&path, &set).unwrap();
-        assert_eq!(load(&path, Overrides::default()).unwrap().file, set);
+        assert_eq!(read(&path, Overrides::default()).unwrap().file, set);
     }
 
     #[test]
@@ -718,7 +724,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         let read = |body: &str, overrides: Overrides| {
             fs::write(&path, body).unwrap();
-            load(&path, overrides)
+            read(&path, overrides)
         };
         let key_exchange = |l: Loaded| l.effective.security.key_exchange();
         assert_eq!(
@@ -756,8 +762,6 @@ mod tests {
             ..Overrides::default()
         };
         assert!(read("", bad).is_err());
-        // set back for the other tests
-        crate::tls::configure(KeyExchange::Hybrid);
     }
 
     #[test]
@@ -770,7 +774,7 @@ mod tests {
         save(&path, &config).unwrap();
         save(&path, &config).unwrap(); // overwriting works too
 
-        let loaded = load(&path, Overrides::default()).unwrap();
+        let loaded = read(&path, Overrides::default()).unwrap();
         assert_eq!(loaded.file, config);
 
         #[cfg(unix)]

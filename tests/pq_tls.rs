@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rustls::NamedGroup;
 use slonbase::config::DatabaseConfig;
-use slonbase::tls::{KeyExchange, Peer, configure, negotiated};
+use slonbase::tls::{KeyExchange, configure};
 
 /// Connects with the key exchange `mode` and returns the group the connection negotiated.
 async fn negotiate(url: &str, mode: KeyExchange) -> anyhow::Result<NamedGroup> {
@@ -21,17 +21,11 @@ async fn negotiate(url: &str, mode: KeyExchange) -> anyhow::Result<NamedGroup> {
         max_connections: 1,
         ..DatabaseConfig::default()
     };
-    let pool = slonbase::db::connect(url, &cfg)?;
     // the server may still be starting
     let mut last = None;
     for _ in 0..30 {
-        match pool.get().await {
-            Ok(client) => {
-                client.query_one("SELECT 1", &[]).await?;
-                let server = slonbase::db::server(url).unwrap_or_default();
-                return negotiated(Peer::Database(&server))
-                    .ok_or_else(|| anyhow::anyhow!("not over TLS"));
-            }
+        match slonbase::db::tls_probe(url, &cfg).await {
+            Ok(group) => return group.ok_or_else(|| anyhow::anyhow!("not over TLS")),
             Err(e) => last = Some(e),
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
