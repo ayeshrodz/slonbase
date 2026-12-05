@@ -309,7 +309,8 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/backups/{key}/restore",
-            post(crate::backups::restore_handler),
+            // at most an identity file (about 3 KiB)
+            post(crate::backups::restore_handler).layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/api/logs", get(logs::list).delete(logs::truncate))
         .route("/api/logs/stats", get(logs::stats))

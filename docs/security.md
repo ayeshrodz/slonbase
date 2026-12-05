@@ -115,6 +115,11 @@ change nothing by themselves:
   `security.tls_key_exchange = "classical"`, the connections to PostgreSQL, SMTP, S3 and OAuth2
   providers don't use post-quantum key exchange. See [post-quantum readiness](#post-quantum-readiness).
 
+- **Backups refused** (`backupsRefused`): `security.require_backup_encryption` is on (it is with
+  the hardened profile) and neither `backups.recipient` nor `backups.encryption_key` is set, so
+  new backups and unencrypted uploads are refused (uploads already encrypted for an offline key
+  are still accepted). Run `slonbase backup keygen` and set the recipient it prints.
+
 - **A stored template or automation that no longer passes its checks:** validation runs when
   one is saved, so a rule that became stricter (or a collection or field an automation uses that
   was renamed) only shows when it runs. slonbase checks them again as the installation starts and
@@ -142,8 +147,17 @@ is what is recorded or kept for long:
   shows what the database connection negotiated.
 - **Visitors' connections** are your reverse proxy's TLS; recent Caddy, nginx and HAProxy builds
   offer X25519MLKEM768.
+- **Backups**, the data kept longest, can be encrypted for an offline key (`backups.recipient`,
+  from `slonbase backup keygen`) with X25519 combined with ML-KEM-768. The server holds only the
+  public half, so neither someone who takes it over nor a quantum computer later can read the
+  backups it made, as long as the identity file stays out of their reach: a restore through the
+  dashboard or the API hands it to the server for that restore, so for a server you no longer
+  trust, decrypt with `slonbase decrypt-backup --identity` on a machine you do. The restore
+  request's body is never read for `routerUse` hooks, so a hook can't see or log the identity. Passphrase-encrypted backups derive their key with Argon2id, which makes
+  guessing the passphrase slow on GPUs and dedicated hardware too (see
+  [configuration](configuration.md#backups)).
 - **What slonbase stores** uses symmetric cryptography, which quantum computers only weaken by
-  half (Grover's algorithm): 256-bit AES-GCM for encrypted settings and backups, HMAC-SHA256 for
+  half (Grover's algorithm): 256-bit AES-GCM for encrypted settings and backup contents, HMAC-SHA256 for
   tokens, bcrypt for passwords. RSA and elliptic curves appear only where others choose them: the
   signatures of OAuth2 providers' tokens and the certificates of the servers slonbase connects
   to, which authenticate a connection as it happens and protect nothing stored.
@@ -163,7 +177,8 @@ Found by reviews, and what they mean in practice:
   and Health warns.
 - **OIDC providers without a key set** (`jwksURL`) are trusted over HTTPS for the ID token's
   signature and issuer. Use a provider with a key set.
-- **Backups aren't encrypted unless you set a key** (Health warns). Their files are read from the
+- **Backups aren't encrypted unless you set a recipient or a key** (Health warns;
+  `security.require_backup_encryption` refuses them instead). Their files are read from the
   storage while the database snapshot is taken, so a file uploaded or deleted during a backup can
   be missing from it or extra in it; the database is consistent, the file set is that of a moment
   just after.

@@ -77,6 +77,10 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_TLS_KEY_EXCHANGE")]
     tls_key_exchange: Option<String>,
 
+    /// Refuse to write a backup that isn't encrypted [default: false, true when hardened].
+    #[arg(long, global = true, env = "SLONBASE_REQUIRE_BACKUP_ENCRYPTION")]
+    require_backup_encryption: Option<bool>,
+
     /// Extra PEM CA bundle to trust for database TLS connections.
     #[arg(long, global = true, env = "SLONBASE_DATABASE_CA_FILE")]
     database_ca_file: Option<PathBuf>,
@@ -98,6 +102,11 @@ struct Cli {
         hide_env_values = true
     )]
     backups_encryption_key: Option<String>,
+
+    /// Encrypt new backups for an offline key (the `slonbase1…` recipient that
+    /// `slonbase backup keygen` prints): only its identity file can decrypt them.
+    #[arg(long, global = true, env = "SLONBASE_BACKUPS_RECIPIENT")]
+    backups_recipient: Option<String>,
 
     /// Encrypt the settings and the token signing secret in the database with this key
     /// (32 characters, e.g. from `openssl rand -hex 16`); every instance needs the same one.
@@ -321,12 +330,35 @@ enum Command {
         #[arg(long, env = "SLONBASE_NEW_ENCRYPTION_KEY", hide_env_values = true)]
         to: Option<String>,
     },
-    /// Decrypt an encrypted backup into its zip archive, with the backups encryption key.
+    /// Decrypt an encrypted backup into its zip archive, with the backups encryption key or,
+    /// for a backup encrypted for an offline key, its identity file.
     DecryptBackup {
         /// The encrypted backup.
         input: PathBuf,
         /// Where to write the archive.
         output: PathBuf,
+        /// The identity file (from `slonbase backup keygen`) of a backup encrypted for an
+        /// offline key.
+        #[arg(long)]
+        identity: Option<PathBuf>,
+    },
+    /// Offline keys for backups.
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum BackupAction {
+    /// Make an offline key pair: writes the identity file (the secret half, keep it away from
+    /// the server) and prints the recipient to set as `backups.recipient`
+    /// (`SLONBASE_BACKUPS_RECIPIENT`). New backups are then encrypted for it, and only the
+    /// identity file can decrypt them, quantum computers included.
+    Keygen {
+        /// Where to write the identity file (it must not exist yet).
+        #[arg(long, default_value = "slonbase-backup-identity.txt")]
+        out: PathBuf,
     },
 }
 
@@ -389,6 +421,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         storage_path: cli.storage_path,
         backups_path: cli.backups_path,
         backups_encryption_key: cli.backups_encryption_key,
+        backups_recipient: cli.backups_recipient,
         encryption_key: cli.encryption_key,
         sql_console: cli.sql_console.then_some(true),
         sql_console_writes: cli.sql_console_writes.then_some(true),
@@ -405,6 +438,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         projects_path: cli.projects_path,
         security_profile: cli.security_profile,
         tls_key_exchange: cli.tls_key_exchange,
+        require_backup_encryption: cli.require_backup_encryption,
     };
 
     match cli.command.unwrap_or(Command::Serve { setup_token: None }) {
@@ -450,23 +484,44 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
             let loaded = config::load(&cli.config, overrides)?;
             rekey_command(&loaded, to.filter(|k| !k.is_empty())).await
         }
-        Command::DecryptBackup { input, output } => {
+        Command::DecryptBackup {
+            input,
+            output,
+            identity,
+        } => {
             let loaded = config::load(&cli.config, overrides)?;
-            let key = loaded.effective.backups.encryption_key.context(
-                "no backups encryption key: set SLONBASE_BACKUPS_ENCRYPTION_KEY or backups.encryption_key",
-            )?;
+            let passphrase = loaded.effective.backups.encryption_key;
+            let identity = match identity {
+                Some(path) => {
+                    let text = zeroize::Zeroizing::new(
+                        std::fs::read_to_string(&path)
+                            .with_context(|| format!("reading {}", path.display()))?,
+                    );
+                    Some(crate::backup_crypt::Identity::parse(&text)?)
+                }
+                None => None,
+            };
             tokio::task::spawn_blocking(move || {
-                crate::backup_crypt::decrypt_file(&input, &output, &key).map_err(|e| match e {
-                    crate::backup_crypt::DecryptError::Rejected => anyhow::anyhow!(
-                        "the backup couldn't be decrypted: wrong key, or a damaged file"
-                    ),
+                let keys = crate::backup_crypt::Keys {
+                    passphrase: passphrase.as_deref(),
+                    identity: identity.as_ref(),
+                };
+                crate::backup_crypt::decrypt_file(&input, &output, &keys).map_err(|e| match e {
                     crate::backup_crypt::DecryptError::Other(e) => e,
+                    crate::backup_crypt::DecryptError::NeedsIdentity => anyhow::anyhow!(
+                        "the backup is encrypted for an offline key: pass its identity file \
+                         with --identity"
+                    ),
+                    e => anyhow::anyhow!("{e}"),
                 })
             })
             .await??;
             println!("Decrypted the backup.");
             Ok(())
         }
+        Command::Backup {
+            action: BackupAction::Keygen { out },
+        } => backup_keygen(&out),
         #[cfg(feature = "js")]
         Command::Types { out } => {
             let (core, cfg) =
@@ -654,6 +709,53 @@ async fn migrate_command(
     _action: MigrateAction,
 ) -> Result<()> {
     anyhow::bail!("this build has no JavaScript engine, which migrations need")
+}
+
+/// `slonbase backup keygen`: writes a new identity file (readable by its owner only) and
+/// prints its recipient.
+fn backup_keygen(out: &std::path::Path) -> Result<()> {
+    use std::io::Write;
+    let identity = crate::backup_crypt::Identity::generate()?;
+    let text = identity.to_file()?;
+    let mut file = crate::backup_crypt::create_private(out)
+        .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
+    // a volume without file security (FAT, exFAT) ignores the owner-only descriptor
+    #[cfg(windows)]
+    if let Err(err) = crate::backup_crypt::require_file_security(&file) {
+        drop(file);
+        let _ = std::fs::remove_file(out);
+        return Err(err).with_context(|| {
+            format!(
+                "{} is on a volume that can't keep a file private: write the identity to an \
+                 NTFS or ReFS volume",
+                out.display()
+            )
+        });
+    }
+    if let Err(err) = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        // a partial identity is useless, and would make the next attempt refuse the path
+        drop(file);
+        if let Err(removing) = std::fs::remove_file(out) {
+            anyhow::bail!(
+                "writing {} failed ({err}), and so did removing the partial file ({removing}): \
+                 delete it before trying again",
+                out.display()
+            );
+        }
+        return Err(err).with_context(|| format!("writing {}", out.display()));
+    }
+    println!(
+        "Wrote the identity file {}: move it off this server and keep it safe; \
+         restoring the backups encrypted for it needs it.\n\n\
+         Set the recipient in the configuration (backups.recipient) or the environment:\n\n\
+         SLONBASE_BACKUPS_RECIPIENT={}",
+        out.display(),
+        identity.recipient()
+    );
+    Ok(())
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {
@@ -1170,5 +1272,79 @@ fn restart_process() -> Result<()> {
     {
         let _ = exe;
         anyhow::bail!("the hook files changed; restart slonbase to load them")
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    fn acl(path: &std::path::Path) -> String {
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let listed = std::process::Command::new(
+            std::path::Path::new(&system)
+                .join("System32")
+                .join("icacls.exe"),
+        )
+        .arg(path)
+        .output()
+        .unwrap();
+        // the listing starts with the path, which may hold `Users` itself
+        String::from_utf8_lossy(&listed.stdout).replace(&path.display().to_string(), "")
+    }
+
+    /// The file is its owner's only, inheriting nothing, from the moment it is created and
+    /// before anything is written to it; while it is being written nothing else can open it.
+    #[test]
+    fn files_are_created_their_owners_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("backup.identity");
+        let created = crate::backup_crypt::create_private(&file).unwrap();
+        let competing = std::fs::File::open(&file).unwrap_err();
+        // ERROR_SHARING_VIOLATION
+        assert_eq!(competing.raw_os_error(), Some(32), "{competing}");
+        let acl = acl(&file);
+        assert!(acl.contains("OWNER RIGHTS"), "{acl}");
+        for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
+            assert!(!acl.contains(other), "{other} in {acl}");
+        }
+        drop(created);
+        assert!(crate::backup_crypt::create_private(&file).is_err());
+    }
+
+    #[test]
+    fn identity_files_are_their_owners_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("backup.identity");
+        super::backup_keygen(&out).unwrap();
+        let acl = acl(&out);
+        // nothing inherited from the folder (its owner, SYSTEM, Administrators, ...), only the
+        // owner's own entry
+        assert!(acl.contains("OWNER RIGHTS"), "{acl}");
+        for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
+            assert!(!acl.contains(other), "{other} in {acl}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn identity_files_are_their_owners_only_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("backup.identity");
+        super::backup_keygen(&out).unwrap();
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        crate::backup_crypt::Identity::parse(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let first = std::fs::read(&out).unwrap();
+        assert!(super::backup_keygen(&out).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), first);
+        // nothing but the identity is left in the folder
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["backup.identity"]);
     }
 }
