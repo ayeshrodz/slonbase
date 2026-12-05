@@ -125,6 +125,18 @@ pub fn smtp_mode() -> KeyExchange {
     mode_of_groups(&groups)
 }
 
+/// Makes sure the process has a default provider, installing slonbase's for [`mode`] when it
+/// has none, and returns the key exchange of that provider. SMTP calls it before lettre picks
+/// its provider: the default can't change once set, so the provider lettre then uses and the
+/// one this describes are the same one.
+pub fn smtp_provider() -> KeyExchange {
+    if CryptoProvider::get_default().is_none() {
+        // fails only when someone else installed one in the meantime, which then is the one
+        let _ = CryptoProvider::install_default(provider_with(mode(), Some(slot(Peer::Smtp))));
+    }
+    smtp_mode()
+}
+
 /// The key exchange set by [`configure`].
 pub fn mode() -> KeyExchange {
     KeyExchange::from_code(MODE.load(Ordering::Relaxed))

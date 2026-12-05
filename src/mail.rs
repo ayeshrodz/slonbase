@@ -58,13 +58,16 @@ impl Mailer for SmtpMailer {
                 .body(message.html)?;
 
             let smtp = &settings.smtp;
+            // before `TlsParameters` picks its provider (the process's default, set once): the
+            // check below then describes the provider this connection uses
+            let offered = crate::tls::smtp_provider();
             let tls_parameters = TlsParameters::new(smtp.host.clone())?;
             let mut transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host)
                 .port(smtp.port)
                 .tls(
                     match smtp_tls(
                         crate::tls::mode(),
-                        crate::tls::smtp_mode(),
+                        offered,
                         smtp.tls,
                         local_host(&smtp.host),
                     )? {
