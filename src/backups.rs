@@ -1334,7 +1334,17 @@ pub async fn upload(
         return Err(ApiError::bad_request(UNENCRYPTED_REFUSED));
     }
     // one encrypted for an offline key can't be opened here: it's checked when restored
-    if kind != Some(crate::backup_crypt::Kind::Recipient) {
+    if kind == Some(crate::backup_crypt::Kind::Recipient) {
+        let len = tokio::fs::metadata(&path)
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?
+            .len();
+        if !crate::backup_crypt::recipient_complete(len) {
+            return Err(ApiError::bad_request(
+                "The backup is incomplete: it was cut off.",
+            ));
+        }
+    } else {
         let archive = opened(&core, &path, None).await?;
         tokio::task::spawn_blocking(move || read_manifest(&archive))
             .await

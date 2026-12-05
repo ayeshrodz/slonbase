@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use deadpool_postgres::Pool;
 
 use crate::collections::store::{self, Registry};
@@ -220,6 +220,7 @@ impl Core {
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
         crate::s3::allow_private_hosts(&config.storage.s3_allow_hosts);
+        let backup_sealer = backup_sealer(config)?;
         let local_storage = config.storage.path.clone();
         let client = pool.get().await.map_err(describe_pool_error)?;
         let secrets_key = secrets_key(config)?;
@@ -268,7 +269,7 @@ impl Core {
             mail_throttle: Default::default(),
             backups_dir: config.backups.path.clone(),
             backup_key: config.backups.encryption_key.clone(),
-            backup_sealer: backup_sealer(config),
+            backup_sealer,
             backup_encryption_required: config.security.backup_encryption_required(),
             secrets_key,
             counts: Default::default(),
@@ -573,15 +574,18 @@ impl Core {
     }
 }
 
-/// How new backups are encrypted, from the configuration (checked when it was loaded).
-fn backup_sealer(config: &crate::config::Config) -> Option<crate::backup_crypt::Sealer> {
+/// How new backups are encrypted, from the configuration. A recipient that doesn't parse is an
+/// error (never a fallback to the passphrase or to none), also for a configuration that wasn't
+/// checked when it was loaded.
+fn backup_sealer(config: &crate::config::Config) -> Result<Option<crate::backup_crypt::Sealer>> {
     use crate::backup_crypt::{Recipient, Sealer};
     if let Some(recipient) = config.backups.recipient.as_deref() {
-        return Recipient::parse(recipient).ok().map(Sealer::Recipient);
+        let recipient = Recipient::parse(recipient).context("backups.recipient")?;
+        return Ok(Some(Sealer::Recipient(recipient)));
     }
-    config
+    Ok(config
         .backups
         .encryption_key
         .clone()
-        .map(|key| Sealer::Passphrase(zeroize::Zeroizing::new(key)))
+        .map(|key| Sealer::Passphrase(zeroize::Zeroizing::new(key))))
 }

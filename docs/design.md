@@ -741,7 +741,8 @@ exports what it owns itself:
   [Services, the job queue and the settings' sections](#services-the-job-queue-and-the-settings-sections)),
   so one instance runs it; a failed backup is tried again after 1, 5 and 15 minutes. Automatic backups beyond `cronMaxKeep` are deleted, oldest first.
 - Downloads need a superuser file token (and an allowed IP); uploads are streamed to disk, have no
-  size limit, and must contain a valid manifest.
+  size limit, and must contain a valid manifest (one encrypted for an offline key is checked when
+  it's restored: the server can't open it before).
 
 **Encryption at rest** (`backups.recipient` or `backups.encryption_key`, `src/backup_crypt.rs`):
 the finished zip is sealed before it's stored, streaming, in 64 KiB chunks with AES-256-GCM
@@ -757,8 +758,10 @@ X25519 or ML-KEM holds, as in X-Wing. Recipients (`slonbase1…`) and identity f
 caught. Format 1 (before 2.8: PBKDF2-HMAC-SHA256, the iterations and a salt in the header) is
 still read. The header is authenticated with every chunk, and a chunk's nonce is the prefix, its
 number and a last-chunk flag, so reordering, dropping, truncating or changing anything fails. Encrypted backups keep their `.zip` names
-(clients expect them) and are recognized by their magic: restores and uploads decrypt them into
-the temporary directory first. The key is configuration, not a setting, so it's never inside
+(clients expect them) and are recognized by their magic: restores decrypt them into the temporary
+directory first, and so do uploads, except those encrypted for an offline key: they're stored as
+they are, once they're long enough to hold a header and a chunk, and their manifest is checked at
+restore. The key is configuration, not a setting, so it's never inside
 the backups it protects. (PocketBase backups aren't restored as backups, but
 `slonbase import-pocketbase` takes a PocketBase backup zip.)
 

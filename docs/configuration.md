@@ -497,11 +497,13 @@ download encrypted, and a copy in a bucket or on a laptop reveals nothing.
   (`slonbase1…`, the public half) to set. New backups are encrypted for it, and only the identity
   file can decrypt them: the server holds the public half only, so someone who takes it over
   can't read the backups it made, and neither can a quantum computer later (the key exchange is
-  X25519 combined with ML-KEM-768, FIPS 203). Keep the identity file off the server, in a password
-  manager or a safe, with a copy. To restore, the dashboard asks for the identity file (it's used
-  for that restore only, never stored), `POST /api/backups/{key}/restore` takes its text as
-  `{"identity": "..."}`, and `slonbase decrypt-backup --identity <file> <backup> <archive.zip>`
-  decrypts one offline. A backup uploaded encrypted for an offline key is stored as it is; it's
+  X25519 combined with ML-KEM-768, FIPS 203). That holds while the identity file stays out of
+  their reach. Keep it off the server, in a password manager or a safe, with a copy. To restore,
+  the dashboard asks for the identity file and `POST /api/backups/{key}/restore` takes its text as
+  `{"identity": "..."}`: it's used for that restore only and never stored, but the server does see
+  it then, so a server you no longer trust shouldn't get it. Instead,
+  `slonbase decrypt-backup --identity <file> <backup> <archive.zip>` decrypts one on a machine
+  you trust. A backup uploaded encrypted for an offline key is stored as it is; it's
   checked when it's restored.
 - **With a passphrase** (`backups.encryption_key`, `SLONBASE_BACKUPS_ENCRYPTION_KEY`, at least 12
   characters). The key is derived with Argon2id (64 MiB, three passes: a fraction of a second, once

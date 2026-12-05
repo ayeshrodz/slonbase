@@ -206,6 +206,8 @@ export function Backups({ s }) {
       setTimeout(() => location.reload(), 1200);
     } catch (err) {
       toast.error(err);
+      // how it's encrypted may have been unknown (null) when the list was read: read it again
+      load();
     } finally {
       setBusy("");
     }

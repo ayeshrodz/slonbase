@@ -724,8 +724,15 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
     let mut file = options
         .open(out)
         .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    if let Err(err) = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        // a partial identity is useless, and would make the next attempt refuse the path
+        drop(file);
+        let _ = std::fs::remove_file(out);
+        return Err(err).with_context(|| format!("writing {}", out.display()));
+    }
     println!(
         "Wrote the identity file {}: move it off this server and keep it safe; \
          restoring the backups encrypted for it needs it.\n\n\

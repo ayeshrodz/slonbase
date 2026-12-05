@@ -1,7 +1,8 @@
 //! Backup encryption at rest, streamed so large backups never sit in memory. A backup is sealed
 //! either with a passphrase (`backups.encryption_key`) or for an offline key
 //! (`backups.recipient`): then the server only holds the public half, and nobody who takes it
-//! over, now or with a quantum computer later, can read the backups it made.
+//! over, now or with a quantum computer later, can read the backups it made (as long as they
+//! don't get the identity, which a restore on the server hands to it for that restore).
 //!
 //! Format 2 (written since 2.8): a header (`MAGIC`, the format byte, a mode byte, the mode's
 //! fields, then a 7-byte nonce prefix), then the archive in 64 KiB chunks, each sealed with
@@ -127,6 +128,13 @@ pub fn kind(start: &[u8]) -> Option<Kind> {
     }
 }
 
+/// Whether a backup encrypted for an offline key of `len` bytes is long enough to hold its
+/// header and a chunk (the rest is checked when it's restored).
+pub fn recipient_complete(len: u64) -> bool {
+    let least = MAGIC.len() + 2 + FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT + NONCE_PREFIX + TAG;
+    len >= least as u64
+}
+
 /// How a file is encrypted, or `None` when it isn't.
 pub fn file_kind(path: &Path) -> Result<Option<Kind>> {
     let mut start = [0u8; KIND_PREFIX];
@@ -162,13 +170,18 @@ fn checksum(prefix: &str, payload: &[u8]) -> [u8; CHECKSUM] {
 }
 
 /// `prefix` + base64url(algorithm, payload, checksum).
-fn encode(prefix: &str, payload: &[u8]) -> String {
+fn encode(prefix: &str, payload: &[u8]) -> Zeroizing<String> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(1 + payload.len() + CHECKSUM));
     bytes.push(KEY_ALGORITHM);
     bytes.extend_from_slice(payload);
     let sum = checksum(prefix, &bytes);
     bytes.extend_from_slice(&sum);
-    format!("{prefix}{}", B64.encode(bytes.as_slice()))
+    let mut text = Zeroizing::new(String::with_capacity(
+        prefix.len() + base64::encoded_len(bytes.len(), false).unwrap_or_default(),
+    ));
+    text.push_str(prefix);
+    B64.encode_string(bytes.as_slice(), &mut text);
+    text
 }
 
 fn decode(prefix: &str, text: &str, what: &str) -> Result<Zeroizing<Vec<u8>>> {
@@ -322,13 +335,19 @@ impl Identity {
             .key_bytes()
             .map_err(|_| anyhow::anyhow!("invalid key"))?;
         let payload = Zeroizing::new([seed.as_ref(), mlkem.as_ref()].concat());
-        Ok(Zeroizing::new(format!(
+        let comment = format!(
             "# slonbase backup identity: it decrypts every backup encrypted for the recipient\n\
              # below. Keep it offline and safe; without it those backups can't be restored.\n\
-             # recipient: {}\n{}\n",
-            self.recipient,
-            encode(IDENTITY_PREFIX, &payload)
-        )))
+             # recipient: {}\n",
+            self.recipient
+        );
+        let key = encode(IDENTITY_PREFIX, &payload);
+        // built in place, so no copy of the secret is left behind unerased
+        let mut text = Zeroizing::new(String::with_capacity(comment.len() + key.len() + 1));
+        text.push_str(&comment);
+        text.push_str(&key);
+        text.push('\n');
+        Ok(text)
     }
 
     pub fn recipient(&self) -> &Recipient {
@@ -386,10 +405,16 @@ fn argon2_key(
 ) -> Result<LessSafeKey> {
     let params = argon2::Params::new(memory, passes, u32::from(lanes), Some(32))
         .map_err(|e| anyhow::anyhow!("invalid Argon2 cost: {e}"))?;
-    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let argon = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        params.clone(),
+    );
     let mut key = Zeroizing::new([0u8; 32]);
+    // the working memory holds state the key is derived from: cleared when it's dropped
+    let mut memory = Zeroizing::new(vec![argon2::Block::default(); params.block_count()]);
     argon
-        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
+        .hash_password_into_with_memory(passphrase.as_bytes(), salt, key.as_mut(), &mut **memory)
         .map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))?;
     aes_key(key.as_ref())
 }
@@ -545,9 +570,23 @@ fn header_part(
     Ok(())
 }
 
+/// Reads the rest of the header (the mode's `len` bytes and the nonce prefix) and checks that
+/// a chunk follows, so a cut-off file is turned away before any costly key derivation.
+fn header_rest(
+    input: &mut impl BufRead,
+    header: &mut Vec<u8>,
+    len: usize,
+) -> Result<(), DecryptError> {
+    header_part(input, header, len + NONCE_PREFIX)?;
+    if input.fill_buf()?.is_empty() {
+        return Err(DecryptError::Rejected);
+    }
+    Ok(())
+}
+
 /// Reads the header and derives the content key; returns them with the nonce prefix.
 fn open_header(
-    input: &mut impl Read,
+    input: &mut impl BufRead,
     keys: &Keys<'_>,
 ) -> Result<(Vec<u8>, LessSafeKey, [u8; NONCE_PREFIX]), DecryptError> {
     let mut header = Vec::with_capacity(MAGIC.len() + 2 + 1200);
@@ -558,7 +597,7 @@ fn open_header(
     let key = match header[MAGIC.len()] {
         FORMAT_1 => {
             let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
-            header_part(input, &mut header, 4 + SALT)?;
+            header_rest(input, &mut header, 4 + SALT)?;
             let at = MAGIC.len() + 1;
             let iterations = u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
             // a damaged header can't make the key derivation take forever
@@ -573,7 +612,7 @@ fn open_header(
             match header[MAGIC.len() + 1] {
                 MODE_PASSPHRASE => {
                     let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
-                    header_part(input, &mut header, 4 + 4 + 1 + SALT)?;
+                    header_rest(input, &mut header, 4 + 4 + 1 + SALT)?;
                     let at = MAGIC.len() + 2;
                     let memory =
                         u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
@@ -597,7 +636,7 @@ fn open_header(
                 }
                 MODE_RECIPIENT => {
                     let identity = keys.identity.ok_or(DecryptError::NeedsIdentity)?;
-                    header_part(
+                    header_rest(
                         input,
                         &mut header,
                         FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT,
@@ -608,7 +647,8 @@ fn open_header(
                         return Err(DecryptError::OtherIdentity);
                     }
                     let ephemeral = &header[at + FINGERPRINT..at + FINGERPRINT + X25519_LEN];
-                    let ciphertext = &header[at + FINGERPRINT + X25519_LEN..];
+                    let ciphertext = &header[at + FINGERPRINT + X25519_LEN
+                        ..at + FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT];
                     let x25519_secret = agreement::agree(
                         &identity.x25519,
                         agreement::UnparsedPublicKey::new(&X25519, ephemeral),
@@ -635,7 +675,6 @@ fn open_header(
             )));
         }
     };
-    header_part(input, &mut header, NONCE_PREFIX)?;
     let prefix = header[header.len() - NONCE_PREFIX..]
         .try_into()
         .expect("7 bytes");
@@ -840,6 +879,41 @@ mod tests {
             decrypt_file(&sealed, &out, &Keys::default()),
             Err(DecryptError::NeedsPassphrase)
         ));
+    }
+
+    #[test]
+    fn cut_off_headers_are_rejected_before_the_key_derivation() {
+        let identity = Identity::generate().unwrap();
+        for sealer in [pass(), Sealer::Recipient(identity.recipient().clone())] {
+            let dir = tempfile::tempdir().unwrap();
+            let (plain, sealed, out) = (
+                dir.path().join("plain"),
+                dir.path().join("sealed"),
+                dir.path().join("out"),
+            );
+            std::fs::write(&plain, b"").unwrap();
+            encrypt_file(&plain, &sealed, &sealer).unwrap();
+            let raw = std::fs::read(&sealed).unwrap();
+            let header = header_len(&sealer);
+            // an empty archive is still a header and one chunk (its tag)
+            assert_eq!(raw.len(), header + TAG);
+            let keys = Keys {
+                passphrase: Some(PASS),
+                identity: Some(&identity),
+            };
+            decrypt_file(&sealed, &out, &keys).unwrap();
+            if let Sealer::Recipient(_) = sealer {
+                assert!(recipient_complete(raw.len() as u64));
+                assert!(!recipient_complete(raw.len() as u64 - 1));
+            }
+            for cut in [header - NONCE_PREFIX, header] {
+                std::fs::write(&sealed, &raw[..cut]).unwrap();
+                assert!(matches!(
+                    decrypt_file(&sealed, &out, &keys),
+                    Err(DecryptError::Rejected)
+                ));
+            }
+        }
     }
 
     #[test]
