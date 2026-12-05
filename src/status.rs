@@ -132,13 +132,19 @@ pub async fn status(
             "SELECT current_setting('server_version'), pg_database_size(current_database()),
                     current_database(),
                     (SELECT COALESCE(max(version), 0) FROM _slonbase.migrations),
-                    (SELECT count(*) FROM _slonbase.app_migrations)",
+                    (SELECT count(*) FROM _slonbase.app_migrations),
+                    COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false)",
             &[],
         )
         .await
         .map_err(db_error)?;
     let (pg_version, db_size, db_name, migration, app_migrations): (String, i64, String, i32, i64) =
         (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
+    // whether this very connection is TLS, as PostgreSQL sees it: a connection that fell back to
+    // plain text (`sslmode=prefer`) reports no key exchange, whatever an earlier one to the
+    // server negotiated (behind a pooler, this is the pooler's own connection, so it can only
+    // under-report)
+    let over_tls: bool = row.get(5);
     // every instance that reported in the last ten minutes (the heartbeat is every 20 seconds, a
     // row is deleted after ten): `live` when it reported in the last minute, the age as the
     // database's clock sees it (a browser's clock may differ from the server's)
@@ -228,14 +234,18 @@ pub async fn status(
             "",
         )
     });
-    let server = crate::db::server(
-        app.config()
-            .effective
-            .database
-            .url
-            .as_deref()
-            .unwrap_or_default(),
-    );
+    let server = over_tls
+        .then(|| {
+            crate::db::server(
+                app.config()
+                    .effective
+                    .database
+                    .url
+                    .as_deref()
+                    .unwrap_or_default(),
+            )
+        })
+        .flatten();
     if let Some(check) = tls_check(server.as_deref()) {
         checks.push(check);
     }
