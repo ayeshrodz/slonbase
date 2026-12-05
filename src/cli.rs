@@ -717,8 +717,21 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
     use std::io::Write;
     let identity = crate::backup_crypt::Identity::generate()?;
     let text = identity.to_file()?;
-    let mut file = create_private(out)
+    let mut file = crate::backup_crypt::create_private(out)
         .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
+    // a volume without file security (FAT, exFAT) ignores the owner-only descriptor
+    #[cfg(windows)]
+    if let Err(err) = crate::backup_crypt::require_file_security(&file) {
+        drop(file);
+        let _ = std::fs::remove_file(out);
+        return Err(err).with_context(|| {
+            format!(
+                "{} is on a volume that can't keep a file private: write the identity to an \
+                 NTFS or ReFS volume",
+                out.display()
+            )
+        });
+    }
     if let Err(err) = file
         .write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
@@ -743,79 +756,6 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
         identity.recipient()
     );
     Ok(())
-}
-
-/// Creates `path` (it must not exist) readable and writable by its owner only, from the moment
-/// it exists.
-#[cfg(not(windows))]
-fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
-}
-
-/// Creates `path` (it must not exist) with a security descriptor that grants access to its
-/// owner only (`OWNER RIGHTS`) and inherits nothing from its folder, so no other account can
-/// open it at any moment, not even while it is being created.
-#[cfg(windows)]
-fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
-
-    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-    // a protected DACL (`P`: nothing inherited) with one entry: full access for the owner
-    let sddl = wide(std::ffi::OsStr::new("D:P(A;;FA;;;OW)"));
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: `sddl` is NUL-terminated and outlives the call; `descriptor` receives a buffer
-    // the system allocated, freed below with LocalFree
-    let converted = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    };
-    if converted == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    let name = wide(path.as_os_str());
-    // SAFETY: every pointer is valid for the call; the handle is checked before it is owned
-    // no sharing: nothing else can open it while it is being written
-    let handle = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_WRITE,
-            0,
-            &attributes,
-            CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL,
-            std::ptr::null_mut(),
-        )
-    };
-    let error = std::io::Error::last_os_error();
-    // SAFETY: `descriptor` came from the conversion above and is not used after this
-    unsafe { LocalFree(descriptor) };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(error);
-    }
-    // SAFETY: a valid handle that nothing else owns
-    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {
@@ -1357,7 +1297,7 @@ mod windows_tests {
     fn files_are_created_their_owners_only() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.identity");
-        let created = super::create_private(&file).unwrap();
+        let created = crate::backup_crypt::create_private(&file).unwrap();
         let competing = std::fs::File::open(&file).unwrap_err();
         // ERROR_SHARING_VIOLATION
         assert_eq!(competing.raw_os_error(), Some(32), "{competing}");
@@ -1367,7 +1307,7 @@ mod windows_tests {
             assert!(!acl.contains(other), "{other} in {acl}");
         }
         drop(created);
-        assert!(super::create_private(&file).is_err());
+        assert!(crate::backup_crypt::create_private(&file).is_err());
     }
 
     #[test]

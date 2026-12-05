@@ -27,11 +27,14 @@ changes, listed in its **Upgrading** section.
   about 2.5 MB larger.
 - **Backups only an offline key can decrypt.** `slonbase backup keygen` writes an identity file
   and prints a recipient; with `backups.recipient` (`SLONBASE_BACKUPS_RECIPIENT`) set, new backups
-  are encrypted for it with X25519 combined with ML-KEM-768, so the server, and whoever takes it
-  over, can't read them, nor can a quantum computer later. Restoring asks for the identity file
-  in the dashboard (used once, never stored), takes `{"identity"}` in
+  are encrypted for it with X25519 combined with ML-KEM-768, so the stored backups can't be read
+  without the identity, by the server or whoever takes it over, nor by a quantum computer later,
+  as long as the identity stays off the server. Restoring asks for the identity file in the
+  dashboard (used once, never stored), takes `{"identity"}` in
   `POST /api/backups/{key}/restore`, and `slonbase decrypt-backup --identity` decrypts one
-  offline. `security.require_backup_encryption` (on with the hardened profile) refuses to write
+  offline: if the server may no longer be trusted, decrypt offline rather than give it the
+  identity. A backup's archive is still plain on the server's disk while it is made, and a
+  restore's while it is applied. `security.require_backup_encryption` (on with the hardened profile) refuses to write
   an unencrypted backup. Passphrase-encrypted backups now derive their key with Argon2id instead
   of PBKDF2; older backups still restore, and an encrypted backup takes no longer to make.
   A backup header's Argon2id cost is capped (256 MiB, 8 passes, 4 lanes, 1 GiB-passes in all) and

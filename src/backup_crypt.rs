@@ -233,6 +233,18 @@ fn decode(prefix: &str, text: &str, what: &str) -> Result<Zeroizing<Vec<u8>>> {
     Ok(Zeroizing::new(data[1..].to_vec()))
 }
 
+/// Whether `u` (little-endian) is a canonical X25519 coordinate: below 2^255 - 19.
+fn is_canonical_x25519(u: &[u8]) -> bool {
+    let [first, middle @ .., last] = u else {
+        return false;
+    };
+    match *last {
+        0x80.. => false,
+        0x7f => !(middle.iter().all(|&b| b == 0xff) && *first >= 0xed),
+        _ => true,
+    }
+}
+
 impl Recipient {
     /// Reads a recipient (`slonbase1…`).
     pub fn parse(text: &str) -> Result<Self> {
@@ -241,6 +253,12 @@ impl Recipient {
             bail!("the backup recipient is damaged");
         }
         let (x25519, mlkem) = bytes.split_at(X25519_LEN);
+        // only the canonical encoding (RFC 7748: below 2^255 - 19, top bit clear), the one an
+        // identity gives: another spelling of the same point would agree, but the fingerprint
+        // and key derivation use these bytes, and its identity could not open the backups
+        if !is_canonical_x25519(x25519) {
+            bail!("the backup recipient is damaged (its X25519 key isn't in canonical form)");
+        }
         // a small-order point (all zeros among them) gives an all-zero shared secret with any
         // key, which the agreement refuses: one trial agreement finds every such point, so a
         // recipient no backup could be encrypted for is refused when it is read
@@ -754,25 +772,122 @@ fn private_file_next_to(dst: &Path) -> std::io::Result<(std::fs::File, std::path
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    let name = dst
-        .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_default();
     loop {
         let mut tag = [0u8; 6];
         aws_lc_rs::rand::fill(&mut tag).map_err(|_| std::io::Error::other("no randomness"))?;
         let suffix: String = tag.iter().map(|b| format!("{b:02x}")).collect();
-        let partial = dir.join(format!(".{name}.{suffix}.partial"));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&partial) {
+        // short, whatever the length of `dst`'s name
+        let partial = dir.join(format!(".slonbase-{suffix}.partial"));
+        match create_private(&partial) {
             Ok(file) => return Ok((file, partial)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Creates `path` (it must not exist) readable and writable by its owner only, from the moment
+/// it exists.
+#[cfg(not(windows))]
+pub(crate) fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Creates `path` (it must not exist) with a security descriptor that grants access to its
+/// owner only (`OWNER RIGHTS`) and inherits nothing from its folder, so no other account can
+/// open it at any moment, not even while it is being created.
+#[cfg(windows)]
+pub(crate) fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+    // a protected DACL (`P`: nothing inherited) with one entry: full access for the owner
+    let sddl = wide(std::ffi::OsStr::new("D:P(A;;FA;;;OW)"));
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated and outlives the call; `descriptor` receives a buffer
+    // the system allocated, freed below with LocalFree
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let name = wide(path.as_os_str());
+    // SAFETY: every pointer is valid for the call; the handle is checked before it is owned
+    // no sharing: nothing else can open it while it is being written
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    // SAFETY: `descriptor` came from the conversion above and is not used after this
+    unsafe { LocalFree(descriptor) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(error);
+    }
+    // SAFETY: a valid handle that nothing else owns
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+/// Fails if `file` is on a volume that doesn't keep access control lists (FAT, exFAT), where
+/// the descriptor [`create_private`] gives a file is ignored.
+#[cfg(windows)]
+pub(crate) fn require_file_security(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    // FILE_PERSISTENT_ACLS
+    const PERSISTENT_ACLS: u32 = 0x8;
+    let mut flags = 0u32;
+    // SAFETY: the handle is open for the call; only the flags are asked for
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if flags & PERSISTENT_ACLS == 0 {
+        return Err(std::io::Error::other("the volume has no file permissions"));
+    }
+    Ok(())
 }
 
 fn decrypt_chunks(
@@ -893,6 +1008,30 @@ mod tests {
         assert!(Recipient::parse(&good.to_string()).is_ok());
     }
 
+    #[test]
+    fn only_canonical_recipient_keys_are_read() {
+        let good = Identity::generate().unwrap().recipient().clone();
+        // the same point with the top bit set, and p itself (2^255 - 19, which is 0)
+        let mut high = good.x25519;
+        high[31] |= 0x80;
+        let mut p = [0xff; 32];
+        p[0] = 0xed;
+        p[31] = 0x7f;
+        for x25519 in [high, p] {
+            let bad = Recipient {
+                x25519,
+                mlkem: good.mlkem.clone(),
+            };
+            let err = Recipient::parse(&bad.to_string()).unwrap_err();
+            assert!(format!("{err:#}").contains("canonical"), "{err:#}");
+        }
+        // just below p is canonical
+        let mut below = p;
+        below[0] = 0xec;
+        assert!(is_canonical_x25519(&below));
+        assert!(is_canonical_x25519(&good.x25519));
+    }
+
     fn hex32(hex: &str) -> [u8; 32] {
         let bytes: Vec<u8> = (0..32)
             .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
@@ -918,10 +1057,52 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), b"secret records");
         let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        // a failure leaves an existing file as it was, and nothing partial next to it
-        assert!(decrypt_file(&sealed, &out, &Keys::default()).is_err());
+        // a failure after some of it decrypted leaves an existing file as it was, and nothing
+        // partial next to it
+        let data: Vec<u8> = (0..CHUNK * 2 + 5).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&plain, &data).unwrap();
+        encrypt_file(&plain, &sealed, &pass()).unwrap();
+        let mut bytes = std::fs::read(&sealed).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&sealed, bytes).unwrap();
+        assert!(matches!(
+            decrypt_file(&sealed, &out, &with_pass()),
+            Err(DecryptError::Rejected)
+        ));
         assert_eq!(std::fs::read(&out).unwrap(), b"secret records");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    /// On Windows the decrypted archive is its owner's only too, inheriting nothing from its
+    /// folder, even over an existing file.
+    #[cfg(windows)]
+    #[test]
+    fn decrypted_output_is_its_owners_only_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, sealed, out) = (
+            dir.path().join("plain"),
+            dir.path().join("sealed"),
+            dir.path().join("out"),
+        );
+        std::fs::write(&plain, b"secret records").unwrap();
+        encrypt_file(&plain, &sealed, &pass()).unwrap();
+        std::fs::write(&out, b"old").unwrap();
+        decrypt_file(&sealed, &out, &with_pass()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"secret records");
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let listed = std::process::Command::new(
+            std::path::Path::new(&system)
+                .join("System32")
+                .join("icacls.exe"),
+        )
+        .arg(&out)
+        .output()
+        .unwrap();
+        let acl = String::from_utf8_lossy(&listed.stdout).replace(&out.display().to_string(), "");
+        assert!(acl.contains("OWNER RIGHTS"), "{acl}");
+        for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
+            assert!(!acl.contains(other), "{other} in {acl}");
+        }
     }
 
     #[cfg(unix)]
