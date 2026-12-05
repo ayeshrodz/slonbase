@@ -14,6 +14,24 @@ async fn smtp_follows_a_provider_installed_before_slonbase() {
         .kx_groups
         .retain(|g| !slonbase::tls::is_post_quantum(g.name()));
     CryptoProvider::install_default(classical).expect("first provider of this process");
+    // what SMTP offers is read from the provider, so it is known before and while slonbase
+    // configures, not only after
+    assert_eq!(smtp_mode(), KeyExchange::Classical);
+    let watchers: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..2000 {
+                    assert_eq!(smtp_mode(), KeyExchange::Classical);
+                }
+            })
+        })
+        .collect();
+    let configurers: Vec<_> = (0..4)
+        .map(|_| std::thread::spawn(|| configure(KeyExchange::PqRequired)))
+        .collect();
+    for t in watchers.into_iter().chain(configurers) {
+        t.join().expect("SMTP's mode stayed that of its provider");
+    }
 
     configure(KeyExchange::PqRequired);
     assert_eq!(smtp_mode(), KeyExchange::Classical);

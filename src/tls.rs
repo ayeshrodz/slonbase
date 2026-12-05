@@ -66,11 +66,7 @@ impl KeyExchange {
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
-/// The key exchange SMTP's provider (the process's default) offers, plus one; 0 while no
-/// default provider is known.
-static SMTP_MODE: AtomicU8 = AtomicU8::new(0);
-/// Makes [`configure`] calls one at a time, so the mode a provider is built with and the one
-/// recorded for it are the same.
+/// Makes [`configure`] calls one at a time, so their warnings describe the same provider.
 static CONFIGURING: Mutex<()> = Mutex::new(());
 
 /// Sets the key exchange of the connections made from now on, and makes the provider the
@@ -83,30 +79,16 @@ pub fn configure(mode: KeyExchange) {
     MODE.store(mode.code(), Ordering::Relaxed);
     // fails only when it is already set
     if CryptoProvider::install_default(provider_with(mode, Some(slot(Peer::Smtp)))).is_ok() {
-        SMTP_MODE.store(mode.code() + 1, Ordering::Relaxed);
         return;
     }
-    if SMTP_MODE.load(Ordering::Relaxed) == 0 {
-        // installed by someone else: SMTP offers what that provider offers
-        let groups: Vec<NamedGroup> = CryptoProvider::get_default()
-            .map(|p| p.kx_groups.iter().map(|g| g.name()).collect())
-            .unwrap_or_default();
-        let offered = mode_of_groups(&groups);
-        SMTP_MODE.store(offered.code() + 1, Ordering::Relaxed);
-        if offered != mode {
-            tracing::warn!(
-                "security.tls_key_exchange is {}, but the program embedding slonbase installed \
-                 its own TLS provider first: SMTP uses that one, which works as {}",
-                mode.as_str(),
-                offered.as_str()
-            );
-        }
-    } else if smtp_mode() != mode {
+    let offered = smtp_mode();
+    if offered != mode {
         tracing::warn!(
-            "security.tls_key_exchange changed to {} without a restart: SMTP keeps {} until \
-             slonbase restarts",
+            "security.tls_key_exchange is {}, but SMTP's TLS provider (set once per process: by \
+             an earlier load, or by the program embedding slonbase) works as {}: restart \
+             slonbase for SMTP to follow the setting",
             mode.as_str(),
-            smtp_mode().as_str()
+            offered.as_str()
         );
     }
 }
@@ -125,15 +107,22 @@ fn mode_of_groups(groups: &[NamedGroup]) -> KeyExchange {
     }
 }
 
-/// The key exchange SMTP connections offer: that of the process's default provider (the first
-/// [`configure`]'s, as it can't be replaced, or the embedding program's), or [`mode`] while
-/// none is known. What SMTP requires (STARTTLS under `pq_required`) follows this, so the two
-/// always agree.
+/// The key exchange SMTP connections offer, read from the provider they use: the process's
+/// default (the first [`configure`]'s, as it can't be replaced, or the embedding program's),
+/// or, while none is installed, aws-lc-rs' own default, which lettre then falls back to. It
+/// describes the provider itself, never a recorded setting, so it is right at any moment,
+/// even while [`configure`] runs. What SMTP requires (STARTTLS under `pq_required`, or
+/// nothing sent at all, see `mail`) follows this.
 pub fn smtp_mode() -> KeyExchange {
-    match SMTP_MODE.load(Ordering::Relaxed) {
-        0 => mode(),
-        code => KeyExchange::from_code(code - 1),
-    }
+    let groups: Vec<NamedGroup> = match CryptoProvider::get_default() {
+        Some(provider) => provider.kx_groups.iter().map(|g| g.name()).collect(),
+        None => rustls::crypto::aws_lc_rs::default_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect(),
+    };
+    mode_of_groups(&groups)
 }
 
 /// The key exchange set by [`configure`].
