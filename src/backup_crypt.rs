@@ -1,37 +1,82 @@
-//! Backup encryption at rest: a backup archive sealed with a passphrase (`backups.encryption_key`),
-//! streamed so large backups never sit in memory.
+//! Backup encryption at rest, streamed so large backups never sit in memory. A backup is sealed
+//! either with a passphrase (`backups.encryption_key`) or for an offline key
+//! (`backups.recipient`): then the server only holds the public half, and nobody who takes it
+//! over, now or with a quantum computer later, can read the backups it made.
 //!
-//! Format: a header (`MAGIC`, a format byte, the PBKDF2 iterations, a 16-byte salt and a 7-byte
-//! nonce prefix), then the archive in 64 KiB chunks, each sealed with AES-256-GCM under a key
-//! derived from the passphrase with PBKDF2-HMAC-SHA256. A chunk's nonce is the prefix, its
-//! number and a last-chunk flag, and the header is authenticated with every chunk, so reordered,
-//! dropped, truncated or altered chunks (and a changed header) fail to decrypt.
+//! Format 2 (written since 2.8): a header (`MAGIC`, the format byte, a mode byte, the mode's
+//! fields, then a 7-byte nonce prefix), then the archive in 64 KiB chunks, each sealed with
+//! AES-256-GCM. A chunk's nonce is the prefix, its number and a last-chunk flag, and the header
+//! is authenticated with every chunk, so reordered, dropped, truncated or altered chunks (and a
+//! changed header) fail to decrypt.
+//! - Passphrase mode: the Argon2id cost (memory in KiB, passes, lanes) and a 16-byte salt; the
+//!   key is Argon2id of the passphrase.
+//! - Recipient mode: the recipient's fingerprint, an ephemeral X25519 public key and an
+//!   ML-KEM-768 ciphertext; the key is HKDF-SHA256 of both shared secrets, bound to the
+//!   recipient and the ephemeral key (a hybrid like X-Wing: it holds while either holds).
+//!
+//! Format 1 (before 2.8, still read): the PBKDF2-HMAC-SHA256 iterations and a 16-byte salt.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use aws_lc_rs::agreement::{self, X25519};
+use aws_lc_rs::encoding::AsBigEndian;
+use aws_lc_rs::kem::{DecapsulationKey, EncapsulationKey, ML_KEM_768};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
+use zeroize::Zeroizing;
 
 pub const MAGIC: &[u8; 8] = b"SLONBENC";
-const FORMAT: u8 = 1;
-/// OWASP's recommendation for PBKDF2-HMAC-SHA256 (fewer in unit tests).
-const ITERATIONS: u32 = if cfg!(test) { 1_000 } else { 600_000 };
+const FORMAT_1: u8 = 1;
+const FORMAT_2: u8 = 2;
+const MODE_PASSPHRASE: u8 = 1;
+const MODE_RECIPIENT: u8 = 2;
 const SALT: usize = 16;
 const NONCE_PREFIX: usize = 7;
-const HEADER: usize = MAGIC.len() + 1 + 4 + SALT + NONCE_PREFIX;
 const CHUNK: usize = 64 << 10;
 const TAG: usize = 16;
 /// The shortest passphrase accepted.
 pub const MIN_KEY_LENGTH: usize = 12;
 
+/// Argon2id's cost for new backups: 64 MiB and three passes (RFC 9106's second
+/// recommendation), a fraction of a second once per backup or restore. Cheaper in unit tests.
+const ARGON_MEMORY_KIB: u32 = if cfg!(test) { 256 } else { 64 << 10 };
+const ARGON_PASSES: u32 = if cfg!(test) { 1 } else { 3 };
+const ARGON_LANES: u8 = 1;
+/// The most a header may ask for, so a damaged or hostile one can't exhaust memory or time.
+const ARGON_MAX_MEMORY_KIB: u32 = 1 << 20;
+const ARGON_MAX_PASSES: u32 = 64;
+const ARGON_MAX_LANES: u8 = 16;
+
+const X25519_LEN: usize = 32;
+const MLKEM_PUBLIC: usize = 1184;
+const MLKEM_CIPHERTEXT: usize = 1088;
+/// The secret part at the start of an ML-KEM-768 decapsulation key.
+const MLKEM_SECRET_PKE: usize = 1152;
+const FINGERPRINT: usize = 8;
+const CHECKSUM: usize = 4;
+/// What a recipient (the public half) starts with.
+pub const RECIPIENT_PREFIX: &str = "slonbase1";
+/// What an identity (the secret half) starts with.
+pub const IDENTITY_PREFIX: &str = "SLONBASE-IDENTITY-1-";
+const KEY_ALGORITHM: u8 = 1; // X25519 + ML-KEM-768
+const KDF_SALT: &[u8] = b"slonbase backup format 2";
+
 /// Why a backup couldn't be decrypted.
 #[derive(Debug)]
 pub enum DecryptError {
-    /// The passphrase is wrong, or the file was changed or cut short.
+    /// The passphrase or identity is wrong, or the file was changed or cut short.
     Rejected,
+    /// The backup is sealed with a passphrase, and none was given.
+    NeedsPassphrase,
+    /// The backup is sealed for an offline key, and no identity was given.
+    NeedsIdentity,
+    /// The backup is sealed for another offline key than the identity given.
+    OtherIdentity,
     Other(anyhow::Error),
 }
 
@@ -41,32 +86,337 @@ impl From<std::io::Error> for DecryptError {
     }
 }
 
-/// Whether a file starts like an encrypted backup.
-pub fn is_encrypted(path: &Path) -> Result<bool> {
-    let mut start = [0u8; MAGIC.len()];
-    let mut file = std::fs::File::open(path)?;
-    let mut read = 0;
-    while read < start.len() {
-        match file.read(&mut start[read..])? {
-            0 => return Ok(false),
-            n => read += n,
+impl std::fmt::Display for DecryptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected => f.write_str(
+                "the backup couldn't be decrypted: the key is wrong, or the file is damaged",
+            ),
+            Self::NeedsPassphrase => f.write_str(
+                "the backup is encrypted with a passphrase: set the backups encryption key \
+                 (SLONBASE_BACKUPS_ENCRYPTION_KEY) to restore it",
+            ),
+            Self::NeedsIdentity => f.write_str(
+                "the backup is encrypted for an offline key: give its identity file to restore it",
+            ),
+            Self::OtherIdentity => f.write_str(
+                "the backup is encrypted for another offline key than this identity file",
+            ),
+            Self::Other(e) => write!(f, "{e:#}"),
         }
     }
-    Ok(&start == MAGIC)
 }
 
-fn key(passphrase: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey> {
+/// How a backup is encrypted, from its first bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Passphrase,
+    Recipient,
+}
+
+/// The first bytes [`kind`] needs.
+pub const KIND_PREFIX: usize = MAGIC.len() + 2;
+
+/// How a file starting with `start` (at least [`KIND_PREFIX`] bytes, when there are) is
+/// encrypted, or `None` when it isn't.
+pub fn kind(start: &[u8]) -> Option<Kind> {
+    let rest = start.strip_prefix(MAGIC.as_slice())?;
+    match rest {
+        [FORMAT_2, MODE_RECIPIENT, ..] => Some(Kind::Recipient),
+        _ => Some(Kind::Passphrase),
+    }
+}
+
+/// How a file is encrypted, or `None` when it isn't.
+pub fn file_kind(path: &Path) -> Result<Option<Kind>> {
+    let mut start = [0u8; KIND_PREFIX];
+    let read = read_full(&mut std::fs::File::open(path)?, &mut start)?;
+    Ok(kind(&start[..read]))
+}
+
+/// Whether a file starts like an encrypted backup.
+pub fn is_encrypted(path: &Path) -> Result<bool> {
+    Ok(file_kind(path)?.is_some())
+}
+
+/// The public half of an offline backup key: new backups are encrypted for it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Recipient {
+    x25519: [u8; X25519_LEN],
+    mlkem: Vec<u8>,
+}
+
+impl std::fmt::Debug for Recipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Recipient({})", hex::encode(self.fingerprint()))
+    }
+}
+
+fn checksum(prefix: &str, payload: &[u8]) -> [u8; CHECKSUM] {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(prefix.as_bytes());
+    ctx.update(payload);
+    ctx.finish().as_ref()[..CHECKSUM]
+        .try_into()
+        .expect("4 bytes")
+}
+
+/// `prefix` + base64url(algorithm, payload, checksum).
+fn encode(prefix: &str, payload: &[u8]) -> String {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(1 + payload.len() + CHECKSUM));
+    bytes.push(KEY_ALGORITHM);
+    bytes.extend_from_slice(payload);
+    let sum = checksum(prefix, &bytes);
+    bytes.extend_from_slice(&sum);
+    format!("{prefix}{}", B64.encode(bytes.as_slice()))
+}
+
+fn decode(prefix: &str, text: &str, what: &str) -> Result<Zeroizing<Vec<u8>>> {
+    let body = text
+        .trim()
+        .strip_prefix(prefix)
+        .with_context(|| format!("not a {what}: it should start with {prefix}"))?;
+    let bytes = Zeroizing::new(
+        B64.decode(body)
+            .ok()
+            .with_context(|| format!("the {what} is damaged"))?,
+    );
+    if bytes.len() < 1 + CHECKSUM {
+        bail!("the {what} is damaged");
+    }
+    let (data, sum) = bytes.split_at(bytes.len() - CHECKSUM);
+    if checksum(prefix, data) != sum {
+        bail!("the {what} is damaged (its checksum doesn't match)");
+    }
+    if data[0] != KEY_ALGORITHM {
+        bail!("the {what} is for a newer slonbase");
+    }
+    Ok(Zeroizing::new(data[1..].to_vec()))
+}
+
+impl Recipient {
+    /// Reads a recipient (`slonbase1…`).
+    pub fn parse(text: &str) -> Result<Self> {
+        let bytes = decode(RECIPIENT_PREFIX, text, "backup recipient")?;
+        if bytes.len() != X25519_LEN + MLKEM_PUBLIC {
+            bail!("the backup recipient is damaged");
+        }
+        let (x25519, mlkem) = bytes.split_at(X25519_LEN);
+        EncapsulationKey::new(&ML_KEM_768, mlkem)
+            .ok()
+            .context("the backup recipient is damaged")?;
+        Ok(Self {
+            x25519: x25519.try_into().expect("32 bytes"),
+            mlkem: mlkem.to_vec(),
+        })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        [self.x25519.as_slice(), &self.mlkem].concat()
+    }
+
+    /// A short id of the key, written in each backup to tell which key it needs.
+    pub fn fingerprint(&self) -> [u8; FINGERPRINT] {
+        checksum8(&self.bytes())
+    }
+}
+
+impl std::fmt::Display for Recipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&encode(RECIPIENT_PREFIX, &self.bytes()))
+    }
+}
+
+fn checksum8(bytes: &[u8]) -> [u8; FINGERPRINT] {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(b"slonbase backup recipient");
+    ctx.update(bytes);
+    ctx.finish().as_ref()[..FINGERPRINT]
+        .try_into()
+        .expect("8 bytes")
+}
+
+/// The secret half of an offline backup key, kept away from the server: it's needed to
+/// restore the backups encrypted for its [`Recipient`].
+pub struct Identity {
+    x25519: agreement::PrivateKey,
+    mlkem: DecapsulationKey,
+    recipient: Recipient,
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Identity({:?})", self.recipient)
+    }
+}
+
+impl Identity {
+    /// A new key pair.
+    pub fn generate() -> Result<Self> {
+        let x25519 =
+            agreement::PrivateKey::generate(&X25519).map_err(|_| anyhow::anyhow!("no key"))?;
+        let mlkem =
+            DecapsulationKey::generate(&ML_KEM_768).map_err(|_| anyhow::anyhow!("no key"))?;
+        let encapsulation = mlkem
+            .encapsulation_key()
+            .and_then(|k| k.key_bytes())
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        Self::from_keys(x25519, mlkem, encapsulation.as_ref())
+    }
+
+    fn from_keys(
+        x25519: agreement::PrivateKey,
+        mlkem: DecapsulationKey,
+        encapsulation: &[u8],
+    ) -> Result<Self> {
+        let public = x25519
+            .compute_public_key()
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        let recipient = Recipient {
+            x25519: public.as_ref().try_into().context("invalid key")?,
+            mlkem: encapsulation.to_vec(),
+        };
+        Ok(Self {
+            x25519,
+            mlkem,
+            recipient,
+        })
+    }
+
+    /// Reads an identity: the `SLONBASE-IDENTITY-1-…` line of an identity file (other lines,
+    /// such as comments, are skipped).
+    pub fn parse(text: &str) -> Result<Self> {
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with(IDENTITY_PREFIX))
+            .with_context(|| format!("not a backup identity file: no {IDENTITY_PREFIX} line"))?;
+        let bytes = decode(IDENTITY_PREFIX, line, "backup identity")?;
+        if bytes.len() <= X25519_LEN {
+            bail!("the backup identity is damaged");
+        }
+        let (x25519, mlkem) = bytes.split_at(X25519_LEN);
+        // an ML-KEM decapsulation key holds its encapsulation key (FIPS 203: dk_PKE, ek,
+        // H(ek), z)
+        let encapsulation = mlkem
+            .get(MLKEM_SECRET_PKE..MLKEM_SECRET_PKE + MLKEM_PUBLIC)
+            .context("the backup identity is damaged")?
+            .to_vec();
+        let x25519 = agreement::PrivateKey::from_private_key(&X25519, x25519)
+            .ok()
+            .context("the backup identity is damaged")?;
+        let mlkem = DecapsulationKey::new(&ML_KEM_768, mlkem)
+            .ok()
+            .context("the backup identity is damaged")?;
+        Self::from_keys(x25519, mlkem, &encapsulation)
+    }
+
+    /// The identity file's text (with the recipient in a comment).
+    pub fn to_file(&self) -> Result<Zeroizing<String>> {
+        let seed: aws_lc_rs::encoding::Curve25519SeedBin<'_> = self
+            .x25519
+            .as_be_bytes()
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        let mlkem = self
+            .mlkem
+            .key_bytes()
+            .map_err(|_| anyhow::anyhow!("invalid key"))?;
+        let payload = Zeroizing::new([seed.as_ref(), mlkem.as_ref()].concat());
+        Ok(Zeroizing::new(format!(
+            "# slonbase backup identity: it decrypts every backup encrypted for the recipient\n\
+             # below. Keep it offline and safe; without it those backups can't be restored.\n\
+             # recipient: {}\n{}\n",
+            self.recipient,
+            encode(IDENTITY_PREFIX, &payload)
+        )))
+    }
+
+    pub fn recipient(&self) -> &Recipient {
+        &self.recipient
+    }
+}
+
+/// How new backups are encrypted.
+#[derive(Clone)]
+pub enum Sealer {
+    Passphrase(Zeroizing<String>),
+    Recipient(Recipient),
+}
+
+impl std::fmt::Debug for Sealer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Passphrase(_) => f.write_str("Passphrase(…)"),
+            Self::Recipient(r) => write!(f, "{r:?}"),
+        }
+    }
+}
+
+/// What may open a backup.
+#[derive(Default)]
+pub struct Keys<'a> {
+    pub passphrase: Option<&'a str>,
+    pub identity: Option<&'a Identity>,
+}
+
+fn aes_key(bytes: &[u8]) -> Result<LessSafeKey> {
+    let key = UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| anyhow::anyhow!("invalid key"))?;
+    Ok(LessSafeKey::new(key))
+}
+
+fn pbkdf2_key(passphrase: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey> {
     let iterations = NonZeroU32::new(iterations).context("invalid iterations")?;
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,
         iterations,
         salt,
         passphrase.as_bytes(),
-        &mut key,
+        key.as_mut(),
     );
-    let key = UnboundKey::new(&AES_256_GCM, &key).map_err(|_| anyhow::anyhow!("invalid key"))?;
-    Ok(LessSafeKey::new(key))
+    aes_key(key.as_ref())
+}
+
+fn argon2_key(
+    passphrase: &str,
+    salt: &[u8],
+    memory: u32,
+    passes: u32,
+    lanes: u8,
+) -> Result<LessSafeKey> {
+    let params = argon2::Params::new(memory, passes, u32::from(lanes), Some(32))
+        .map_err(|e| anyhow::anyhow!("invalid Argon2 cost: {e}"))?;
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon
+        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
+        .map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))?;
+    aes_key(key.as_ref())
+}
+
+/// The content key of a recipient-mode backup, from both shared secrets.
+fn hybrid_key(
+    mlkem_secret: &[u8],
+    x25519_secret: &[u8],
+    ephemeral: &[u8],
+    recipient: &Recipient,
+) -> Result<LessSafeKey> {
+    let ikm = Zeroizing::new([mlkem_secret, x25519_secret].concat());
+    let info = [
+        ephemeral,
+        recipient.x25519.as_slice(),
+        &recipient.fingerprint(),
+    ]
+    .concat();
+    let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, KDF_SALT).extract(&ikm);
+    let info = [info.as_slice()];
+    let okm = prk
+        .expand(&info, ring::hkdf::HKDF_SHA256)
+        .map_err(|_| anyhow::anyhow!("key derivation failed"))?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    okm.fill(key.as_mut())
+        .map_err(|_| anyhow::anyhow!("key derivation failed"))?;
+    aes_key(key.as_ref())
 }
 
 fn nonce(prefix: &[u8], counter: u32, last: bool) -> Nonce {
@@ -89,19 +439,64 @@ fn read_full(input: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(read)
 }
 
-/// Encrypts `src` into `dst` (blocking; the key derivation alone takes a moment).
-pub fn encrypt_file(src: &Path, dst: &Path, passphrase: &str) -> Result<()> {
+fn random(rng: &SystemRandom, buf: &mut [u8]) -> Result<()> {
+    rng.fill(buf).map_err(|_| anyhow::anyhow!("no randomness"))
+}
+
+/// Encrypts `src` into `dst` (blocking; a passphrase's key derivation takes a moment).
+pub fn encrypt_file(src: &Path, dst: &Path, sealer: &Sealer) -> Result<()> {
     let rng = SystemRandom::new();
-    let mut header = Vec::with_capacity(HEADER);
+    let mut header = Vec::with_capacity(MAGIC.len() + 2 + 1200);
     header.extend_from_slice(MAGIC);
-    header.push(FORMAT);
-    header.extend_from_slice(&ITERATIONS.to_be_bytes());
-    let mut random = [0u8; SALT + NONCE_PREFIX];
-    rng.fill(&mut random)
-        .map_err(|_| anyhow::anyhow!("no randomness"))?;
-    header.extend_from_slice(&random);
-    let (salt, prefix) = random.split_at(SALT);
-    let key = key(passphrase, salt, ITERATIONS)?;
+    header.push(FORMAT_2);
+    let key = match sealer {
+        Sealer::Passphrase(passphrase) => {
+            header.push(MODE_PASSPHRASE);
+            header.extend_from_slice(&ARGON_MEMORY_KIB.to_be_bytes());
+            header.extend_from_slice(&ARGON_PASSES.to_be_bytes());
+            header.push(ARGON_LANES);
+            let mut salt = [0u8; SALT];
+            random(&rng, &mut salt)?;
+            header.extend_from_slice(&salt);
+            argon2_key(
+                passphrase,
+                &salt,
+                ARGON_MEMORY_KIB,
+                ARGON_PASSES,
+                ARGON_LANES,
+            )?
+        }
+        Sealer::Recipient(recipient) => {
+            header.push(MODE_RECIPIENT);
+            header.extend_from_slice(&recipient.fingerprint());
+            let ephemeral =
+                agreement::PrivateKey::generate(&X25519).map_err(|_| anyhow::anyhow!("no key"))?;
+            let public = ephemeral
+                .compute_public_key()
+                .map_err(|_| anyhow::anyhow!("no key"))?;
+            let x25519_secret = agreement::agree(
+                &ephemeral,
+                agreement::UnparsedPublicKey::new(&X25519, recipient.x25519),
+                anyhow::anyhow!("key agreement failed"),
+                |s| Ok(Zeroizing::new(s.to_vec())),
+            )?;
+            let (ciphertext, mlkem_secret) = EncapsulationKey::new(&ML_KEM_768, &recipient.mlkem)
+                .ok()
+                .and_then(|k| k.encapsulate().ok())
+                .context("encapsulation failed")?;
+            header.extend_from_slice(public.as_ref());
+            header.extend_from_slice(ciphertext.as_ref());
+            hybrid_key(
+                mlkem_secret.as_ref(),
+                &x25519_secret,
+                public.as_ref(),
+                recipient,
+            )?
+        }
+    };
+    let mut prefix = [0u8; NONCE_PREFIX];
+    random(&rng, &mut prefix)?;
+    header.extend_from_slice(&prefix);
 
     let mut input = BufReader::with_capacity(CHUNK * 2, std::fs::File::open(src)?);
     let mut output = std::io::BufWriter::new(std::fs::File::create(dst)?);
@@ -114,7 +509,7 @@ pub fn encrypt_file(src: &Path, dst: &Path, passphrase: &str) -> Result<()> {
         let last = len < CHUNK || input.fill_buf()?.is_empty();
         let mut sealed = chunk[..len].to_vec();
         key.seal_in_place_append_tag(
-            nonce(prefix, counter, last),
+            nonce(&prefix, counter, last),
             Aad::from(&header),
             &mut sealed,
         )
@@ -132,32 +527,126 @@ pub fn encrypt_file(src: &Path, dst: &Path, passphrase: &str) -> Result<()> {
     Ok(())
 }
 
-/// Decrypts `src` (an encrypted backup) into `dst` (blocking). Nothing of a file that fails
-/// to decrypt should be used: `dst` is incomplete then.
-pub fn decrypt_file(src: &Path, dst: &Path, passphrase: &str) -> Result<(), DecryptError> {
-    let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, std::fs::File::open(src)?);
-    let mut header = [0u8; HEADER];
-    if read_full(&mut input, &mut header)? < HEADER || &header[..MAGIC.len()] != MAGIC {
-        return Err(DecryptError::Other(anyhow::anyhow!(
-            "the file isn't an encrypted backup"
-        )));
-    }
-    let mut at = MAGIC.len();
-    if header[at] != FORMAT {
-        return Err(DecryptError::Other(anyhow::anyhow!(
-            "the backup was encrypted by a newer slonbase"
-        )));
-    }
-    at += 1;
-    let iterations = u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
-    // a damaged header can't make the key derivation take forever
-    if !(1..=10_000_000).contains(&iterations) {
+fn not_a_backup() -> DecryptError {
+    DecryptError::Other(anyhow::anyhow!("the file isn't an encrypted backup"))
+}
+
+/// Reads exactly `len` more header bytes, or the file is cut short.
+fn header_part(
+    input: &mut impl Read,
+    header: &mut Vec<u8>,
+    len: usize,
+) -> Result<(), DecryptError> {
+    let at = header.len();
+    header.resize(at + len, 0);
+    if read_full(input, &mut header[at..])? < len {
         return Err(DecryptError::Rejected);
     }
-    at += 4;
-    let salt = &header[at..at + SALT];
-    let prefix = &header[at + SALT..at + SALT + NONCE_PREFIX];
-    let key = key(passphrase, salt, iterations).map_err(DecryptError::Other)?;
+    Ok(())
+}
+
+/// Reads the header and derives the content key; returns them with the nonce prefix.
+fn open_header(
+    input: &mut impl Read,
+    keys: &Keys<'_>,
+) -> Result<(Vec<u8>, LessSafeKey, [u8; NONCE_PREFIX]), DecryptError> {
+    let mut header = Vec::with_capacity(MAGIC.len() + 2 + 1200);
+    header.resize(MAGIC.len() + 1, 0);
+    if read_full(input, &mut header)? < header.len() || &header[..MAGIC.len()] != MAGIC {
+        return Err(not_a_backup());
+    }
+    let key = match header[MAGIC.len()] {
+        FORMAT_1 => {
+            let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
+            header_part(input, &mut header, 4 + SALT)?;
+            let at = MAGIC.len() + 1;
+            let iterations = u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
+            // a damaged header can't make the key derivation take forever
+            if !(1..=10_000_000).contains(&iterations) {
+                return Err(DecryptError::Rejected);
+            }
+            pbkdf2_key(passphrase, &header[at + 4..at + 4 + SALT], iterations)
+                .map_err(DecryptError::Other)?
+        }
+        FORMAT_2 => {
+            header_part(input, &mut header, 1)?;
+            match header[MAGIC.len() + 1] {
+                MODE_PASSPHRASE => {
+                    let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
+                    header_part(input, &mut header, 4 + 4 + 1 + SALT)?;
+                    let at = MAGIC.len() + 2;
+                    let memory =
+                        u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
+                    let passes =
+                        u32::from_be_bytes(header[at + 4..at + 8].try_into().expect("4 bytes"));
+                    let lanes = header[at + 8];
+                    if !(8..=ARGON_MAX_MEMORY_KIB).contains(&memory)
+                        || !(1..=ARGON_MAX_PASSES).contains(&passes)
+                        || !(1..=ARGON_MAX_LANES).contains(&lanes)
+                    {
+                        return Err(DecryptError::Rejected);
+                    }
+                    argon2_key(
+                        passphrase,
+                        &header[at + 9..at + 9 + SALT],
+                        memory,
+                        passes,
+                        lanes,
+                    )
+                    .map_err(|_| DecryptError::Rejected)?
+                }
+                MODE_RECIPIENT => {
+                    let identity = keys.identity.ok_or(DecryptError::NeedsIdentity)?;
+                    header_part(
+                        input,
+                        &mut header,
+                        FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT,
+                    )?;
+                    let at = MAGIC.len() + 2;
+                    let recipient = &identity.recipient;
+                    if header[at..at + FINGERPRINT] != recipient.fingerprint() {
+                        return Err(DecryptError::OtherIdentity);
+                    }
+                    let ephemeral = &header[at + FINGERPRINT..at + FINGERPRINT + X25519_LEN];
+                    let ciphertext = &header[at + FINGERPRINT + X25519_LEN..];
+                    let x25519_secret = agreement::agree(
+                        &identity.x25519,
+                        agreement::UnparsedPublicKey::new(&X25519, ephemeral),
+                        DecryptError::Rejected,
+                        |s| Ok(Zeroizing::new(s.to_vec())),
+                    )?;
+                    let mlkem_secret = identity
+                        .mlkem
+                        .decapsulate(ciphertext.into())
+                        .map_err(|_| DecryptError::Rejected)?;
+                    hybrid_key(mlkem_secret.as_ref(), &x25519_secret, ephemeral, recipient)
+                        .map_err(DecryptError::Other)?
+                }
+                _ => {
+                    return Err(DecryptError::Other(anyhow::anyhow!(
+                        "the backup was encrypted by a newer slonbase"
+                    )));
+                }
+            }
+        }
+        _ => {
+            return Err(DecryptError::Other(anyhow::anyhow!(
+                "the backup was encrypted by a newer slonbase"
+            )));
+        }
+    };
+    header_part(input, &mut header, NONCE_PREFIX)?;
+    let prefix = header[header.len() - NONCE_PREFIX..]
+        .try_into()
+        .expect("7 bytes");
+    Ok((header, key, prefix))
+}
+
+/// Decrypts `src` (an encrypted backup) into `dst` (blocking). Nothing of a file that fails
+/// to decrypt should be used: `dst` is incomplete then.
+pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), DecryptError> {
+    let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, std::fs::File::open(src)?);
+    let (header, key, prefix) = open_header(&mut input, keys)?;
 
     let mut output = std::io::BufWriter::new(std::fs::File::create(dst)?);
     let mut counter: u32 = 0;
@@ -170,7 +659,7 @@ pub fn decrypt_file(src: &Path, dst: &Path, passphrase: &str) -> Result<(), Decr
         }
         let plain = key
             .open_in_place(
-                nonce(prefix, counter, last),
+                nonce(&prefix, counter, last),
                 Aad::from(&header),
                 &mut sealed[..len],
             )
@@ -197,7 +686,30 @@ pub fn check_key(passphrase: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn roundtrip(size: usize) {
+    const PASS: &str = "correct horse battery";
+
+    fn pass() -> Sealer {
+        Sealer::Passphrase(Zeroizing::new(PASS.into()))
+    }
+
+    fn with_pass() -> Keys<'static> {
+        Keys {
+            passphrase: Some(PASS),
+            identity: None,
+        }
+    }
+
+    fn header_len(sealer: &Sealer) -> usize {
+        MAGIC.len()
+            + 2
+            + match sealer {
+                Sealer::Passphrase(_) => 4 + 4 + 1 + SALT,
+                Sealer::Recipient(_) => FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT,
+            }
+            + NONCE_PREFIX
+    }
+
+    fn roundtrip(size: usize, sealer: &Sealer, keys: &Keys<'_>) {
         let dir = tempfile::tempdir().unwrap();
         let (plain, sealed, opened) = (
             dir.path().join("plain"),
@@ -206,71 +718,209 @@ mod tests {
         );
         let data: Vec<u8> = (0..size).map(|i| (i * 7 % 256) as u8).collect();
         std::fs::write(&plain, &data).unwrap();
-        encrypt_file(&plain, &sealed, "correct horse battery").unwrap();
+        encrypt_file(&plain, &sealed, sealer).unwrap();
         assert!(is_encrypted(&sealed).unwrap());
         assert!(!is_encrypted(&plain).unwrap() || size == 0);
         let raw = std::fs::read(&sealed).unwrap();
         // a full last chunk is still the last one
         let chunks = size.div_ceil(CHUNK).max(1);
-        assert_eq!(raw.len(), HEADER + size + chunks * TAG, "size {size}");
-        decrypt_file(&sealed, &opened, "correct horse battery").unwrap();
+        assert_eq!(
+            raw.len(),
+            header_len(sealer) + size + chunks * TAG,
+            "size {size}"
+        );
+        decrypt_file(&sealed, &opened, keys).unwrap();
         assert_eq!(std::fs::read(&opened).unwrap(), data, "size {size}");
     }
 
     #[test]
     fn roundtrips() {
+        let identity = Identity::generate().unwrap();
+        let to_key = Sealer::Recipient(identity.recipient().clone());
+        let with_identity = Keys {
+            passphrase: None,
+            identity: Some(&identity),
+        };
         for size in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK, 3 * CHUNK + 17] {
-            roundtrip(size);
+            roundtrip(size, &pass(), &with_pass());
+            roundtrip(size, &to_key, &with_identity);
         }
     }
 
     #[test]
-    fn rejects_wrong_keys_and_tampering() {
+    fn keys_roundtrip_as_text() {
+        let identity = Identity::generate().unwrap();
+        let file = identity.to_file().unwrap();
+        let again = Identity::parse(&file).unwrap();
+        assert_eq!(again.recipient(), identity.recipient());
+        let text = identity.recipient().to_string();
+        assert!(text.starts_with(RECIPIENT_PREFIX));
+        assert!(file.contains(&text), "the file names its recipient");
+        assert_eq!(&Recipient::parse(&text).unwrap(), identity.recipient());
+        // a typo is caught by the checksum
+        let mut typo = text.clone().into_bytes();
+        let at = typo.len() / 2;
+        typo[at] = if typo[at] == b'A' { b'B' } else { b'A' };
+        assert!(Recipient::parse(std::str::from_utf8(&typo).unwrap()).is_err());
+        assert!(Recipient::parse("age1qyqszqgpqyqszqgpqyqszqgpqyqszqgp").is_err());
+        assert!(Identity::parse(&text).is_err());
+        assert!(Identity::parse("# nothing here\n").is_err());
+    }
+
+    /// Backups written before 2.8 (format 1, PBKDF2) still decrypt.
+    #[test]
+    fn reads_format_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sealed, out) = (dir.path().join("sealed"), dir.path().join("out"));
+        let data = b"an old backup".repeat(100);
+        let iterations: u32 = 1_000;
+        let salt = [7u8; SALT];
+        let prefix = [9u8; NONCE_PREFIX];
+        let mut header = MAGIC.to_vec();
+        header.push(FORMAT_1);
+        header.extend_from_slice(&iterations.to_be_bytes());
+        header.extend_from_slice(&salt);
+        header.extend_from_slice(&prefix);
+        let key = pbkdf2_key(PASS, &salt, iterations).unwrap();
+        let mut body = data.clone();
+        key.seal_in_place_append_tag(nonce(&prefix, 0, true), Aad::from(&header), &mut body)
+            .unwrap();
+        std::fs::write(&sealed, [header, body].concat()).unwrap();
+        assert_eq!(file_kind(&sealed).unwrap(), Some(Kind::Passphrase));
+        decrypt_file(&sealed, &out, &with_pass()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), data);
+        assert!(matches!(
+            decrypt_file(&sealed, &out, &Keys::default()),
+            Err(DecryptError::NeedsPassphrase)
+        ));
+    }
+
+    #[test]
+    fn needs_the_right_key() {
         let dir = tempfile::tempdir().unwrap();
         let (plain, sealed, out) = (
             dir.path().join("plain"),
             dir.path().join("sealed"),
             dir.path().join("out"),
         );
-        let data: Vec<u8> = (0..(2 * CHUNK + 100)).map(|i| (i % 256) as u8).collect();
-        std::fs::write(&plain, &data).unwrap();
-        encrypt_file(&plain, &sealed, "correct horse battery").unwrap();
+        std::fs::write(&plain, b"records").unwrap();
+        let identity = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        encrypt_file(
+            &plain,
+            &sealed,
+            &Sealer::Recipient(identity.recipient().clone()),
+        )
+        .unwrap();
+        assert_eq!(file_kind(&sealed).unwrap(), Some(Kind::Recipient));
         assert!(matches!(
-            decrypt_file(&sealed, &out, "wrong horse battery"),
+            decrypt_file(&sealed, &out, &with_pass()),
+            Err(DecryptError::NeedsIdentity)
+        ));
+        let wrong = Keys {
+            passphrase: None,
+            identity: Some(&other),
+        };
+        assert!(matches!(
+            decrypt_file(&sealed, &out, &wrong),
+            Err(DecryptError::OtherIdentity)
+        ));
+        // the recipient's own fingerprint on another key's ciphertext still fails
+        let mut raw = std::fs::read(&sealed).unwrap();
+        raw[MAGIC.len() + 2..MAGIC.len() + 2 + FINGERPRINT]
+            .copy_from_slice(&other.recipient().fingerprint());
+        std::fs::write(&sealed, &raw).unwrap();
+        assert!(matches!(
+            decrypt_file(&sealed, &out, &wrong),
             Err(DecryptError::Rejected)
         ));
-        let raw = std::fs::read(&sealed).unwrap();
-        let chunk = CHUNK + TAG;
-        let mut flipped = raw.clone();
-        flipped[HEADER + 10] ^= 1;
-        let mut header = raw.clone();
-        header[HEADER - 1] ^= 1;
-        let truncated = raw[..HEADER + 2 * chunk].to_vec(); // the last chunk dropped
-        let mut swapped = raw[..HEADER].to_vec();
-        swapped.extend_from_slice(&raw[HEADER + chunk..HEADER + 2 * chunk]);
-        swapped.extend_from_slice(&raw[HEADER..HEADER + chunk]);
-        swapped.extend_from_slice(&raw[HEADER + 2 * chunk..]);
-        for (what, bytes) in [
-            ("flipped", flipped),
-            ("header", header),
-            ("truncated", truncated),
-            ("swapped", swapped),
-        ] {
-            std::fs::write(&sealed, bytes).unwrap();
-            assert!(
-                matches!(
-                    decrypt_file(&sealed, &out, "correct horse battery"),
-                    Err(DecryptError::Rejected)
-                ),
-                "{what}"
-            );
-        }
-        std::fs::write(&sealed, b"PK\x03\x04 a zip").unwrap();
-        assert!(!is_encrypted(&sealed).unwrap());
+        encrypt_file(&plain, &sealed, &pass()).unwrap();
+        assert_eq!(file_kind(&sealed).unwrap(), Some(Kind::Passphrase));
         assert!(matches!(
-            decrypt_file(&sealed, &out, "correct horse battery"),
-            Err(DecryptError::Other(_))
+            decrypt_file(&sealed, &out, &Keys::default()),
+            Err(DecryptError::NeedsPassphrase)
         ));
+    }
+
+    #[test]
+    fn rejects_wrong_keys_and_tampering() {
+        let identity = Identity::generate().unwrap();
+        for sealer in [pass(), Sealer::Recipient(identity.recipient().clone())] {
+            let keys = Keys {
+                passphrase: Some(PASS),
+                identity: Some(&identity),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let (plain, sealed, out) = (
+                dir.path().join("plain"),
+                dir.path().join("sealed"),
+                dir.path().join("out"),
+            );
+            let data: Vec<u8> = (0..(2 * CHUNK + 100)).map(|i| (i % 256) as u8).collect();
+            std::fs::write(&plain, &data).unwrap();
+            encrypt_file(&plain, &sealed, &sealer).unwrap();
+            if let Sealer::Passphrase(_) = sealer {
+                assert!(matches!(
+                    decrypt_file(
+                        &sealed,
+                        &out,
+                        &Keys {
+                            passphrase: Some("wrong horse battery"),
+                            identity: None
+                        }
+                    ),
+                    Err(DecryptError::Rejected)
+                ));
+            }
+            let header = header_len(&sealer);
+            let raw = std::fs::read(&sealed).unwrap();
+            let chunk = CHUNK + TAG;
+            let mut flipped = raw.clone();
+            flipped[header + 10] ^= 1;
+            let mut changed = raw.clone();
+            changed[header - 1] ^= 1;
+            let mut key_part = raw.clone();
+            key_part[header - NONCE_PREFIX - 5] ^= 1; // the salt, or the ML-KEM ciphertext
+            let truncated = raw[..header + 2 * chunk].to_vec(); // the last chunk dropped
+            let mut swapped = raw[..header].to_vec();
+            swapped.extend_from_slice(&raw[header + chunk..header + 2 * chunk]);
+            swapped.extend_from_slice(&raw[header..header + chunk]);
+            swapped.extend_from_slice(&raw[header + 2 * chunk..]);
+            let cut_header = raw[..header - 3].to_vec();
+            for (what, bytes) in [
+                ("flipped", flipped),
+                ("header", changed),
+                ("key part", key_part),
+                ("truncated", truncated),
+                ("swapped", swapped),
+                ("cut header", cut_header),
+            ] {
+                std::fs::write(&sealed, bytes).unwrap();
+                assert!(
+                    matches!(
+                        decrypt_file(&sealed, &out, &keys),
+                        Err(DecryptError::Rejected)
+                    ),
+                    "{what} ({sealer:?})"
+                );
+            }
+            // a hostile Argon2 cost is refused before any work
+            if let Sealer::Passphrase(_) = sealer {
+                let mut costly = raw.clone();
+                costly[MAGIC.len() + 2..MAGIC.len() + 6].copy_from_slice(&u32::MAX.to_be_bytes());
+                std::fs::write(&sealed, costly).unwrap();
+                assert!(matches!(
+                    decrypt_file(&sealed, &out, &keys),
+                    Err(DecryptError::Rejected)
+                ));
+            }
+            std::fs::write(&sealed, b"PK\x03\x04 a zip").unwrap();
+            assert!(!is_encrypted(&sealed).unwrap());
+            assert!(matches!(
+                decrypt_file(&sealed, &out, &keys),
+                Err(DecryptError::Other(_))
+            ));
+        }
         assert!(check_key("short").is_err());
         assert!(check_key("long enough key").is_ok());
     }

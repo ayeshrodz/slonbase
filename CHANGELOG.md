@@ -23,6 +23,15 @@ changes, listed in its **Upgrading** section.
   The Health page shows what the database connection negotiated (PostgreSQL 18 with OpenSSL 3.5
   offers it). TLS now uses aws-lc-rs instead of ring: throughput is unchanged, and the binary is
   about 2.5 MB larger.
+- **Backups only an offline key can decrypt.** `slonbase backup keygen` writes an identity file
+  and prints a recipient; with `backups.recipient` (`SLONBASE_BACKUPS_RECIPIENT`) set, new backups
+  are encrypted for it with X25519 combined with ML-KEM-768, so the server, and whoever takes it
+  over, can't read them, nor can a quantum computer later. Restoring asks for the identity file
+  in the dashboard (used once, never stored), takes `{"identity"}` in
+  `POST /api/backups/{key}/restore`, and `slonbase decrypt-backup --identity` decrypts one
+  offline. `security.require_backup_encryption` (on with the hardened profile) refuses to write
+  an unencrypted backup. Passphrase-encrypted backups now derive their key with Argon2id instead
+  of PBKDF2; older backups still restore, and an encrypted backup takes no longer to make.
 
 ### Security
 

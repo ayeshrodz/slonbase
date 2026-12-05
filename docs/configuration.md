@@ -29,6 +29,8 @@ file, and then the defaults.
 | `--storage-path` | `SLONBASE_STORAGE_PATH` | `storage.path` | `slonbase_data/storage` |
 | `--backups-path` | `SLONBASE_BACKUPS_PATH` | `backups.path` | `slonbase_data/backups` |
 | `--backups-encryption-key` | `SLONBASE_BACKUPS_ENCRYPTION_KEY` | `backups.encryption_key` | none (not encrypted) |
+| `--backups-recipient` | `SLONBASE_BACKUPS_RECIPIENT` | `backups.recipient` | none (see [encryption](#backups)): new backups are encrypted for this offline key |
+| `--require-backup-encryption` | `SLONBASE_REQUIRE_BACKUP_ENCRYPTION` | `security.require_backup_encryption` | off (on with the hardened profile): refuse to write unencrypted backups |
 | `--encryption-key` | `SLONBASE_ENCRYPTION_KEY` | `server.encryption_key` | none (settings not encrypted) |
 | `--sql-console` | `SLONBASE_SQL_CONSOLE` | `server.sql_console` | off |
 | `--sql-console-writes` | `SLONBASE_SQL_CONSOLE_WRITES` | `server.sql_console_writes` | off (the console only reads) |
@@ -93,6 +95,7 @@ path = "slonbase_data/storage"
 [backups]
 path = "slonbase_data/backups"
 # encryption_key = "..."   # encrypts new backups; prefer SLONBASE_BACKUPS_ENCRYPTION_KEY
+# recipient = "slonbase1..." # or for an offline key, from `slonbase backup keygen`
 
 [hooks]
 dir = "slonbase_hooks"
@@ -251,7 +254,14 @@ or an environment variable wins over the file.
 profile = "balanced"           # or "hardened"; --security-profile, SLONBASE_SECURITY_PROFILE
 tls_key_exchange = "hybrid"    # hybrid | pq_required | classical; --tls-key-exchange,
                                # SLONBASE_TLS_KEY_EXCHANGE (hardened: pq_required)
+require_backup_encryption = false  # refuse unencrypted backups (hardened: true);
+                               # --require-backup-encryption, SLONBASE_REQUIRE_BACKUP_ENCRYPTION
 ```
+
+`require_backup_encryption` makes a backup, scheduled or not, fail rather than be written in
+the clear when neither `backups.recipient` nor `backups.encryption_key` is set; so does an
+unencrypted upload. The Health page and `GET /api/settings/warnings` say so
+(`backupsRefused`). See [backup encryption](#backups).
 
 `tls_key_exchange` is the key exchange of slonbase's TLS connections out: to PostgreSQL, SMTP,
 S3, OAuth2 providers and webhooks.
@@ -473,14 +483,32 @@ time included. A fixed time that the clocks skip (02:30 when they go forward) ru
 after the change, and one they repeat (02:30 when they go back) runs once, the first time;
 jobs in every hour, such as `*/10 * * * *`, keep to the clock. See [deployment](deployment.md#backups) for how they fit with PostgreSQL's own backups.
 
-**Encryption.** With a backups encryption key (`SLONBASE_BACKUPS_ENCRYPTION_KEY`, at least 12
-characters), new backups are encrypted (AES-256-GCM, with a key derived from the passphrase), so
-a copy in a bucket or on a laptop reveals nothing without it. They keep their names, download
-encrypted, and restore on any installation with the same key; a plain backup uploaded there is
-stored encrypted. Restoring needs the key: keep it somewhere other than the backups (a password
-manager or your secrets store), because a lost key can't be recovered. The key lives in the
-configuration, never in the database, since the database is what's backed up.
-`slonbase decrypt-backup <backup> <archive.zip>` turns an encrypted backup back into its zip.
+**Encryption.** Backups can be encrypted in two ways. Either way they keep their names,
+download encrypted, and a copy in a bucket or on a laptop reveals nothing.
+
+- **For an offline key** (`backups.recipient`, `SLONBASE_BACKUPS_RECIPIENT`; the strongest).
+  `slonbase backup keygen` writes an identity file (the secret half) and prints a recipient
+  (`slonbase1…`, the public half) to set. New backups are encrypted for it, and only the identity
+  file can decrypt them: the server holds the public half only, so someone who takes it over
+  can't read the backups it made, and neither can a quantum computer later (the key exchange is
+  X25519 combined with ML-KEM-768, FIPS 203). Keep the identity file off the server, in a password
+  manager or a safe, with a copy. To restore, the dashboard asks for the identity file (it's used
+  for that restore only, never stored), `POST /api/backups/{key}/restore` takes its text as
+  `{"identity": "..."}`, and `slonbase decrypt-backup --identity <file> <backup> <archive.zip>`
+  decrypts one offline. A backup uploaded encrypted for an offline key is stored as it is; it's
+  checked when it's restored.
+- **With a passphrase** (`backups.encryption_key`, `SLONBASE_BACKUPS_ENCRYPTION_KEY`, at least 12
+  characters). The key is derived with Argon2id (64 MiB, three passes: a fraction of a second, once
+  per backup or restore). Backups restore on any installation with the same passphrase, and a
+  plain backup uploaded there is stored encrypted. Keep the passphrase somewhere other than the
+  backups, because a lost one can't be recovered.
+  `slonbase decrypt-backup <backup> <archive.zip>` turns one back into its zip.
+
+With both set, new backups are encrypted for the recipient, and the passphrase still opens the
+older ones: that's how to move from one to the other. Backups encrypted before 2.8 (PBKDF2) still
+restore. The keys live in the configuration, never in the database, since the database is what's
+backed up. Encryption adds no measurable time to a backup: the archive itself is sealed with
+AES-256-GCM as before.
 
 ### Auth alerts
 

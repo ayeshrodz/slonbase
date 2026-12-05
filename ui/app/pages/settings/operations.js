@@ -7,6 +7,21 @@ import { bytes, formatDate, formatDateIn, relativeTime, timeZones, browserTimeZo
 import { Card } from "./shared.js";
 import { S3Fields, TestS3 } from "./storage.js";
 
+// the text of a file the user picks, or null when none is
+const pickText = () =>
+  new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".txt,text/plain";
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      if (file) file.text().then(resolve, () => resolve(null));
+      else resolve(null);
+    };
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+
 export const ms = (n) => (n == null ? "—" : n < 1000 ? `${n} ms` : n < 60000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n / 60000)} min`);
 
 export function StatusChip({ status }) {
@@ -166,17 +181,27 @@ export function Backups({ s }) {
     }
   };
   const restore = async (key) => {
+    // one encrypted for an offline key needs its identity file, used for this restore only
+    const offline = (list || []).some((b) => b.key === key && b.encryption === "recipient");
     const ok = await confirmDialog({
       title: "Restore this backup?",
-      message: "Everything — collections, records, files, settings and images — is replaced with the backup. Everyone is signed out.",
-      confirm: "Restore",
+      message:
+        "Everything — collections, records, files, settings and images — is replaced with the backup. Everyone is signed out." +
+        (offline ? " It's encrypted for an offline key: pick its identity file next. The file is used for this restore only, and never stored." : ""),
+      confirm: offline ? "Pick the identity file" : "Restore",
       danger: true,
       typed: "restore",
     });
     if (!ok) return;
+    let body;
+    if (offline) {
+      const identity = await pickText();
+      if (!identity) return;
+      body = { identity };
+    }
     setBusy(key);
     try {
-      await api.post(`/api/backups/${enc(key)}/restore`);
+      await api.post(`/api/backups/${enc(key)}/restore`, body);
       toast("Backup restored. Sign in again.", "info");
       setTimeout(() => location.reload(), 1200);
     } catch (err) {
@@ -222,14 +247,14 @@ export function Backups({ s }) {
         ? html`<${Empty} icon="archive" title="No backups here">Create one now, or schedule them below.</${Empty}>`
         : html`<div class="stack tight">
             ${unencrypted > 0 &&
-            html`<div class="small muted row"><${Icon} name="unlock" size=${14} /> ${unencrypted} not encrypted: set an encryption key (<code>SLONBASE_BACKUPS_ENCRYPTION_KEY</code>) to encrypt new ones.</div>`}
+            html`<div class="small muted row"><${Icon} name="unlock" size=${14} /> ${unencrypted} not encrypted: encrypt new ones for an offline key (<code>slonbase backup keygen</code>, then <code>SLONBASE_BACKUPS_RECIPIENT</code>) or with a passphrase (<code>SLONBASE_BACKUPS_ENCRYPTION_KEY</code>).</div>`}
             ${shown.map(
               (b, i) => html`<div class="backup-row" style=${{ "--i": i }}>
                 <span class=${cx("backup-lock", { on: b.encrypted })} title=${b.encrypted ? "Encrypted" : b.encrypted === false ? "Not encrypted" : "Unknown"}>
                   <${Icon} name=${b.encrypted ? "lock" : "unlock"} size=${15} />
                 </span>
                 <div class="grow">
-                  <div class="row tight"><span class="mono small ellipsis">${b.key}</span>${b.auto && html`<span class="chip outline">automatic</span>`}${b.encrypted ? html`<span class="chip ok">encrypted</span>` : b.encrypted === false ? html`<span class="chip warn">not encrypted</span>` : null}</div>
+                  <div class="row tight"><span class="mono small ellipsis">${b.key}</span>${b.auto && html`<span class="chip outline">automatic</span>`}${b.encryption === "recipient" ? html`<span class="chip ok" title="Only its identity file, kept offline, can decrypt it">offline key</span>` : b.encrypted ? html`<span class="chip ok">encrypted</span>` : b.encrypted === false ? html`<span class="chip warn">not encrypted</span>` : null}</div>
                   <div class="tiny muted">${bytes(b.size)} · ${formatDate(b.modified)} · ${relativeTime(b.modified)}</div>
                 </div>
                 <${IconButton} icon="download" label="Download" onClick=${() => download(b.key)} />

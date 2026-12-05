@@ -22,6 +22,10 @@ collapsible_if = "allow"
 
 [dependencies]
 anyhow = "1.0.104"
+# Argon2id for backup passphrases
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
+# ML-KEM-768 and X25519 for backups encrypted to an offline key (the same build rustls uses)
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
 bcrypt = "0.19.3"
@@ -65,6 +69,7 @@ tower-http = { version = "0.7.1", features = ["trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 webpki-roots = "1.0.9"
+zeroize = "1.8.2"
 tempfile = "3.27.0"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 zip = { version = "9.0.2", default-features = false, features = ["deflate-flate2"] }

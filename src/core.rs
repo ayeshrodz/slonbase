@@ -61,8 +61,12 @@ pub struct Core {
     >,
     /// Encrypts the settings and the signing secret in the database (`server.encryption_key`).
     secrets_key: Option<Arc<crate::secrets::SecretsKey>>,
-    /// Encrypts new backups (`backups.encryption_key`).
+    /// Opens backups encrypted with a passphrase (`backups.encryption_key`).
     pub(crate) backup_key: Option<String>,
+    /// Encrypts new backups: for `backups.recipient`, else with `backups.encryption_key`.
+    pub(crate) backup_sealer: Option<crate::backup_crypt::Sealer>,
+    /// Refuses to write unencrypted backups (`security.require_backup_encryption`).
+    pub(crate) backup_encryption_required: bool,
     /// Held while a backup is created or restored on this instance.
     pub backup_lock: tokio::sync::Mutex<()>,
     /// Rate limit counters of this instance.
@@ -264,6 +268,8 @@ impl Core {
             mail_throttle: Default::default(),
             backups_dir: config.backups.path.clone(),
             backup_key: config.backups.encryption_key.clone(),
+            backup_sealer: backup_sealer(config),
+            backup_encryption_required: config.security.backup_encryption_required(),
             secrets_key,
             counts: Default::default(),
             health: Default::default(),
@@ -565,4 +571,17 @@ impl Core {
             }
         });
     }
+}
+
+/// How new backups are encrypted, from the configuration (checked when it was loaded).
+fn backup_sealer(config: &crate::config::Config) -> Option<crate::backup_crypt::Sealer> {
+    use crate::backup_crypt::{Recipient, Sealer};
+    if let Some(recipient) = config.backups.recipient.as_deref() {
+        return Recipient::parse(recipient).ok().map(Sealer::Recipient);
+    }
+    config
+        .backups
+        .encryption_key
+        .clone()
+        .map(|key| Sealer::Passphrase(zeroize::Zeroizing::new(key)))
 }

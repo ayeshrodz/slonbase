@@ -812,6 +812,180 @@ async fn encrypted_backups() {
     third_db.drop_db().await;
 }
 
+/// Backups encrypted for an offline key: the server can't open them, the identity file can.
+#[tokio::test]
+async fn backups_for_an_offline_key() {
+    use slonbase::backup_crypt::Identity;
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let identity = Identity::generate().unwrap();
+    let recipient = identity.recipient().to_string();
+    let identity_file = identity.to_file().unwrap().to_string();
+    let (app, token, dir) = ready_app_configured(&tdb, Default::default(), |o| {
+        o.backups_recipient = Some(recipient.clone());
+        // still opens the older passphrase backups, but doesn't seal new ones
+        o.backups_encryption_key = Some("a long test passphrase".into());
+    })
+    .await;
+    admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "notes", "fields": [{ "name": "text", "type": "text" }] })),
+    )
+    .await;
+    let (_, note) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/notes/records",
+        Some(json!({ "text": "a secret note" })),
+    )
+    .await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "offline.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let stored = std::fs::read(dir.path().join("backups/offline.zip")).unwrap();
+    assert_eq!(
+        slonbase::backup_crypt::kind(&stored),
+        Some(slonbase::backup_crypt::Kind::Recipient)
+    );
+    let (_, list) = admin(&app, &token, "GET", "/api/backups", None).await;
+    assert_eq!(list[0]["encryption"], "recipient", "{list}");
+    assert_eq!(list[0]["encrypted"], true);
+
+    admin(
+        &app,
+        &token,
+        "DELETE",
+        &format!(
+            "/api/collections/notes/records/{}",
+            note["id"].as_str().unwrap()
+        ),
+        None,
+    )
+    .await;
+    // not without the identity
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups/offline.zip/restore",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"].as_str().unwrap().contains("offline key"),
+        "{res}"
+    );
+    // nor with another one, or a damaged one
+    let other = Identity::generate().unwrap().to_file().unwrap().to_string();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups/offline.zip/restore",
+        Some(json!({ "identity": other })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap()
+            .contains("another offline key"),
+        "{res}"
+    );
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups/offline.zip/restore",
+        Some(json!({ "identity": "SLONBASE-IDENTITY-1-AAAA" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["identity"].is_object(), "{res}");
+    let (_, list) = admin(&app, &token, "GET", "/api/collections/notes/records", None).await;
+    assert_eq!(list["totalItems"], 0);
+    // with it
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups/offline.zip/restore",
+        Some(json!({ "identity": identity_file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, list) = admin(&app, &token, "GET", "/api/collections/notes/records", None).await;
+    assert_eq!(list["items"][0]["text"], "a secret note");
+
+    // uploaded elsewhere, it's kept as it is (it can't be opened there)
+    let Some(other_db) = TestDb::create().await else {
+        return;
+    };
+    let (other, other_token, other_dir) = ready_app(&other_db).await;
+    let (status, res) = upload_backup(&other, &other_token, "offline.zip", &stored).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        std::fs::read(other_dir.path().join("backups/offline.zip")).unwrap(),
+        stored
+    );
+    drop((app, other));
+    tdb.drop_db().await;
+    other_db.drop_db().await;
+}
+
+/// `security.require_backup_encryption` (on with the hardened profile) refuses plain backups.
+#[tokio::test]
+async fn required_backup_encryption() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app_configured(&tdb, Default::default(), |o| {
+        o.require_backup_encryption = Some(true)
+    })
+    .await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "plain.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap()
+            .contains("must be encrypted"),
+        "{res}"
+    );
+    assert!(!dir.path().join("backups/plain.zip").exists());
+    let (status, res) = upload_backup(&app, &token, "up.zip", b"PK\x03\x04").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap()
+            .contains("must be encrypted"),
+        "{res}"
+    );
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// Rewrites the entries of a backup archive (a zip) through `edit(name, data)`.
 fn rewrite_archive(archive: &[u8], edit: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     use std::io::{Cursor, Read, Write};

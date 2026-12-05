@@ -67,6 +67,10 @@ pub struct SecurityConfig {
     /// or `classical`. Unset: `hybrid`, or `pq_required` with the hardened profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_key_exchange: Option<crate::tls::KeyExchange>,
+    /// Refuses to write a backup that isn't encrypted (no `backups.encryption_key` or
+    /// `backups.recipient`). Unset: off, or on with the hardened profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_backup_encryption: Option<bool>,
 }
 
 impl SecurityConfig {
@@ -80,6 +84,12 @@ impl SecurityConfig {
             SecurityProfile::Balanced => crate::tls::KeyExchange::Hybrid,
             SecurityProfile::Hardened => crate::tls::KeyExchange::PqRequired,
         })
+    }
+
+    /// Whether backups must be encrypted.
+    pub fn backup_encryption_required(&self) -> bool {
+        self.require_backup_encryption
+            .unwrap_or(self.profile == SecurityProfile::Hardened)
     }
 }
 
@@ -185,6 +195,11 @@ pub struct BackupsConfig {
     /// Kept out of the database, since the database is what's backed up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption_key: Option<String>,
+    /// Encrypts new backups for an offline key instead (`slonbase1…`, from
+    /// `slonbase backup keygen`): the server can't decrypt them, only the identity file can.
+    /// Wins over `encryption_key` for new backups; that key still opens the older ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
 }
 
 impl Default for BackupsConfig {
@@ -192,6 +207,7 @@ impl Default for BackupsConfig {
         Self {
             path: PathBuf::from("slonbase_data/backups"),
             encryption_key: None,
+            recipient: None,
         }
     }
 }
@@ -388,6 +404,7 @@ pub struct Overrides {
     pub storage_path: Option<PathBuf>,
     pub backups_path: Option<PathBuf>,
     pub backups_encryption_key: Option<String>,
+    pub backups_recipient: Option<String>,
     pub encryption_key: Option<String>,
     pub sql_console: Option<bool>,
     pub sql_console_writes: Option<bool>,
@@ -406,6 +423,8 @@ pub struct Overrides {
     pub security_profile: Option<String>,
     /// `security.tls_key_exchange`: `hybrid`, `pq_required` or `classical`.
     pub tls_key_exchange: Option<String>,
+    /// `security.require_backup_encryption`.
+    pub require_backup_encryption: Option<bool>,
 }
 
 /// The result of loading the configuration.
@@ -475,6 +494,12 @@ pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if let Some(key) = effective.backups.encryption_key.as_deref() {
         crate::backup_crypt::check_key(key)?;
     }
+    if let Some(recipient) = overrides.backups_recipient {
+        effective.backups.recipient = Some(recipient);
+    }
+    if let Some(recipient) = effective.backups.recipient.as_deref() {
+        crate::backup_crypt::Recipient::parse(recipient).context("backups.recipient")?;
+    }
     if let Some(key) = overrides.encryption_key {
         effective.server.encryption_key = Some(key);
     }
@@ -539,6 +564,9 @@ pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
                     "the TLS key exchange must be hybrid, pq_required or classical, not {mode:?}"
                 )
             })?);
+    }
+    if let Some(required) = overrides.require_backup_encryption {
+        effective.security.require_backup_encryption = Some(required);
     }
 
     if effective.database.max_connections == 0 {
@@ -701,6 +729,8 @@ mod tests {
             "security",
             "profile",
             "tls_key_exchange",
+            "require_backup_encryption",
+            "recipient",
         ] {
             assert!(!written.contains(key), "{key} in:\n{written}");
         }

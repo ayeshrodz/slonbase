@@ -84,6 +84,21 @@ pub fn collect(core: &Core) -> Vec<Warning> {
         });
     }
 
+    // backups are refused rather than written in the clear
+    if core.backup_encryption_required && core.backup_sealer.is_none() {
+        warnings.push(Warning {
+            code: "backupsRefused",
+            title: "Backups are refused: nothing encrypts them",
+            link: "#/settings/backups",
+            subject: "security.require_backup_encryption".into(),
+            message: "Backups must be encrypted (security.require_backup_encryption, on with \
+                      the hardened profile), and neither backups.recipient nor \
+                      backups.encryption_key is set, so no backup can be made. Run \
+                      `slonbase backup keygen` and set SLONBASE_BACKUPS_RECIPIENT."
+                .into(),
+        });
+    }
+
     for collection in registry.all() {
         let Some(auth) = collection.auth_options().filter(|_| !collection.system) else {
             continue;

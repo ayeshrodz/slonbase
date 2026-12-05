@@ -76,6 +76,10 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_TLS_KEY_EXCHANGE")]
     tls_key_exchange: Option<String>,
 
+    /// Refuse to write a backup that isn't encrypted [default: false, true when hardened].
+    #[arg(long, global = true, env = "SLONBASE_REQUIRE_BACKUP_ENCRYPTION")]
+    require_backup_encryption: Option<bool>,
+
     /// Extra PEM CA bundle to trust for database TLS connections.
     #[arg(long, global = true, env = "SLONBASE_DATABASE_CA_FILE")]
     database_ca_file: Option<PathBuf>,
@@ -97,6 +101,11 @@ struct Cli {
         hide_env_values = true
     )]
     backups_encryption_key: Option<String>,
+
+    /// Encrypt new backups for an offline key (the `slonbase1…` recipient that
+    /// `slonbase backup keygen` prints): only its identity file can decrypt them.
+    #[arg(long, global = true, env = "SLONBASE_BACKUPS_RECIPIENT")]
+    backups_recipient: Option<String>,
 
     /// Encrypt the settings and the token signing secret in the database with this key
     /// (32 characters, e.g. from `openssl rand -hex 16`); every instance needs the same one.
@@ -320,12 +329,35 @@ enum Command {
         #[arg(long, env = "SLONBASE_NEW_ENCRYPTION_KEY", hide_env_values = true)]
         to: Option<String>,
     },
-    /// Decrypt an encrypted backup into its zip archive, with the backups encryption key.
+    /// Decrypt an encrypted backup into its zip archive, with the backups encryption key or,
+    /// for a backup encrypted for an offline key, its identity file.
     DecryptBackup {
         /// The encrypted backup.
         input: PathBuf,
         /// Where to write the archive.
         output: PathBuf,
+        /// The identity file (from `slonbase backup keygen`) of a backup encrypted for an
+        /// offline key.
+        #[arg(long)]
+        identity: Option<PathBuf>,
+    },
+    /// Offline keys for backups.
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum BackupAction {
+    /// Make an offline key pair: writes the identity file (the secret half, keep it away from
+    /// the server) and prints the recipient to set as `backups.recipient`
+    /// (`SLONBASE_BACKUPS_RECIPIENT`). New backups are then encrypted for it, and only the
+    /// identity file can decrypt them, quantum computers included.
+    Keygen {
+        /// Where to write the identity file (it must not exist yet).
+        #[arg(long, default_value = "slonbase-backup-identity.txt")]
+        out: PathBuf,
     },
 }
 
@@ -388,6 +420,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         storage_path: cli.storage_path,
         backups_path: cli.backups_path,
         backups_encryption_key: cli.backups_encryption_key,
+        backups_recipient: cli.backups_recipient,
         encryption_key: cli.encryption_key,
         sql_console: cli.sql_console.then_some(true),
         sql_console_writes: cli.sql_console_writes.then_some(true),
@@ -404,6 +437,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         projects_path: cli.projects_path,
         security_profile: cli.security_profile,
         tls_key_exchange: cli.tls_key_exchange,
+        require_backup_encryption: cli.require_backup_encryption,
     };
 
     match cli.command.unwrap_or(Command::Serve { setup_token: None }) {
@@ -449,23 +483,44 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
             let loaded = config::load(&cli.config, overrides)?;
             rekey_command(&loaded, to.filter(|k| !k.is_empty())).await
         }
-        Command::DecryptBackup { input, output } => {
+        Command::DecryptBackup {
+            input,
+            output,
+            identity,
+        } => {
             let loaded = config::load(&cli.config, overrides)?;
-            let key = loaded.effective.backups.encryption_key.context(
-                "no backups encryption key: set SLONBASE_BACKUPS_ENCRYPTION_KEY or backups.encryption_key",
-            )?;
+            let passphrase = loaded.effective.backups.encryption_key;
+            let identity = match identity {
+                Some(path) => {
+                    let text = zeroize::Zeroizing::new(
+                        std::fs::read_to_string(&path)
+                            .with_context(|| format!("reading {}", path.display()))?,
+                    );
+                    Some(crate::backup_crypt::Identity::parse(&text)?)
+                }
+                None => None,
+            };
             tokio::task::spawn_blocking(move || {
-                crate::backup_crypt::decrypt_file(&input, &output, &key).map_err(|e| match e {
-                    crate::backup_crypt::DecryptError::Rejected => anyhow::anyhow!(
-                        "the backup couldn't be decrypted: wrong key, or a damaged file"
-                    ),
+                let keys = crate::backup_crypt::Keys {
+                    passphrase: passphrase.as_deref(),
+                    identity: identity.as_ref(),
+                };
+                crate::backup_crypt::decrypt_file(&input, &output, &keys).map_err(|e| match e {
                     crate::backup_crypt::DecryptError::Other(e) => e,
+                    crate::backup_crypt::DecryptError::NeedsIdentity => anyhow::anyhow!(
+                        "the backup is encrypted for an offline key: pass its identity file \
+                         with --identity"
+                    ),
+                    e => anyhow::anyhow!("{e}"),
                 })
             })
             .await??;
             println!("Decrypted the backup.");
             Ok(())
         }
+        Command::Backup {
+            action: BackupAction::Keygen { out },
+        } => backup_keygen(&out),
         #[cfg(feature = "js")]
         Command::Types { out } => {
             let (core, cfg) =
@@ -653,6 +708,32 @@ async fn migrate_command(
     _action: MigrateAction,
 ) -> Result<()> {
     anyhow::bail!("this build has no JavaScript engine, which migrations need")
+}
+
+/// `slonbase backup keygen`: writes a new identity file (readable by its owner only) and
+/// prints its recipient.
+fn backup_keygen(out: &std::path::Path) -> Result<()> {
+    use std::io::Write;
+    let identity = crate::backup_crypt::Identity::generate()?;
+    let text = identity.to_file()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(out)
+        .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    println!(
+        "Wrote the identity file {}: move it off this server and keep it safe; \
+         restoring the backups encrypted for it needs it.\n\n\
+         Set the recipient in the configuration (backups.recipient) or the environment:\n\n\
+         SLONBASE_BACKUPS_RECIPIENT={}",
+        out.display(),
+        identity.recipient()
+    );
+    Ok(())
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {

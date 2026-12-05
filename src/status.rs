@@ -383,7 +383,7 @@ pub async fn status(
         .collect();
     backups.sort_by(|a, b| b.2.cmp(&a.2));
     let last = backups.first();
-    let encrypted = core.backup_key.is_some();
+    let encrypted = core.backup_sealer.is_some();
     match last {
         None => checks.push(check(
             "backups",
@@ -458,9 +458,19 @@ pub async fn status(
     if !encrypted {
         checks.push(check(
             "backup-encryption",
-            "info",
-            "Backups aren't encrypted",
-            "Set SLONBASE_BACKUPS_ENCRYPTION_KEY to encrypt them, so a leaked copy reveals nothing.",
+            if core.backup_encryption_required {
+                "warn"
+            } else {
+                "info"
+            },
+            if core.backup_encryption_required {
+                "Backups are refused: they must be encrypted"
+            } else {
+                "Backups aren't encrypted"
+            },
+            "Encrypt them for an offline key (slonbase backup keygen, then \
+             SLONBASE_BACKUPS_RECIPIENT), so neither a leaked copy nor this server reveals them, \
+             or with a passphrase (SLONBASE_BACKUPS_ENCRYPTION_KEY).",
             "",
         ));
     }
@@ -621,6 +631,11 @@ pub async fn status(
             "count": backups.len(),
             "last": last.map(|(key, size, modified)| json!({ "key": key, "size": size, "modified": modified })),
             "encrypted": encrypted,
+            "encryption": match core.backup_sealer {
+                Some(crate::backup_crypt::Sealer::Recipient(_)) => "recipient",
+                Some(crate::backup_crypt::Sealer::Passphrase(_)) => "passphrase",
+                None => "none",
+            },
             "schedule": settings.backups.cron,
             "inS3": backups_in_s3,
         },
