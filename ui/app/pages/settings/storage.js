@@ -1,6 +1,6 @@
 // Settings → File storage: where uploads are kept (this server's disk, or an S3 bucket), how
 // much room there is and how much they take.
-import { html, useState, useEffect, useStore } from "../../lib/core.js";
+import { html, useState, useEffect, useRef, useStore } from "../../lib/core.js";
 import { api, enc } from "../../lib/api.js";
 import { app, upsertCollection } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
@@ -48,25 +48,42 @@ function Meter({ used, total }) {
 function Where({ refreshKey }) {
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
-  const load = (refresh) =>
-    api
+  const retry = useRef(null);
+  const alive = useRef(true);
+  // `quiet` loads (the polling and the retries while a measurement runs) never toast: a server
+  // restart or an expired session would otherwise show an error every few seconds
+  const load = (refresh, quiet) => {
+    clearTimeout(retry.current);
+    return api
       .get("/api/settings/storage" + (refresh ? "?refresh=1" : ""))
       .then((i) => {
+        if (!alive.current) return;
         setInfo(i);
-        // measured in the background: ask again shortly
-        if (i.measuring || (i.kind === "local" && !i.usage)) setTimeout(() => load(false), 1500);
+        // measured in the background: ask again shortly (one pending retry at a time)
+        if (i.measuring || (i.kind === "local" && !i.usage)) {
+          clearTimeout(retry.current);
+          retry.current = setTimeout(() => load(false, true), 1500);
+        }
       })
-      .catch(toast.error);
+      .catch((err) => {
+        if (!quiet && alive.current) toast.error(err);
+      });
+  };
   useEffect(() => {
     load(false);
   }, [refreshKey]);
   // the figures follow uploads and deletions made meanwhile (the server measures again a couple
   // of seconds after a change): ask again every few seconds while the page is open and visible
   useEffect(() => {
+    alive.current = true;
     const timer = setInterval(() => {
-      if (!document.hidden) load(false);
+      if (!document.hidden) load(false, true);
     }, 5000);
-    return () => clearInterval(timer);
+    return () => {
+      alive.current = false;
+      clearInterval(timer);
+      clearTimeout(retry.current);
+    };
   }, []);
   const copy = (text) => navigator.clipboard.writeText(text).then(() => toast("Copied."), toast.error);
   const clearThumbs = async () => {

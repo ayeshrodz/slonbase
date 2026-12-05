@@ -275,7 +275,9 @@ pub async fn clear_thumbs(
     })
     .await
     .map_err(|e| ApiError::internal(e.into()))?;
-    // measure again
+    // the walk of a measurement already running may have counted what was just deleted: moving
+    // the counter makes its result count as out of date, so the next request measures again
+    local.changed();
     usage(
         &crate::fsutil::canonicalize(local.root()).unwrap_or_else(|_| local.root().to_path_buf()),
         local.changes(),

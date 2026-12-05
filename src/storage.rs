@@ -370,7 +370,7 @@ impl Local {
         &self.root
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.changes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
