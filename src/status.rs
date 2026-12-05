@@ -51,7 +51,7 @@ fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
             )
         });
     };
-    Some(if is_post_quantum(group) {
+    let mut found = if is_post_quantum(group) {
         check(
             "tls",
             "ok",
@@ -84,8 +84,18 @@ fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
             ),
             "",
         )
-    })
+    };
+    // a probe, not a guarantee about every pooled connection
+    found["detail"] = format!(
+        "{} {PROBE_NOTE}",
+        found["detail"].as_str().unwrap_or_default()
+    )
+    .into();
+    Some(found)
 }
+
+/// What every database TLS check found out comes from: one test connection.
+const PROBE_NOTE: &str = "Health checks this with a test connection of its own, made at most a minute ago, not each pooled connection: with sslmode=prefer, a connection opened later could still fall back to plain text if the server stops offering TLS. Set sslmode=require (or verify-full) to rule that out.";
 
 /// This process's resident memory, from `/proc` (Linux), in bytes.
 pub(crate) fn memory() -> Option<u64> {
@@ -675,5 +685,16 @@ mod tests {
             .as_deref(),
             Some("ok")
         );
+        // what's found over TLS is labelled as a probe of one connection
+        for group in [
+            rustls::NamedGroup::X25519MLKEM768,
+            rustls::NamedGroup::X25519,
+        ] {
+            let found = tls_check(Some(Some(group)), false).unwrap();
+            assert!(
+                found["detail"].as_str().unwrap().ends_with(PROBE_NOTE),
+                "{found}"
+            );
+        }
     }
 }
