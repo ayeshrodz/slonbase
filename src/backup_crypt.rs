@@ -48,10 +48,17 @@ pub const MIN_KEY_LENGTH: usize = 12;
 const ARGON_MEMORY_KIB: u32 = if cfg!(test) { 256 } else { 64 << 10 };
 const ARGON_PASSES: u32 = if cfg!(test) { 1 } else { 3 };
 const ARGON_LANES: u8 = 1;
-/// The most a header may ask for, so a damaged or hostile one can't exhaust memory or time.
-const ARGON_MAX_MEMORY_KIB: u32 = 1 << 20;
-const ARGON_MAX_PASSES: u32 = 64;
-const ARGON_MAX_LANES: u8 = 16;
+/// The most a header may ask for, so a damaged or hostile one can't exhaust memory or time:
+/// 256 MiB, 8 passes, 4 lanes, and at most 1 GiB of memory times passes in all (four times
+/// the default's work).
+const ARGON_MAX_MEMORY_KIB: u32 = 256 << 10;
+const ARGON_MAX_PASSES: u32 = 8;
+const ARGON_MAX_LANES: u8 = 4;
+const ARGON_MAX_WORK: u64 = (256 << 10) * 4;
+
+/// Held while a passphrase key is derived, so concurrent backups, uploads and restores can't
+/// add up their KDF memory: one derivation at a time in the whole process.
+static KDF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const X25519_LEN: usize = 32;
 const MLKEM_PUBLIC: usize = 1184;
@@ -78,6 +85,8 @@ pub enum DecryptError {
     NeedsIdentity,
     /// The backup is sealed for another offline key than the identity given.
     OtherIdentity,
+    /// The file isn't an encrypted backup, or one of a newer format or mode.
+    Unsupported(&'static str),
     Other(anyhow::Error),
 }
 
@@ -103,6 +112,7 @@ impl std::fmt::Display for DecryptError {
             Self::OtherIdentity => f.write_str(
                 "the backup is encrypted for another offline key than this identity file",
             ),
+            Self::Unsupported(why) => f.write_str(why),
             Self::Other(e) => write!(f, "{e:#}"),
         }
     }
@@ -123,16 +133,28 @@ pub const KIND_PREFIX: usize = MAGIC.len() + 2;
 pub fn kind(start: &[u8]) -> Option<Kind> {
     let rest = start.strip_prefix(MAGIC.as_slice())?;
     match rest {
+        [] => None,
         [FORMAT_2, MODE_RECIPIENT, ..] => Some(Kind::Recipient),
         _ => Some(Kind::Passphrase),
     }
 }
 
-/// Whether a backup encrypted for an offline key of `len` bytes is long enough to hold its
-/// header and a chunk (the rest is checked when it's restored).
-pub fn recipient_complete(len: u64) -> bool {
-    let least = MAGIC.len() + 2 + FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT + NONCE_PREFIX + TAG;
-    len >= least as u64
+/// Whether a file that starts like a backup encrypted for an offline key holds a whole header
+/// and at least a chunk's tag, with an ephemeral key that isn't all zeros. Only the identity's
+/// holder can check the rest, when it's restored.
+pub fn recipient_envelope(path: &Path) -> Result<bool> {
+    const LEAST: usize =
+        MAGIC.len() + 2 + FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT + NONCE_PREFIX + TAG;
+    let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() < LEAST as u64 {
+        return Ok(false);
+    }
+    let mut header = [0u8; LEAST - TAG];
+    if read_full(&mut file, &mut header)? < header.len() || kind(&header) != Some(Kind::Recipient) {
+        return Ok(false);
+    }
+    let at = MAGIC.len() + 2 + FINGERPRINT;
+    Ok(header[at..at + X25519_LEN].iter().any(|&b| b != 0))
 }
 
 /// How a file is encrypted, or `None` when it isn't.
@@ -386,6 +408,9 @@ fn aes_key(bytes: &[u8]) -> Result<LessSafeKey> {
 fn pbkdf2_key(passphrase: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey> {
     let iterations = NonZeroU32::new(iterations).context("invalid iterations")?;
     let mut key = Zeroizing::new([0u8; 32]);
+    let _one_at_a_time = KDF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,
         iterations,
@@ -411,6 +436,9 @@ fn argon2_key(
         params.clone(),
     );
     let mut key = Zeroizing::new([0u8; 32]);
+    let _one_at_a_time = KDF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // the working memory holds state the key is derived from: cleared when it's dropped
     let mut memory = Zeroizing::new(vec![argon2::Block::default(); params.block_count()]);
     argon
@@ -553,7 +581,11 @@ pub fn encrypt_file(src: &Path, dst: &Path, sealer: &Sealer) -> Result<()> {
 }
 
 fn not_a_backup() -> DecryptError {
-    DecryptError::Other(anyhow::anyhow!("the file isn't an encrypted backup"))
+    DecryptError::Unsupported("the file isn't an encrypted backup")
+}
+
+fn newer() -> DecryptError {
+    DecryptError::Unsupported("the backup was encrypted by a newer slonbase")
 }
 
 /// Reads exactly `len` more header bytes, or the file is cut short.
@@ -625,6 +657,7 @@ fn open_header(
                     if !(8..=ARGON_MAX_MEMORY_KIB).contains(&memory)
                         || !(1..=ARGON_MAX_PASSES).contains(&passes)
                         || !(1..=ARGON_MAX_LANES).contains(&lanes)
+                        || u64::from(memory) * u64::from(passes) > ARGON_MAX_WORK
                     {
                         return Err(DecryptError::Rejected);
                     }
@@ -666,18 +699,10 @@ fn open_header(
                     hybrid_key(mlkem_secret.as_ref(), &x25519_secret, ephemeral, recipient)
                         .map_err(DecryptError::Other)?
                 }
-                _ => {
-                    return Err(DecryptError::Other(anyhow::anyhow!(
-                        "the backup was encrypted by a newer slonbase"
-                    )));
-                }
+                _ => return Err(newer()),
             }
         }
-        _ => {
-            return Err(DecryptError::Other(anyhow::anyhow!(
-                "the backup was encrypted by a newer slonbase"
-            )));
-        }
+        _ => return Err(newer()),
     };
     let prefix = header[header.len() - NONCE_PREFIX..]
         .try_into()
@@ -693,19 +718,40 @@ pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), Decry
     let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, file);
     let (header, key, prefix) = open_header(&mut input, size, keys)?;
 
-    let mut output = std::io::BufWriter::new(std::fs::File::create(dst)?);
+    // only the owner may read what's decrypted
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let output = options.open(dst)?;
+    let result = decrypt_chunks(&mut input, output, &header, &key, &prefix);
+    if result.is_err() {
+        // nothing of a backup that failed to decrypt is left behind to be used
+        let _ = std::fs::remove_file(dst);
+    }
+    result
+}
+
+fn decrypt_chunks(
+    input: &mut BufReader<std::fs::File>,
+    output: std::fs::File,
+    header: &[u8],
+    key: &LessSafeKey,
+    prefix: &[u8; NONCE_PREFIX],
+) -> Result<(), DecryptError> {
+    let mut output = std::io::BufWriter::new(output);
     let mut counter: u32 = 0;
     let mut sealed = vec![0u8; CHUNK + TAG];
     loop {
-        let len = read_full(&mut input, &mut sealed)?;
+        let len = read_full(input, &mut sealed)?;
         let last = len < CHUNK + TAG || input.fill_buf()?.is_empty();
         if len < TAG {
             return Err(DecryptError::Rejected);
         }
         let plain = key
             .open_in_place(
-                nonce(&prefix, counter, last),
-                Aad::from(&header),
+                nonce(prefix, counter, last),
+                Aad::from(header),
                 &mut sealed[..len],
             )
             .map_err(|_| DecryptError::Rejected)?;
@@ -909,8 +955,18 @@ mod tests {
             };
             decrypt_file(&sealed, &out, &keys).unwrap();
             if let Sealer::Recipient(_) = sealer {
-                assert!(recipient_complete(raw.len() as u64));
-                assert!(!recipient_complete(raw.len() as u64 - 1));
+                assert!(recipient_envelope(&sealed).unwrap());
+                std::fs::write(&sealed, &raw[..raw.len() - 1]).unwrap();
+                assert!(!recipient_envelope(&sealed).unwrap());
+                let mut zero = raw.clone();
+                let at = MAGIC.len() + 2 + FINGERPRINT;
+                zero[at..at + X25519_LEN].fill(0);
+                std::fs::write(&sealed, &zero).unwrap();
+                assert!(!recipient_envelope(&sealed).unwrap());
+                let mut stub = MAGIC.to_vec();
+                stub.extend_from_slice(&[FORMAT_2, MODE_RECIPIENT]);
+                std::fs::write(&sealed, &stub).unwrap();
+                assert!(!recipient_envelope(&sealed).unwrap());
             }
             for cut in [header - NONCE_PREFIX, header, header + 1, header + TAG - 1] {
                 std::fs::write(&sealed, &raw[..cut]).unwrap();
@@ -993,13 +1049,36 @@ mod tests {
                     decrypt_file(&sealed, &out, &keys),
                     Err(DecryptError::Rejected)
                 ));
+                // each cost within its cap, but too much work in all
+                let mut costly = raw.clone();
+                let at = MAGIC.len() + 2;
+                costly[at..at + 4].copy_from_slice(&ARGON_MAX_MEMORY_KIB.to_be_bytes());
+                costly[at + 4..at + 8].copy_from_slice(&ARGON_MAX_PASSES.to_be_bytes());
+                std::fs::write(&sealed, costly).unwrap();
+                assert!(matches!(
+                    decrypt_file(&sealed, &out, &keys),
+                    Err(DecryptError::Rejected)
+                ));
             }
             std::fs::write(&sealed, b"PK\x03\x04 a zip").unwrap();
             assert!(!is_encrypted(&sealed).unwrap());
             assert!(matches!(
                 decrypt_file(&sealed, &out, &keys),
-                Err(DecryptError::Other(_))
+                Err(DecryptError::Unsupported(_))
             ));
+            // the magic alone isn't an encrypted backup
+            assert_eq!(kind(MAGIC), None);
+            // newer formats and modes are refused as such, not as a failure
+            for newer in [&[9u8, 1][..], &[FORMAT_2, 9]] {
+                let mut file = MAGIC.to_vec();
+                file.extend_from_slice(newer);
+                file.resize(2000, 1);
+                std::fs::write(&sealed, file).unwrap();
+                assert!(matches!(
+                    decrypt_file(&sealed, &out, &keys),
+                    Err(DecryptError::Unsupported(_))
+                ));
+            }
         }
         assert!(check_key("short").is_err());
         assert!(check_key("long enough key").is_ok());

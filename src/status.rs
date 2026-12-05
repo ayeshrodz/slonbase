@@ -473,19 +473,12 @@ pub async fn status(
             warning.link,
         ));
     }
-    if !encrypted {
+    // when encryption is required, the configuration warning above already says so
+    if !encrypted && !core.backup_encryption_required {
         checks.push(check(
             "backup-encryption",
-            if core.backup_encryption_required {
-                "warn"
-            } else {
-                "info"
-            },
-            if core.backup_encryption_required {
-                "Backups are refused: they must be encrypted"
-            } else {
-                "Backups aren't encrypted"
-            },
+            "info",
+            "Backups aren't encrypted",
             "Encrypt them for an offline key (slonbase backup keygen, then \
              SLONBASE_BACKUPS_RECIPIENT), so neither a leaked copy nor this server reveals them, \
              or with a passphrase (SLONBASE_BACKUPS_ENCRYPTION_KEY).",

@@ -444,6 +444,7 @@ async fn opened(
         match crate::backup_crypt::decrypt_file(&file, &archive, &keys) {
             Ok(()) => Ok(archive),
             Err(DecryptError::Other(e)) => Err(BackupError::Other(e)),
+            // unsupported, a wrong or missing key, or a damaged file: the request's fault
             Err(e) => Err(BackupError::Invalid(capitalized(&e.to_string()))),
         }
     })
@@ -1335,13 +1336,15 @@ pub async fn upload(
     }
     // one encrypted for an offline key can't be opened here: it's checked when restored
     if kind == Some(crate::backup_crypt::Kind::Recipient) {
-        let len = tokio::fs::metadata(&path)
-            .await
-            .map_err(|e| ApiError::internal(e.into()))?
-            .len();
-        if !crate::backup_crypt::recipient_complete(len) {
+        let file = path.clone();
+        let whole =
+            tokio::task::spawn_blocking(move || crate::backup_crypt::recipient_envelope(&file))
+                .await
+                .map_err(|e| ApiError::internal(e.into()))?
+                .map_err(ApiError::internal)?;
+        if !whole {
             return Err(ApiError::bad_request(
-                "The backup is incomplete: it was cut off.",
+                "The backup is damaged or incomplete: it isn't a whole encrypted backup.",
             ));
         }
     } else {
@@ -1448,7 +1451,12 @@ pub async fn restore_handler(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    restore_with(&core, &key, restore_identity(&body)?).await?;
+    // the body may hold an identity: copied into memory that's cleared, and dropped before
+    // the restore runs
+    let body = zeroize::Zeroizing::new(Vec::from(body));
+    let identity = restore_identity(&body)?;
+    drop(body);
+    restore_with(&core, &key, identity).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1458,12 +1466,25 @@ fn restore_identity(body: &[u8]) -> Result<RestoreIdentity, ApiError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    let body: Value = serde_json::from_slice(body)
-        .map_err(|_| ApiError::bad_request("The body must be a JSON object."))?;
-    let Some(text) = body.get("identity").and_then(Value::as_str) else {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        #[serde(default)]
+        identity: Option<String>,
+    }
+    // only an object (serde would take an array for a struct too), whose identity is text or
+    // null; other fields are ignored
+    let invalid =
+        || ApiError::bad_request("The body must be a JSON object with an optional identity text.");
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid());
+    }
+    let body: Body = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let Some(text) = body.identity.map(zeroize::Zeroizing::new) else {
         return Ok(None);
     };
-    let text = zeroize::Zeroizing::new(text.to_string());
+    if text.is_empty() {
+        return Ok(None);
+    }
     let identity = crate::backup_crypt::Identity::parse(&text).map_err(|e| {
         let mut errors = crate::validation::Errors::new();
         errors.invalid("identity", capitalized(&format!("{e:#}")));
@@ -1493,6 +1514,28 @@ mod tests {
         ] {
             assert!(!valid_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn restore_bodies() {
+        for none in [
+            &b""[..],
+            b"  ",
+            b"{}",
+            br#"{"identity":null}"#,
+            br#"{"identity":""}"#,
+        ] {
+            assert!(restore_identity(none).unwrap().is_none());
+        }
+        for bad in [
+            &br#""SLONBASE-IDENTITY-1-x""#[..],
+            b"[]",
+            br#"{"identity":123}"#,
+            b"not json",
+        ] {
+            assert!(restore_identity(bad).is_err());
+        }
+        assert!(restore_identity(br#"{"identity":"SLONBASE-IDENTITY-1-x"}"#).is_err());
     }
 }
 

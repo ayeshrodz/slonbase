@@ -152,7 +152,8 @@ is what is recorded or kept for long:
   public half, so neither someone who takes it over nor a quantum computer later can read the
   backups it made, as long as the identity file stays out of their reach: a restore through the
   dashboard or the API hands it to the server for that restore, so for a server you no longer
-  trust, decrypt with `slonbase decrypt-backup --identity` on a machine you do. Passphrase-encrypted backups derive their key with Argon2id, which makes
+  trust, decrypt with `slonbase decrypt-backup --identity` on a machine you do. The restore
+  request's body is never read for `routerUse` hooks, so a hook can't see or log the identity. Passphrase-encrypted backups derive their key with Argon2id, which makes
   guessing the passphrase slow on GPUs and dedicated hardware too (see
   [configuration](configuration.md#backups)).
 - **What slonbase stores** uses symmetric cryptography, which quantum computers only weaken by

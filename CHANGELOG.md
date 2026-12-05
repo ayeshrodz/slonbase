@@ -34,6 +34,9 @@ changes, listed in its **Upgrading** section.
   offline. `security.require_backup_encryption` (on with the hardened profile) refuses to write
   an unencrypted backup. Passphrase-encrypted backups now derive their key with Argon2id instead
   of PBKDF2; older backups still restore, and an encrypted backup takes no longer to make.
+  A backup header's Argon2id cost is capped (256 MiB, 8 passes, 4 lanes, 1 GiB-passes in all) and
+  one key derivation runs at a time, so a crafted upload can't exhaust memory. The restore body,
+  which may hold the identity, is never shown to `routerUse` hooks.
 
 ### Security
 

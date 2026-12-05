@@ -7,18 +7,29 @@ import { bytes, formatDate, formatDateIn, relativeTime, timeZones, browserTimeZo
 import { Card } from "./shared.js";
 import { S3Fields, TestS3 } from "./storage.js";
 
-// the text of a file the user picks, or null when none is
-const pickText = () =>
+// the text of a file the user picks (at most `max` bytes), or null when none is. The input is
+// kept in the page while the dialog is open: some browsers drop a detached one before it fires.
+const pickText = (max = 64 * 1024) =>
   new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".txt,text/plain";
+    input.hidden = true;
+    const done = (text) => {
+      input.remove();
+      resolve(text);
+    };
     input.onchange = () => {
       const file = input.files && input.files[0];
-      if (file) file.text().then(resolve, () => resolve(null));
-      else resolve(null);
+      if (!file) return done(null);
+      if (file.size > max) {
+        toast.error("That file is too large to be an identity file.");
+        return done(null);
+      }
+      file.text().then(done, () => done(null));
     };
-    input.addEventListener("cancel", () => resolve(null));
+    input.addEventListener("cancel", () => done(null));
+    document.body.append(input);
     input.click();
   });
 
@@ -205,7 +216,9 @@ export function Backups({ s }) {
       toast("Backup restored. Sign in again.", "info");
       setTimeout(() => location.reload(), 1200);
     } catch (err) {
-      toast.error(err);
+      // what's wrong with the identity file, when that's it
+      const field = err && err.fieldErrors ? err.fieldErrors().identity : null;
+      toast.error(field || err);
       // how it's encrypted may have been unknown (null) when the list was read: read it again
       load();
     } finally {

@@ -748,8 +748,10 @@ exports what it owns itself:
 the finished zip is sealed before it's stored, streaming, in 64 KiB chunks with AES-256-GCM
 (`ring`). Format 2 (since 2.8): the header is the magic `SLONBENC`, the format, a mode, the mode's
 fields and a random 7-byte nonce prefix. In passphrase mode the fields are the Argon2id cost
-(memory, passes, lanes; 64 MiB and 3 by default, capped at 1 GiB and 64 when read) and a random
-16-byte salt, and the key is Argon2id of the passphrase. In recipient mode they are the
+(memory, passes, lanes; 64 MiB and 3 by default; when read, at most 256 MiB, 8 passes and 4
+lanes, and 1 GiB times passes in all) and a random 16-byte salt, and the key is Argon2id of the
+passphrase. One key derivation runs at a time in the process, so concurrent backups, uploads and
+restores can't add up their memory. In recipient mode they are the
 recipient's 8-byte fingerprint, an ephemeral X25519 public key and an ML-KEM-768 ciphertext (both
 from `aws-lc-rs`), and the key is HKDF-SHA256 of the two shared secrets, with the ephemeral key,
 the recipient's X25519 key and its fingerprint as context: the backup stays secret while either

@@ -982,6 +982,18 @@ async fn required_backup_encryption() {
             .contains("must be encrypted"),
         "{res}"
     );
+    // stubs that only start like an encrypted backup are refused as bad requests
+    let mut newer = b"SLONBENC\x09\x01".to_vec();
+    newer.resize(2000, 1);
+    for (name, stub) in [
+        ("stub.zip", b"SLONBENC\x02\x02".to_vec()),
+        ("magic.zip", b"SLONBENC".to_vec()),
+        ("newer.zip", newer),
+    ] {
+        let (status, res) = upload_backup(&app, &token, name, &stub).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {res}");
+        assert!(!dir.path().join("backups").join(name).exists(), "{name}");
+    }
     drop(app);
     tdb.drop_db().await;
 }
