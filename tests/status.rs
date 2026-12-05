@@ -188,3 +188,48 @@ async fn odd_log_values_dont_break_health() {
     );
     tdb.drop_db().await;
 }
+
+/// The key exchange Health reports is that of the installation's own connection: one without
+/// TLS reports none, even after another connection to the same server negotiated one.
+#[tokio::test]
+async fn a_connection_without_tls_reports_no_key_exchange() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // a TLS connection to the same server first, where it offers TLS (with the fixtures'
+    // certificate, as in CI's PostgreSQL 18 and some local setups)
+    let tls_url = if tdb.url.contains("sslmode=") {
+        tdb.url.replace("sslmode=disable", "sslmode=require")
+    } else {
+        format!("{}?sslmode=require", tdb.url)
+    };
+    let cfg = slonbase::config::DatabaseConfig {
+        ca_file: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls/ca.pem").into()),
+        max_connections: 1,
+        ..Default::default()
+    };
+    let pool = slonbase::db::connect(&tls_url, &cfg).unwrap();
+    match pool.get().await {
+        Ok(_) => eprintln!("a TLS connection to the same server was made first"),
+        Err(e) => eprintln!("the server has no TLS here ({e}); checking the plain case only"),
+    }
+    let plain = tdb.url.contains("sslmode=disable");
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let (status, body) = request(&app, "GET", "/api/system/status", &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    if plain {
+        assert!(body["tls"]["database"].is_null(), "{body}");
+        assert!(
+            !body["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == "tls"),
+            "{body}"
+        );
+    }
+    drop((app, pool));
+    tdb.drop_db().await;
+}
