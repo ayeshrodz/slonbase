@@ -210,10 +210,20 @@ async fn a_connection_without_tls_reports_no_key_exchange() {
     };
     let pool = slonbase::db::connect(&tls_url, &cfg).unwrap();
     match pool.get().await {
-        Ok(_) => eprintln!("a TLS connection to the same server was made first"),
+        Ok(_) => {
+            eprintln!("a TLS connection to the same server was made first");
+            // a connection of slonbase's own reports its group once its handshake succeeded
+            let group = slonbase::db::tls_probe(&tls_url, &cfg).await.unwrap();
+            assert!(group.is_some(), "a TLS connection has a group");
+        }
         Err(e) => eprintln!("the server has no TLS here ({e}); checking the plain case only"),
     }
     let plain = tdb.url.contains("sslmode=disable");
+    if plain {
+        // and one in plain text reports none, deterministically
+        let group = slonbase::db::tls_probe(&tdb.url, &cfg).await.unwrap();
+        assert_eq!(group, None);
+    }
     let (app, token, _dir) = ready_app(&tdb).await;
     let auth = format!("Bearer {token}");
     let headers = [("authorization", auth.as_str())];

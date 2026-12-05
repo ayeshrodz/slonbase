@@ -9,7 +9,6 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use serde::Serialize;
-use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::config::DatabaseConfig;
 
@@ -40,6 +39,34 @@ fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> 
     Ok(pg)
 }
 
+/// Whether every connection of `pg` stays on this machine: a Unix socket or a loopback
+/// address. With `hostaddr`, that's where it connects (the host name is only checked against
+/// the certificate), so the addresses decide.
+fn stays_local(pg: &tokio_postgres::Config) -> bool {
+    use tokio_postgres::config::Host;
+    if !pg.get_hostaddrs().is_empty() {
+        return pg.get_hostaddrs().iter().all(|ip| ip.is_loopback());
+    }
+    let local = |host: &Host| match host {
+        #[cfg(unix)]
+        Host::Unix(_) => true,
+        Host::Tcp(name) => {
+            name.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+                || name
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+    };
+    !pg.get_hosts().is_empty() && pg.get_hosts().iter().all(local)
+}
+
+/// Whether a database URL connects only on this machine (see [`stays_local`]).
+pub fn is_local(url: &str) -> bool {
+    url.parse::<tokio_postgres::Config>()
+        .is_ok_and(|pg| stays_local(&pg))
+}
+
 /// With `security.tls_key_exchange = "pq_required"`, a connection to another machine must be
 /// TLS: `sslmode=prefer` (the default) becomes `require`, so a server that declines TLS is
 /// refused rather than used in the clear, and `sslmode=disable` is an error. A Unix socket or a
@@ -48,22 +75,8 @@ fn require_post_quantum(
     pg: &mut tokio_postgres::Config,
     mode: crate::tls::KeyExchange,
 ) -> Result<()> {
-    use tokio_postgres::config::{Host, SslMode};
-    if mode != crate::tls::KeyExchange::PqRequired {
-        return Ok(());
-    }
-    let local = |host: &Host| match host {
-        #[cfg(unix)]
-        Host::Unix(_) => true,
-        Host::Tcp(name) => {
-            name.eq_ignore_ascii_case("localhost")
-                || name
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }
-    };
-    if !pg.get_hosts().is_empty() && pg.get_hosts().iter().all(local) {
+    use tokio_postgres::config::SslMode;
+    if mode != crate::tls::KeyExchange::PqRequired || stays_local(pg) {
         return Ok(());
     }
     match pg.get_ssl_mode() {
@@ -77,25 +90,6 @@ fn require_post_quantum(
         _ => {}
     }
     Ok(())
-}
-
-/// The server a database URL points at (`host:port`, of its first host), which the Health page
-/// reports the TLS key exchange of: `None` when the URL doesn't use TLS (`sslmode=disable`),
-/// whatever other connections to that server negotiated.
-pub fn server(url: &str) -> Option<String> {
-    let pg = url.parse::<tokio_postgres::Config>().ok()?;
-    (pg.get_ssl_mode() != tokio_postgres::config::SslMode::Disable).then(|| server_of(&pg))
-}
-
-fn server_of(pg: &tokio_postgres::Config) -> String {
-    let host = match pg.get_hosts().first() {
-        Some(tokio_postgres::config::Host::Tcp(name)) => name.clone(),
-        #[cfg(unix)]
-        Some(tokio_postgres::config::Host::Unix(path)) => path.display().to_string(),
-        None => "localhost".to_string(),
-    };
-    let port = pg.get_ports().first().copied().unwrap_or(5432);
-    format!("{host}:{port}")
 }
 
 /// Builds a connection pool. Connections are opened lazily,
@@ -117,7 +111,7 @@ pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
         options
     };
     pg.options(&options);
-    let tls = tls_connector(cfg.ca_file.as_deref(), &server_of(&pg))?;
+    let tls = tls_connector(cfg.ca_file.as_deref())?;
     let manager = Manager::from_config(
         pg,
         tls,
@@ -157,7 +151,7 @@ pub async fn listen(
 )> {
     // a pooler in transaction mode can't carry LISTEN: the listener may have a direct URL
     let pg = parse_url(cfg.listen_url.as_deref().unwrap_or(url), cfg)?;
-    let tls = tls_connector(cfg.ca_file.as_deref(), &server_of(&pg))?;
+    let tls = tls_connector(cfg.ca_file.as_deref())?;
     let (client, mut connection) = pg.connect(tls).await?;
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -183,7 +177,7 @@ pub async fn listen(
     Ok((client, rx))
 }
 
-fn tls_connector(ca_file: Option<&Path>, server: &str) -> Result<MakeRustlsConnect> {
+fn tls_connector(ca_file: Option<&Path>) -> Result<tls::MakeTls> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
@@ -196,9 +190,217 @@ fn tls_connector(ca_file: Option<&Path>, server: &str) -> Result<MakeRustlsConne
         }
     }
 
-    let config = crate::tls::client_config(crate::tls::Peer::Database(server), roots);
+    Ok(tls::MakeTls::new(crate::tls::database_config(roots)))
+}
 
-    Ok(MakeRustlsConnect::new(config))
+/// What one fresh connection with `url` negotiates: the TLS key exchange group, or `None` when
+/// it isn't TLS (a server that declined it with `sslmode=prefer`, `sslmode=disable`, a Unix
+/// socket). It's this process's own connection, so a pooler in between doesn't change the
+/// answer, and the group is known only once the handshake, the certificate check included, has
+/// succeeded. The Health page asks at most once a minute per URL.
+pub async fn tls_probe(url: &str, cfg: &DatabaseConfig) -> Result<Option<rustls::NamedGroup>> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    type Seen = HashMap<String, (Instant, Option<rustls::NamedGroup>)>;
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    const FRESH: Duration = Duration::from_secs(60);
+    let key = format!("{} {url}", crate::tls::mode().as_str());
+    if let Some((at, group)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+        && at.elapsed() < FRESH
+    {
+        return Ok(*group);
+    }
+    let mut pg = parse_url(url, cfg)?;
+    // Health waits for it: a slow server reports "unknown" rather than holding the page
+    pg.connect_timeout(Duration::from_secs(5));
+    let (tls, seen) = tls_connector(cfg.ca_file.as_deref())?.observed();
+    let (client, connection) = tokio::time::timeout(Duration::from_secs(5), pg.connect(tls))
+        .await
+        .context("timed out")??;
+    let task = tokio::spawn(connection);
+    drop(client);
+    let _ = task.await;
+    let group = *seen.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, (at, _)| at.elapsed() < FRESH);
+    cache.insert(key, (Instant::now(), group));
+    Ok(group)
+}
+
+/// TLS for PostgreSQL with rustls: a handshake that succeeds reports its key exchange group to
+/// whoever asked (see [`tls_probe`]), and the stream offers SCRAM channel binding
+/// (`tls-server-end-point`, RFC 5929).
+pub(crate) mod tls {
+    use std::future::Future;
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    use rustls::NamedGroup;
+    use rustls::pki_types::ServerName;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect};
+
+    /// Where a connection's group is put once its handshake succeeds.
+    pub type Seen = Arc<Mutex<Option<NamedGroup>>>;
+
+    #[derive(Clone)]
+    pub struct MakeTls {
+        connector: tokio_rustls::TlsConnector,
+        seen: Option<Seen>,
+    }
+
+    impl MakeTls {
+        pub fn new(config: rustls::ClientConfig) -> Self {
+            Self {
+                connector: tokio_rustls::TlsConnector::from(Arc::new(config)),
+                seen: None,
+            }
+        }
+
+        /// The same, reporting the group of the connection it makes.
+        pub fn observed(mut self) -> (Self, Seen) {
+            let seen = Seen::default();
+            self.seen = Some(seen.clone());
+            (self, seen)
+        }
+    }
+
+    impl<S> MakeTlsConnect<S> for MakeTls
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        type Stream = Stream<S>;
+        type TlsConnect = Connect;
+        type Error = io::Error;
+
+        fn make_tls_connect(&mut self, domain: &str) -> io::Result<Connect> {
+            let name = ServerName::try_from(domain.to_string())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            Ok(Connect {
+                connector: self.connector.clone(),
+                name,
+                seen: self.seen.clone(),
+            })
+        }
+    }
+
+    pub struct Connect {
+        connector: tokio_rustls::TlsConnector,
+        name: ServerName<'static>,
+        seen: Option<Seen>,
+    }
+
+    impl<S> TlsConnect<S> for Connect
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        type Stream = Stream<S>;
+        type Error = io::Error;
+        type Future = Pin<Box<dyn Future<Output = io::Result<Stream<S>>> + Send>>;
+
+        fn connect(self, stream: S) -> Self::Future {
+            Box::pin(async move {
+                let stream = self.connector.connect(self.name, stream).await?;
+                if let Some(seen) = self.seen {
+                    let group = stream.get_ref().1.negotiated_key_exchange_group();
+                    *seen.lock().unwrap_or_else(|e| e.into_inner()) = group.map(|g| g.name());
+                }
+                Ok(Stream(stream))
+            })
+        }
+    }
+
+    pub struct Stream<S>(tokio_rustls::client::TlsStream<S>);
+
+    impl<S> tokio_postgres::tls::TlsStream for Stream<S>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        fn channel_binding(&self) -> ChannelBinding {
+            let Some(cert) = self
+                .0
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|c| c.first())
+            else {
+                return ChannelBinding::none();
+            };
+            use sha2::Digest;
+            match end_point_digest(cert) {
+                Some(Hash::Sha256) => {
+                    ChannelBinding::tls_server_end_point(sha2::Sha256::digest(cert).to_vec())
+                }
+                Some(Hash::Sha384) => {
+                    ChannelBinding::tls_server_end_point(sha2::Sha384::digest(cert).to_vec())
+                }
+                Some(Hash::Sha512) => {
+                    ChannelBinding::tls_server_end_point(sha2::Sha512::digest(cert).to_vec())
+                }
+                None => ChannelBinding::none(),
+            }
+        }
+    }
+
+    /// The hash `tls-server-end-point` uses for a certificate: its signature's, with MD5 and
+    /// SHA-1 taken as SHA-256 (RFC 5929, 4.1); none for a signature without one (Ed25519).
+    enum Hash {
+        Sha256,
+        Sha384,
+        Sha512,
+    }
+
+    fn end_point_digest(cert: &[u8]) -> Option<Hash> {
+        use x509_cert::der::Decode;
+        use x509_cert::der::oid::db::rfc5912::{
+            ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ECDSA_WITH_SHA_512, ID_SHA_1, ID_SHA_256,
+            ID_SHA_384, ID_SHA_512, MD_5_WITH_RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION,
+            SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
+        };
+        let cert = x509_cert::Certificate::from_der(cert).ok()?;
+        match cert.signature_algorithm.oid {
+            ID_SHA_1
+            | ID_SHA_256
+            | MD_5_WITH_RSA_ENCRYPTION
+            | SHA_1_WITH_RSA_ENCRYPTION
+            | SHA_256_WITH_RSA_ENCRYPTION
+            | ECDSA_WITH_SHA_256 => Some(Hash::Sha256),
+            ID_SHA_384 | SHA_384_WITH_RSA_ENCRYPTION | ECDSA_WITH_SHA_384 => Some(Hash::Sha384),
+            ID_SHA_512 | SHA_512_WITH_RSA_ENCRYPTION | ECDSA_WITH_SHA_512 => Some(Hash::Sha512),
+            _ => None,
+        }
+    }
+
+    impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Stream<S> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Stream<S> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -549,12 +751,35 @@ mod tests {
                 "{local}"
             );
         }
-        assert_eq!(server(remote).unwrap(), "db.example.com:5432");
-        assert_eq!(server("postgres://u:p@[::1]:5433/app").unwrap(), "::1:5433");
-        // a URL without TLS reports nothing, even when another connection to its server has it
+        // hostaddr is where it connects: a remote address isn't local whatever the host name
         assert_eq!(
-            server("postgres://u:p@db.example.com/main?sslmode=disable"),
-            None
+            mode_after(
+                "postgres://u:p@localhost/app?hostaddr=203.0.113.10",
+                KeyExchange::PqRequired
+            )
+            .unwrap(),
+            SslMode::Require
         );
+        assert!(
+            mode_after(
+                "postgres://u:p@localhost/app?hostaddr=203.0.113.10&sslmode=disable",
+                KeyExchange::PqRequired
+            )
+            .is_err()
+        );
+        for local in [
+            "postgresql:///app?user=u&hostaddr=127.0.0.1&sslmode=disable",
+            "postgres://u:p@localhost./app?sslmode=disable",
+        ] {
+            assert!(
+                mode_after(local, KeyExchange::PqRequired).is_ok(),
+                "{local}"
+            );
+            assert!(is_local(local), "{local}");
+        }
+        assert!(!is_local(remote));
+        assert!(!is_local(
+            "postgres://u:p@localhost/app?hostaddr=203.0.113.10"
+        ));
     }
 }

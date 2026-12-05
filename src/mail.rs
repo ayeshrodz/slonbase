@@ -63,6 +63,12 @@ impl Mailer for SmtpMailer {
                 .port(smtp.port)
                 .tls(if smtp.tls {
                     Tls::Wrapper(tls_parameters)
+                } else if crate::tls::mode() == crate::tls::KeyExchange::PqRequired
+                    && !local_host(&smtp.host)
+                {
+                    // as for the database: a server that doesn't offer STARTTLS (or a network
+                    // that strips it) is refused rather than sent mail and credentials in the clear
+                    Tls::Required(tls_parameters)
                 } else {
                     Tls::Opportunistic(tls_parameters)
                 });
@@ -230,6 +236,15 @@ pub fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Whether an SMTP host is this machine (`localhost` or a loopback address).
+fn local_host(host: &str) -> bool {
+    host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]

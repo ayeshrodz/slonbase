@@ -2,7 +2,7 @@
 
 # Static (musl) build, so the final image needs nothing but the binary.
 FROM rust:1.99-alpine AS build
-RUN apk add --no-cache musl-dev python3
+RUN apk add --no-cache musl-dev linux-headers python3
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

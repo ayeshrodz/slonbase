@@ -264,16 +264,21 @@ S3, OAuth2 providers and webhooks.
   already needed. It costs about 2 KB and
   a few dozen microseconds when a connection opens; pooled connections stay open, so requests
   don't pay it.
-- **`pq_required`** offers X25519MLKEM768 only: a server without it is refused, with a TLS
-  error. Use it once every server slonbase connects to supports it. A database on another
-  machine must then be reached over TLS: `sslmode=prefer` (the default) is taken as `require`,
-  so a server that declines TLS is refused, and `sslmode=disable` is an error. A Unix socket or
-  a loopback address is left as it is.
+- **`pq_required`** offers X25519MLKEM768 only, over TLS 1.3: a server without it is refused,
+  with a TLS error. Use it once every server slonbase connects to supports it. A database on
+  another machine must then be reached over TLS: `sslmode=prefer` (the default) is taken as
+  `require`, so a server that declines TLS is refused, and `sslmode=disable` is an error (with
+  `hostaddr`, it's that address that counts). An SMTP server on another machine must offer
+  STARTTLS, or the mail isn't sent, rather than going out in the clear. A Unix socket,
+  `localhost` or a loopback address is left as it is.
 - **`classical`** offers X25519, P-256 and P-384 only, as before 2.8. The Health page and
   `GET /api/settings/warnings` list it (`tlsClassical`).
 
-The Health page shows which group the connection to this installation's database server
-negotiated. PostgreSQL offers
+The Health page shows which group a connection to this installation's database negotiates: it
+opens one of its own (at most once a minute), so the answer is about slonbase's own connection
+even behind a pooler, and a group is shown only once the handshake, certificate check
+included, has succeeded. It warns when a database on another machine is reached without TLS.
+PostgreSQL offers
 X25519MLKEM768 from version 18, built with OpenSSL 3.5 or later, when `ssl_groups` lists it:
 
 ```ini
