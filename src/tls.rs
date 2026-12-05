@@ -4,14 +4,17 @@
 //! The provider is aws-lc-rs, which offers the hybrid post-quantum key exchange
 //! X25519MLKEM768 (X25519 with ML-KEM-768, FIPS 203) first. A recording of the traffic can't be
 //! decrypted later by a quantum computer, as long as one of the two halves holds. Servers that
-//! don't support it still get an X25519 share in the same first message, so they connect with
-//! no extra round trip. `security.tls_key_exchange` chooses:
+//! don't support it still get an X25519 share in the same first message, so those that take
+//! X25519 connect with no extra round trip; one that only takes P-256 (PostgreSQL 17 and earlier
+//! by default) asks for it in a second round trip, as it did before. `security.tls_key_exchange`
+//! chooses:
 //!
 //! - `hybrid` (the default): X25519MLKEM768 first, then the classical groups;
 //! - `pq_required`: X25519MLKEM768 only, so a server without it is refused;
 //! - `classical`: the classical groups only (X25519, P-256, P-384), as before 2.8.
 //!
-//! The group each kind of connection last negotiated is kept for the Health page.
+//! The group each database server, and each other kind of connection, last negotiated is kept
+//! for the Health page.
 
 use std::fmt;
 use std::sync::Arc;
@@ -80,18 +83,44 @@ pub fn mode() -> KeyExchange {
 
 /// What a connection is to, for the record of what it negotiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Peer {
-    Database = 0,
-    Http = 1,
-    Smtp = 2,
+pub enum Peer<'a> {
+    /// A PostgreSQL server, by its address (`host:port`, see `db::server`): each is recorded
+    /// apart, so the main database and a project's on another server don't mix.
+    Database(&'a str),
+    Http,
+    Smtp,
 }
 
-/// The last negotiated group of each [`Peer`], as its TLS code (0: none yet).
-static NEGOTIATED: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// Where a negotiated group is noted, as its TLS code (0: none yet).
+type Slot = &'static AtomicU32;
+
+static HTTP: AtomicU32 = AtomicU32::new(0);
+static SMTP: AtomicU32 = AtomicU32::new(0);
+
+/// The slot of `peer`: one per database server (a few, made once each).
+fn slot(peer: Peer<'_>) -> Slot {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static DATABASES: LazyLock<Mutex<HashMap<String, Slot>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    match peer {
+        Peer::Http => &HTTP,
+        Peer::Smtp => &SMTP,
+        Peer::Database(server) => {
+            let mut slots = DATABASES.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = slots.get(server) {
+                return slot;
+            }
+            let slot: Slot = Box::leak(Box::new(AtomicU32::new(0)));
+            slots.insert(server.to_string(), slot);
+            slot
+        }
+    }
+}
 
 /// The group a connection to `peer` negotiated last, since this process started.
-pub fn negotiated(peer: Peer) -> Option<NamedGroup> {
-    match NEGOTIATED[peer as usize].load(Ordering::Relaxed) {
+pub fn negotiated(peer: Peer<'_>) -> Option<NamedGroup> {
+    match slot(peer).load(Ordering::Relaxed) {
         0 => None,
         code => Some(NamedGroup::from(code as u16)),
     }
@@ -109,11 +138,11 @@ pub fn group_name(group: NamedGroup) -> String {
 }
 
 /// The provider for connections to `peer`, with the groups [`mode`] allows.
-pub fn provider(peer: Peer) -> CryptoProvider {
-    provider_with(mode(), peer)
+pub fn provider(peer: Peer<'_>) -> CryptoProvider {
+    provider_with(mode(), slot(peer))
 }
 
-fn provider_with(mode: KeyExchange, peer: Peer) -> CryptoProvider {
+fn provider_with(mode: KeyExchange, slot: Slot) -> CryptoProvider {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     let groups: Vec<&'static dyn SupportedKxGroup> = match mode {
         KeyExchange::Hybrid => {
@@ -131,13 +160,13 @@ fn provider_with(mode: KeyExchange, peer: Peer) -> CryptoProvider {
     };
     provider.kx_groups = groups
         .into_iter()
-        .map(|inner| recorded(inner, peer))
+        .map(|inner| recorded(inner, slot))
         .collect();
     provider
 }
 
 /// A client config for connections to `peer`, trusting `roots`.
-pub fn client_config(peer: Peer, roots: rustls::RootCertStore) -> rustls::ClientConfig {
+pub fn client_config(peer: Peer<'_>, roots: rustls::RootCertStore) -> rustls::ClientConfig {
     rustls::ClientConfig::builder_with_provider(Arc::new(provider(peer)))
         .with_safe_default_protocol_versions()
         .expect("aws-lc-rs supports the default protocol versions")
@@ -145,24 +174,24 @@ pub fn client_config(peer: Peer, roots: rustls::RootCertStore) -> rustls::Client
         .with_no_client_auth()
 }
 
-/// The recording wrappers, one per group and peer, made once (a provider holds `&'static`).
-fn recorded(inner: &'static dyn SupportedKxGroup, peer: Peer) -> &'static dyn SupportedKxGroup {
+/// The recording wrappers, one per group and slot, made once (a provider holds `&'static`).
+fn recorded(inner: &'static dyn SupportedKxGroup, slot: Slot) -> &'static dyn SupportedKxGroup {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
-    type Key = (u16, u8);
+    type Key = (u16, usize);
     static MADE: LazyLock<Mutex<HashMap<Key, &'static Recorded>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
-    let key = (u16::from(inner.name()), peer as u8);
+    let key = (u16::from(inner.name()), std::ptr::from_ref(slot) as usize);
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     *made
         .entry(key)
-        .or_insert_with(|| Box::leak(Box::new(Recorded { inner, peer })))
+        .or_insert_with(|| Box::leak(Box::new(Recorded { inner, slot })))
 }
 
 /// A group that notes, when a key exchange completes, which group it was.
 struct Recorded {
     inner: &'static dyn SupportedKxGroup,
-    peer: Peer,
+    slot: Slot,
 }
 
 impl fmt::Debug for Recorded {
@@ -175,7 +204,7 @@ impl SupportedKxGroup for Recorded {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         Ok(Box::new(Active {
             inner: self.inner.start()?,
-            peer: self.peer,
+            slot: self.slot,
         }))
     }
 
@@ -194,18 +223,18 @@ impl SupportedKxGroup for Recorded {
 
 struct Active {
     inner: Box<dyn ActiveKeyExchange>,
-    peer: Peer,
+    slot: Slot,
 }
 
-fn note(peer: Peer, group: NamedGroup) {
-    NEGOTIATED[peer as usize].store(u32::from(u16::from(group)), Ordering::Relaxed);
+fn note(slot: Slot, group: NamedGroup) {
+    slot.store(u32::from(u16::from(group)), Ordering::Relaxed);
 }
 
 impl ActiveKeyExchange for Active {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
         let group = self.inner.group();
         let secret = self.inner.complete(peer_pub_key)?;
-        note(self.peer, group);
+        note(self.slot, group);
         Ok(secret)
     }
 
@@ -218,7 +247,7 @@ impl ActiveKeyExchange for Active {
         let secret = self
             .inner
             .complete_for_tls_version(peer_pub_key, tls_version)?;
-        note(self.peer, group);
+        note(self.slot, group);
         Ok(secret)
     }
 
@@ -234,7 +263,7 @@ impl ActiveKeyExchange for Active {
         let group = self.inner.hybrid_component().map(|(g, _)| g);
         let secret = self.inner.complete_hybrid_component(peer_pub_key)?;
         if let Some(group) = group {
-            note(self.peer, group);
+            note(self.slot, group);
         }
         Ok(secret)
     }
@@ -261,14 +290,14 @@ mod tests {
 
     #[test]
     fn groups_follow_the_setting() {
-        let hybrid = names(&provider_with(KeyExchange::Hybrid, Peer::Http));
+        let hybrid = names(&provider_with(KeyExchange::Hybrid, slot(Peer::Http)));
         assert_eq!(hybrid[0], "X25519MLKEM768");
         assert!(hybrid.contains(&"X25519".to_string()));
         assert_eq!(
-            names(&provider_with(KeyExchange::PqRequired, Peer::Http)),
+            names(&provider_with(KeyExchange::PqRequired, slot(Peer::Http))),
             ["X25519MLKEM768"]
         );
-        let classical = names(&provider_with(KeyExchange::Classical, Peer::Http));
+        let classical = names(&provider_with(KeyExchange::Classical, slot(Peer::Http)));
         assert!(classical.iter().all(|n| !n.contains("MLKEM")));
         assert_eq!(classical[0], "X25519");
     }
@@ -293,6 +322,7 @@ mod tests {
     fn handshake(
         client: KeyExchange,
         server: &[&'static dyn SupportedKxGroup],
+        peer: Peer<'_>,
     ) -> Result<NamedGroup, Error> {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_file_iter(format!("{FIXTURES}/ca.pem")).unwrap() {
@@ -300,7 +330,7 @@ mod tests {
         }
         let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider_with(
             client,
-            Peer::Smtp,
+            slot(peer),
         )))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -321,7 +351,7 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .unwrap();
-        NEGOTIATED[Peer::Smtp as usize].store(0, Ordering::Relaxed);
+        slot(peer).store(0, Ordering::Relaxed);
         let mut c =
             ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
                 .unwrap();
@@ -347,7 +377,7 @@ mod tests {
                 break;
             }
         }
-        let recorded = negotiated(Peer::Smtp).expect("a group was recorded");
+        let recorded = negotiated(peer).expect("a group was recorded");
         assert_eq!(
             Some(recorded),
             c.negotiated_key_exchange_group().map(|g| g.name())
@@ -362,28 +392,34 @@ mod tests {
         let classical = [X25519, SECP256R1];
         // post-quantum where the server offers it
         assert_eq!(
-            handshake(KeyExchange::Hybrid, &modern).unwrap(),
+            handshake(KeyExchange::Hybrid, &modern, Peer::Smtp).unwrap(),
             NamedGroup::X25519MLKEM768
         );
         // the classical half of the same first message, with a server that doesn't
         assert_eq!(
-            handshake(KeyExchange::Hybrid, &classical).unwrap(),
+            handshake(KeyExchange::Hybrid, &classical, Peer::Smtp).unwrap(),
             NamedGroup::X25519
         );
         assert_eq!(
-            handshake(KeyExchange::Hybrid, &[SECP256R1]).unwrap(),
+            handshake(KeyExchange::Hybrid, &[SECP256R1], Peer::Smtp).unwrap(),
             NamedGroup::secp256r1
         );
         // required: refused without it
         assert_eq!(
-            handshake(KeyExchange::PqRequired, &modern).unwrap(),
+            handshake(KeyExchange::PqRequired, &modern, Peer::Smtp).unwrap(),
             NamedGroup::X25519MLKEM768
         );
-        assert!(handshake(KeyExchange::PqRequired, &classical).is_err());
+        assert!(handshake(KeyExchange::PqRequired, &classical, Peer::Smtp).is_err());
         // classical: never post-quantum
         assert_eq!(
-            handshake(KeyExchange::Classical, &modern).unwrap(),
+            handshake(KeyExchange::Classical, &modern, Peer::Smtp).unwrap(),
             NamedGroup::X25519
         );
+        // each database server is recorded apart
+        let (main, other) = (Peer::Database("main:5432"), Peer::Database("other:5432"));
+        handshake(KeyExchange::Hybrid, &classical, main).unwrap();
+        handshake(KeyExchange::Hybrid, &modern, other).unwrap();
+        assert_eq!(negotiated(main), Some(NamedGroup::X25519));
+        assert_eq!(negotiated(other), Some(NamedGroup::X25519MLKEM768));
     }
 }

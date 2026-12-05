@@ -28,7 +28,9 @@ async fn negotiate(url: &str, mode: KeyExchange) -> anyhow::Result<NamedGroup> {
         match pool.get().await {
             Ok(client) => {
                 client.query_one("SELECT 1", &[]).await?;
-                return negotiated(Peer::Database).ok_or_else(|| anyhow::anyhow!("not over TLS"));
+                let server = slonbase::db::server(url);
+                return negotiated(Peer::Database(&server))
+                    .ok_or_else(|| anyhow::anyhow!("not over TLS"));
             }
             Err(e) => last = Some(e),
         }
