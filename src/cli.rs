@@ -715,19 +715,25 @@ async fn migrate_command(
 /// from its folder are dropped and only its owner (`OWNER RIGHTS`) is granted access, with
 /// `icacls` from the system directory (not one found on the `PATH`).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn owner_only(path: &std::path::Path) -> Result<()> {
+fn owner_only(path: &std::path::Path, folder: bool) -> Result<()> {
     let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let icacls = std::path::Path::new(&system)
         .join("System32")
         .join("icacls.exe");
     let output = std::process::Command::new(&icacls)
         .arg(path)
-        .args(["/inheritance:r", "/grant:r", "*S-1-3-4:F"])
+        .args(["/inheritance:r", "/grant:r"])
+        // a folder passes its entry on to the files created in it
+        .arg(if folder {
+            "*S-1-3-4:(OI)(CI)F"
+        } else {
+            "*S-1-3-4:F"
+        })
         .output()
         .with_context(|| format!("running {}", icacls.display()))?;
     if !output.status.success() {
         anyhow::bail!(
-            "could not make {} readable by its owner only ({}): it was not written",
+            "could not make {} readable by its owner only ({})",
             path.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         );
@@ -738,39 +744,35 @@ fn owner_only(path: &std::path::Path) -> Result<()> {
 /// `slonbase backup keygen`: writes a new identity file (readable by its owner only) and
 /// prints its recipient.
 fn backup_keygen(out: &std::path::Path) -> Result<()> {
-    use std::io::Write;
     let identity = crate::backup_crypt::Identity::generate()?;
     let text = identity.to_file()?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(out)
-        .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
-    // on Windows a new file takes its folder's permissions: make it its owner's only before the
-    // key is written to it
+    if out.symlink_metadata().is_ok() {
+        anyhow::bail!("writing {}: it must not exist yet", out.display());
+    }
+    let staging = PrivateDir::next_to(out)?;
+    let written = staging.path.join("identity");
+    write_private(&written, text.as_bytes())
+        .with_context(|| format!("writing {}", out.display()))?;
+    // a hard link puts the finished file in place without replacing one that appeared meanwhile,
+    // and keeps its permissions
+    match std::fs::hard_link(&written, out) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(e)
+                .with_context(|| format!("writing {} (it must not exist yet)", out.display()));
+        }
+        // a file system without hard links: moved instead, which keeps its permissions too
+        Err(_) => {
+            std::fs::rename(&written, out).with_context(|| format!("writing {}", out.display()))?
+        }
+    }
+    // the entry inherited from the private folder becomes the file's own
     #[cfg(windows)]
-    if let Err(err) = owner_only(out) {
-        drop(file);
+    if let Err(err) = owner_only(out, false) {
         let _ = std::fs::remove_file(out);
         return Err(err);
     }
-    if let Err(err) = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        // a partial identity is useless, and would make the next attempt refuse the path
-        drop(file);
-        if let Err(removing) = std::fs::remove_file(out) {
-            anyhow::bail!(
-                "writing {} failed ({err}), and so did removing the partial file ({removing}): \
-                 delete it before trying again",
-                out.display()
-            );
-        }
-        return Err(err).with_context(|| format!("writing {}", out.display()));
-    }
+    drop(staging);
     println!(
         "Wrote the identity file {}: move it off this server and keep it safe; \
          restoring the backups encrypted for it needs it.\n\n\
@@ -780,6 +782,68 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
         identity.recipient()
     );
     Ok(())
+}
+
+/// Creates `path` (new, readable by its owner only) and writes `bytes` to it.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// A new folder next to a file being written that only its owner may open, removed with what is
+/// left in it when dropped. On Windows a new file takes its folder's permissions when it is
+/// created, so one created in here is its owner's only from the start: there is no moment in
+/// which another account could open it (and keep the handle once its permissions change).
+struct PrivateDir {
+    path: std::path::PathBuf,
+}
+
+impl PrivateDir {
+    fn next_to(file: &std::path::Path) -> Result<Self> {
+        let dir = match file.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => std::path::Path::new("."),
+        };
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        loop {
+            let mut tag = [0u8; 6];
+            aws_lc_rs::rand::fill(&mut tag).map_err(|_| anyhow::anyhow!("no randomness"))?;
+            let suffix: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+            let path = dir.join(format!(".{name}.{suffix}.partial"));
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&path) {
+                Ok(()) => {
+                    let staging = Self { path };
+                    // only what is created after this inherits the owner-only entry
+                    #[cfg(windows)]
+                    owner_only(&staging.path, true)?;
+                    return Ok(staging);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("creating a folder in {}", dir.display()));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {
@@ -1301,27 +1365,77 @@ fn restart_process() -> Result<()> {
 
 #[cfg(all(test, windows))]
 mod windows_tests {
-    #[test]
-    fn identity_files_are_their_owners_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("backup.identity");
-        super::backup_keygen(&out).unwrap();
+    fn acl(path: &std::path::Path) -> String {
         let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         let listed = std::process::Command::new(
             std::path::Path::new(&system)
                 .join("System32")
                 .join("icacls.exe"),
         )
-        .arg(&out)
+        .arg(path)
         .output()
         .unwrap();
         // the listing starts with the path, which may hold `Users` itself
-        let acl = String::from_utf8_lossy(&listed.stdout).replace(&out.display().to_string(), "");
+        String::from_utf8_lossy(&listed.stdout).replace(&path.display().to_string(), "")
+    }
+
+    /// A file is its owner's only from the moment it is created in the private folder, before
+    /// anything is written to it: no other account can open it in between.
+    #[test]
+    fn files_are_created_their_owners_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = super::PrivateDir::next_to(&dir.path().join("backup.identity")).unwrap();
+        let file = staging.path.join("identity");
+        let _open = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .unwrap();
+        let acl = acl(&file);
+        assert!(acl.contains("OWNER RIGHTS"), "{acl}");
+        for other in ["Users", "Everyone", "Administrators", "SYSTEM"] {
+            assert!(!acl.contains(other), "{other} in {acl}");
+        }
+        let path = staging.path.clone();
+        drop(staging);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn identity_files_are_their_owners_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("backup.identity");
+        super::backup_keygen(&out).unwrap();
+        let acl = acl(&out);
         // nothing inherited from the folder (its owner, SYSTEM, Administrators, ...), only the
         // owner's own entry
         assert!(acl.contains("OWNER RIGHTS"), "{acl}");
         for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
             assert!(!acl.contains(other), "{other} in {acl}");
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn identity_files_are_their_owners_only_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("backup.identity");
+        super::backup_keygen(&out).unwrap();
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        crate::backup_crypt::Identity::parse(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let first = std::fs::read(&out).unwrap();
+        assert!(super::backup_keygen(&out).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), first);
+        // nothing but the identity is left in the folder
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["backup.identity"]);
     }
 }
