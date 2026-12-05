@@ -617,28 +617,31 @@ fn header_part(
     Ok(())
 }
 
-/// Reads the rest of the header (the mode's `len` bytes and the nonce prefix) and checks that
-/// the file (`size` bytes) still holds at least a chunk's tag after it, so a cut-off file is
-/// turned away before any costly key derivation.
+/// Reads the rest of the header (the mode's `len` bytes and the nonce prefix), then the first
+/// `TAG` bytes after it into `ahead`: an input cut off before a chunk's tag (a file or a pipe)
+/// is turned away before any costly key derivation. The caller replays `ahead` in front of the
+/// rest of the input.
 fn header_rest(
     input: &mut impl Read,
     header: &mut Vec<u8>,
     len: usize,
-    size: u64,
+    ahead: &mut [u8; TAG],
 ) -> Result<(), DecryptError> {
     header_part(input, header, len + NONCE_PREFIX)?;
-    if size < (header.len() + TAG) as u64 {
+    if read_full(input, ahead)? < TAG {
         return Err(DecryptError::Rejected);
     }
     Ok(())
 }
 
-/// Reads the header and derives the content key; returns them with the nonce prefix.
+/// Reads the header and derives the content key; returns them with the nonce prefix and the
+/// first `TAG` bytes read after the header, which belong to the first chunk.
+#[allow(clippy::type_complexity)]
 fn open_header(
     input: &mut impl Read,
-    size: u64,
     keys: &Keys<'_>,
-) -> Result<(Vec<u8>, LessSafeKey, [u8; NONCE_PREFIX]), DecryptError> {
+) -> Result<(Vec<u8>, LessSafeKey, [u8; NONCE_PREFIX], [u8; TAG]), DecryptError> {
+    let mut ahead = [0u8; TAG];
     let mut header = Vec::with_capacity(MAGIC.len() + 2 + 1200);
     header.resize(MAGIC.len() + 1, 0);
     if read_full(input, &mut header)? < header.len() || &header[..MAGIC.len()] != MAGIC {
@@ -647,7 +650,7 @@ fn open_header(
     let key = match header[MAGIC.len()] {
         FORMAT_1 => {
             let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
-            header_rest(input, &mut header, 4 + SALT, size)?;
+            header_rest(input, &mut header, 4 + SALT, &mut ahead)?;
             let at = MAGIC.len() + 1;
             let iterations = u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
             // a damaged header can't make the key derivation take forever
@@ -662,7 +665,7 @@ fn open_header(
             match header[MAGIC.len() + 1] {
                 MODE_PASSPHRASE => {
                     let passphrase = keys.passphrase.ok_or(DecryptError::NeedsPassphrase)?;
-                    header_rest(input, &mut header, 4 + 4 + 1 + SALT, size)?;
+                    header_rest(input, &mut header, 4 + 4 + 1 + SALT, &mut ahead)?;
                     let at = MAGIC.len() + 2;
                     let memory =
                         u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
@@ -691,7 +694,7 @@ fn open_header(
                         input,
                         &mut header,
                         FINGERPRINT + X25519_LEN + MLKEM_CIPHERTEXT,
-                        size,
+                        &mut ahead,
                     )?;
                     let at = MAGIC.len() + 2;
                     let recipient = &identity.recipient;
@@ -722,7 +725,7 @@ fn open_header(
     let prefix = header[header.len() - NONCE_PREFIX..]
         .try_into()
         .expect("7 bytes");
-    Ok((header, key, prefix))
+    Ok((header, key, prefix, ahead))
 }
 
 /// Decrypts `src` (an encrypted backup) into `dst` (blocking). The archive is written to a new
@@ -730,18 +733,12 @@ fn open_header(
 /// `dst` is either the whole archive, private (even when a file was there before), or left as
 /// it was.
 pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), DecryptError> {
-    let file = std::fs::File::open(src)?;
-    let metadata = file.metadata()?;
-    // a pipe (`<(...)`) has no length: its tag is then checked when the chunk is read
-    let size = if metadata.is_file() {
-        metadata.len()
-    } else {
-        u64::MAX
-    };
-    let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, file);
-    let (header, key, prefix) = open_header(&mut input, size, keys)?;
+    // read, not measured, so a pipe (`<(...)`) is checked the same way as a file
+    let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, std::fs::File::open(src)?);
+    let (header, key, prefix, ahead) = open_header(&mut input, keys)?;
 
     let (output, partial) = private_file_next_to(dst)?;
+    let mut input = (&ahead[..]).chain(input);
     let result = decrypt_chunks(&mut input, output, &header, &key, &prefix)
         .and_then(|()| std::fs::rename(&partial, dst).map_err(DecryptError::from));
     if result.is_err() {
@@ -779,7 +776,7 @@ fn private_file_next_to(dst: &Path) -> std::io::Result<(std::fs::File, std::path
 }
 
 fn decrypt_chunks(
-    input: &mut BufReader<std::fs::File>,
+    input: &mut impl BufRead,
     output: std::fs::File,
     header: &[u8],
     key: &LessSafeKey,
@@ -954,6 +951,58 @@ mod tests {
         decrypt_file(&fifo, &out, &with_pass()).unwrap();
         writer.join().unwrap().unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), data);
+    }
+
+    /// A pipe cut off before the first tag is turned away before any key work: even an identity
+    /// the backup isn't for gets `Rejected`, which is checked before the fingerprint.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_pipe_is_refused_before_the_key_is_derived() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, sealed, out) = (
+            dir.path().join("plain"),
+            dir.path().join("sealed"),
+            dir.path().join("out"),
+        );
+        let identity = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        std::fs::write(&plain, b"some data").unwrap();
+        encrypt_file(
+            &plain,
+            &sealed,
+            &Sealer::Recipient(identity.recipient().clone()),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&sealed).unwrap();
+        let header = header_len(&Sealer::Recipient(identity.recipient().clone()));
+        for (n, cut) in [header, header + TAG - 1].into_iter().enumerate() {
+            for who in [&identity, &other] {
+                let fifo = dir
+                    .path()
+                    .join(format!("fifo{n}{}", std::ptr::eq(who, &other)));
+                assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(&fifo)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                let writer = {
+                    let (part, fifo) = (bytes[..cut].to_vec(), fifo.clone());
+                    std::thread::spawn(move || std::fs::write(&fifo, part))
+                };
+                let keys = Keys {
+                    passphrase: None,
+                    identity: Some(who),
+                };
+                assert!(matches!(
+                    decrypt_file(&fifo, &out, &keys),
+                    Err(DecryptError::Rejected)
+                ));
+                writer.join().unwrap().unwrap();
+                assert!(!out.exists());
+            }
+        }
     }
 
     #[test]
