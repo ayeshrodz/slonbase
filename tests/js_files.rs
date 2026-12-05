@@ -243,6 +243,8 @@ async fn template_files_are_read_only_from_the_hooks_directories() {
     assert_eq!(res["ok"], "<p>Hello you</p>", "{res}");
     for path in [
         outside.path().join("secret.html").display().to_string(),
+        outside.path().join("missing.html").display().to_string(),
+        // whether or not the file exists on this system (macOS has no /etc/hostname)
         "../../../../../../../../../etc/hostname".to_string(),
     ] {
         let res = get(&app, &format!("/api/ft/tpl?path={path}")).await;

@@ -14,6 +14,11 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **Hooks can't probe for files outside their directories.** `$template.loadFiles`,
+  `$os.readFile` and `dirFS` gave a missing file a different error ("No such file") from one
+  outside the hooks directory or `hooks.files_dir`, so a hook could tell which files exist
+  elsewhere. Both now get the same answer. (Found because macOS has no `/etc/hostname`.)
+
 - **Hook handlers waiting on handlers could deadlock the runtime pool**
   ([#195](https://github.com/ayeshrodz/slonbase/issues/195)). A handler waiting in `e.next()` or a
   nested `$app.save` holds a runtime, so enough chains at once left every runtime waiting for a

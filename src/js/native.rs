@@ -608,18 +608,23 @@ fn read_text_file(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     // as modules are: the real path (links followed) must be inside the hooks directory, or the
     // one `hooks.files_dir` names, so a path a hook builds from what a client sent (`..`, an
     // absolute path) can't read other files
-    let path = crate::fsutil::canonicalize(&joined)
-        .map_err(|e| bad(format!("Failed to read {}: {e}.", joined.display())))?;
+    // a missing file and one outside get the same answer, so a hook can't use the error to
+    // find out which files exist elsewhere
+    let refused = || {
+        bad(format!(
+            "{} can't be read: it is missing or outside the hooks directory (and \
+             hooks.files_dir).",
+            joined.display()
+        ))
+    };
+    let path = crate::fsutil::canonicalize(&joined).map_err(|_| refused())?;
     let allowed = inside(&shared.dir, &path)
         || shared
             .files_dir
             .as_ref()
             .is_some_and(|root| crate::fsutil::is_within(&path, root));
     if !allowed {
-        return Err(bad(format!(
-            "{} is outside the hooks directory (and hooks.files_dir).",
-            joined.display()
-        )));
+        return Err(refused());
     }
     let size = std::fs::metadata(&path)
         .map_err(|e| bad(format!("Failed to read {}: {e}.", path.display())))?
@@ -655,9 +660,12 @@ fn fs_path_within(shared: &Shared, path: &str, within: &str) -> Result<PathBuf, 
     } else {
         root.join(given)
     };
-    let real = crate::fsutil::canonicalize(&joined).map_err(|e| bad(format!("{path}: {e}.")))?;
+    // a missing path and one outside get the same answer, so a hook can't use the error to
+    // find out which files exist elsewhere
+    let refused = || bad(format!("{path} is missing or outside hooks.files_dir."));
+    let real = crate::fsutil::canonicalize(&joined).map_err(|_| refused())?;
     if !crate::fsutil::is_within(&real, root) {
-        return Err(bad(format!("{path} is outside hooks.files_dir.")));
+        return Err(refused());
     }
     if !within.is_empty() {
         let narrow = fs_path(shared, within)?;
