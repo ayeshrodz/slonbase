@@ -25,8 +25,28 @@ changes, listed in its **Upgrading** section.
   the database negotiates (PostgreSQL 18 with OpenSSL 3.5 offers it), and warns when a database
   on another machine is reached without TLS. TLS now uses aws-lc-rs instead of ring: throughput is unchanged, and the binary is
   about 2.5 MB larger.
+- **Backups only an offline key can decrypt.** `slonbase backup keygen` writes an identity file
+  and prints a recipient; with `backups.recipient` (`SLONBASE_BACKUPS_RECIPIENT`) set, new backups
+  are encrypted for it with X25519 combined with ML-KEM-768, so the stored backups can't be read
+  without the identity, by the server or whoever takes it over, nor by a quantum computer later,
+  as long as the identity stays off the server. Restoring asks for the identity file in the
+  dashboard (used once, never stored), takes `{"identity"}` in
+  `POST /api/backups/{key}/restore`, and `slonbase decrypt-backup --identity` decrypts one
+  offline: if the server may no longer be trusted, decrypt offline rather than give it the
+  identity. A backup's archive is still plain on the server's disk while it is made, and a
+  restore's while it is applied. `security.require_backup_encryption` (on with the hardened profile) refuses to write
+  an unencrypted backup. Passphrase-encrypted backups now derive their key with Argon2id instead
+  of PBKDF2; older backups still restore, and an encrypted backup takes no longer to make.
+  A backup header's Argon2id cost is capped (256 MiB, 8 passes, 4 lanes, 1 GiB-passes in all) and
+  one key derivation runs at a time, so a crafted upload can't exhaust memory. The restore body,
+  which may hold the identity, is never shown to `routerUse` hooks.
 
 ### Security
+
+- **Hooks can't probe for files outside their directories.** `$template.loadFiles`,
+  `$os.readFile` and `dirFS` gave a missing file a different error ("No such file") from one
+  outside the hooks directory or `hooks.files_dir`, so a hook could tell which files exist
+  elsewhere. Both now get the same answer. (Found because macOS has no `/etc/hostname`.)
 
 - **Hook handlers waiting on handlers could deadlock the runtime pool**
   ([#195](https://github.com/ayeshrodz/slonbase/issues/195)). A handler waiting in `e.next()` or a

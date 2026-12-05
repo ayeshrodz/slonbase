@@ -260,6 +260,9 @@ async fn create_unhooked(core: &Core, name: &str) -> Result<(), BackupError> {
     if !valid_name(name) {
         return Err(BackupError::Invalid("Invalid backup name.".into()));
     }
+    if core.backup_sealer.is_none() && core.backup_encryption_required {
+        return Err(BackupError::Invalid(UNENCRYPTED_REFUSED.into()));
+    }
     let target = storage(core);
     if target.exists(name).await.map_err(BackupError::Other)? {
         return Err(BackupError::Invalid(format!(
@@ -387,55 +390,75 @@ async fn create_locked(core: &Core, name: &str, target: &Storage) -> Result<()> 
     target.put_file(name, &stored).await?;
     tracing::info!(
         backup = %name,
-        encrypted = core.backup_key.is_some(),
+        encrypted = core.backup_sealer.is_some(),
         elapsed = ?started.elapsed(),
         "created a backup"
     );
     Ok(())
 }
 
-/// The file to store for an archive: encrypted with the backups encryption key, when there's
-/// one (see [`crate::backup_crypt`]).
+/// The file to store for an archive: encrypted for the backups recipient or with the backups
+/// encryption key, when there's one (see [`crate::backup_crypt`]).
 async fn sealed(core: &Core, archive: &Path) -> Result<PathBuf> {
-    let Some(key) = core.backup_key.clone() else {
+    let Some(sealer) = core.backup_sealer.clone() else {
+        if core.backup_encryption_required {
+            bail!(
+                "backups must be encrypted (security.require_backup_encryption): set \
+                 backups.recipient (from `slonbase backup keygen`) or backups.encryption_key"
+            );
+        }
         return Ok(archive.to_path_buf());
     };
     let (src, dst) = (archive.to_path_buf(), archive.with_extension("enc"));
     let out = dst.clone();
-    tokio::task::spawn_blocking(move || crate::backup_crypt::encrypt_file(&src, &out, &key))
+    tokio::task::spawn_blocking(move || crate::backup_crypt::encrypt_file(&src, &out, &sealer))
         .await??;
     Ok(dst)
 }
 
+const UNENCRYPTED_REFUSED: &str = "Backups must be encrypted (security.require_backup_encryption), \
+     and no backups recipient or encryption key is set.";
+
+/// The secret half of an offline backup key, given for one restore.
+pub type RestoreIdentity = Option<Arc<crate::backup_crypt::Identity>>;
+
 /// The archive of a stored or uploaded backup: the file itself, or decrypted next to it when
-/// it's encrypted.
-async fn opened(core: &Core, file: &Path) -> Result<PathBuf, BackupError> {
+/// it's encrypted (with the backups encryption key, or `identity`).
+async fn opened(
+    core: &Core,
+    file: &Path,
+    identity: RestoreIdentity,
+) -> Result<PathBuf, BackupError> {
+    use crate::backup_crypt::{DecryptError, Keys};
     let key = core.backup_key.clone();
     let file = file.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<PathBuf, BackupError> {
         if !crate::backup_crypt::is_encrypted(&file).map_err(BackupError::Other)? {
             return Ok(file);
         }
-        let key = key.ok_or_else(|| {
-            BackupError::Invalid(
-                "The backup is encrypted: set the backups encryption key \
-                 (SLONBASE_BACKUPS_ENCRYPTION_KEY) to restore it."
-                    .into(),
-            )
-        })?;
         let archive = file.with_extension("decrypted.zip");
-        match crate::backup_crypt::decrypt_file(&file, &archive, &key) {
+        let keys = Keys {
+            passphrase: key.as_deref(),
+            identity: identity.as_deref(),
+        };
+        match crate::backup_crypt::decrypt_file(&file, &archive, &keys) {
             Ok(()) => Ok(archive),
-            Err(crate::backup_crypt::DecryptError::Rejected) => Err(BackupError::Invalid(
-                "The backup couldn't be decrypted: the encryption key is wrong, or the file \
-                 is damaged."
-                    .into(),
-            )),
-            Err(crate::backup_crypt::DecryptError::Other(e)) => Err(BackupError::Other(e)),
+            Err(DecryptError::Other(e)) => Err(BackupError::Other(e)),
+            // unsupported, a wrong or missing key, or a damaged file: the request's fault
+            Err(e) => Err(BackupError::Invalid(capitalized(&e.to_string()))),
         }
     })
     .await
     .map_err(|e| BackupError::Other(e.into()))?
+}
+
+/// A message as a sentence.
+fn capitalized(message: &str) -> String {
+    let mut chars = message.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
 }
 
 fn write_zip(path: &Path, manifest: &Manifest, dir: &Path, files: Option<&Path>) -> Result<()> {
@@ -665,6 +688,15 @@ async fn copy_in(tx: &Transaction<'_>, sql: &str, path: &Path) -> Result<u64> {
 
 /// Replaces the data with the backup `name`, through the `on_backup_restore` handlers.
 pub async fn restore(core: &Arc<Core>, name: &str) -> Result<(), BackupError> {
+    restore_with(core, name, None).await
+}
+
+/// [`restore`], with the identity file of a backup encrypted for an offline key.
+pub async fn restore_with(
+    core: &Arc<Core>,
+    name: &str,
+    identity: RestoreIdentity,
+) -> Result<(), BackupError> {
     let e = DataEvent::new(core, backup_data(name));
     let result: Arc<std::sync::Mutex<Option<BackupError>>> = Default::default();
     {
@@ -673,7 +705,7 @@ pub async fn restore(core: &Arc<Core>, name: &str) -> Result<(), BackupError> {
             .clone()
             .on_backup_restore
             .trigger(None, e, move |e| async move {
-                if let Err(err) = restore_unhooked(&e.core, e.str("name")).await {
+                if let Err(err) = restore_unhooked(&e.core, e.str("name"), identity).await {
                     *result.lock().expect("backup lock") = Some(err);
                     return Err(ApiError::bad_request("The restore failed."));
                 }
@@ -695,7 +727,11 @@ pub async fn restore(core: &Arc<Core>, name: &str) -> Result<(), BackupError> {
 /// Restoring a backup replaces every collection: never from inside a collection change.
 const RESTORE_IN_HOOK: &str = "A backup can't be restored from a collection hook.";
 
-async fn restore_unhooked(core: &Core, name: &str) -> Result<(), BackupError> {
+async fn restore_unhooked(
+    core: &Core,
+    name: &str,
+    identity: RestoreIdentity,
+) -> Result<(), BackupError> {
     if !valid_name(name) {
         return Err(BackupError::Invalid("Invalid backup name.".into()));
     }
@@ -705,12 +741,17 @@ async fn restore_unhooked(core: &Core, name: &str) -> Result<(), BackupError> {
     }
     let source = storage(core);
     let locks = lock(core).await?;
-    let result = restore_locked(core, name, &source).await;
+    let result = restore_locked(core, name, &source, identity).await;
     locks.release().await;
     result
 }
 
-async fn restore_locked(core: &Core, name: &str, source: &Storage) -> Result<(), BackupError> {
+async fn restore_locked(
+    core: &Core,
+    name: &str,
+    source: &Storage,
+    identity: RestoreIdentity,
+) -> Result<(), BackupError> {
     let started = std::time::Instant::now();
     let tmp = TempDir::new(core).await?;
     let archive = tmp.0.join("archive.zip");
@@ -730,7 +771,7 @@ async fn restore_locked(core: &Core, name: &str, source: &Storage) -> Result<(),
         }
         file.flush().await.map_err(anyhow::Error::from)?;
     }
-    let archive = opened(core, &archive).await?;
+    let archive = opened(core, &archive, identity).await?;
     let (path, dir) = (archive.clone(), tmp.0.clone());
     let manifest = tokio::task::spawn_blocking(move || -> Result<Manifest, BackupError> {
         let manifest = read_manifest(&path)?;
@@ -1074,25 +1115,42 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
 async fn backup_meta(core: &Core, name: &str) -> Value {
     let target = storage(core);
     let size = target.size(name).await.ok().flatten();
-    let encrypted = is_encrypted_in(&target, name).await.ok();
-    json!({ "key": name, "size": size, "encrypted": encrypted })
+    let kind = encryption_in(&target, name).await.ok();
+    json!({
+        "key": name,
+        "size": size,
+        "encrypted": kind.map(|k| k.is_some()),
+        "encryption": kind.map(encryption_name),
+    })
 }
 
-/// Whether a stored backup is encrypted, from its first bytes.
-async fn is_encrypted_in(target: &crate::storage::Storage, key: &str) -> anyhow::Result<bool> {
+/// `none`, `passphrase` or `recipient` (encrypted for an offline key).
+fn encryption_name(kind: Option<crate::backup_crypt::Kind>) -> &'static str {
+    match kind {
+        None => "none",
+        Some(crate::backup_crypt::Kind::Passphrase) => "passphrase",
+        Some(crate::backup_crypt::Kind::Recipient) => "recipient",
+    }
+}
+
+/// How a stored backup is encrypted, from its first bytes.
+async fn encryption_in(
+    target: &crate::storage::Storage,
+    key: &str,
+) -> anyhow::Result<Option<crate::backup_crypt::Kind>> {
     use futures_util::StreamExt;
-    let magic = crate::backup_crypt::MAGIC;
-    let Some(mut object) = target.open_range(key, 0, magic.len() as u64 - 1).await? else {
-        return Ok(false);
+    let len = crate::backup_crypt::KIND_PREFIX;
+    let Some(mut object) = target.open_range(key, 0, len as u64 - 1).await? else {
+        return Ok(None);
     };
-    let mut start = Vec::with_capacity(magic.len());
+    let mut start = Vec::with_capacity(len);
     while let Some(chunk) = object.stream.next().await {
         start.extend_from_slice(&chunk?);
-        if start.len() >= magic.len() {
+        if start.len() >= len {
             break;
         }
     }
-    Ok(start.starts_with(magic))
+    Ok(crate::backup_crypt::kind(&start))
 }
 
 /// [`run_auto_backup`], recorded in the jobs' history.
@@ -1162,9 +1220,7 @@ pub async fn list(State(app): State<Arc<App>>, auth: RequestAuth) -> Result<Json
     let target = storage(&core);
     let mut flags = Vec::with_capacity(items.len());
     for chunk in items.chunks(8) {
-        let checks = chunk
-            .iter()
-            .map(|(key, _, _)| is_encrypted_in(&target, key));
+        let checks = chunk.iter().map(|(key, _, _)| encryption_in(&target, key));
         flags.extend(
             futures_util::future::join_all(checks)
                 .await
@@ -1176,9 +1232,16 @@ pub async fn list(State(app): State<Arc<App>>, auth: RequestAuth) -> Result<Json
         items
             .into_iter()
             .zip(flags)
-            .map(|((key, size, modified), encrypted)| {
+            .map(|((key, size, modified), kind)| {
                 let auto = key.starts_with(AUTO_PREFIX);
-                json!({ "key": key, "size": size, "modified": modified, "encrypted": encrypted, "auto": auto })
+                json!({
+                    "key": key,
+                    "size": size,
+                    "modified": modified,
+                    "encrypted": kind.map(|k| k.is_some()),
+                    "encryption": kind.map(encryption_name),
+                    "auto": auto,
+                })
             })
             .collect(),
     )))
@@ -1267,13 +1330,31 @@ pub async fn upload(
         );
         ApiError::invalid_data("Failed to upload the backup.", &errors)
     })?;
-    let archive = opened(&core, &path).await?;
-    tokio::task::spawn_blocking(move || read_manifest(&archive))
-        .await
-        .map_err(|e| ApiError::internal(e.into()))??;
+    let kind = crate::backup_crypt::file_kind(&path).map_err(ApiError::internal)?;
+    if kind.is_none() && core.backup_sealer.is_none() && core.backup_encryption_required {
+        return Err(ApiError::bad_request(UNENCRYPTED_REFUSED));
+    }
+    // one encrypted for an offline key can't be opened here: it's checked when restored
+    if kind == Some(crate::backup_crypt::Kind::Recipient) {
+        let file = path.clone();
+        let whole =
+            tokio::task::spawn_blocking(move || crate::backup_crypt::recipient_envelope(&file))
+                .await
+                .map_err(|e| ApiError::internal(e.into()))?
+                .map_err(ApiError::internal)?;
+        if !whole {
+            return Err(ApiError::bad_request(
+                "The backup is damaged or incomplete: it isn't a whole encrypted backup.",
+            ));
+        }
+    } else {
+        let archive = opened(&core, &path, None).await?;
+        tokio::task::spawn_blocking(move || read_manifest(&archive))
+            .await
+            .map_err(|e| ApiError::internal(e.into()))??;
+    }
     // kept as uploaded when it's encrypted, else encrypted like new backups (with a key)
-    let encrypted = crate::backup_crypt::is_encrypted(&path).map_err(ApiError::internal)?;
-    let path = if encrypted {
+    let path = if kind.is_some() {
         path
     } else {
         sealed(&core, &path).await.map_err(ApiError::internal)?
@@ -1366,11 +1447,51 @@ pub async fn restore_handler(
     State(app): State<Arc<App>>,
     UrlPath(key): UrlPath<String>,
     auth: RequestAuth,
+    body: bytes::Bytes,
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    restore(&core, &key).await?;
+    // the body may hold an identity: copied into memory that's cleared, and dropped before
+    // the restore runs
+    let body = zeroize::Zeroizing::new(Vec::from(body));
+    let identity = restore_identity(&body)?;
+    drop(body);
+    restore_with(&core, &key, identity).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The optional `{"identity"}` of a restore: the identity file's text, for a backup encrypted
+/// for an offline key. It's used for this restore only, and never stored.
+fn restore_identity(body: &[u8]) -> Result<RestoreIdentity, ApiError> {
+    // no body, `null` or `""`, as a client with nothing to send may send: no identity
+    if matches!(body.trim_ascii(), b"" | b"null" | b"\"\"") {
+        return Ok(None);
+    }
+    #[derive(serde::Deserialize)]
+    struct Body {
+        #[serde(default)]
+        identity: Option<String>,
+    }
+    // only an object (serde would take an array for a struct too), whose identity is text or
+    // null; other fields are ignored
+    let invalid =
+        || ApiError::bad_request("The body must be a JSON object with an optional identity text.");
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid());
+    }
+    let body: Body = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let Some(text) = body.identity.map(zeroize::Zeroizing::new) else {
+        return Ok(None);
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let identity = crate::backup_crypt::Identity::parse(&text).map_err(|e| {
+        let mut errors = crate::validation::Errors::new();
+        errors.invalid("identity", capitalized(&format!("{e:#}")));
+        ApiError::invalid_data("Invalid identity file.", &errors)
+    })?;
+    Ok(Some(Arc::new(identity)))
 }
 
 #[cfg(test)]
@@ -1394,6 +1515,30 @@ mod tests {
         ] {
             assert!(!valid_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn restore_bodies() {
+        for none in [
+            &b""[..],
+            b"  ",
+            b"null",
+            br#" "" "#,
+            b"{}",
+            br#"{"identity":null}"#,
+            br#"{"identity":""}"#,
+        ] {
+            assert!(restore_identity(none).unwrap().is_none());
+        }
+        for bad in [
+            &br#""SLONBASE-IDENTITY-1-x""#[..],
+            b"[]",
+            br#"{"identity":123}"#,
+            b"not json",
+        ] {
+            assert!(restore_identity(bad).is_err());
+        }
+        assert!(restore_identity(br#"{"identity":"SLONBASE-IDENTITY-1-x"}"#).is_err());
     }
 }
 

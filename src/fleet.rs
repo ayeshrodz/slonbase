@@ -171,7 +171,7 @@ async fn snapshot(core: &Arc<Core>) -> anyhow::Result<Value> {
             "backupsCron": settings.backups.cron,
             "backupsKeep": settings.backups.cron_max_keep,
             "backupsS3": settings.backups.s3.enabled,
-            "backupsEncrypted": core.backup_key.is_some(),
+            "backupsEncrypted": core.backup_sealer.is_some(),
             "rateLimits": settings.rate_limits.enabled,
             "logsDays": settings.logs.max_days,
             "hideControls": settings.meta.hide_controls,

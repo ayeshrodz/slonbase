@@ -1996,6 +1996,17 @@ fn request_event_json(
     })
 }
 
+/// Whether a request's body may hold a secret that hooks must not see: the offline identity
+/// of a backup restore (`/api/backups/{key}/restore`). It streams through unread, and
+/// `e.requestInfo().body` is empty.
+fn holds_secret(path: &str) -> bool {
+    let mut back = path.trim_end_matches('/').rsplit('/');
+    matches!(
+        (back.next(), back.next(), back.next(), back.next()),
+        (Some("restore"), Some(_), Some("backups"), Some("api"))
+    )
+}
+
 /// A `routerUse` handler around the rest of the request. JSON and form bodies (up to the
 /// routes' limit) are read for `e.requestInfo()` and passed on; other bodies (uploads)
 /// stream through unread.
@@ -2015,8 +2026,9 @@ async fn middleware(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let readable = content_type.starts_with("application/json")
-        || content_type.starts_with("application/x-www-form-urlencoded");
+    let readable = (content_type.starts_with("application/json")
+        || content_type.starts_with("application/x-www-form-urlencoded"))
+        && !holds_secret(parts.uri.path());
     let (body_json, body) = if readable {
         let bytes = axum::body::to_bytes(body, MAX_ROUTE_BODY)
             .await
@@ -2165,6 +2177,25 @@ mod tests {
         assert_eq!(queue.push(9), Err(9));
     }
     use super::*;
+
+    #[test]
+    fn restore_bodies_are_kept_from_hooks() {
+        for secret in [
+            "/api/backups/a.zip/restore",
+            "/api/backups/a.zip/restore/",
+            "/p/shop/api/backups/a.zip/restore",
+        ] {
+            assert!(holds_secret(secret), "{secret}");
+        }
+        for open in [
+            "/api/backups",
+            "/api/backups/upload",
+            "/api/collections/backups/records/restore",
+            "/api/restore",
+        ] {
+            assert!(!holds_secret(open), "{open}");
+        }
+    }
 
     /// A job that may not start yet waits, and a deeper one goes ahead of it; a finished job
     /// makes room.

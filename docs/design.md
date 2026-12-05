@@ -741,16 +741,29 @@ exports what it owns itself:
   [Services, the job queue and the settings' sections](#services-the-job-queue-and-the-settings-sections)),
   so one instance runs it; a failed backup is tried again after 1, 5 and 15 minutes. Automatic backups beyond `cronMaxKeep` are deleted, oldest first.
 - Downloads need a superuser file token (and an allowed IP); uploads are streamed to disk, have no
-  size limit, and must contain a valid manifest.
+  size limit, and must contain a valid manifest (one encrypted for an offline key is checked when
+  it's restored: the server can't open it before).
 
-**Encryption at rest** (`backups.encryption_key`, `src/backup_crypt.rs`): the finished zip is
-sealed before it's stored, streaming, in 64 KiB chunks with AES-256-GCM (`ring`) under a key
-derived with PBKDF2-HMAC-SHA256 (600,000 iterations, a random 16-byte salt). The header (magic
-`SLONBENC`, format, iterations, salt, a random 7-byte nonce prefix) is authenticated with every
-chunk, and a chunk's nonce is the prefix, its number and a last-chunk flag, so reordering,
-dropping, truncating or changing anything fails. Encrypted backups keep their `.zip` names
-(clients expect them) and are recognized by their magic: restores and uploads decrypt them into
-the temporary directory first. The key is configuration, not a setting, so it's never inside
+**Encryption at rest** (`backups.recipient` or `backups.encryption_key`, `src/backup_crypt.rs`):
+the finished zip is sealed before it's stored, streaming, in 64 KiB chunks with AES-256-GCM
+(`ring`). Format 2 (since 2.8): the header is the magic `SLONBENC`, the format, a mode, the mode's
+fields and a random 7-byte nonce prefix. In passphrase mode the fields are the Argon2id cost
+(memory, passes, lanes; 64 MiB and 3 by default; when read, at most 256 MiB, 8 passes and 4
+lanes, and 1 GiB times passes in all) and a random 16-byte salt, and the key is Argon2id of the
+passphrase. One key derivation runs at a time in the process, so concurrent backups, uploads and
+restores can't add up their memory. In recipient mode they are the
+recipient's 8-byte fingerprint, an ephemeral X25519 public key and an ML-KEM-768 ciphertext (both
+from `aws-lc-rs`), and the key is HKDF-SHA256 of the two shared secrets, with the ephemeral key,
+the recipient's X25519 key and its fingerprint as context: the backup stays secret while either
+X25519 or ML-KEM holds, as in X-Wing. Recipients (`slonbase1…`) and identity files
+(`SLONBASE-IDENTITY-1-…`) are base64url with an algorithm byte and a 4-byte checksum, so a typo is
+caught. Format 1 (before 2.8: PBKDF2-HMAC-SHA256, the iterations and a salt in the header) is
+still read. The header is authenticated with every chunk, and a chunk's nonce is the prefix, its
+number and a last-chunk flag, so reordering, dropping, truncating or changing anything fails. Encrypted backups keep their `.zip` names
+(clients expect them) and are recognized by their magic: restores decrypt them into the temporary
+directory first, and so do uploads, except those encrypted for an offline key: they're stored as
+they are, once they're long enough to hold a header and a chunk, and their manifest is checked at
+restore. The key is configuration, not a setting, so it's never inside
 the backups it protects. (PocketBase backups aren't restored as backups, but
 `slonbase import-pocketbase` takes a PocketBase backup zip.)
 
