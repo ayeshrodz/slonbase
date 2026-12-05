@@ -188,3 +188,61 @@ async fn odd_log_values_dont_break_health() {
     );
     tdb.drop_db().await;
 }
+
+/// The key exchange Health reports is that of the installation's own connection: one without
+/// TLS reports none, even after another connection to the same server negotiated one.
+#[tokio::test]
+async fn a_connection_without_tls_reports_no_key_exchange() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // a TLS connection to the same server first, where it offers TLS (with the fixtures'
+    // certificate, as in CI's PostgreSQL 18 and some local setups)
+    let tls_url = if tdb.url.contains("sslmode=") {
+        tdb.url
+            .replace("sslmode=disable", "sslmode=require")
+            .replace("sslmode=prefer", "sslmode=require")
+    } else if tdb.url.contains('?') {
+        format!("{}&sslmode=require", tdb.url)
+    } else {
+        format!("{}?sslmode=require", tdb.url)
+    };
+    let cfg = slonbase::config::DatabaseConfig {
+        ca_file: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls/ca.pem").into()),
+        max_connections: 1,
+        ..Default::default()
+    };
+    let pool = slonbase::db::connect(&tls_url, &cfg).unwrap();
+    match pool.get().await {
+        Ok(_) => {
+            eprintln!("a TLS connection to the same server was made first");
+            // a connection of slonbase's own reports its group once its handshake succeeded
+            let group = slonbase::db::tls_probe(&tls_url, &cfg).await.unwrap();
+            assert!(group.is_some(), "a TLS connection has a group");
+        }
+        Err(e) => eprintln!("the server has no TLS here ({e}); checking the plain case only"),
+    }
+    let plain = tdb.url.contains("sslmode=disable");
+    if plain {
+        // and one in plain text reports none, deterministically
+        let group = slonbase::db::tls_probe(&tdb.url, &cfg).await.unwrap();
+        assert_eq!(group, None);
+    }
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let (status, body) = request(&app, "GET", "/api/system/status", &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    if plain {
+        assert!(body["tls"]["database"].is_null(), "{body}");
+        // plain text gets a warning when the database is on another machine, none on this one
+        let warned = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "tls" && c["status"] == "warn");
+        assert_eq!(warned, !slonbase::db::is_local(&tdb.url), "{body}");
+    }
+    drop((app, pool));
+    tdb.drop_db().await;
+}

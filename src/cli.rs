@@ -67,6 +67,16 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_DATABASE_MAX_CONNECTIONS")]
     database_max_connections: Option<usize>,
 
+    /// How much performance to trade for security: balanced (the default) or hardened.
+    #[arg(long, global = true, env = "SLONBASE_SECURITY_PROFILE")]
+    security_profile: Option<String>,
+
+    /// Key exchange of the TLS connections out (database, SMTP, S3, OAuth2, webhooks):
+    /// hybrid (post-quantum first), pq_required or classical [default: hybrid, or pq_required
+    /// with the hardened profile].
+    #[arg(long, global = true, env = "SLONBASE_TLS_KEY_EXCHANGE")]
+    tls_key_exchange: Option<String>,
+
     /// Extra PEM CA bundle to trust for database TLS connections.
     #[arg(long, global = true, env = "SLONBASE_DATABASE_CA_FILE")]
     database_ca_file: Option<PathBuf>,
@@ -393,6 +403,8 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         migrations_dir: cli.migrations_dir,
         automigrate: cli.automigrate,
         projects_path: cli.projects_path,
+        security_profile: cli.security_profile,
+        tls_key_exchange: cli.tls_key_exchange,
     };
 
     match cli.command.unwrap_or(Command::Serve { setup_token: None }) {

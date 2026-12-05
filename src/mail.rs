@@ -58,14 +58,24 @@ impl Mailer for SmtpMailer {
                 .body(message.html)?;
 
             let smtp = &settings.smtp;
+            // before `TlsParameters` picks its provider (the process's default, set once): the
+            // check below then describes the provider this connection uses
+            let offered = crate::tls::smtp_provider();
             let tls_parameters = TlsParameters::new(smtp.host.clone())?;
             let mut transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host)
                 .port(smtp.port)
-                .tls(if smtp.tls {
-                    Tls::Wrapper(tls_parameters)
-                } else {
-                    Tls::Opportunistic(tls_parameters)
-                });
+                .tls(
+                    match smtp_tls(
+                        crate::tls::mode(),
+                        offered,
+                        smtp.tls,
+                        local_host(&smtp.host),
+                    )? {
+                        SmtpTls::Wrapper => Tls::Wrapper(tls_parameters),
+                        SmtpTls::Required => Tls::Required(tls_parameters),
+                        SmtpTls::Opportunistic => Tls::Opportunistic(tls_parameters),
+                    },
+                );
             if !smtp.username.is_empty() {
                 transport = transport.credentials(Credentials::new(
                     smtp.username.clone(),
@@ -232,9 +242,94 @@ pub fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Whether an SMTP host is this machine (`localhost` or a loopback address).
+/// How an SMTP connection uses TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SmtpTls {
+    Wrapper,
+    Required,
+    Opportunistic,
+}
+
+/// The TLS of an SMTP connection, from the key exchange set (`configured`), the one SMTP's
+/// provider offers (`offered`, see [`crate::tls::smtp_mode`]), `smtp.tls` and whether the server
+/// is on this machine. Under `pq_required` a remote server must take STARTTLS (as for the
+/// database: a server that doesn't offer it, or a network that strips it, is refused rather
+/// than sent mail and credentials in the clear), and when SMTP's provider can't offer only
+/// post-quantum groups (one installed before the setting changed, or by the program embedding
+/// slonbase) nothing is sent at all.
+fn smtp_tls(
+    configured: crate::tls::KeyExchange,
+    offered: crate::tls::KeyExchange,
+    wrapper: bool,
+    local: bool,
+) -> Result<SmtpTls> {
+    use crate::tls::KeyExchange::PqRequired;
+    if !local && configured == PqRequired && offered != PqRequired {
+        anyhow::bail!(
+            "security.tls_key_exchange is pq_required, but SMTP's TLS provider offers {}: \
+             restart slonbase (or, when it is embedded, install a provider with only \
+             post-quantum groups) before sending mail",
+            offered.as_str()
+        );
+    }
+    Ok(if wrapper {
+        SmtpTls::Wrapper
+    } else if !local && offered == PqRequired {
+        SmtpTls::Required
+    } else {
+        SmtpTls::Opportunistic
+    })
+}
+
+fn local_host(host: &str) -> bool {
+    host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smtp_tls_fails_closed_when_its_provider_cant_meet_pq_required() {
+        use crate::tls::KeyExchange::{Classical, Hybrid, PqRequired};
+        for offered in [Hybrid, Classical] {
+            for wrapper in [false, true] {
+                assert!(smtp_tls(PqRequired, offered, wrapper, false).is_err());
+                // a server on this machine isn't on the network
+                assert!(smtp_tls(PqRequired, offered, wrapper, true).is_ok());
+            }
+        }
+        assert_eq!(
+            smtp_tls(PqRequired, PqRequired, false, false).unwrap(),
+            SmtpTls::Required
+        );
+        assert_eq!(
+            smtp_tls(PqRequired, PqRequired, true, false).unwrap(),
+            SmtpTls::Wrapper
+        );
+        assert_eq!(
+            smtp_tls(PqRequired, PqRequired, false, true).unwrap(),
+            SmtpTls::Opportunistic
+        );
+        // a provider stricter than the setting keeps requiring STARTTLS
+        assert_eq!(
+            smtp_tls(Hybrid, PqRequired, false, false).unwrap(),
+            SmtpTls::Required
+        );
+        assert_eq!(
+            smtp_tls(Hybrid, Hybrid, false, false).unwrap(),
+            SmtpTls::Opportunistic
+        );
+        assert_eq!(
+            smtp_tls(Classical, Classical, true, false).unwrap(),
+            SmtpTls::Wrapper
+        );
+    }
 
     #[test]
     fn renders_placeholders() {

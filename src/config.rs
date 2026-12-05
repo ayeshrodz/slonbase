@@ -24,6 +24,63 @@ pub struct Config {
     pub hooks: HooksConfig,
     pub migrations: MigrationsConfig,
     pub projects: ProjectsConfig,
+    /// Written only when set, so an earlier version (which refuses sections it doesn't know)
+    /// still reads a file that doesn't use it.
+    #[serde(skip_serializing_if = "SecurityConfig::is_default")]
+    pub security: SecurityConfig,
+}
+
+/// How much performance to trade for security, for what has a cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityProfile {
+    /// Everything that costs nothing measurable (the default).
+    #[default]
+    Balanced,
+    /// Also what costs CPU or memory, or refuses peers that are too old.
+    Hardened,
+}
+
+impl SecurityProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SecurityProfile::Balanced => "balanced",
+            SecurityProfile::Hardened => "hardened",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "balanced" => Some(SecurityProfile::Balanced),
+            "hardened" => Some(SecurityProfile::Hardened),
+            _ => None,
+        }
+    }
+}
+
+/// `[security]`: a profile, and settings that override what it chooses.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+    pub profile: SecurityProfile,
+    /// The key exchange of TLS connections out (see [`crate::tls`]): `hybrid`, `pq_required`
+    /// or `classical`. Unset: `hybrid`, or `pq_required` with the hardened profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_key_exchange: Option<crate::tls::KeyExchange>,
+}
+
+impl SecurityConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The key exchange in effect.
+    pub fn key_exchange(&self) -> crate::tls::KeyExchange {
+        self.tls_key_exchange.unwrap_or(match self.profile {
+            SecurityProfile::Balanced => crate::tls::KeyExchange::Hybrid,
+            SecurityProfile::Hardened => crate::tls::KeyExchange::PqRequired,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -345,6 +402,10 @@ pub struct Overrides {
     pub migrations_dir: Option<PathBuf>,
     pub automigrate: Option<bool>,
     pub projects_path: Option<PathBuf>,
+    /// `security.profile`: `balanced` or `hardened`.
+    pub security_profile: Option<String>,
+    /// `security.tls_key_exchange`: `hybrid`, `pq_required` or `classical`.
+    pub tls_key_exchange: Option<String>,
 }
 
 /// The result of loading the configuration.
@@ -367,7 +428,20 @@ pub struct Loaded {
     pub hook_memory_overridden: bool,
 }
 
+/// [`read`], then makes its TLS key exchange the one of the connections made from now on (the
+/// database and HTTP). SMTP uses the process's default provider, which is set once: by the
+/// first load, by an SMTP send that came first (with the key exchange set at that moment), or
+/// by the program embedding slonbase. What SMTP offers and whether it requires STARTTLS follow
+/// that provider (see [`crate::tls::smtp_mode`]), and under `pq_required` mail to a server on
+/// another machine is refused when that provider offers more than the post-quantum group.
 pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
+    let loaded = read(path, overrides)?;
+    crate::tls::configure(loaded.effective.security.key_exchange());
+    Ok(loaded)
+}
+
+/// Reads and checks the configuration, with no effect on the process (see [`load`]).
+pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     let file = match fs::read_to_string(path) {
         Ok(raw) => toml::from_str::<Config>(&raw)
             .with_context(|| format!("invalid config file {}", path.display()))?,
@@ -466,6 +540,19 @@ pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if let Some(path) = overrides.projects_path {
         effective.projects.path = path;
     }
+    if let Some(profile) = overrides.security_profile.as_deref() {
+        effective.security.profile = SecurityProfile::parse(profile).with_context(|| {
+            format!("the security profile must be balanced or hardened, not {profile:?}")
+        })?;
+    }
+    if let Some(mode) = overrides.tls_key_exchange.as_deref() {
+        effective.security.tls_key_exchange =
+            Some(crate::tls::KeyExchange::parse(mode).with_context(|| {
+                format!(
+                    "the TLS key exchange must be hybrid, pq_required or classical, not {mode:?}"
+                )
+            })?);
+    }
 
     if effective.database.max_connections == 0 {
         anyhow::bail!("database.max_connections must be greater than 0");
@@ -473,7 +560,6 @@ pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if effective.projects.max_connections == 0 {
         anyhow::bail!("projects.max_connections must be greater than 0");
     }
-
     Ok(Loaded {
         path: path.to_path_buf(),
         file,
@@ -538,7 +624,7 @@ mod tests {
     #[test]
     fn missing_file_uses_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let loaded = load(&dir.path().join("config.toml"), Overrides::default()).unwrap();
+        let loaded = read(&dir.path().join("config.toml"), Overrides::default()).unwrap();
         assert_eq!(loaded.effective, Config::default());
         assert!(!loaded.database_url_locked);
     }
@@ -576,7 +662,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(&path, "[database]\nurll = \"typo\"\n").unwrap();
-        assert!(load(&path, Overrides::default()).is_err());
+        assert!(read(&path, Overrides::default()).is_err());
     }
 
     #[test]
@@ -622,6 +708,9 @@ mod tests {
             "files_dir",
             "job_connections",
             "dev",
+            "security",
+            "profile",
+            "tls_key_exchange",
         ] {
             assert!(!written.contains(key), "{key} in:\n{written}");
         }
@@ -629,7 +718,54 @@ mod tests {
         set.database.job_connections = Some(2);
         set.hooks.timeout_seconds = 30;
         save(&path, &set).unwrap();
-        assert_eq!(load(&path, Overrides::default()).unwrap().file, set);
+        assert_eq!(read(&path, Overrides::default()).unwrap().file, set);
+    }
+
+    #[test]
+    fn security_profile_and_key_exchange() {
+        use crate::tls::KeyExchange;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let read = |body: &str, overrides: Overrides| {
+            fs::write(&path, body).unwrap();
+            read(&path, overrides)
+        };
+        let key_exchange = |l: Loaded| l.effective.security.key_exchange();
+        assert_eq!(
+            key_exchange(read("", Overrides::default()).unwrap()),
+            KeyExchange::Hybrid
+        );
+        let hardened = "[security]\nprofile = \"hardened\"\n";
+        assert_eq!(
+            key_exchange(read(hardened, Overrides::default()).unwrap()),
+            KeyExchange::PqRequired
+        );
+        // a setting wins over the profile, and a flag over the file
+        let both = "[security]\nprofile = \"hardened\"\ntls_key_exchange = \"hybrid\"\n";
+        assert_eq!(
+            key_exchange(read(both, Overrides::default()).unwrap()),
+            KeyExchange::Hybrid
+        );
+        let flag = Overrides {
+            tls_key_exchange: Some("classical".into()),
+            ..Overrides::default()
+        };
+        assert_eq!(
+            key_exchange(read(hardened, flag).unwrap()),
+            KeyExchange::Classical
+        );
+        assert!(
+            read(
+                "[security]\ntls_key_exchange = \"quantum\"\n",
+                Overrides::default()
+            )
+            .is_err()
+        );
+        let bad = Overrides {
+            security_profile: Some("paranoid".into()),
+            ..Overrides::default()
+        };
+        assert!(read("", bad).is_err());
     }
 
     #[test]
@@ -642,7 +778,7 @@ mod tests {
         save(&path, &config).unwrap();
         save(&path, &config).unwrap(); // overwriting works too
 
-        let loaded = load(&path, Overrides::default()).unwrap();
+        let loaded = read(&path, Overrides::default()).unwrap();
         assert_eq!(loaded.file, config);
 
         #[cfg(unix)]

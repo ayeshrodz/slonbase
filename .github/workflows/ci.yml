@@ -189,6 +189,20 @@ jobs:
           done
           cat "$HOME/minio/log"
           exit 1
+      # PostgreSQL 18 on Alpine (OpenSSL 3.5) offering post-quantum key exchange, with the test
+      # certificate, for tests/pq_tls.rs
+      - name: Start PostgreSQL with post-quantum TLS
+        if: matrix.postgres == '18'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pqtls"
+          cp tests/fixtures/tls/server.pem tests/fixtures/tls/server.key "$RUNNER_TEMP/pqtls/"
+          sudo chown -R 70:70 "$RUNNER_TEMP/pqtls"
+          sudo chmod 600 "$RUNNER_TEMP/pqtls/server.key"
+          docker run -d --name pqtls -p 5433:5432 -e POSTGRES_PASSWORD=postgres \
+            -v "$RUNNER_TEMP/pqtls:/tls:ro" postgres:18-alpine \
+            -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tls/server.key \
+            -c ssl_groups=X25519MLKEM768:X25519:prime256v1
+          echo "SLONBASE_TEST_PQ_DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres?sslmode=require" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8

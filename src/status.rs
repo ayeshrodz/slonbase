@@ -20,6 +20,84 @@ fn check(id: &str, status: &str, title: &str, detail: impl Into<String>, link: &
     json!({ "id": id, "status": status, "title": title, "detail": detail.into(), "link": link })
 }
 
+/// What a connection to this installation's database negotiates (see `db::tls_probe`): the
+/// group, `Some(None)` when it isn't TLS, `None` when that couldn't be found out.
+type DatabaseTls = Option<Option<rustls::NamedGroup>>;
+
+/// The key exchange of the TLS connections out, and what each kind negotiated.
+fn tls_status(database: DatabaseTls) -> Value {
+    use crate::tls::{Peer, group_name, negotiated};
+    let group = |peer| negotiated(peer).map(group_name);
+    json!({
+        "keyExchange": crate::tls::mode().as_str(),
+        "database": database.flatten().map(group_name),
+        "http": group(Peer::Http),
+        "smtp": group(Peer::Smtp),
+    })
+}
+
+/// Whether the database connection is post-quantum, or a warning when it crosses the network
+/// without TLS; nothing for one that stays on this machine without it (a Unix socket, say).
+fn tls_check(database: DatabaseTls, local: bool) -> Option<Value> {
+    use crate::tls::{KeyExchange, group_name, is_post_quantum};
+    let Some(group) = database? else {
+        return (!local).then(|| {
+            check(
+                "tls",
+                "warn",
+                "The database connection isn't encrypted",
+                format!("PostgreSQL is on another machine, and the connection to it doesn't use TLS: anyone on the network between them can read and change the data. Turn on ssl in PostgreSQL. {PROBE_NOTE}"),
+                "",
+            )
+        });
+    };
+    let mut found = if is_post_quantum(group) {
+        check(
+            "tls",
+            "ok",
+            "Post-quantum database connection",
+            format!(
+                "The connection to PostgreSQL uses {}, so a recording of it can't be decrypted later by a quantum computer.",
+                group_name(group)
+            ),
+            "",
+        )
+    } else if crate::tls::mode() == KeyExchange::Classical {
+        check(
+            "tls",
+            "info",
+            "Classical database connection",
+            format!(
+                "The connection to PostgreSQL uses {}: security.tls_key_exchange is classical. Set it to hybrid to use post-quantum key exchange where PostgreSQL offers it.",
+                group_name(group)
+            ),
+            "",
+        )
+    } else {
+        check(
+            "tls",
+            "info",
+            "The database doesn't offer post-quantum TLS",
+            format!(
+                "slonbase offered X25519MLKEM768, and PostgreSQL chose {}. PostgreSQL 18 built with OpenSSL 3.5 or later offers it when ssl_groups lists it first (ssl_groups = 'X25519MLKEM768:X25519:prime256v1').",
+                group_name(group)
+            ),
+            "",
+        )
+    };
+    // a probe, not a guarantee about every pooled connection
+    found["detail"] = format!(
+        "{} {PROBE_NOTE}",
+        found["detail"].as_str().unwrap_or_default()
+    )
+    .into();
+    Some(found)
+}
+
+/// What every database TLS check found out comes from: one test connection, which may since
+/// have changed (a server that stopped or started offering TLS).
+const PROBE_NOTE: &str = "Health checks this with a test connection of its own, made at most a minute ago, not each pooled connection, so a server that changed since may differ. With sslmode=prefer a connection falls back to plain text when the server doesn't offer TLS: set sslmode=require in the database URL to rule that out.";
+
 /// This process's resident memory, from `/proc` (Linux), in bytes.
 pub(crate) fn memory() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -174,6 +252,13 @@ pub async fn status(
             "",
         )
     });
+    // a connection of this process's own, so what's between (a pooler) doesn't change it
+    let database = app.config().effective.database.clone();
+    let url = database.url.clone().unwrap_or_default();
+    let database_tls = crate::db::tls_probe(&url, &database).await.ok();
+    if let Some(check) = tls_check(database_tls, crate::db::is_local(&url)) {
+        checks.push(check);
+    }
     let logs_off = core.settings().logs.max_days == 0;
     if logs_off {
         checks.push(check(
@@ -559,6 +644,7 @@ pub async fn status(
             "appMigrations": app_migrations,
             "pool": { "size": pool.size, "inUse": in_use, "idle": pool.available, "max": pool.max_size, "waiting": pool.waiting },
         },
+        "tls": tls_status(database_tls),
         "storage": { "kind": if local_files { "local" } else { "s3" }, "description": storage.describe() },
         "backups": {
             "count": backups.len(),
@@ -570,4 +656,39 @@ pub async fn status(
         "logs": { "requests24h": requests, "requestsPerHour": requests_per_hour, "errors24h": errors, "warnings24h": warnings },
         "checks": checks,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_without_tls_is_flagged_only_across_the_network() {
+        let id = |c: Option<Value>| c.map(|c| c["status"].as_str().unwrap().to_string());
+        // plain text to another machine: a warning
+        assert_eq!(id(tls_check(Some(None), false)).as_deref(), Some("warn"));
+        // plain text on this machine, or not found out: nothing
+        assert_eq!(id(tls_check(Some(None), true)), None);
+        assert_eq!(id(tls_check(None, false)), None);
+        assert_eq!(
+            id(tls_check(
+                Some(Some(rustls::NamedGroup::X25519MLKEM768)),
+                false
+            ))
+            .as_deref(),
+            Some("ok")
+        );
+        // what's found, with TLS or without, is labelled as a probe of one connection
+        for group in [
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            Some(rustls::NamedGroup::X25519),
+            None,
+        ] {
+            let found = tls_check(Some(group), false).unwrap();
+            assert!(
+                found["detail"].as_str().unwrap().ends_with(PROBE_NOTE),
+                "{found}"
+            );
+        }
+    }
 }
