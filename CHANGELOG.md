@@ -19,7 +19,8 @@ changes, listed in its **Upgrading** section.
   ML-KEM-768), so a recording of them can't be decrypted later by a quantum computer. Servers
   without it connect as before, with no extra round trip. The new `[security]` section chooses:
   `tls_key_exchange = "hybrid"` (the default), `"pq_required"` or `"classical"`, and
-  `profile = "balanced"` (the default) or `"hardened"`, which requires post-quantum key exchange.
+  `profile = "balanced"` (the default) or `"hardened"`, which requires post-quantum key exchange
+  (and then TLS to a database on another machine: `sslmode=prefer` is taken as `require`).
   The Health page shows what the database connection negotiated (PostgreSQL 18 with OpenSSL 3.5
   offers it). TLS now uses aws-lc-rs instead of ring: throughput is unchanged, and the binary is
   about 2.5 MB larger.

@@ -36,7 +36,67 @@ fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> 
     if pg.get_connect_timeout().is_none() {
         pg.connect_timeout(CONNECT_TIMEOUT);
     }
+    require_post_quantum(&mut pg, crate::tls::mode())?;
     Ok(pg)
+}
+
+/// With `security.tls_key_exchange = "pq_required"`, a connection to another machine must be
+/// TLS: `sslmode=prefer` (the default) becomes `require`, so a server that declines TLS is
+/// refused rather than used in the clear, and `sslmode=disable` is an error. A Unix socket or a
+/// loopback address never leaves the machine, so it's left as it is.
+fn require_post_quantum(
+    pg: &mut tokio_postgres::Config,
+    mode: crate::tls::KeyExchange,
+) -> Result<()> {
+    use tokio_postgres::config::{Host, SslMode};
+    if mode != crate::tls::KeyExchange::PqRequired {
+        return Ok(());
+    }
+    let local = |host: &Host| match host {
+        #[cfg(unix)]
+        Host::Unix(_) => true,
+        Host::Tcp(name) => {
+            name.eq_ignore_ascii_case("localhost")
+                || name
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+    };
+    if !pg.get_hosts().is_empty() && pg.get_hosts().iter().all(local) {
+        return Ok(());
+    }
+    match pg.get_ssl_mode() {
+        SslMode::Disable => anyhow::bail!(
+            "the database URL has sslmode=disable, and security.tls_key_exchange is pq_required: \
+             use TLS (sslmode=require), or connect over a Unix socket or localhost"
+        ),
+        SslMode::Prefer => {
+            pg.ssl_mode(SslMode::Require);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The server a database URL points at (`host:port`, of its first host), which the Health page
+/// reports the TLS key exchange of.
+pub fn server(url: &str) -> String {
+    let Ok(pg) = url.parse::<tokio_postgres::Config>() else {
+        return String::new();
+    };
+    server_of(&pg)
+}
+
+fn server_of(pg: &tokio_postgres::Config) -> String {
+    let host = match pg.get_hosts().first() {
+        Some(tokio_postgres::config::Host::Tcp(name)) => name.clone(),
+        #[cfg(unix)]
+        Some(tokio_postgres::config::Host::Unix(path)) => path.display().to_string(),
+        None => "localhost".to_string(),
+    };
+    let port = pg.get_ports().first().copied().unwrap_or(5432);
+    format!("{host}:{port}")
 }
 
 /// Builds a connection pool. Connections are opened lazily,
@@ -58,7 +118,7 @@ pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
         options
     };
     pg.options(&options);
-    let tls = tls_connector(cfg.ca_file.as_deref())?;
+    let tls = tls_connector(cfg.ca_file.as_deref(), &server_of(&pg))?;
     let manager = Manager::from_config(
         pg,
         tls,
@@ -98,7 +158,7 @@ pub async fn listen(
 )> {
     // a pooler in transaction mode can't carry LISTEN: the listener may have a direct URL
     let pg = parse_url(cfg.listen_url.as_deref().unwrap_or(url), cfg)?;
-    let tls = tls_connector(cfg.ca_file.as_deref())?;
+    let tls = tls_connector(cfg.ca_file.as_deref(), &server_of(&pg))?;
     let (client, mut connection) = pg.connect(tls).await?;
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -124,7 +184,7 @@ pub async fn listen(
     Ok((client, rx))
 }
 
-fn tls_connector(ca_file: Option<&Path>) -> Result<MakeRustlsConnect> {
+fn tls_connector(ca_file: Option<&Path>, server: &str) -> Result<MakeRustlsConnect> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
@@ -137,7 +197,7 @@ fn tls_connector(ca_file: Option<&Path>) -> Result<MakeRustlsConnect> {
         }
     }
 
-    let config = crate::tls::client_config(crate::tls::Peer::Database, roots);
+    let config = crate::tls::client_config(crate::tls::Peer::Database(server), roots);
 
     Ok(MakeRustlsConnect::new(config))
 }
@@ -444,5 +504,53 @@ impl<'a> TextQuery for deadpool_postgres::Transaction<'a> {
     {
         let types = vec![tokio_postgres::types::Type::TEXT; count];
         async move { self.prepare_typed_cached(sql, &types).await }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tls::KeyExchange;
+    use tokio_postgres::config::SslMode;
+
+    fn mode_after(url: &str, mode: KeyExchange) -> Result<SslMode> {
+        let mut pg: tokio_postgres::Config = url.parse().unwrap();
+        require_post_quantum(&mut pg, mode)?;
+        Ok(pg.get_ssl_mode())
+    }
+
+    #[test]
+    fn post_quantum_required_means_tls_to_other_machines() {
+        let remote = "postgres://u:p@db.example.com/app";
+        assert_eq!(
+            mode_after(remote, KeyExchange::Hybrid).unwrap(),
+            SslMode::Prefer
+        );
+        assert_eq!(
+            mode_after(remote, KeyExchange::PqRequired).unwrap(),
+            SslMode::Require
+        );
+        assert!(
+            mode_after(
+                "postgres://u:p@db.example.com/app?sslmode=disable",
+                KeyExchange::PqRequired
+            )
+            .is_err()
+        );
+        for local in [
+            "postgres://u:p@localhost/app?sslmode=disable",
+            "postgres://u:p@127.0.0.1/app",
+            "postgres://u:p@[::1]:5433/app",
+            "host=/var/run/postgresql dbname=app",
+        ] {
+            let before: tokio_postgres::Config = local.parse().unwrap();
+            assert_eq!(
+                mode_after(local, KeyExchange::PqRequired).unwrap(),
+                before.get_ssl_mode(),
+                "{local}"
+            );
+        }
+        assert_eq!(server(remote), "db.example.com:5432");
+        assert_eq!(server("postgres://u:p@[::1]:5433/app"), "::1:5433");
     }
 }

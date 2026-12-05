@@ -20,13 +20,14 @@ fn check(id: &str, status: &str, title: &str, detail: impl Into<String>, link: &
     json!({ "id": id, "status": status, "title": title, "detail": detail.into(), "link": link })
 }
 
-/// The key exchange of the TLS connections out, and what each kind last negotiated.
-fn tls_status() -> Value {
+/// The key exchange of the TLS connections out, and what each kind last negotiated
+/// (`server`: this installation's database server, see `db::server`).
+fn tls_status(server: &str) -> Value {
     use crate::tls::{Peer, group_name, negotiated};
     let group = |peer| negotiated(peer).map(group_name);
     json!({
         "keyExchange": crate::tls::mode().as_str(),
-        "database": group(Peer::Database),
+        "database": group(Peer::Database(server)),
         "http": group(Peer::Http),
         "smtp": group(Peer::Smtp),
     })
@@ -34,9 +35,9 @@ fn tls_status() -> Value {
 
 /// Whether the database connection is post-quantum: nothing when it isn't over TLS (a local
 /// socket, say) or hasn't been opened by this process yet.
-fn tls_check() -> Option<Value> {
+fn tls_check(server: &str) -> Option<Value> {
     use crate::tls::{KeyExchange, Peer, group_name, is_post_quantum, negotiated};
-    let group = negotiated(Peer::Database)?;
+    let group = negotiated(Peer::Database(server))?;
     Some(if is_post_quantum(group) {
         check(
             "tls",
@@ -227,7 +228,15 @@ pub async fn status(
             "",
         )
     });
-    if let Some(check) = tls_check() {
+    let server = crate::db::server(
+        app.config()
+            .effective
+            .database
+            .url
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    if let Some(check) = tls_check(&server) {
         checks.push(check);
     }
     let logs_off = core.settings().logs.max_days == 0;
@@ -625,7 +634,7 @@ pub async fn status(
             "appMigrations": app_migrations,
             "pool": { "size": pool.size, "inUse": in_use, "idle": pool.available, "max": pool.max_size, "waiting": pool.waiting },
         },
-        "tls": tls_status(),
+        "tls": tls_status(&server),
         "storage": { "kind": if local_files { "local" } else { "s3" }, "description": storage.describe() },
         "backups": {
             "count": backups.len(),

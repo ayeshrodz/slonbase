@@ -269,15 +269,21 @@ S3, OAuth2 providers and webhooks.
 - **`hybrid`** (the default) offers X25519MLKEM768 first: X25519 combined with ML-KEM-768
   (FIPS 203), so a recording of the connection can't be decrypted later by a quantum computer as
   long as one of the two holds. The same first message also carries a classical X25519 share,
-  so a server without it connects as before, with no extra round trip. It costs about 2 KB and
+  so a server without it connects as before: one that takes X25519 with no extra round trip, one
+  that only takes P-256 (PostgreSQL 17 and earlier by default) with the second round trip it
+  already needed. It costs about 2 KB and
   a few dozen microseconds when a connection opens; pooled connections stay open, so requests
   don't pay it.
 - **`pq_required`** offers X25519MLKEM768 only: a server without it is refused, with a TLS
-  error. Use it once every server slonbase connects to supports it.
+  error. Use it once every server slonbase connects to supports it. A database on another
+  machine must then be reached over TLS: `sslmode=prefer` (the default) is taken as `require`,
+  so a server that declines TLS is refused, and `sslmode=disable` is an error. A Unix socket or
+  a loopback address is left as it is.
 - **`classical`** offers X25519, P-256 and P-384 only, as before 2.8. The Health page and
   `GET /api/settings/warnings` list it (`tlsClassical`).
 
-The Health page shows which group the database connection negotiated. PostgreSQL offers
+The Health page shows which group the connection to this installation's database server
+negotiated. PostgreSQL offers
 X25519MLKEM768 from version 18, built with OpenSSL 3.5 or later, when `ssl_groups` lists it:
 
 ```ini
