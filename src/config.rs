@@ -448,8 +448,11 @@ pub struct Loaded {
 }
 
 /// [`read`], then makes its TLS key exchange the one of the connections made from now on (the
-/// database and HTTP). SMTP keeps the key exchange of the first load in the process, for both
-/// what it offers and whether it requires STARTTLS (see [`crate::tls::smtp_mode`]).
+/// database and HTTP). SMTP uses the process's default provider, which is set once: by the
+/// first load, by an SMTP send that came first (with the key exchange set at that moment), or
+/// by the program embedding slonbase. What SMTP offers and whether it requires STARTTLS follow
+/// that provider (see [`crate::tls::smtp_mode`]), and under `pq_required` mail to a server on
+/// another machine is refused when that provider offers more than the post-quantum group.
 pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     let loaded = read(path, overrides)?;
     crate::tls::configure(loaded.effective.security.key_exchange());
