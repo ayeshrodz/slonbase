@@ -711,6 +711,30 @@ async fn migrate_command(
     anyhow::bail!("this build has no JavaScript engine, which migrations need")
 }
 
+/// Makes `path` readable and writable by its owner only, on Windows: the permissions it took
+/// from its folder are dropped and only its owner (`OWNER RIGHTS`) is granted access, with
+/// `icacls` from the system directory (not one found on the `PATH`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn owner_only(path: &std::path::Path) -> Result<()> {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let icacls = std::path::Path::new(&system)
+        .join("System32")
+        .join("icacls.exe");
+    let output = std::process::Command::new(&icacls)
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r", "*S-1-3-4:F"])
+        .output()
+        .with_context(|| format!("running {}", icacls.display()))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "could not make {} readable by its owner only ({}): it was not written",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// `slonbase backup keygen`: writes a new identity file (readable by its owner only) and
 /// prints its recipient.
 fn backup_keygen(out: &std::path::Path) -> Result<()> {
@@ -724,6 +748,14 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
     let mut file = options
         .open(out)
         .with_context(|| format!("writing {} (it must not exist yet)", out.display()))?;
+    // on Windows a new file takes its folder's permissions: make it its owner's only before the
+    // key is written to it
+    #[cfg(windows)]
+    if let Err(err) = owner_only(out) {
+        drop(file);
+        let _ = std::fs::remove_file(out);
+        return Err(err);
+    }
     if let Err(err) = file
         .write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
@@ -1264,5 +1296,32 @@ fn restart_process() -> Result<()> {
     {
         let _ = exe;
         anyhow::bail!("the hook files changed; restart slonbase to load them")
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    #[test]
+    fn identity_files_are_their_owners_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("backup.identity");
+        super::backup_keygen(&out).unwrap();
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let listed = std::process::Command::new(
+            std::path::Path::new(&system)
+                .join("System32")
+                .join("icacls.exe"),
+        )
+        .arg(&out)
+        .output()
+        .unwrap();
+        // the listing starts with the path, which may hold `Users` itself
+        let acl = String::from_utf8_lossy(&listed.stdout).replace(&out.display().to_string(), "");
+        // nothing inherited from the folder (its owner, SYSTEM, Administrators, ...), only the
+        // owner's own entry
+        assert!(acl.contains("OWNER RIGHTS"), "{acl}");
+        for other in ["Users", "Everyone", "Administrators", "SYSTEM", "(I)"] {
+            assert!(!acl.contains(other), "{other} in {acl}");
+        }
     }
 }

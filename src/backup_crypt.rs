@@ -1,8 +1,11 @@
 //! Backup encryption at rest, streamed so large backups never sit in memory. A backup is sealed
 //! either with a passphrase (`backups.encryption_key`) or for an offline key
 //! (`backups.recipient`): then the server only holds the public half, and nobody who takes it
-//! over, now or with a quantum computer later, can read the backups it made (as long as they
-//! don't get the identity, which a restore on the server hands to it for that restore).
+//! over, now or with a quantum computer later, can read the encrypted backups it made (as long
+//! as they don't get the identity, which a restore on the server hands to it for that restore).
+//! That protects the encrypted copies, not the server while it runs: a backup's archive is
+//! plain on its disk while it is being made and encrypted, and so is a restore's while it is
+//! decrypted and applied.
 //!
 //! Format 2 (written since 2.8): a header (`MAGIC`, the format byte, a mode byte, the mode's
 //! fields, then a 7-byte nonce prefix), then the archive in 64 KiB chunks, each sealed with
@@ -211,11 +214,12 @@ fn decode(prefix: &str, text: &str, what: &str) -> Result<Zeroizing<Vec<u8>>> {
         .trim()
         .strip_prefix(prefix)
         .with_context(|| format!("not a {what}: it should start with {prefix}"))?;
-    let bytes = Zeroizing::new(
-        B64.decode(body)
-            .ok()
-            .with_context(|| format!("the {what} is damaged"))?,
-    );
+    // decoded straight into a buffer that is cleared on every path, a failed decode included
+    // (which may have written part of the key before it stopped)
+    let mut bytes = Zeroizing::new(Vec::new());
+    B64.decode_vec(body, &mut bytes)
+        .ok()
+        .with_context(|| format!("the {what} is damaged"))?;
     if bytes.len() < 1 + CHECKSUM {
         bail!("the {what} is damaged");
     }
@@ -237,6 +241,17 @@ impl Recipient {
             bail!("the backup recipient is damaged");
         }
         let (x25519, mlkem) = bytes.split_at(X25519_LEN);
+        // a small-order point (all zeros among them) gives an all-zero shared secret with any
+        // key, which the agreement refuses: one trial agreement finds every such point, so a
+        // recipient no backup could be encrypted for is refused when it is read
+        let trial =
+            agreement::PrivateKey::generate(&X25519).map_err(|_| anyhow::anyhow!("no key"))?;
+        agreement::agree(
+            &trial,
+            agreement::UnparsedPublicKey::new(&X25519, x25519),
+            anyhow::anyhow!("the backup recipient is damaged (its X25519 key can't be used)"),
+            |_| Ok(()),
+        )?;
         EncapsulationKey::new(&ML_KEM_768, mlkem)
             .ok()
             .context("the backup recipient is damaged")?;
@@ -710,26 +725,57 @@ fn open_header(
     Ok((header, key, prefix))
 }
 
-/// Decrypts `src` (an encrypted backup) into `dst` (blocking). Nothing of a file that fails
-/// to decrypt should be used: `dst` is incomplete then.
+/// Decrypts `src` (an encrypted backup) into `dst` (blocking). The archive is written to a new
+/// file only its owner may read, next to `dst`, and moved to `dst` once all of it decrypted, so
+/// `dst` is either the whole archive, private (even when a file was there before), or left as
+/// it was.
 pub fn decrypt_file(src: &Path, dst: &Path, keys: &Keys<'_>) -> Result<(), DecryptError> {
     let file = std::fs::File::open(src)?;
-    let size = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    // a pipe (`<(...)`) has no length: its tag is then checked when the chunk is read
+    let size = if metadata.is_file() {
+        metadata.len()
+    } else {
+        u64::MAX
+    };
     let mut input = BufReader::with_capacity((CHUNK + TAG) * 2, file);
     let (header, key, prefix) = open_header(&mut input, size, keys)?;
 
-    // only the owner may read what's decrypted
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let output = options.open(dst)?;
-    let result = decrypt_chunks(&mut input, output, &header, &key, &prefix);
+    let (output, partial) = private_file_next_to(dst)?;
+    let result = decrypt_chunks(&mut input, output, &header, &key, &prefix)
+        .and_then(|()| std::fs::rename(&partial, dst).map_err(DecryptError::from));
     if result.is_err() {
         // nothing of a backup that failed to decrypt is left behind to be used
-        let _ = std::fs::remove_file(dst);
+        let _ = std::fs::remove_file(&partial);
     }
     result
+}
+
+/// A new file in `dst`'s directory that only its owner may read, and its path.
+fn private_file_next_to(dst: &Path) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+    let dir = match dst.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    loop {
+        let mut tag = [0u8; 6];
+        aws_lc_rs::rand::fill(&mut tag).map_err(|_| std::io::Error::other("no randomness"))?;
+        let suffix: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+        let partial = dir.join(format!(".{name}.{suffix}.partial"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&partial) {
+            Ok(file) => return Ok((file, partial)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn decrypt_chunks(
@@ -822,6 +868,92 @@ mod tests {
         );
         decrypt_file(&sealed, &opened, keys).unwrap();
         assert_eq!(std::fs::read(&opened).unwrap(), data, "size {size}");
+    }
+
+    #[test]
+    fn recipients_no_agreement_works_with_are_refused() {
+        let good = Identity::generate().unwrap().recipient().clone();
+        // all zeros and the other small-order points of curve25519 (in their usual encodings)
+        let mut small_order: Vec<[u8; 32]> = vec![[0; 32], {
+            let mut one = [0; 32];
+            one[0] = 1;
+            one
+        }];
+        small_order.push(hex32(
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        ));
+        small_order.push(hex32(
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        ));
+        for x25519 in small_order {
+            let bad = Recipient {
+                x25519,
+                mlkem: good.mlkem.clone(),
+            };
+            let err = Recipient::parse(&bad.to_string()).unwrap_err();
+            assert!(format!("{err:#}").contains("X25519"), "{err:#}");
+        }
+        assert!(Recipient::parse(&good.to_string()).is_ok());
+    }
+
+    fn hex32(hex: &str) -> [u8; 32] {
+        let bytes: Vec<u8> = (0..32)
+            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+            .collect();
+        bytes.try_into().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decrypted_output_is_private_even_over_an_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, sealed, out) = (
+            dir.path().join("plain"),
+            dir.path().join("sealed"),
+            dir.path().join("out"),
+        );
+        std::fs::write(&plain, b"secret records").unwrap();
+        encrypt_file(&plain, &sealed, &pass()).unwrap();
+        std::fs::write(&out, b"old").unwrap();
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+        decrypt_file(&sealed, &out, &with_pass()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"secret records");
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // a failure leaves an existing file as it was, and nothing partial next to it
+        assert!(decrypt_file(&sealed, &out, &Keys::default()).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"secret records");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_can_be_decrypted_from_a_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, sealed, fifo, out) = (
+            dir.path().join("plain"),
+            dir.path().join("sealed"),
+            dir.path().join("fifo"),
+            dir.path().join("out"),
+        );
+        let data: Vec<u8> = (0..CHUNK * 2 + 5).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&plain, &data).unwrap();
+        encrypt_file(&plain, &sealed, &pass()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let writer = {
+            let (sealed, fifo) = (sealed.clone(), fifo.clone());
+            std::thread::spawn(move || std::fs::write(&fifo, std::fs::read(&sealed).unwrap()))
+        };
+        decrypt_file(&fifo, &out, &with_pass()).unwrap();
+        writer.join().unwrap().unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), data);
     }
 
     #[test]

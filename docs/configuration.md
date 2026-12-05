@@ -504,10 +504,12 @@ jobs in every hour, such as `*/10 * * * *`, keep to the clock. See [deployment](
 download encrypted, and a copy in a bucket or on a laptop reveals nothing.
 
 - **For an offline key** (`backups.recipient`, `SLONBASE_BACKUPS_RECIPIENT`; the strongest).
-  `slonbase backup keygen` writes an identity file (the secret half) and prints a recipient
+  `slonbase backup keygen` writes an identity file (the secret half, readable by its owner only:
+  mode `0600`, or on Windows an access list with only its owner) and prints a recipient
   (`slonbase1…`, the public half) to set. New backups are encrypted for it, and only the identity
   file can decrypt them: the server holds the public half only, so someone who takes it over
-  can't read the backups it made, and neither can a quantum computer later (the key exchange is
+  can't read the encrypted backups it made (a backup's archive is still plain on its disk while
+  it is made, and a restore's while it is applied), and neither can a quantum computer later (the key exchange is
   X25519 combined with ML-KEM-768, FIPS 203). That holds while the identity file stays out of
   their reach. Keep it off the server, in a password manager or a safe, with a copy. To restore,
   the dashboard asks for the identity file and `POST /api/backups/{key}/restore` takes its text as

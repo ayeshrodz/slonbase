@@ -1463,7 +1463,8 @@ pub async fn restore_handler(
 /// The optional `{"identity"}` of a restore: the identity file's text, for a backup encrypted
 /// for an offline key. It's used for this restore only, and never stored.
 fn restore_identity(body: &[u8]) -> Result<RestoreIdentity, ApiError> {
-    if body.iter().all(u8::is_ascii_whitespace) {
+    // no body, `null` or `""`, as a client with nothing to send may send: no identity
+    if matches!(body.trim_ascii(), b"" | b"null" | b"\"\"") {
         return Ok(None);
     }
     #[derive(serde::Deserialize)]
@@ -1521,6 +1522,8 @@ mod tests {
         for none in [
             &b""[..],
             b"  ",
+            b"null",
+            br#" "" "#,
             b"{}",
             br#"{"identity":null}"#,
             br#"{"identity":""}"#,
