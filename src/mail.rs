@@ -63,7 +63,7 @@ impl Mailer for SmtpMailer {
                 .port(smtp.port)
                 .tls(if smtp.tls {
                     Tls::Wrapper(tls_parameters)
-                } else if crate::tls::mode() == crate::tls::KeyExchange::PqRequired
+                } else if crate::tls::smtp_mode() == crate::tls::KeyExchange::PqRequired
                     && !local_host(&smtp.host)
                 {
                     // as for the database: a server that doesn't offer STARTTLS (or a network

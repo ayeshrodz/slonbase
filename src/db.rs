@@ -277,11 +277,15 @@ pub(crate) mod tls {
         type Error = io::Error;
 
         fn make_tls_connect(&mut self, domain: &str) -> io::Result<Connect> {
-            let name = ServerName::try_from(domain.to_string())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            // each host tried starts afresh: one abandoned after its handshake (a failed
+            // target_session_attrs check, say) doesn't speak for the next, plain-text one
+            if let Some(seen) = &self.seen {
+                *seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            // the name is checked only when TLS is used: a Unix socket gets "" and no TLS
             Ok(Connect {
                 connector: self.connector.clone(),
-                name,
+                domain: domain.to_string(),
                 seen: self.seen.clone(),
             })
         }
@@ -289,7 +293,7 @@ pub(crate) mod tls {
 
     pub struct Connect {
         connector: tokio_rustls::TlsConnector,
-        name: ServerName<'static>,
+        domain: String,
         seen: Option<Seen>,
     }
 
@@ -303,7 +307,9 @@ pub(crate) mod tls {
 
         fn connect(self, stream: S) -> Self::Future {
             Box::pin(async move {
-                let stream = self.connector.connect(self.name, stream).await?;
+                let name = ServerName::try_from(self.domain)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                let stream = self.connector.connect(name, stream).await?;
                 if let Some(seen) = self.seen {
                     let group = stream.get_ref().1.negotiated_key_exchange_group();
                     *seen.lock().unwrap_or_else(|e| e.into_inner()) = group.map(|g| g.name());
@@ -713,6 +719,18 @@ mod tests {
     use super::*;
     use crate::tls::KeyExchange;
     use tokio_postgres::config::SslMode;
+
+    #[test]
+    fn the_tls_adapter_checks_the_name_only_for_tls_and_forgets_earlier_hosts() {
+        use tokio_postgres::tls::MakeTlsConnect;
+        let make = tls::MakeTls::new(crate::tls::database_config(rustls::RootCertStore::empty()));
+        let (mut make, seen) = make.observed();
+        *seen.lock().unwrap() = Some(rustls::NamedGroup::X25519MLKEM768);
+        // a Unix socket asks with no host name, and never uses TLS
+        assert!(MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(&mut make, "").is_ok());
+        // a new host attempt clears what an abandoned one negotiated
+        assert_eq!(*seen.lock().unwrap(), None);
+    }
 
     fn mode_after(url: &str, mode: KeyExchange) -> Result<SslMode> {
         let mut pg: tokio_postgres::Config = url.parse().unwrap();

@@ -280,7 +280,8 @@ even behind a pooler, and a group is shown only once the handshake, certificate 
 included, has succeeded. It warns when a database on another machine is reached without TLS.
 It's a probe, not a record of every pooled connection: with `sslmode=prefer`, a connection
 opened after the probe could still fall back to plain text if the server stopped offering TLS
-in between. Use `sslmode=require` (or `verify-full`) when that matters. PostgreSQL offers
+in between. Use `sslmode=require` when that matters (slonbase checks the certificate and host name
+whenever it uses TLS). PostgreSQL offers
 X25519MLKEM768 from version 18, built with OpenSSL 3.5 or later, when `ssl_groups` lists it:
 
 ```ini

@@ -199,7 +199,11 @@ async fn a_connection_without_tls_reports_no_key_exchange() {
     // a TLS connection to the same server first, where it offers TLS (with the fixtures'
     // certificate, as in CI's PostgreSQL 18 and some local setups)
     let tls_url = if tdb.url.contains("sslmode=") {
-        tdb.url.replace("sslmode=disable", "sslmode=require")
+        tdb.url
+            .replace("sslmode=disable", "sslmode=require")
+            .replace("sslmode=prefer", "sslmode=require")
+    } else if tdb.url.contains('?') {
+        format!("{}&sslmode=require", tdb.url)
     } else {
         format!("{}?sslmode=require", tdb.url)
     };
@@ -231,14 +235,13 @@ async fn a_connection_without_tls_reports_no_key_exchange() {
     assert_eq!(status, StatusCode::OK, "{body}");
     if plain {
         assert!(body["tls"]["database"].is_null(), "{body}");
-        assert!(
-            !body["checks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|c| c["id"] == "tls"),
-            "{body}"
-        );
+        // plain text gets a warning when the database is on another machine, none on this one
+        let warned = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "tls" && c["status"] == "warn");
+        assert_eq!(warned, !slonbase::db::is_local(&tdb.url), "{body}");
     }
     drop((app, pool));
     tdb.drop_db().await;
