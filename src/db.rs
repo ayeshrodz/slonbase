@@ -80,12 +80,11 @@ fn require_post_quantum(
 }
 
 /// The server a database URL points at (`host:port`, of its first host), which the Health page
-/// reports the TLS key exchange of.
-pub fn server(url: &str) -> String {
-    let Ok(pg) = url.parse::<tokio_postgres::Config>() else {
-        return String::new();
-    };
-    server_of(&pg)
+/// reports the TLS key exchange of: `None` when the URL doesn't use TLS (`sslmode=disable`),
+/// whatever other connections to that server negotiated.
+pub fn server(url: &str) -> Option<String> {
+    let pg = url.parse::<tokio_postgres::Config>().ok()?;
+    (pg.get_ssl_mode() != tokio_postgres::config::SslMode::Disable).then(|| server_of(&pg))
 }
 
 fn server_of(pg: &tokio_postgres::Config) -> String {
@@ -550,7 +549,12 @@ mod tests {
                 "{local}"
             );
         }
-        assert_eq!(server(remote), "db.example.com:5432");
-        assert_eq!(server("postgres://u:p@[::1]:5433/app"), "::1:5433");
+        assert_eq!(server(remote).unwrap(), "db.example.com:5432");
+        assert_eq!(server("postgres://u:p@[::1]:5433/app").unwrap(), "::1:5433");
+        // a URL without TLS reports nothing, even when another connection to its server has it
+        assert_eq!(
+            server("postgres://u:p@db.example.com/main?sslmode=disable"),
+            None
+        );
     }
 }
