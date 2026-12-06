@@ -34,7 +34,7 @@ const MAX_MEMORY_KIB: u32 = 256 * 1024;
 const MAX_PASSES: u32 = 10;
 const MAX_LANES: u32 = 16;
 /// Memory times passes, in KiB: 1 GiB-passes.
-const MAX_WORK_KIB: u64 = 1024 * 1024;
+pub(crate) const MAX_WORK_KIB: u64 = 1024 * 1024;
 
 /// Argon2id's cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,11 @@ pub fn configure(security: &SecurityConfig) {
     };
 }
 
+/// Background rehashes (see `records::auth_api`) scheduled and finished so far, for tests that
+/// have to wait for them, or show that none was scheduled.
+pub static REHASHES_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static REHASHES_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn policy() -> Policy {
     *POLICY.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -104,8 +109,14 @@ pub async fn hash(plain: String, bcrypt_cost: u32) -> Result<String> {
         }
         PasswordHash::Argon2id => {
             let cost = policy().cost;
-            let _turn = GATE.acquire().await?;
-            tokio::task::spawn_blocking(move || argon2id_hash(plain.as_bytes(), cost)).await?
+            let turn = GATE.acquire().await?;
+            // The permit goes with the computation, so a caller that gives up waiting doesn't
+            // free a place for another one while this still runs.
+            tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                argon2id_hash(plain.as_bytes(), cost)
+            })
+            .await?
         }
     }
 }
@@ -113,12 +124,15 @@ pub async fn hash(plain: String, bcrypt_cost: u32) -> Result<String> {
 /// Checks a password against a stored hash of either kind (off the async threads).
 pub async fn verify(plain: String, hash: String) -> bool {
     if hash.starts_with(ARGON2ID) {
-        let Ok(_turn) = GATE.acquire().await else {
+        let Ok(turn) = GATE.acquire().await else {
             return false;
         };
-        return tokio::task::spawn_blocking(move || argon2id_verify(plain.as_bytes(), &hash))
-            .await
-            .unwrap_or(false);
+        return tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            argon2id_verify(plain.as_bytes(), &hash)
+        })
+        .await
+        .unwrap_or(false);
     }
     if hash.is_empty() || hash.starts_with(ARGON2) {
         return false;

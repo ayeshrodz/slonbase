@@ -21,6 +21,23 @@ async fn login(app: &std::sync::Arc<slonbase::app::App>, pw: &str) -> (StatusCod
     .await
 }
 
+fn started() -> u64 {
+    slonbase::passwords::REHASHES_STARTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Waits for the rewrites that were scheduled to be over.
+async fn wait_for_rewrites() {
+    for _ in 0..200 {
+        if slonbase::passwords::REHASHES_FINISHED.load(std::sync::atomic::Ordering::SeqCst)
+            == started()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a rewrite didn't finish");
+}
+
 async fn stored(tdb: &TestDb) -> String {
     let client = tdb.pool().get().await.unwrap();
     client
@@ -107,9 +124,32 @@ async fn bcrypt_hashes_become_argon2id_on_login() {
         StatusCode::OK,
         "tokens made before the rehash stay valid"
     );
-    // A hash that's already argon2id isn't touched again.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // A hash that's already argon2id isn't scheduled for another rewrite: the handler decides
+    // that before it answers, so the count is final as soon as the logins have returned.
+    wait_for_rewrites().await;
+    assert_eq!(started(), 1, "one rewrite for the one bcrypt hash");
     assert_eq!(stored(&tdb).await, after);
+
+    // bcrypt reads only the first 72 bytes of a password. A stored hash of a longer password,
+    // met through an import, also matches another one that starts the same: neither is stored
+    // as Argon2id, which reads all of it, or the real one would stop working.
+    let start = "x".repeat(72);
+    let (a, b) = (format!("{start}-one"), format!("{start}-two"));
+    let legacy = bcrypt::hash(&start, 4).unwrap();
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "UPDATE slonbase.users SET password = $1 WHERE email = 'a@example.com'",
+            &[&legacy],
+        )
+        .await
+        .unwrap();
+    for pw in [&a, &b, &a] {
+        assert_eq!(login(&app, pw).await.0, StatusCode::OK, "{pw}");
+    }
+    wait_for_rewrites().await;
+    assert_eq!(started(), 1, "no rewrite for a long password");
+    assert_eq!(stored(&tdb).await, legacy);
 
     slonbase::passwords::configure(&SecurityConfig::default());
     tdb.drop_db().await;

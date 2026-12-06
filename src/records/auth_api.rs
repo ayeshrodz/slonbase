@@ -53,9 +53,13 @@ fn bcrypt_cost(c: &Collection) -> u32 {
 /// hash changes (no tokens are invalidated, no hook runs), and only if nobody changed the
 /// password meanwhile.
 fn rehash_in_background(core: &Arc<Core>, c: &Collection, id: &str, plain: &str, old: String) {
-    if !crate::passwords::needs_rehash(&old) {
+    // bcrypt looks only at a password's first 72 bytes (71 and a terminator), so a longer one
+    // can match a stored hash of another password with the same start: storing it under
+    // Argon2id, which reads all of it, would replace the real password.
+    if plain.len() > 71 || !crate::passwords::needs_rehash(&old) {
         return;
     }
+    crate::passwords::REHASHES_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (core, table, id, plain, cost) = (
         core.clone(),
         table_ref(&c.name),
@@ -82,6 +86,7 @@ fn rehash_in_background(core: &Arc<Core>, c: &Collection, id: &str, plain: &str,
         if let Err(err) = result {
             tracing::warn!(error = %err, "couldn't store a password under the configured hash");
         }
+        crate::passwords::REHASHES_FINISHED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     });
 }
 

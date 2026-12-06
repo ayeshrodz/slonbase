@@ -191,12 +191,17 @@ hashes relies on. Both formats are always verified.
   takes about 24 ms on one core of a 4-core test machine, where bcrypt cost 10 takes about 59 ms
   (cost 12, the superusers', about 229 ms): the default Argon2id is cheaper in CPU than the
   default bcrypt, but not in memory. One verification per CPU runs at a time and the others
-  queue, so a burst of sign-ins can't take more than the CPU count times 19 MiB. Raising
-  `argon2_memory_mib` or `argon2_iterations` raises both costs in proportion. Keep the sign-in
-  lockout and rate limits on.
+  queue, so a burst of sign-ins runs at most that many at once. Each takes the memory its own
+  hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
+  the CPU count times the largest accepted cost, not times 19 MiB; with only hashes this
+  slonbase wrote it is the CPU count times `argon2_memory_mib`. Raising `argon2_memory_mib` or
+  `argon2_iterations` raises both costs in proportion. Keep the sign-in lockout and rate limits
+  on.
 - **Hashes asking too much are refused.** A hash stored in the database (an import, an
-  `UPDATE`) that asks for more than 256 MiB, 10 passes or 16 lanes isn't verified, so a planted
-  hash can't be used to exhaust memory.
+  `UPDATE`) that asks for more than 256 MiB, 10 passes or 16 lanes, or more than 1 GiB of memory times passes
+  (256 MiB for 4 passes), isn't verified, so a planted hash can't be used to exhaust memory or
+  time. The settings are held to the same product, so a hash this slonbase writes is one it
+  verifies.
 - **Going back.** `bcrypt` again works: Argon2id hashes stay verifiable by this slonbase. A
   PocketBase, or any other program that reads only bcrypt, can't verify `$argon2id$` hashes:
   keep `bcrypt` if you may move back, or have those users reset their password.

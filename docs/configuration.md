@@ -283,7 +283,10 @@ anyone out or run hooks), so accounts move over as they are used; nothing is reh
 bcrypt. Argon2id makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB of memory
 doesn't: with the default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
 cost 10 but holds 19 MiB for its duration, and at most one sign-in per CPU hashes at a time, the
-rest wait, so a burst of logins can't use more memory than that many times the cost.
+rest wait, so a burst of logins runs at most that many at once, each using the memory its own
+hash asks for (a hash stored by someone else may ask for up to 256 MiB). `argon2_memory_mib`
+times `argon2_iterations` can't exceed 1024 (256 MiB for 4 passes), the most a hash may ask for
+and still be verified.
 Raise `argon2_memory_mib` and `argon2_iterations` only after measuring: see
 [security](security.md#password-hashes). One-time codes (OTP) stay on bcrypt, being short-lived
 and limited in attempts. Going back to `bcrypt` doesn't break accounts either, but an

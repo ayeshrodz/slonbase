@@ -656,6 +656,16 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
         }
     }
 
+    // A hash this slonbase writes has to be one it verifies: see `passwords::MAX_WORK_KIB`.
+    let (memory_kib, passes, _) = security.argon2_params();
+    if u64::from(memory_kib) * u64::from(passes) > crate::passwords::MAX_WORK_KIB {
+        anyhow::bail!(
+            "security.argon2_memory_mib times security.argon2_iterations must not exceed {} \
+             (e.g. 256 MiB for 4 passes)",
+            crate::passwords::MAX_WORK_KIB / 1024
+        );
+    }
+
     if effective.database.max_connections == 0 {
         anyhow::bail!("database.max_connections must be greater than 0");
     }
@@ -921,6 +931,8 @@ mod tests {
             "[security]\nargon2_memory_mib = 257\n",
             "[security]\nargon2_iterations = 11\n",
             "[security]\nargon2_parallelism = 17\n",
+            // each is allowed alone, but the verifier refuses the product (1 GiB of passes)
+            "[security]\nargon2_memory_mib = 256\nargon2_iterations = 5\n",
         ] {
             assert!(read(body, Overrides::default()).is_err(), "{body}");
         }
