@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, RwLock};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -181,6 +181,16 @@ pub fn dummy_hash(bcrypt_cost: u32) -> String {
         .clone()
 }
 
+impl Cost {
+    /// Whether a hash of this cost is one `verify` accepts (and `hash` writes).
+    fn acceptable(self) -> bool {
+        (1..=MAX_MEMORY_KIB).contains(&self.memory_kib)
+            && (1..=MAX_PASSES).contains(&self.passes)
+            && (1..=MAX_LANES).contains(&self.lanes)
+            && u64::from(self.memory_kib) * u64::from(self.passes) <= MAX_WORK_KIB
+    }
+}
+
 fn argon2_raw(plain: &[u8], salt: &[u8], cost: Cost, len: usize) -> Result<Vec<u8>> {
     let params = argon2::Params::new(cost.memory_kib, cost.passes, cost.lanes, Some(len))
         .map_err(|e| anyhow!("argon2 parameters: {e}"))?;
@@ -198,6 +208,10 @@ fn argon2_raw(plain: &[u8], salt: &[u8], cost: Cost, len: usize) -> Result<Vec<u
 }
 
 fn argon2id_hash(plain: &[u8], cost: Cost) -> Result<String> {
+    // Never write what `verify` would refuse, whoever configured the cost.
+    if !cost.acceptable() {
+        bail!("the Argon2id cost is more than this version verifies");
+    }
     let mut salt = [0u8; SALT_LEN];
     SystemRandom::new()
         .fill(&mut salt)
@@ -244,10 +258,7 @@ fn parse(hash: &str) -> Option<Parsed> {
     let salt = B64.decode(parts.next()?).ok()?;
     let out = B64.decode(parts.next()?).ok()?;
     if parts.next().is_some()
-        || !(1..=MAX_MEMORY_KIB).contains(&cost.memory_kib)
-        || !(1..=MAX_PASSES).contains(&cost.passes)
-        || !(1..=MAX_LANES).contains(&cost.lanes)
-        || u64::from(cost.memory_kib) * u64::from(cost.passes) > MAX_WORK_KIB
+        || !cost.acceptable()
         || !(8..=64).contains(&salt.len())
         || !(16..=64).contains(&out.len())
     {
@@ -284,6 +295,25 @@ mod tests {
         passes: 1,
         lanes: 1,
     };
+
+    #[test]
+    fn the_cost_written_is_the_cost_verified() {
+        let cost = |memory_mib: u32, passes| Cost {
+            memory_kib: memory_mib * 1024,
+            passes,
+            lanes: 1,
+        };
+        // the boundary: 256 MiB for 4 passes, but not for 5 (or 512 MiB for 2)
+        assert!(cost(256, 4).acceptable());
+        assert!(!cost(256, 5).acceptable());
+        assert!(!cost(257, 1).acceptable());
+        assert!(cost(100, 10).acceptable());
+        assert!(!cost(120, 10).acceptable());
+        // a cost configured past it (by an embedder, say) writes nothing, rather than a hash
+        // that wouldn't verify; the check comes before the memory is allocated
+        assert!(argon2id_hash(b"x", cost(256, 5)).is_err());
+        assert!(argon2id_hash(b"x", cost(0, 1)).is_err());
+    }
 
     #[test]
     fn argon2id_hashes_verify_and_are_salted() {
