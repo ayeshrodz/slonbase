@@ -263,12 +263,7 @@ impl Run {
                         "UPDATE _slonbase.job_runs SET detail = $2 WHERE id = $1 AND {}",
                         fence(3)
                     ),
-                    &[
-                        &id,
-                        &detail.chars().take(4000).collect::<String>(),
-                        &held.0,
-                        &held.1,
-                    ],
+                    &[&id, &crate::queue::short(detail), &held.0, &held.1],
                 )
                 .await;
         }
@@ -302,7 +297,7 @@ impl Run {
                     &[
                         &id,
                         &status,
-                        &detail.chars().take(4000).collect::<String>(),
+                        &crate::queue::short(&detail),
                         &meta,
                         &held.0,
                         &held.1,
@@ -371,7 +366,7 @@ pub async fn close_for_queue_job(core: &Core, queue_job: i64, detail: &str) -> a
                  WHERE queue_job = $1 AND status = 'running' AND {}",
                 fence(3)
             ),
-            &[&queue_job, &detail, &held.0, &held.1],
+            &[&queue_job, &crate::queue::short(detail), &held.0, &held.1],
         )
         .await?;
     Ok(())

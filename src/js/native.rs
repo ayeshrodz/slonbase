@@ -626,15 +626,26 @@ fn read_text_file(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     if !allowed {
         return Err(refused());
     }
-    let size = std::fs::metadata(&path)
-        .map_err(|e| bad(format!("Failed to read {}: {e}.", path.display())))?
-        .len();
-    if size > MAX_TEMPLATE_BYTES {
+    // (opened once, and read up to the limit: the checks and the read are of the same file)
+    let failed = |e: std::io::Error| bad(format!("Failed to read {}: {e}.", path.display()));
+    let file = std::fs::File::open(&path).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
+    if !meta.is_file() {
+        return Err(bad(format!("{} isn't a file.", path.display())));
+    }
+    if meta.len() > MAX_TEMPLATE_BYTES {
         return Err(bad(format!("{} is too large.", path.display())));
     }
-    std::fs::read_to_string(&path)
-        .map(Value::String)
-        .map_err(|e| bad(format!("Failed to read {}: {e}.", path.display())))
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(file, MAX_TEMPLATE_BYTES + 1),
+        &mut text,
+    )
+    .map_err(failed)?;
+    if text.len() as u64 > MAX_TEMPLATE_BYTES {
+        return Err(bad(format!("{} is too large.", path.display())));
+    }
+    Ok(Value::String(text))
 }
 
 /// The most a hook may read from a file at once.
@@ -682,14 +693,30 @@ fn fs_path_within(shared: &Shared, path: &str, within: &str) -> Result<PathBuf, 
 fn fs_read(shared: &Shared, path: &str, within: &str) -> Result<Value, ApiError> {
     use base64::Engine;
     let real = fs_path_within(shared, path, within)?;
-    let meta = std::fs::metadata(&real).map_err(|e| bad(format!("{path}: {e}.")))?;
+    // (opened once, and read up to the limit: the checks and the read are of the same file)
+    let failed = |e: std::io::Error| bad(format!("{path}: {e}."));
+    // (not blocking: opening a FIFO would otherwise wait for a writer before the check below)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(&real).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
     if !meta.is_file() {
         return Err(bad(format!("{path} isn't a file.")));
     }
     if meta.len() > MAX_FILE_READ {
         return Err(bad(format!("{path} is too large to read.")));
     }
-    let bytes = std::fs::read(&real).map_err(|e| bad(format!("{path}: {e}.")))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_FILE_READ + 1),
+        &mut bytes,
+    )
+    .map_err(failed)?;
+    if bytes.len() as u64 > MAX_FILE_READ {
+        return Err(bad(format!("{path} is too large to read.")));
+    }
     Ok(Value::String(
         base64::engine::general_purpose::STANDARD.encode(bytes),
     ))

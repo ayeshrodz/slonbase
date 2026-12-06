@@ -83,6 +83,8 @@ const paths = {
   undo: `<path d="M9 14.5 4.5 10 9 5.5"/><path d="M4.5 10H15a5 5 0 0 1 0 10h-3"/>`,
 };
 
+const escapeText = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
 export function Icon({ name, size = 18, class: cls = "", title }) {
   const body = paths[name] || paths.dot;
   return html`<svg
@@ -97,7 +99,7 @@ export function Icon({ name, size = 18, class: cls = "", title }) {
     stroke-linejoin="round"
     aria-hidden=${title ? undefined : "true"}
     role=${title ? "img" : undefined}
-    dangerouslySetInnerHTML=${{ __html: (title ? `<title>${title}</title>` : "") + body }}
+    dangerouslySetInnerHTML=${{ __html: (title ? `<title>${escapeText(title)}</title>` : "") + body }}
   ></svg>`;
 }
 

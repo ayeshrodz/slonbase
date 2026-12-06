@@ -73,9 +73,59 @@ pub fn render(
             "Subject: must come to 1 to {MAX_SUBJECT} characters on one line."
         ));
     }
-    let body = templating::render(body, data, Mode::Html).map_err(|e| format!("Body: {e}"))?;
-    let html = crate::mail::render(&crate::mail::wrap(settings, &body), settings, "");
+    // The placeholders (`{APP_NAME}` and the like) are filled in the template and the layout, and
+    // never in what `data` brought: a value with `{APP_LOGO}` in it stays text. And they are
+    // filled after the template is rendered, as what the settings hold (an application name
+    // with `{{` in it) isn't template code: in the template they stand as markers that only
+    // this render knows.
+    let nonce = crate::ids::random_id(24);
+    let mut template = body.to_string();
+    let mut filled = Vec::new();
+    for name in crate::mail::PLACEHOLDERS {
+        let placeholder = format!("{{{name}}}");
+        if replace_placeholder(&template, &placeholder, "") != template {
+            let marker = format!("\u{1}{nonce}:{name}\u{1}");
+            template = replace_placeholder(&template, &placeholder, &marker);
+            filled.push((marker, crate::mail::render(&placeholder, settings, "")));
+        }
+    }
+    let mut body =
+        templating::render(&template, data, Mode::Html).map_err(|e| format!("Body: {e}"))?;
+    for (marker, value) in filled {
+        body = body.replace(&marker, &value);
+    }
+    const MARK: &str = "\u{1}slonbase-content\u{1}";
+    let wrapped = crate::mail::wrap(settings, &body);
+    let html = if wrapped == body {
+        body
+    } else {
+        crate::mail::render(&crate::mail::wrap(settings, MARK), settings, "")
+            .replacen(MARK, &body, 1)
+    };
     Ok(Rendered { subject, html })
+}
+
+/// `template` with each `{NAME}` replaced, except where it is the inside of a `{{NAME}}`
+/// (that one is template code, a value of the data).
+fn replace_placeholder(template: &str, placeholder: &str, with: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut before = String::new();
+    while let Some(at) = rest.find(placeholder) {
+        let after = &rest[at + placeholder.len()..];
+        let head = &rest[..at];
+        let prev = head
+            .chars()
+            .next_back()
+            .or_else(|| before.chars().next_back());
+        let inside = prev == Some('{') && after.starts_with('}');
+        out.push_str(head);
+        out.push_str(if inside { placeholder } else { with });
+        before = placeholder.to_string();
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Sends the template `id`, rendered with `data`, to each address. Returns how many were sent.
@@ -611,5 +661,49 @@ mod tests {
         let data = json!({ "name": "a\nBcc: x@y.co" });
         assert!(render(&settings, "Hi {{ name }}", "x", &data).is_err());
         assert!(render(&settings, "{{ nothing }}", "x", &data).is_err());
+    }
+
+    #[test]
+    fn data_is_never_filled_with_the_templates_placeholders() {
+        let mut settings = Settings::default();
+        settings.meta.app_name = "Acme".into();
+        let data = json!({ "name": "{APP_NAME} {APP_LOGO} {APP_URL}" });
+        let out = render(&settings, "Hi", "<p>{APP_NAME}: {{ name }}</p>", &data).unwrap();
+        assert!(
+            out.html
+                .contains("<p>Acme: {APP_NAME} {APP_LOGO} {APP_URL}</p>"),
+            "{}",
+            out.html
+        );
+    }
+
+    #[test]
+    fn what_the_settings_hold_is_never_template_code() {
+        for name in ["Acme {{ team }}", "Acme {% shop", "Acme {#1"] {
+            let mut settings = Settings::default();
+            settings.meta.app_name = name.into();
+            let data = json!({ "who": "Ann" });
+            let out = render(
+                &settings,
+                "Hi",
+                "<p>Welcome to {APP_NAME}, {{ who }}</p>",
+                &data,
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                out.html.contains(&format!("<p>Welcome to {name}, Ann</p>")),
+                "{name}: {}",
+                out.html
+            );
+        }
+    }
+
+    #[test]
+    fn a_data_value_named_like_a_placeholder_is_still_data() {
+        let mut settings = Settings::default();
+        settings.meta.app_name = "Acme".into();
+        let data = json!({ "APP_NAME": "Ann" });
+        let out = render(&settings, "Hi", "<p>{APP_NAME} / {{APP_NAME}}</p>", &data).unwrap();
+        assert!(out.html.contains("<p>Acme / Ann</p>"), "{}", out.html);
     }
 }

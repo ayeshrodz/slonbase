@@ -114,18 +114,41 @@ impl Mailer for MemoryMailer {
     }
 }
 
+/// The placeholders [`render`] fills.
+pub const PLACEHOLDERS: [&str; 6] = [
+    "APP_NAME",
+    "APP_URL",
+    "APP_LOGO_URL",
+    "APP_LOGO",
+    "ACCENT",
+    "TOKEN",
+];
+
 /// Fills a template's placeholders: `{APP_NAME}`, `{APP_URL}`, `{TOKEN}`, and slonbase's
 /// `{APP_LOGO_URL}` (the logo's address, or nothing), `{APP_LOGO}` (the logo, or the
-/// application's name when there's none) and `{ACCENT}` (the accent, as `#rrggbb`).
+/// application's name when there's none) and `{ACCENT}` (the accent, as `#rrggbb`), for HTML.
 pub fn render(template: &str, settings: &Settings, token: &str) -> String {
-    let name = html_escape(&settings.meta.app_name);
+    fill(template, settings, token, true)
+}
+
+/// [`render`] for text that isn't HTML (a subject): the values as they are, and the application's
+/// name where the logo would be.
+pub fn render_text(template: &str, settings: &Settings, token: &str) -> String {
+    fill(template, settings, token, false)
+}
+
+fn fill(template: &str, settings: &Settings, token: &str, html: bool) -> String {
+    let escape = |s: &str| if html { html_escape(s) } else { s.to_string() };
+    let name = escape(&settings.meta.app_name);
     let base = settings.meta.app_url.trim_end_matches('/');
     let logo_url = if settings.meta.logo.is_empty() {
         String::new()
     } else {
         format!("{base}/api/branding/assets/{}", settings.meta.logo)
     };
-    let logo = if logo_url.is_empty() {
+    let logo = if !html {
+        name.clone()
+    } else if logo_url.is_empty() {
         format!("<span style=\"font-size:18px;font-weight:700;color:#1f2328\">{name}</span>")
     } else {
         format!(
@@ -135,8 +158,8 @@ pub fn render(template: &str, settings: &Settings, token: &str) -> String {
     };
     template
         .replace("{APP_NAME}", &name)
-        .replace("{APP_URL}", base)
-        .replace("{APP_LOGO_URL}", &html_escape(&logo_url))
+        .replace("{APP_URL}", &escape(base))
+        .replace("{APP_LOGO_URL}", &escape(&logo_url))
         .replace("{APP_LOGO}", &logo)
         .replace(
             "{ACCENT}",
@@ -210,7 +233,7 @@ pub fn compose(
     record: Option<&crate::auth::AuthRecord>,
 ) -> (String, String) {
     (
-        fill_record(&render(subject, settings, token), record),
+        fill_record(&render_text(subject, settings, token), record),
         fill_record(&render(&wrap(settings, body), settings, token), record),
     )
 }
@@ -349,6 +372,28 @@ mod tests {
             "https://example.com/api/branding/assets/abcdefghij12345"
         );
         assert_eq!(render("{ACCENT}", &settings, ""), "#4f7a6c");
+    }
+
+    #[test]
+    fn a_subject_is_plain_text() {
+        let mut settings = Settings::default();
+        settings.meta.app_name = "Smith & Co".into();
+        settings.meta.app_url = "https://x.example/app?a=1&b=2".into();
+        let (subject, html) = compose(
+            &settings,
+            "Reset your {APP_NAME} password ({APP_URL})",
+            "<p>{APP_NAME} {APP_URL}</p>",
+            "",
+            None,
+        );
+        assert_eq!(
+            subject,
+            "Reset your Smith & Co password (https://x.example/app?a=1&b=2)"
+        );
+        assert!(
+            html.contains("Smith &amp; Co https://x.example/app?a=1&amp;b=2"),
+            "{html}"
+        );
     }
 
     #[test]

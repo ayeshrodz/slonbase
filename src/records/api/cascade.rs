@@ -30,7 +30,7 @@ pub(super) fn delete_with_references<'b>(
         }
         let blocked = || {
             ApiError::bad_request(
-                "Failed to delete record. Make sure that the record is not part of a required relation reference.",
+                "Failed to delete record. Make sure that the record is not part of a required relation reference or one that needs a minimum number of records.",
             )
         };
 
@@ -43,10 +43,26 @@ pub(super) fn delete_with_references<'b>(
             };
             let table = table_ref(&other.name);
             let column = quote_ident(&field.name);
+            // a multiple relation is blocked when removing this id leaves fewer than it needs
+            // (its `min_select`, or one when it is required)
+            let needed = if field.is_multi() {
+                options.min_select.max(usize::from(options.required)) as i64
+            } else {
+                i64::from(options.required)
+            };
             let (matches, single_left) = if field.is_multi() {
+                // (an optional relation may end up empty, so it is only blocked when some,
+                // but too few, would be left)
+                let floor = if options.required {
+                    String::new()
+                } else {
+                    format!(" AND jsonb_array_length({column}) > 1")
+                };
                 (
                     format!("{column} ? $1::text"),
-                    format!("{column} ? $1::text AND jsonb_array_length({column}) = 1"),
+                    format!(
+                        "{column} ? $1::text AND jsonb_array_length({column}) <= {needed}{floor}"
+                    ),
                 )
             } else {
                 (
@@ -119,12 +135,16 @@ pub(super) fn delete_with_references<'b>(
                 continue;
             }
 
-            if options.required {
+            if needed > 0 {
+                // (a record that refers to itself goes with it)
+                let own = if other.id == c.id {
+                    " AND id <> $1::text"
+                } else {
+                    ""
+                };
                 let blocked_rows = tx
                     .query_opt(
-                        &format!(
-                            "SELECT 1 FROM {table} WHERE {single_left} AND id <> $1::text LIMIT 1"
-                        ),
+                        &format!("SELECT 1 FROM {table} WHERE {single_left}{own} LIMIT 1"),
                         &[&id],
                     )
                     .await
