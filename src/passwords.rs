@@ -69,16 +69,34 @@ static POLICY: RwLock<Policy> = RwLock::new(Policy {
     },
 });
 
-/// Makes `security`'s choice the one of the hashes made from now on.
+/// Makes `security`'s choice the one of the hashes made from now on. A cost that `verify`
+/// would refuse (the configuration file's checks keep it from getting here, but a program
+/// embedding slonbase can pass anything) is brought down to the most that it accepts, so what
+/// is written is always read back.
 pub fn configure(security: &SecurityConfig) {
     let (memory_kib, passes, lanes) = security.argon2_params();
+    let mut cost = Cost {
+        memory_kib,
+        passes,
+        lanes,
+    };
+    if !cost.acceptable() {
+        let asked = cost;
+        cost.memory_kib = cost.memory_kib.clamp(1, MAX_MEMORY_KIB);
+        cost.lanes = cost.lanes.clamp(1, MAX_LANES);
+        let passes_for_memory =
+            u32::try_from(MAX_WORK_KIB / u64::from(cost.memory_kib)).unwrap_or(MAX_PASSES);
+        cost.passes = cost
+            .passes
+            .clamp(1, MAX_PASSES)
+            .min(passes_for_memory.max(1));
+        tracing::warn!(
+            "the Argon2id cost {asked:?} is more than this version verifies; using {cost:?}"
+        );
+    }
     *POLICY.write().unwrap_or_else(|e| e.into_inner()) = Policy {
         algorithm: security.password_hash(),
-        cost: Cost {
-            memory_kib,
-            passes,
-            lanes,
-        },
+        cost,
     };
 }
 
