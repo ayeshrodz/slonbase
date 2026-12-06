@@ -1899,6 +1899,32 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     )
     .await;
     assert_ne!(status, StatusCode::OK, "a guest makes no superuser: {res}");
+    // nor is naming the mail server: a superuser's password reset is sent by mail, and needs no
+    // sign-in, so whoever reads that mail signs in as the superuser
+    let (_, before) = as_(&app, &owner, "GET", "/api/settings", None).await;
+    for patch in [
+        json!({ "smtp": { "enabled": true, "host": "127.0.0.1", "port": 2525, "tls": false } }),
+        json!({ "meta": { "senderAddress": "attacker@example.com" } }),
+    ] {
+        let (status, res) = as_(&app, &key, "PATCH", "/api/settings", Some(patch)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "mail settings: {res}");
+    }
+    let (_, after_mail) = as_(&app, &owner, "GET", "/api/settings", None).await;
+    assert_eq!(before["smtp"], after_mail["smtp"], "smtp is unchanged");
+    assert_eq!(
+        before["meta"], after_mail["meta"],
+        "the sender is unchanged"
+    );
+    // other settings are still the key's to change (and so is the mail's own, unchanged)
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appName": "Renamed" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "other settings: {res}");
     // a batch is no way around it: the write itself is refused for a key
     let (status, _) = as_(
         &app,
