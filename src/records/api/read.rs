@@ -182,6 +182,7 @@ pub async fn list(
         &mut e.records,
         &query,
         expand::Budget::REQUEST,
+        None,
     )
     .await?;
     // `fields` here rather than in `picker::layer`, which would parse the answer again

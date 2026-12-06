@@ -113,6 +113,7 @@ fn bad_filter(e: impl std::fmt::Display) -> ApiError {
 }
 
 /// Applies the `expand` query parameter to response records.
+#[allow(clippy::too_many_arguments)]
 async fn expand_records(
     core: &Arc<Core>,
     auth: &RequestAuth,
@@ -121,6 +122,7 @@ async fn expand_records(
     records: &mut [Value],
     query: &HashMap<String, String>,
     budget: expand::Budget,
+    spent: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<(), ApiError> {
     let Some(raw) = query.get("expand") else {
         return Ok(());
@@ -133,7 +135,7 @@ async fn expand_records(
         core,
         auth,
         request,
-        expanded: Default::default(),
+        expanded: spent.unwrap_or_default(),
         limit: budget.copies,
     };
     expand::apply(&ctx, c.clone(), records, &tree).await
@@ -200,11 +202,13 @@ pub(crate) async fn respond(
         query,
         committed,
         expand::Budget::REQUEST,
+        None,
     )
     .await
 }
 
-/// [`respond`] with a given `expand` budget.
+/// [`respond`] with a given `expand` budget, which may be shared (`spent` counts what has been
+/// used of it already, by this and other responses).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn respond_within(
     core: &Arc<Core>,
@@ -215,13 +219,14 @@ pub(crate) async fn respond_within(
     query: &HashMap<String, String>,
     committed: bool,
     budget: expand::Budget,
+    spent: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<Value, ApiError> {
     let mut records = [record];
     enrich(core, request, c, &mut records).await?;
     // (only a write that is answered with `expand` needs the record as it was)
     let before = (committed && query.get("expand").is_some_and(|e| !e.trim().is_empty()))
         .then(|| records.clone());
-    match expand_records(core, auth, request, c, &mut records, query, budget).await {
+    match expand_records(core, auth, request, c, &mut records, query, budget, spent).await {
         Err(e) if committed && expand::is_budget_error(&e) => {
             if let Some(before) = before {
                 records = before;

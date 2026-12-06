@@ -138,7 +138,7 @@ pub struct Context<'a> {
     pub auth: &'a RequestAuth,
     pub request: &'a RequestInfo,
     /// Records put in the answer so far (see [`MAX_EXPANDED`]).
-    pub expanded: std::sync::atomic::AtomicUsize,
+    pub expanded: Arc<std::sync::atomic::AtomicUsize>,
     /// How many records the answer may hold (see [`Budget`]).
     pub limit: usize,
 }

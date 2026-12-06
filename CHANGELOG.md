@@ -59,9 +59,11 @@ changes, listed in its **Upgrading** section.
   forth between two collections multiplies at every step) is refused with a 400 instead of being
   built. Ids are de-duplicated with a set rather than a list scan. The copies a level would make
   are counted before any is made, so a refused `expand` costs its queries and not the copies.
-  An event of a realtime subscription gets a far smaller budget (8 relations, 2,000 records): a
-  subscription that asks for more is sent its events without `expand` from then on, so one
-  client can't slow the delivery for everyone else.
+  An event of a realtime subscription gets a far smaller budget (8 relations, 2,000 records),
+  shared by all the topics of a client: one that asks for more by itself is sent its events
+  without `expand` from then on (remembered on the client, so subscribing again doesn't undo
+  it), and once a client's topics have used the budget for an event the rest of them go without,
+  so one client can't slow the delivery for everyone else.
 - **The installer's saved state can't be used against it (#223).** The role's generated password
   was kept in `/etc/slonbase/install.env`, in a folder the `slonbase` user owns, and read back by
   root on a rerun. It is now in `/var/lib/slonbase-install/` (root only, refused if it isn't), a

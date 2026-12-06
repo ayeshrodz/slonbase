@@ -1711,3 +1711,130 @@ async fn a_subscription_cannot_make_every_event_pay_for_a_huge_expand() {
         assert_eq!(data["record"]["expand"]["author"]["id"], json!(author));
     }
 }
+
+/// The bound on what an event expands is a client's, not a topic's: a client's topics share it,
+/// and what was refused is remembered when it subscribes again.
+#[tokio::test]
+async fn a_client_cannot_get_around_the_expand_bound_with_more_topics() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "id": "pbc_people000001", "name": "people", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "name", "type": "text" }],
+        })),
+    )
+    .await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts", "listRule": "", "viewRule": "",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "author", "type": "relation", "collectionId": "pbc_people000001", "maxSelect": 1 },
+            ],
+        })),
+    )
+    .await;
+    let person = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({ "name": "p" })),
+    )
+    .await;
+    let author = person["id"].as_str().unwrap().to_string();
+    for i in 0..60 {
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": format!("t{i}"), "author": author })),
+        )
+        .await;
+    }
+    // each topic is cheap alone (about 120 records for an event) but 40 of them are not
+    let topics: Vec<String> = (0..40)
+        .map(|i| {
+            topic_with_options(
+                "posts/*",
+                json!({ "query": {
+                    "expand": "author.posts_via_author",
+                    "filter": format!("title != 'none{i}'"),
+                } }),
+            )
+        })
+        .collect();
+    let refs: Vec<&str> = topics.iter().map(String::as_str).collect();
+    let mut many = Stream::open(&app).await;
+    subscribe(&app, None, &many.client_id, &refs).await;
+    // another client with one such topic is not affected by it
+    let mut other = Stream::open(&app).await;
+    subscribe(&app, None, &other.client_id, &[&topics[0]]).await;
+
+    let created = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(json!({ "title": "n0", "author": author })),
+    )
+    .await;
+    let (mut with, mut without) = (0, 0);
+    while with + without < topics.len() {
+        let (_, data) = many.expect().await;
+        if data["record"]["id"] != created["id"] {
+            continue; // (an event of the writes above)
+        }
+        if data["record"].get("expand").is_some() {
+            with += 1;
+        } else {
+            without += 1;
+        }
+    }
+    assert!(with > 0, "the first topics are expanded");
+    assert!(without > 0, "the client's budget is used up: {with} with");
+    let data = loop {
+        let (_, data) = other.expect().await;
+        if data["record"]["id"] == created["id"] {
+            break data;
+        }
+    };
+    assert!(data["record"]["expand"]["author"].is_object(), "{data}");
+
+    // a heavy topic that is refused for itself stays refused when the client subscribes again
+    let heavy = topic_with_options(
+        "posts/*",
+        json!({ "query": { "expand": "author.posts_via_author.author.posts_via_author" } }),
+    );
+    let mut heavy_stream = Stream::open(&app).await;
+    for _ in 0..2 {
+        subscribe(&app, None, &heavy_stream.client_id, &[&heavy]).await;
+        let created = as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": "again", "author": author })),
+        )
+        .await;
+        let data = loop {
+            let (_, data) = heavy_stream.expect().await;
+            if data["record"]["id"] == created["id"] {
+                break data;
+            }
+        };
+        assert!(data["record"].get("expand").is_none(), "{data}");
+    }
+}
