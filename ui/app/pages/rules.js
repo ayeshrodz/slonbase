@@ -68,6 +68,14 @@ export function RuleCard({ rule, value, onChange, fields, error, nullLabel = "Su
 export function Rules({ draft, setDraft, errors }) {
   const fields = draft.fields.map((f) => f.name).filter((n) => n !== "password" && n !== "tokenKey");
   const set = (key, value) => setDraft({ ...draft, [key]: value });
+  if (draft.name === "_superusers") {
+    return html`<div class="stack page-narrow">
+      <${Callout}>
+        The rules of <code>_superusers</code> stay <strong>superusers only</strong>: anything else would let a request
+        create or change superuser accounts. Superusers bypass every rule.
+      </${Callout}>
+    </div>`;
+  }
   return html`<div class="stack page-narrow">
     <${Callout}>
       Rules are filters like <code>status = 'published' || author = @request.auth.id</code>. They can use the record's

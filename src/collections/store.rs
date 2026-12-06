@@ -95,6 +95,13 @@ pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) ->
             ] {
                 *rule = None;
             }
+            if let Some(auth) = c.auth.as_mut() {
+                auth.manage_rule = None;
+            }
+        }
+        if c.id == super::system::EXTERNAL_AUTHS_COLLECTION_ID {
+            c.create_rule = None;
+            c.update_rule = None;
         }
         items.push(c);
     }

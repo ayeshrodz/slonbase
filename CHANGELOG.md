@@ -57,7 +57,13 @@ changes, listed in its **Upgrading** section.
 - **The `_superusers` rules stay superusers-only for every caller (#251).** The collection's API
   rules can no longer be set to anything but null (a rule such as `createRule = ""` would let
   guests create superuser accounts), and rules an earlier version let be set are ignored on
-  load, so installations that had them are closed on upgrade.
+  load, so installations that had them are closed on upgrade. The same goes for the collection's
+  `manageRule` (it would let a request change other superusers' email and password), and for the
+  create and update rules of `_externalAuths`, which would let a request link its own provider
+  account to any record. The sign-in rule (`authRule`) stays configurable. A collection snapshot
+  or migration that carries open rules for these collections now fails to import with a 400 and
+  has to be edited; the stored values stay until the collection is next saved, which does not
+  matter at runtime. The rules page shows `_superusers` as superusers-only.
 
 - **Hardening of four smaller things (#230).** An SVG upload is checked by element name, so
   `<svg:script>`, an `<set>` followed by a tab or a newline, and `data:image/svg+xml` inside it are
