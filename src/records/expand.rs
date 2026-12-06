@@ -153,14 +153,11 @@ impl Context<'_> {
     /// Counts the copies a level is about to make, before any is made, so that a request
     /// that asks for too many costs its queries and not the copies.
     fn reserve(&self, cost: usize) -> Result<(), ApiError> {
+        // (a cost past the limit is the same refusal: capped, the sum can't wrap)
+        let cost = cost.min(self.limit.saturating_add(1));
         let before = self
             .expanded
-            .fetch_update(
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-                |total| Some(total.saturating_add(cost)),
-            )
-            .unwrap_or_default();
+            .fetch_add(cost, std::sync::atomic::Ordering::Relaxed);
         if before.saturating_add(cost) > self.limit {
             return Err(budget_error());
         }
