@@ -54,6 +54,11 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **The `_superusers` rules stay superusers-only for every caller (#251).** The collection's API
+  rules can no longer be set to anything but null (a rule such as `createRule = ""` would let
+  guests create superuser accounts), and rules an earlier version let be set are ignored on
+  load, so installations that had them are closed on upgrade.
+
 - **Hardening of four smaller things (#230).** An SVG upload is checked by element name, so
   `<svg:script>`, an `<set>` followed by a tab or a newline, and `data:image/svg+xml` inside it are
   refused; the hook file natives (`$os.readFile`, the template reader) open a file once and read at

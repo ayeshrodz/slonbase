@@ -779,6 +779,15 @@ fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
         allow_hidden: true,
     };
     for action in RuleAction::ALL {
+        // the superusers' own rules stay null (superusers only): anything else would let a
+        // request create, list or change superuser accounts
+        if c.is_superusers() && c.rule(action).is_some() {
+            errors.invalid(
+                action.json_name(),
+                "The _superusers collection's rules must stay null (superusers only).",
+            );
+            continue;
+        }
         if let Some(rule) = c.rule(action) {
             if rule.trim().is_empty() {
                 continue;
