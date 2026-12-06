@@ -61,8 +61,9 @@ changes, listed in its **Upgrading** section.
   `manageRule` (it would let a request change other superusers' email and password), and for the
   create and update rules of `_externalAuths`, which would let a request link its own provider
   account to any record. The sign-in rule (`authRule`) stays configurable. A collection snapshot
-  or migration that carries open rules for these collections now fails to import with a 400 and
-  has to be edited; the stored values stay until the collection is next saved, which does not
+  imported through the API that carries open rules for these collections now fails with a 400,
+  and a pending migration that does the same fails at startup (the app stays starting, with the
+  error as its status, and retries); either has to be edited; the stored values stay until the collection is next saved, which does not
   matter at runtime. The rules page shows `_superusers` as superusers-only.
 
 - **Hardening of four smaller things (#230).** An SVG upload is checked by element name, so
