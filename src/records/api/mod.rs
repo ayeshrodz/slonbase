@@ -136,6 +136,7 @@ async fn expand_records(
         auth,
         request,
         expanded: spent.unwrap_or_default(),
+        own: Default::default(),
         limit: budget.copies,
     };
     expand::apply(&ctx, c.clone(), records, &tree).await

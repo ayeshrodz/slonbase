@@ -46,6 +46,9 @@ pub const BUDGET_MESSAGE: &str = "The expand parameter would return too many rec
 /// The key of `data` that marks the refusal for asking for too many expanded records.
 const BUDGET_KEY: &str = "expand";
 const BUDGET_CODE: &str = "expand_too_large";
+/// The same refusal when what this `expand` asks for is fine by itself, but the budget it
+/// shares with others (the topics of one client) is spent.
+const SHARED_BUDGET_CODE: &str = "expand_budget_spent";
 
 /// How much one `expand` may ask for.
 #[derive(Debug, Clone, Copy)]
@@ -76,22 +79,39 @@ impl Budget {
     };
 }
 
-/// Whether `err` is the refusal for asking for too many expanded records.
-pub fn is_budget_error(err: &ApiError) -> bool {
+fn budget_code(err: &ApiError) -> Option<&str> {
     err.data
         .get(BUDGET_KEY)
         .and_then(|v| v.get("code"))
         .and_then(Value::as_str)
-        == Some(BUDGET_CODE)
 }
 
-pub fn budget_error() -> ApiError {
+/// Whether `err` is a refusal for asking for too many expanded records (by itself, or for
+/// what a shared budget has left).
+pub fn is_budget_error(err: &ApiError) -> bool {
+    matches!(
+        budget_code(err),
+        Some(BUDGET_CODE) | Some(SHARED_BUDGET_CODE)
+    )
+}
+
+/// Whether `err` is the refusal for an `expand` that asks for too much by itself, whatever
+/// else was spent.
+pub fn is_own_budget_error(err: &ApiError) -> bool {
+    budget_code(err) == Some(BUDGET_CODE)
+}
+
+fn refusal(code: &str) -> ApiError {
     let mut err = ApiError::bad_request(BUDGET_MESSAGE);
     err.data.insert(
         BUDGET_KEY.to_string(),
-        serde_json::json!({ "code": BUDGET_CODE, "message": BUDGET_MESSAGE }),
+        serde_json::json!({ "code": code, "message": BUDGET_MESSAGE }),
     );
     err
+}
+
+pub fn budget_error() -> ApiError {
+    refusal(BUDGET_CODE)
 }
 
 /// A parsed `expand` parameter.
@@ -139,6 +159,8 @@ pub struct Context<'a> {
     pub request: &'a RequestInfo,
     /// Records put in the answer so far (see [`MAX_EXPANDED`]).
     pub expanded: Arc<std::sync::atomic::AtomicUsize>,
+    /// Records this `expand` alone has put in the answer; `expanded` may be shared.
+    pub own: std::sync::atomic::AtomicUsize,
     /// How many records the answer may hold (see [`Budget`]).
     pub limit: usize,
 }
@@ -163,11 +185,15 @@ impl Context<'_> {
     fn reserve(&self, cost: usize) -> Result<(), ApiError> {
         // (a cost past the limit is the same refusal: capped, the sum can't wrap)
         let cost = cost.min(self.limit.saturating_add(1));
-        let before = self
-            .expanded
-            .fetch_add(cost, std::sync::atomic::Ordering::Relaxed);
-        if before.saturating_add(cost) > self.limit {
+        use std::sync::atomic::Ordering::Relaxed;
+        // too much by itself: refused without charging what is shared
+        let own = self.own.fetch_add(cost, Relaxed).saturating_add(cost);
+        if own > self.limit {
             return Err(budget_error());
+        }
+        let shared = self.expanded.fetch_add(cost, Relaxed).saturating_add(cost);
+        if shared > self.limit {
+            return Err(refusal(SHARED_BUDGET_CODE));
         }
         Ok(())
     }

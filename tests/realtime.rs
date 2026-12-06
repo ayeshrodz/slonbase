@@ -1712,6 +1712,108 @@ async fn a_subscription_cannot_make_every_event_pay_for_a_huge_expand() {
     }
 }
 
+#[tokio::test]
+async fn a_heavy_topic_is_refused_for_itself_whatever_the_client_has_other_topics() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "id": "pbc_people000001", "name": "people", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "name", "type": "text" }],
+        })),
+    )
+    .await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts", "listRule": "", "viewRule": "",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "author", "type": "relation", "collectionId": "pbc_people000001", "maxSelect": 1 },
+            ],
+        })),
+    )
+    .await;
+    let person = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({ "name": "p" })),
+    )
+    .await;
+    let author = person["id"].as_str().unwrap().to_string();
+    for i in 0..60 {
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": format!("t{i}"), "author": author })),
+        )
+        .await;
+    }
+    let heavy = topic_with_options(
+        "posts/*",
+        json!({ "query": {
+            "expand": "author.posts_via_author.author.posts_via_author",
+            "filter": "title != 'h'",
+        } }),
+    );
+    let cheap = [
+        topic_with_options(
+            "posts/*",
+            json!({ "query": { "expand": "author", "filter": "title != 'a'" } }),
+        ),
+        topic_with_options(
+            "posts/*",
+            json!({ "query": { "expand": "author", "filter": "title != 'b'" } }),
+        ),
+    ];
+    let mut client = Stream::open(&app).await;
+    subscribe(
+        &app,
+        None,
+        &client.client_id,
+        &[&cheap[0], &heavy, &cheap[1]],
+    )
+    .await;
+    for i in 0..2 {
+        let created = as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": format!("n{i}"), "author": author })),
+        )
+        .await;
+        let mut seen = 0;
+        while seen < 3 {
+            let (event, data) = client.expect().await;
+            if data["record"]["id"] != created["id"] {
+                continue; // (an event of the writes above)
+            }
+            seen += 1;
+            // only the heavy one goes without: what it asks for is refused for itself, and
+            // it doesn't use up what the client's other topics have
+            assert_eq!(
+                data["record"].get("expand").is_none(),
+                event == heavy,
+                "{event}: {data}"
+            );
+        }
+    }
+}
+
 /// The bound on what an event expands is a client's, not a topic's: a client's topics share it,
 /// and what was refused is remembered when it subscribes again.
 #[tokio::test]

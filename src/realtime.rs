@@ -1369,14 +1369,14 @@ async fn render(
     {
         query.to_mut().remove("expand");
     }
-    let before = spent.load(Relaxed);
     let mut result = respond_event(core, target, &request, c, &record, &query, spent).await;
     if let (Err(err), Some(key)) = (&result, &key)
         && crate::records::expand::is_budget_error(err)
     {
-        // asked for more than an event may have when nothing else was spent: remembered (for as
-        // many as a client may subscribe to)
-        if before == 0 {
+        // asked for more than an event may have by itself, whatever else was spent: remembered
+        // (for as many as a client may subscribe to). Only the budget the client's other topics
+        // left is not: a smaller event can fit.
+        if crate::records::expand::is_own_budget_error(err) {
             let mut refused = target
                 .client
                 .expand_refused
