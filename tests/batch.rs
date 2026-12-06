@@ -297,3 +297,29 @@ async fn a_batch_request_cannot_set_what_a_proxy_sets() {
     );
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn an_oversized_batch_is_too_large_not_a_bad_request() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    call(
+        &app,
+        Some(token.as_str()),
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6, "maxBodySize": 100 } })),
+    )
+    .await;
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/batch",
+        &[("content-length", "5000")],
+        Some(json!({ "requests": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{res}");
+    tdb.drop_db().await;
+}

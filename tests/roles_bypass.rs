@@ -1830,6 +1830,38 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "create link: {res}");
+    // a batch is no way around it: the write itself is refused for a key
+    let (status, _) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6 } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        "/api/batch",
+        Some(json!({ "requests": [{
+            "method": "POST",
+            "url": "/api/collections/_superusers/records",
+            "body": { "email": "mallory@example.com", "password": "member-password-1", "passwordConfirm": "member-password-1" },
+        }] })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "batch create superuser: {res}");
+    let (_, list) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/_superusers/records?filter=email%3D%27mallory%40example.com%27",
+        None,
+    )
+    .await;
+    assert_eq!(list["totalItems"], 0, "no account was made: {list}");
     // reading is still allowed, and so is the owner's own session
     let (status, res) = as_(
         &app,

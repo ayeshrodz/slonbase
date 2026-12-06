@@ -236,6 +236,18 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
             0 => crate::records::batch::MAX_BODY,
             size => size.min(crate::records::batch::MAX_BODY),
         };
+        // (a declared length over the limit is refused as it always was; a body that only
+        // turns out too large while it is read is cut off by the limit below)
+        let declared = request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        if declared > limit {
+            return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request entity too large.")
+                .into_response();
+        }
         let (parts, body) = request.into_parts();
         request = Request::from_parts(
             parts,
