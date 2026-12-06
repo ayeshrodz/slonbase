@@ -85,7 +85,7 @@ sql_console = false
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
 max_connections = 16
-# statement_timeout = 60   # seconds; ends a query that runs longer (backups are exempt)
+# statement_timeout = 60   # seconds; ends a query that runs longer (backups are exempt); 30-60 is advised for a public API
 # job_connections = 2      # of max_connections, reserved for jobs while they run (0: none)
 # ca_file = "/etc/ssl/certs/rds-global-bundle.pem"
 

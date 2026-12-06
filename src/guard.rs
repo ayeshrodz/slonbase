@@ -680,6 +680,30 @@ fn not_allowed() -> Response {
     ApiError::forbidden("Insufficient permissions to access the resource.").into_response()
 }
 
+/// A file of a record request is held in memory only up to the largest limit of the
+/// collection's file fields (a larger one is read and dropped: it fails its field's check).
+/// A collection without file fields holds no file at all.
+fn set_upload_cap(request: &mut Request, path: &str, registry: &Registry, default_max_size: i64) {
+    if !matches!(*request.method(), Method::POST | Method::PATCH) {
+        return;
+    }
+    let mut segments = path.trim_matches('/').split('/');
+    if let (Some("api"), Some("collections"), Some(collection), Some("records")) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) {
+        let cap = registry
+            .get(collection)
+            .and_then(|c| crate::records::files::upload_cap(c, default_max_size))
+            .unwrap_or(0);
+        request
+            .extensions_mut()
+            .insert(crate::records::files::UploadCap(cap));
+    }
+}
+
 /// Whether the request is for the `_superusers` collection (sign-in, OTP, records...).
 fn targets_superusers(path: &str, registry: &Registry) -> bool {
     match path
@@ -713,6 +737,16 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     // nothing to check without limits, IP allowlists or a token (a token's resolved once
     // here, for the handler too)
     if !limits.enabled && settings.superuser_ips.is_empty() && token.is_none() {
+        // (a file of a record request is still held only up to its collection's limit)
+        let sent = request.uri().path().to_string();
+        let registry = core.registry();
+        let path = crate::roles::canonical_path(&sent, &registry).unwrap_or(sent);
+        set_upload_cap(
+            &mut request,
+            &path,
+            &registry,
+            settings.files.default_max_size,
+        );
         return next.run(request).await;
     }
     let via_key = token.as_deref().is_some_and(crate::roles::is_api_key);
@@ -764,6 +798,10 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
             return ApiError::forbidden("An API key can't create or delete API keys.")
                 .into_response();
         }
+        if via_key && crate::roles::key_may_not(request.method(), &role_path) {
+            return ApiError::forbidden("An API key can't change superusers or impersonate them.")
+                .into_response();
+        }
         let role = auth
             .role
             .unwrap_or_else(|| crate::roles::role_of(&core, su.id()));
@@ -804,26 +842,12 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     request.extensions_mut().insert(ResolvedAuth(auth.clone()));
     let registry = core.registry();
 
-    // a file of a record request is held in memory only up to the largest limit of the
-    // collection's file fields (a larger one is read and dropped: it fails its field's check)
-    if matches!(*request.method(), Method::POST | Method::PATCH) {
-        let mut segments = path.trim_matches('/').split('/');
-        if let (Some("api"), Some("collections"), Some(collection), Some("records")) = (
-            segments.next(),
-            segments.next(),
-            segments.next(),
-            segments.next(),
-        ) {
-            if let Some(cap) = registry
-                .get(collection)
-                .and_then(|c| crate::records::files::upload_cap(c, settings.files.default_max_size))
-            {
-                request
-                    .extensions_mut()
-                    .insert(crate::records::files::UploadCap(cap));
-            }
-        }
-    }
+    set_upload_cap(
+        &mut request,
+        &path,
+        &registry,
+        settings.files.default_max_size,
+    );
 
     if !superuser_ip_allowed(&settings.superuser_ips, ip)
         && (auth.is_superuser() || targets_superusers(&path, &registry))
