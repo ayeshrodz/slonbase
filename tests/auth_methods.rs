@@ -1721,3 +1721,90 @@ async fn auth_emails_are_throttled_per_account() {
     assert_eq!(status, StatusCode::OK, "{res}");
     env.finish().await;
 }
+
+/// Asked twice within the interval, a known email gets its first id back: an unknown one must
+/// too, or the two requests tell them apart.
+#[tokio::test]
+async fn asking_for_a_code_twice_does_not_tell_known_emails_from_unknown() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    users_collection(&env, json!({})).await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "otp": { "enabled": true, "length": 6, "duration": 300 } })),
+    )
+    .await;
+    env.signup("a@example.com", "password123").await;
+    let mut same = Vec::new();
+    for email in ["a@example.com", "nobody@example.com"] {
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let res = env
+                .ok(
+                    None,
+                    "POST",
+                    "/api/collections/users/request-otp",
+                    Some(json!({ "email": email })),
+                )
+                .await;
+            ids.push(res["otpId"].as_str().unwrap().to_string());
+        }
+        same.push(ids[0] == ids[1]);
+    }
+    assert_eq!(same, [true, true], "known and unknown answer alike");
+    env.tdb.drop_db().await;
+}
+
+/// An optional email can be set to nothing only with the right to manage the record: a null
+/// is an email change like any other, and rotates the token key when it is allowed.
+#[tokio::test]
+async fn a_null_email_is_an_email_change() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let users = users_collection(&env, json!({})).await;
+    let mut fields = users["fields"].as_array().unwrap().clone();
+    for f in fields.iter_mut().filter(|f| f["name"] == "email") {
+        f["required"] = json!(false);
+    }
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "fields": fields, "updateRule": "id = @request.auth.id" })),
+    )
+    .await;
+    let user = env.signup("a@example.com", "password123").await;
+    let id = user["id"].as_str().unwrap().to_string();
+    let signed = env
+        .ok(
+            None,
+            "POST",
+            "/api/collections/users/auth-with-password",
+            Some(json!({ "identity": "a@example.com", "password": "password123" })),
+        )
+        .await;
+    let token = signed["token"].as_str().unwrap().to_string();
+    let (status, res) = env
+        .call(
+            Some(&token),
+            "PATCH",
+            &format!("/api/collections/users/records/{id}"),
+            Some(json!({ "email": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let record = env
+        .ok(
+            Some(&env.admin.clone()),
+            "GET",
+            &format!("/api/collections/users/records/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(record["email"], "a@example.com");
+    env.tdb.drop_db().await;
+}

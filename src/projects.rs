@@ -869,6 +869,16 @@ impl Projects {
             );
             return Err(ApiError::validation(errors));
         }
+        // and for an owner of it, which is read from the database as it is: nothing is migrated
+        // or started there for someone who may not connect it
+        if installed && !is_owner_there(&pool, email).await {
+            let mut errors = FieldErrors::new();
+            errors.insert(
+                "superuserEmail",
+                "Only an owner of the connected installation can connect it.".to_string(),
+            );
+            return Err(ApiError::validation(errors));
+        }
 
         let row = Row {
             name: name.to_string(),
@@ -1158,6 +1168,40 @@ fn url_of(core: &Core, project: &str, url: Option<String>) -> anyhow::Result<Opt
 /// The superuser connecting an existing installation isn't one of its owners.
 #[derive(Debug)]
 struct NotAnOwner;
+
+/// Whether the superuser `email` of an installation (read through `pool`) is an owner of it.
+/// An installation without roles stored (an older one) has owners only.
+async fn is_owner_there(pool: &deadpool_postgres::Pool, email: &str) -> bool {
+    let Ok(client) = pool.get().await else {
+        return false;
+    };
+    let id: Option<String> = match client
+        .query_opt(
+            "SELECT id FROM slonbase.\"_superusers\" WHERE lower(email) = lower($1)",
+            &[&email.trim()],
+        )
+        .await
+    {
+        Ok(row) => row.map(|r| r.get(0)),
+        Err(_) => return false,
+    };
+    let Some(id) = id else {
+        return false;
+    };
+    // (without the installation's key, and an older one without a settings table has no roles;
+    // the check once it has started stays as it was, for what this can't read)
+    match crate::settings::Settings::load(&client, None).await {
+        Ok(settings) => {
+            settings
+                .superuser_roles
+                .get(&id)
+                .and_then(|r| crate::roles::Role::parse(r))
+                .unwrap_or(crate::roles::Role::Owner)
+                == crate::roles::Role::Owner
+        }
+        Err(_) => true,
+    }
+}
 
 impl std::fmt::Display for NotAnOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

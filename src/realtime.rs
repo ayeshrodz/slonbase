@@ -655,12 +655,27 @@ pub async fn subscribe(
         .get("clientId")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if core.realtime.get(client_id).is_none() {
-        if let Some(response) = forward(&core, client_id, &headers, &body).await? {
+    // only a request that could be for a client of ours is passed on: an id of the shape
+    // `connect` makes, and subscriptions that parse (what the other instance would check first)
+    if core.realtime.get(client_id).is_none() && is_client_id(client_id) {
+        parse_topics(body.get("subscriptions").unwrap_or(&Value::Null))?;
+        let sent: serde_json::Map<String, Value> = ["clientId", "subscriptions"]
+            .iter()
+            .filter_map(|k| Some((k.to_string(), body.get(*k)?.clone())))
+            .collect();
+        if let Some(response) = forward(&core, client_id, &headers, &sent).await? {
             return Ok(response);
         }
     }
     subscribe_here(&core, auth, &headers, body).await
+}
+
+/// Whether `id` looks like the id of a client `connect` made (40 characters of `[a-z0-9]`).
+fn is_client_id(id: &str) -> bool {
+    id.len() == 40
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// How long a forwarded subscribe request waits for the instance holding the client.
@@ -2033,5 +2048,24 @@ mod topic_tests {
         let topics = parse_topics(&json!(sent)).unwrap();
         let raw: Vec<&str> = topics.iter().map(|t| t.raw.as_str()).collect();
         assert_eq!(raw, ["posts/*", "users/abc"]);
+    }
+}
+
+#[cfg(test)]
+mod client_id_tests {
+    use super::is_client_id;
+
+    #[test]
+    fn only_the_ids_connect_makes_are_forwarded() {
+        assert!(is_client_id(&crate::ids::random_id(40)));
+        for bad in [
+            "",
+            "abc",
+            &"A".repeat(40),
+            &"a".repeat(41),
+            &"a-".repeat(20),
+        ] {
+            assert!(!is_client_id(bad), "{bad}");
+        }
     }
 }

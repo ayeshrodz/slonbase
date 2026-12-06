@@ -65,6 +65,7 @@ pub async fn request_otp(
         ));
     }
     let record = find_by_email(&core, &c, email).await?;
+    let email = email.to_string();
     let length = c
         .auth_options()
         .expect("auth collection")
@@ -90,6 +91,7 @@ pub async fn request_otp(
                 e.collection.clone(),
                 e.record.clone(),
                 e.str("password").to_string(),
+                email,
             )
             .await?;
             e.response = Some(Json(json!({ "otpId": otp_id })).into_response());
@@ -107,9 +109,23 @@ async fn create_otp(
     c: Arc<Collection>,
     record: Option<AuthRecord>,
     password: String,
+    email: String,
 ) -> Result<String, ApiError> {
     let Some(record) = record else {
-        return Ok(ids::random_id(ids::DEFAULT_ID_LENGTH));
+        // asked again within the interval, an unknown email gets the same id back, as a known
+        // one does: two requests must not tell them apart
+        let id = ids::random_id(ids::DEFAULT_ID_LENGTH);
+        let account = format!(
+            "{}/unknown/{}",
+            c.id,
+            email.to_lowercase().chars().take(254).collect::<String>()
+        );
+        return Ok(
+            match crate::guard::claim_mail(&core, &account, "otp", &id).await {
+                Ok(()) => id,
+                Err(sent) => sent,
+            },
+        );
     };
     let options = c.auth_options().expect("auth collection").otp.clone();
 

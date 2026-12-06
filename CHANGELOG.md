@@ -54,6 +54,26 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **A null email is an email change (#224).** On an auth collection whose email is optional,
+  `PATCH` with `{"email": null}` cleared the email without the check that guards changing it and
+  without rotating the token key. A null, or anything that isn't a string, now counts as a change.
+- **Asking for a sign-in code twice doesn't tell known emails from unknown (#225).** A known
+  email got the first code's id back when asked again within `security.authEmailInterval`, an
+  unknown one a fresh id each time. Unknown emails are throttled the same way now.
+- **An upsert in a batch doesn't say whether an id exists (#226).** `PUT` in `POST /api/batch`
+  updates an existing record only if the caller may update it, as a record they may not update
+  looks like one that isn't there.
+- **S3 requests don't go through a proxy from the environment (#227).** `HTTP_PROXY` and
+  `HTTPS_PROXY` made the proxy resolve the host, past the check that keeps S3 endpoints off
+  private and metadata addresses. S3 connections are direct now, as webhooks already are.
+- **`POST /api/realtime` is checked before it is forwarded (#228).** In a deployment of several
+  instances, a request with an id that `connect` could not have made, or subscriptions that
+  don't parse, is answered where it arrives instead of being written to the database and sent to
+  the other instances; only `clientId` and `subscriptions` are forwarded.
+- **Connecting a project's database checks its owner first (#229).** For a database that already
+  holds an installation, the superuser's role is read before anything is migrated or started
+  there, so someone who isn't an owner changes nothing in it.
+
 - **Sealed secrets belong to the place they were sealed for.** With an encryption key longer
   than 32 characters, a sealed value (the settings, the token signing secret, an OAuth2 client
   secret, a project's role password or database URL) is now written as `v3.…` and authenticates
