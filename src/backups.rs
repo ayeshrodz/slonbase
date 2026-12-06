@@ -895,11 +895,12 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     }
     // the restored secrets must open with this installation's key
     for row in tx
-        .query("SELECT data FROM _slonbase.collections", &[])
+        .query("SELECT id, data FROM _slonbase.collections", &[])
         .await?
     {
-        let mut data: serde_json::Value = row.get(0);
-        if let Err(err) = crate::secrets::open_collection(&mut data, core.secrets_key()) {
+        let id: String = row.get(0);
+        let mut data: serde_json::Value = row.get(1);
+        if let Err(err) = crate::secrets::open_collection(&mut data, core.secrets_key(), &id) {
             return Err(Unreadable(format!(
                 "The backup can't be restored here: {err}. Restore it with the encryption key it was made with."
             ))
@@ -920,6 +921,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         if let Err(err) = crate::secrets::from_stored(
             row.get(1),
             core.secrets_key(),
+            &param,
             crate::secrets::param_name(&param),
         ) {
             return Err(Unreadable(format!(

@@ -43,6 +43,22 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **Sealed secrets belong to the place they were sealed for.** With an encryption key longer
+  than 32 characters, a sealed value (the settings, the token signing secret, an OAuth2 client
+  secret, a project's role password or database URL) is now written as `v3.…` and authenticates
+  where it belongs: the param, the collection and provider, or the project and column. Someone
+  with write access to the database but not the key can no longer copy a `v3.…` value over
+  another field and have slonbase decrypt it there. Values written before (`v2.…`, and
+  PocketBase's format for a key of exactly 32 characters) are read as before, in any context,
+  and `slonbase rekey --to <key>` rewrites every value as `v3.…`: with the current key, if it is
+  longer than 32 characters, to upgrade in place. A 32-character key keeps PocketBase's format,
+  which has no room for this. A `v2.…` value someone saved before the rekey still opens in any
+  field, so if you suspect one was copied, change the key (`rekey --to <a new longer key>`)
+  rather than upgrading in place.
+  **Upgrading:** an older slonbase can't read `v3.…` values, so on an installation with a longer
+  key, stop every instance before starting this version (no rolling upgrade). To go back to an
+  older version, run `slonbase rekey --to <a key of 32 characters>` with this one first.
+
 - **Hooks can't probe for files outside their directories.** `$template.loadFiles`,
   `$os.readFile` and `dirFS` gave a missing file a different error ("No such file") from one
   outside the hooks directory or `hooks.files_dir`, so a hook could tell which files exist

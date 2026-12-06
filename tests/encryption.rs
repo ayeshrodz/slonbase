@@ -282,15 +282,15 @@ async fn settings_and_signing_secret_encrypted_at_rest() {
         .unwrap();
     let (settings, secret) = params(&tdb).await;
     assert!(
-        settings["sealed"].as_str().unwrap().starts_with("v2.")
-            && secret["sealed"].as_str().unwrap().starts_with("v2."),
+        settings["sealed"].as_str().unwrap().starts_with("v3.")
+            && secret["sealed"].as_str().unwrap().starts_with("v3."),
         "{settings}"
     );
     assert!(
         members_data(&tdb).await["oauth2"]["providers"][0]["clientSecret"]["sealed"]
             .as_str()
             .unwrap()
-            .starts_with("v2.")
+            .starts_with("v3.")
     );
     // and back to none
     slonbase::secrets::rekey(&mut client, Some(&longer), None)
@@ -332,6 +332,52 @@ async fn a_new_installation_starts_sealed() {
         "a new installation's defaults"
     );
     drop(app);
+    tdb.drop_db().await;
+}
+
+/// Under a longer key, a sealed value belongs to its param: one copied over another is refused,
+/// where PocketBase's format (a 32-character key) would have opened it.
+#[tokio::test]
+async fn a_sealed_value_moved_to_another_param_is_refused() {
+    const LONG: &str = "0123456789abcdef0123456789abcdef-a-longer-key-of-48-characters";
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app_configured(&tdb, Default::default(), with_key(LONG)).await;
+    drop(app);
+    let key = slonbase::secrets::SecretsKey::new(LONG).unwrap();
+    let mut client = tdb.pool().get().await.unwrap();
+    let (settings, secret) = params(&tdb).await;
+    assert!(
+        secret["sealed"].as_str().unwrap().starts_with("v3."),
+        "{secret}"
+    );
+    // the signing secret's sealed value, stored as the SMTP settings
+    client
+        .execute(
+            "UPDATE _slonbase.params SET value = $1 WHERE key = 'settings:smtp'",
+            &[&secret],
+        )
+        .await
+        .unwrap();
+    let err = slonbase::secrets::rekey(&mut client, Some(&key), None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("can't be decrypted"), "{err:#}");
+    // put back, it opens, and rekeying to the same key rewrites every value (fresh salts)
+    client
+        .execute(
+            "UPDATE _slonbase.params SET value = $1 WHERE key = 'settings:smtp'",
+            &[&settings],
+        )
+        .await
+        .unwrap();
+    slonbase::secrets::rekey(&mut client, Some(&key), Some(&key))
+        .await
+        .unwrap();
+    let (again, _) = params(&tdb).await;
+    assert_ne!(again, settings);
+    drop(client);
     tdb.drop_db().await;
 }
 

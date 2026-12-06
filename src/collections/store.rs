@@ -67,7 +67,7 @@ pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) ->
     let rows = client
         .query(
             &format!(
-                "SELECT data, {}, {} FROM _slonbase.collections ORDER BY created, id",
+                "SELECT data, {}, {}, id FROM _slonbase.collections ORDER BY created, id",
                 datetime::sql_format("created"),
                 datetime::sql_format("updated")
             ),
@@ -78,7 +78,8 @@ pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) ->
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let mut data: serde_json::Value = row.get(0);
-        crate::secrets::open_collection(&mut data, key)?;
+        let id: String = row.get(3);
+        crate::secrets::open_collection(&mut data, key, &id)?;
         let mut c: Collection =
             serde_json::from_value(data).context("invalid stored collection")?;
         c.created = row.get(1);
@@ -96,7 +97,7 @@ pub async fn load_from_pool_with(pool: &Pool, key: Option<&SecretsKey>) -> Resul
 /// The stored form of a collection, its OAuth2 client secrets encrypted with `key`.
 fn stored_json(c: &Collection, key: Option<&SecretsKey>) -> serde_json::Value {
     let mut value = serde_json::to_value(c).expect("collection serializes");
-    crate::secrets::seal_collection(&mut value, key);
+    crate::secrets::seal_collection(&mut value, key, &c.id);
     if let Some(obj) = value.as_object_mut() {
         // kept in their own columns
         obj.remove("created");

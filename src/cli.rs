@@ -793,9 +793,16 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
             &[],
         )
         .await?;
-    let open = |stored: Option<String>, what: &str| {
+    let open = |stored: Option<String>, what: &str, project: &str, column: &str| {
         stored
-            .map(|s| crate::secrets::open_text(&s, from.as_ref(), what))
+            .map(|s| {
+                crate::secrets::open_text(
+                    &s,
+                    from.as_ref(),
+                    what,
+                    &crate::secrets::project_context(project, column),
+                )
+            })
             .transpose()
     };
     let mut targets = Vec::new();
@@ -803,12 +810,12 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         let name: String = row.get(0);
         let role = match (
             row.get::<_, Option<String>>(2),
-            open(row.get(3), "project role passwords")?,
+            open(row.get(3), "project role passwords", &name, "role_password")?,
         ) {
             (Some(role), Some(password)) => Some((role, password)),
             _ => None,
         };
-        let url = open(row.get(4), "project database URLs")?;
+        let url = open(row.get(4), "project database URLs", &name, "url")?;
         targets.push((name, row.get::<_, String>(1), role, url));
     }
     rekey(&mut client, from.as_ref(), to.as_ref()).await?;

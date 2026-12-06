@@ -217,7 +217,12 @@ slonbase serve
   PocketBase's scheme, so settings can move between the two. A **longer** key (up to 1024
   characters, random: `openssl rand -base64 48`) is not used directly: every value is sealed
   under a key of its own, derived from it with HKDF-SHA256 and a random salt (stored as
-  `v2.…`). The scheme follows from the key's length. To change an installation's key or scheme,
+  `v3.…`), and it only opens where it was sealed: the setting, the collection and OAuth2
+  provider, or the project and column it belongs to are authenticated with it, so a value
+  copied over another field by someone who can write to the database doesn't decrypt there.
+  (`v2.…` values, sealed without that, are still read, and `slonbase rekey` rewrites them.) A
+  key of exactly 32 characters can't carry this, because its format is PocketBase's. The scheme
+  follows from the key's length. To change an installation's key or scheme,
   stop every instance and run `slonbase rekey --to <new key>` (the current key is the one
   configured); it re-encrypts everything under the new key in one transaction, and it is how
   the key is rotated. A derived key assumes a random key: a typed passphrase has little

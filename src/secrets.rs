@@ -10,9 +10,14 @@
 //!
 //! A key **longer** than 32 characters (a random one, such as `openssl rand -base64 48`) is
 //! not used as the AES key: each value is sealed under its own key, derived from it with
-//! HKDF-SHA256 and a random salt, and stored as `v2.<base64 of salt, nonce and ciphertext>`. The
-//! scheme follows from the key's length, so existing installations (32 characters) are
-//! unchanged; `slonbase rekey --to <longer key>` moves one to it, and back.
+//! HKDF-SHA256 and a random salt. New values are stored as `v3.<base64 of salt, nonce and
+//! ciphertext>`, and the AEAD authenticates a *context* naming where the value belongs (the
+//! param, the collection and OAuth2 provider, the project and column): a sealed value copied
+//! into another row or field doesn't open. Values sealed before (`v2.`, without a context) are
+//! still read, and `slonbase rekey` writes everything as `v3.`. The scheme follows from the
+//! key's length, so existing installations (32 characters, PocketBase's format, which has no
+//! room for a context) are unchanged; `slonbase rekey --to <longer key>` moves one to it, and
+//! back.
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -36,11 +41,21 @@ pub struct SecretsKey {
     /// The key itself, for a key of exactly [`KEY_LENGTH`] characters (PocketBase's scheme).
     direct: Option<LessSafeKey>,
     /// A longer key, from which each value's own key is derived.
-    master: Option<Vec<u8>>,
+    master: Option<zeroize::Zeroizing<Vec<u8>>>,
 }
 
-/// The prefix of a value sealed with a derived key.
-const DERIVED_PREFIX: &str = "v2.";
+/// The prefix of a value sealed with a derived key and a context.
+const DERIVED_PREFIX: &str = "v3.";
+/// What a `v3.` value authenticates besides its contents: this marker (so a `v3.` value isn't
+/// accepted as a `v2.` one by changing the prefix, even for an empty context) and the context.
+fn v3_aad(context: &str) -> Vec<u8> {
+    let mut aad = b"slonbase secrets v3\0".to_vec();
+    aad.extend_from_slice(context.as_bytes());
+    aad
+}
+
+/// The prefix of one sealed with a derived key and no context (written up to 2.7, still read).
+const DERIVED_PREFIX_V2: &str = "v2.";
 const DERIVED_SALT_LEN: usize = 16;
 const DERIVED_INFO: &[u8] = b"slonbase secrets v2";
 /// The least a longer key may be (it is one: more than [`KEY_LENGTH`]).
@@ -56,14 +71,14 @@ impl ring::hkdf::KeyType for KeyLen {
 
 /// The AES key of one value: HKDF-SHA256 of the master key with the value's salt.
 fn derive(master: &[u8], salt: &[u8]) -> LessSafeKey {
-    let mut out = [0u8; KEY_LENGTH];
+    let mut out = zeroize::Zeroizing::new([0u8; KEY_LENGTH]);
     ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, salt)
         .extract(master)
         .expand(&[DERIVED_INFO], KeyLen(KEY_LENGTH))
         .expect("HKDF gives 32 bytes")
-        .fill(&mut out)
+        .fill(&mut *out)
         .expect("HKDF gives 32 bytes");
-    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &out).expect("a 32-byte key"))
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &*out).expect("a 32-byte key"))
 }
 
 /// The stored values need a key that wasn't given, or another one: a configuration error,
@@ -114,13 +129,15 @@ impl SecretsKey {
         }
         Ok(Self {
             direct: None,
-            master: Some(key.as_bytes().to_vec()),
+            master: Some(zeroize::Zeroizing::new(key.as_bytes().to_vec())),
         })
     }
 
-    /// Seals `plain`: base64 of nonce, ciphertext and tag, or, with a derived key,
-    /// `v2.` and base64 of salt, nonce, ciphertext and tag.
-    pub fn seal(&self, plain: &[u8]) -> String {
+    /// Seals `plain`: base64 of nonce, ciphertext and tag, or, with a derived key, `v3.` and
+    /// base64 of salt, nonce, ciphertext and tag. `context` (where the value belongs) is
+    /// authenticated with a derived key, so the value opens only with the same one; PocketBase's
+    /// format has no room for it.
+    pub fn seal(&self, plain: &[u8], context: &str) -> String {
         let random = SystemRandom::new();
         let mut nonce = [0u8; NONCE_LEN];
         random
@@ -129,8 +146,8 @@ impl SecretsKey {
         let mut data = plain.to_vec();
         let mut out = Vec::new();
         let derived;
-        let key = match (&self.direct, &self.master) {
-            (Some(key), _) => key,
+        let (key, aad) = match (&self.direct, &self.master) {
+            (Some(key), _) => (key, Vec::new()),
             (None, Some(master)) => {
                 let mut salt = [0u8; DERIVED_SALT_LEN];
                 random
@@ -138,12 +155,16 @@ impl SecretsKey {
                     .expect("the system's random number generator");
                 out.extend_from_slice(&salt);
                 derived = derive(master, &salt);
-                &derived
+                (&derived, v3_aad(context))
             }
             (None, None) => unreachable!("a key has a scheme"),
         };
-        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut data)
-            .expect("AES-GCM seals any length we store");
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad.as_slice()),
+            &mut data,
+        )
+        .expect("AES-GCM seals any length we store");
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&data);
         match self.master {
@@ -152,46 +173,57 @@ impl SecretsKey {
         }
     }
 
-    /// Opens what [`Self::seal`] (or PocketBase) sealed; `None` when the key is wrong, the value
-    /// was changed, or it was sealed under the other scheme (see the module's documentation).
-    pub fn open(&self, sealed: &str) -> Option<Vec<u8>> {
+    /// Opens what [`Self::seal`] (or PocketBase, or slonbase up to 2.7) sealed; `None` when the
+    /// key is wrong, the value was changed or belongs to another `context`, or it was sealed
+    /// under the other scheme (see the module's documentation).
+    pub fn open(&self, sealed: &str, context: &str) -> Option<Vec<u8>> {
         let sealed = sealed.trim();
-        let (derived, encoded) = match sealed.strip_prefix(DERIVED_PREFIX) {
-            Some(rest) => (true, rest),
-            None => (false, sealed),
+        let (version, encoded) = if let Some(rest) = sealed.strip_prefix(DERIVED_PREFIX) {
+            (Some(v3_aad(context)), rest)
+        } else if let Some(rest) = sealed.strip_prefix(DERIVED_PREFIX_V2) {
+            (Some(Vec::new()), rest)
+        } else {
+            (None, sealed)
         };
         let data = B64.decode(encoded).ok()?;
-        let (key, rest) = match (derived, &self.direct, &self.master) {
-            (false, Some(key), _) => (key, data.as_slice()),
-            (true, _, Some(master)) => {
+        match (version, &self.direct, &self.master) {
+            (None, Some(key), _) => open_with(key, &data, &[]),
+            (Some(aad), _, Some(master)) => {
                 if data.len() < DERIVED_SALT_LEN {
                     return None;
                 }
                 let (salt, rest) = data.split_at(DERIVED_SALT_LEN);
-                return open_with(&derive(master, salt), rest);
+                open_with(&derive(master, salt), rest, &aad)
             }
-            _ => return None,
-        };
-        open_with(key, rest)
+            _ => None,
+        }
     }
 }
 
 /// Opens `nonce ‖ ciphertext ‖ tag` with `key`.
-fn open_with(key: &LessSafeKey, data: &[u8]) -> Option<Vec<u8>> {
+fn open_with(key: &LessSafeKey, data: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
     if data.len() < NONCE_LEN {
         return None;
     }
     let (nonce, rest) = data.split_at(NONCE_LEN);
     let mut rest = rest.to_vec();
     let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
-    let plain = key.open_in_place(nonce, Aad::empty(), &mut rest).ok()?;
+    let plain = key.open_in_place(nonce, Aad::from(aad), &mut rest).ok()?;
     Some(plain.to_vec())
 }
 
-/// The stored form of a param's value: sealed with the key, or as it is without one.
-pub fn to_stored(value: &Value, key: Option<&SecretsKey>) -> Value {
+/// The context of a `_slonbase.params` value: its key.
+pub fn param_context(param: &str) -> String {
+    format!("param:{param}")
+}
+
+/// The stored form of the value of the param `param`: sealed with the key, or as it is without
+/// one.
+pub fn to_stored(value: &Value, key: Option<&SecretsKey>, param: &str) -> Value {
     match key {
-        Some(key) => json!({ "sealed": key.seal(value.to_string().as_bytes()) }),
+        Some(key) => {
+            json!({ "sealed": key.seal(value.to_string().as_bytes(), &param_context(param)) })
+        }
         None => value.clone(),
     }
 }
@@ -203,8 +235,13 @@ pub fn is_sealed(stored: &Value) -> bool {
         .is_some_and(|o| o.len() == 1 && o.get("sealed").is_some_and(Value::is_string))
 }
 
-/// A param's value from its stored form; `what` names it in errors.
-pub fn from_stored(stored: Value, key: Option<&SecretsKey>, what: &str) -> Result<Value> {
+/// The value of the param `param` from its stored form; `what` names it in errors.
+pub fn from_stored(
+    stored: Value,
+    key: Option<&SecretsKey>,
+    param: &str,
+    what: &str,
+) -> Result<Value> {
     if !is_sealed(&stored) {
         return Ok(stored);
     }
@@ -212,40 +249,64 @@ pub fn from_stored(stored: Value, key: Option<&SecretsKey>, what: &str) -> Resul
         return Err(KeyError(format!("the {what} are encrypted: {KEY_HINT}")).into());
     };
     let sealed = stored["sealed"].as_str().expect("checked");
-    let plain = key.open(sealed).ok_or_else(|| {
+    let plain = key.open(sealed, &param_context(param)).ok_or_else(|| {
         KeyError(format!(
-            "the {what} can't be decrypted: the encryption key is wrong"
+            "the {what} can't be decrypted: the encryption key is wrong, or the value was moved from where it was sealed"
         ))
     })?;
     serde_json::from_slice(&plain).with_context(|| format!("the decrypted {what} aren't JSON"))
 }
 
-/// The OAuth2 client secrets in a collection definition (stored or not).
-fn client_secrets(data: &mut Value) -> impl Iterator<Item = &mut Value> {
+/// The OAuth2 client secrets in a collection definition (stored or not), each with its context:
+/// the id of the collection's row (not the `id` in the definition, which whoever writes to the
+/// database also controls) and the provider's name.
+fn client_secrets<'a>(data: &'a mut Value, id: &str) -> Vec<(String, &'a mut Value)> {
+    let id = id.to_string();
     data.get_mut("oauth2")
         .and_then(|o| o.get_mut("providers"))
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
-        .filter_map(|p| p.get_mut("clientSecret"))
+        .filter_map(|p| {
+            let name = p["name"].as_str().unwrap_or_default().to_string();
+            Some((
+                format!("collection:{id}:oauth2:{name}"),
+                p.get_mut("clientSecret")?,
+            ))
+        })
+        .collect()
 }
 
 /// A collection definition's stored form: its OAuth2 client secrets sealed with `key` (as
 /// `{"sealed": ...}`, which a definition can't be read as, so nothing uses one unopened).
-pub fn seal_collection(data: &mut Value, key: Option<&SecretsKey>) {
+pub fn seal_collection(data: &mut Value, key: Option<&SecretsKey>, id: &str) {
     let Some(key) = key else { return };
-    for secret in client_secrets(data) {
+    for (context, secret) in client_secrets(data, id) {
         if secret.as_str().is_some_and(|s| !s.is_empty()) {
-            *secret = to_stored(secret, Some(key));
+            *secret = json!({ "sealed": key.seal(secret.to_string().as_bytes(), &context) });
         }
     }
 }
 
 /// Opens a stored collection definition's sealed client secrets.
-pub fn open_collection(data: &mut Value, key: Option<&SecretsKey>) -> Result<()> {
-    for secret in client_secrets(data) {
+pub fn open_collection(data: &mut Value, key: Option<&SecretsKey>, id: &str) -> Result<()> {
+    for (context, secret) in client_secrets(data, id) {
         if is_sealed(secret) {
-            *secret = from_stored(std::mem::take(secret), key, "OAuth2 client secrets")?;
+            let Some(key) = key else {
+                return Err(KeyError(format!(
+                    "the OAuth2 client secrets are encrypted: {KEY_HINT}"
+                ))
+                .into());
+            };
+            let plain = key
+                .open(secret["sealed"].as_str().expect("checked"), &context)
+                .ok_or_else(|| {
+                    KeyError(
+                        "the OAuth2 client secrets can't be decrypted: the encryption key is wrong, or the value was moved from where it was sealed".into(),
+                    )
+                })?;
+            *secret = serde_json::from_slice(&plain)
+                .context("the decrypted OAuth2 client secrets aren't JSON")?;
         }
     }
     Ok(())
@@ -253,31 +314,45 @@ pub fn open_collection(data: &mut Value, key: Option<&SecretsKey>) -> Result<()>
 
 /// Whether a stored collection definition has a client secret that isn't sealed.
 fn has_plain_secret(data: &mut Value) -> bool {
-    client_secrets(data).any(|s| s.as_str().is_some_and(|s| !s.is_empty()))
+    client_secrets(data, "")
+        .into_iter()
+        .any(|(_, s)| s.as_str().is_some_and(|s| !s.is_empty()))
 }
 
 /// The prefix of a sealed text column (a project's role password).
 const TEXT_PREFIX: &str = "sealed:";
 
-/// A secret text's stored form: sealed with `key`, or as it is without one.
-pub fn seal_text(plain: &str, key: Option<&SecretsKey>) -> String {
+/// The context of a project's text column.
+pub fn project_context(project: &str, column: &str) -> String {
+    format!("project:{project}:{column}")
+}
+
+/// A secret text's stored form: sealed with `key` for `context`, or as it is without one.
+pub fn seal_text(plain: &str, key: Option<&SecretsKey>, context: &str) -> String {
     match key {
-        Some(key) if !plain.is_empty() => format!("{TEXT_PREFIX}{}", key.seal(plain.as_bytes())),
+        Some(key) if !plain.is_empty() => {
+            format!("{TEXT_PREFIX}{}", key.seal(plain.as_bytes(), context))
+        }
         _ => plain.to_string(),
     }
 }
 
 /// A secret text from its stored form; `what` names it in errors.
-pub fn open_text(stored: &str, key: Option<&SecretsKey>, what: &str) -> Result<String> {
+pub fn open_text(
+    stored: &str,
+    key: Option<&SecretsKey>,
+    what: &str,
+    context: &str,
+) -> Result<String> {
     let Some(sealed) = stored.strip_prefix(TEXT_PREFIX) else {
         return Ok(stored.to_string());
     };
     let Some(key) = key else {
         return Err(KeyError(format!("the {what} are encrypted: {KEY_HINT}")).into());
     };
-    let plain = key.open(sealed).ok_or_else(|| {
+    let plain = key.open(sealed, context).ok_or_else(|| {
         KeyError(format!(
-            "the {what} can't be decrypted: the encryption key is wrong"
+            "the {what} can't be decrypted: the encryption key is wrong, or the value was moved from where it was sealed"
         ))
     })?;
     String::from_utf8(plain).with_context(|| format!("the decrypted {what} aren't text"))
@@ -296,7 +371,7 @@ pub async fn seal_plain_rows(client: &impl GenericClient, key: &SecretsKey) -> R
         if !has_plain_secret(&mut data) {
             continue;
         }
-        seal_collection(&mut data, Some(key));
+        seal_collection(&mut data, Some(key), &id);
         sealed += client
             .execute(
                 "UPDATE _slonbase.collections SET data = $2 WHERE id = $1 AND data = $3",
@@ -327,7 +402,7 @@ pub async fn seal_plain_rows(client: &impl GenericClient, key: &SecretsKey) -> R
                         &format!(
                             "UPDATE _slonbase.projects SET {column} = $2 WHERE name = $1 AND {column} = $3"
                         ),
-                        &[&name, &seal_text(&plain, Some(key)), &plain],
+                        &[&name, &seal_text(&plain, Some(key), &project_context(&name, column)), &plain],
                     )
                     .await? as usize;
             }
@@ -354,7 +429,7 @@ pub async fn seal_plain(client: &impl GenericClient, key: &SecretsKey) -> Result
         sealed += client
             .execute(
                 "UPDATE _slonbase.params SET value = $2 WHERE key = $1 AND value = $3",
-                &[&param, &to_stored(&value, Some(key)), &value],
+                &[&param, &to_stored(&value, Some(key), &param), &value],
             )
             .await? as usize;
     }
@@ -380,11 +455,11 @@ pub async fn rekey(
         .await?;
     for row in rows {
         let param: String = row.get(0);
-        let value = from_stored(row.get(1), from, param_name(&param))?;
+        let value = from_stored(row.get(1), from, &param, param_name(&param))?;
         changed += tx
             .execute(
                 "UPDATE _slonbase.params SET value = $2 WHERE key = $1",
-                &[&param, &to_stored(&value, to)],
+                &[&param, &to_stored(&value, to, &param)],
             )
             .await? as usize;
     }
@@ -393,8 +468,8 @@ pub async fn rekey(
         .await?
     {
         let (id, mut data): (String, Value) = (row.get(0), row.get(1));
-        open_collection(&mut data, from)?;
-        seal_collection(&mut data, to);
+        open_collection(&mut data, from, &id)?;
+        seal_collection(&mut data, to, &id);
         changed += tx
             .execute(
                 "UPDATE _slonbase.collections SET data = $2 WHERE id = $1",
@@ -418,11 +493,11 @@ pub async fn rekey(
                 .await?
             {
                 let (name, stored): (String, String) = (row.get(0), row.get(1));
-                let plain = open_text(&stored, from, "project secrets")?;
+                let plain = open_text(&stored, from, "project secrets", &project_context(&name, column))?;
                 changed += tx
                     .execute(
                         &format!("UPDATE _slonbase.projects SET {column} = $2 WHERE name = $1"),
-                        &[&name, &seal_text(&plain, to)],
+                        &[&name, &seal_text(&plain, to, &project_context(&name, column))],
                     )
                     .await? as usize;
             }
@@ -467,17 +542,17 @@ mod tests {
     #[test]
     fn seals_and_opens() {
         let key = SecretsKey::new(KEY).unwrap();
-        let sealed = key.seal(b"hello");
-        assert_ne!(sealed, key.seal(b"hello"), "a fresh nonce each time");
-        assert_eq!(key.open(&sealed).unwrap(), b"hello");
+        let sealed = key.seal(b"hello", "ctx");
+        assert_ne!(sealed, key.seal(b"hello", "ctx"), "a fresh nonce each time");
+        assert_eq!(key.open(&sealed, "ctx").unwrap(), b"hello");
         let other = SecretsKey::new("fedcba9876543210fedcba9876543210").unwrap();
-        assert!(other.open(&sealed).is_none());
+        assert!(other.open(&sealed, "ctx").is_none());
         // a changed byte fails
         let mut bytes = B64.decode(&sealed).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
-        assert!(key.open(&B64.encode(bytes)).is_none());
-        assert!(key.open("not base64!").is_none());
-        assert!(key.open("").is_none());
+        assert!(key.open(&B64.encode(bytes), "ctx").is_none());
+        assert!(key.open("not base64!", "ctx").is_none());
+        assert!(key.open("", "ctx").is_none());
     }
 
     #[test]
@@ -501,47 +576,162 @@ mod tests {
     fn a_longer_key_seals_each_value_under_a_key_of_its_own() {
         let long = format!("{KEY}-and-more-to-make-it-a-longer-key");
         let key = SecretsKey::new(&long).unwrap();
-        let sealed = key.seal(b"hello");
-        assert!(sealed.starts_with("v2."), "{sealed}");
+        let sealed = key.seal(b"hello", "ctx");
+        assert!(sealed.starts_with("v3."), "{sealed}");
         assert_ne!(
             sealed,
-            key.seal(b"hello"),
+            key.seal(b"hello", "ctx"),
             "a fresh salt and nonce each time"
         );
-        assert_eq!(key.open(&sealed).unwrap(), b"hello");
+        assert_eq!(key.open(&sealed, "ctx").unwrap(), b"hello");
         // not readable with another key, with the 32 characters it starts with, or changed
         let other = SecretsKey::new(&format!("{KEY}-another-longer-key-of-the-same-sort")).unwrap();
-        assert!(other.open(&sealed).is_none());
-        assert!(SecretsKey::new(KEY).unwrap().open(&sealed).is_none());
-        let mut bytes = B64.decode(sealed.strip_prefix("v2.").unwrap()).unwrap();
+        assert!(other.open(&sealed, "ctx").is_none());
+        assert!(SecretsKey::new(KEY).unwrap().open(&sealed, "ctx").is_none());
+        let mut bytes = B64.decode(sealed.strip_prefix("v3.").unwrap()).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
-        assert!(key.open(&format!("v2.{}", B64.encode(bytes))).is_none());
-        assert!(key.open("v2.").is_none());
-        assert!(key.open("v2.AAAA").is_none());
+        assert!(
+            key.open(&format!("v3.{}", B64.encode(bytes)), "ctx")
+                .is_none()
+        );
+        assert!(key.open("v3.", "ctx").is_none());
+        assert!(key.open("v3.AAAA", "ctx").is_none());
         // a value sealed under the PocketBase scheme isn't opened by a derived key (rekey moves
         // them), nor the other way round
         let direct = SecretsKey::new(KEY).unwrap();
-        let old = direct.seal(b"hello");
-        assert!(!old.starts_with("v2."));
-        assert!(key.open(&old).is_none());
-        assert_eq!(direct.open(&old).unwrap(), b"hello");
+        let old = direct.seal(b"hello", "ctx");
+        assert!(!old.starts_with("v3."));
+        assert!(key.open(&old, "ctx").is_none());
+        assert_eq!(direct.open(&old, "ctx").unwrap(), b"hello");
     }
 
     #[test]
     fn stored_values_under_a_longer_key() {
         let key = SecretsKey::new(&format!("{KEY}-and-more-to-make-it-a-longer-key")).unwrap();
         let value = json!({ "smtp": { "password": "p" } });
-        let stored = to_stored(&value, Some(&key));
+        let stored = to_stored(&value, Some(&key), "settings:smtp");
         assert!(is_sealed(&stored));
         assert!(!stored.to_string().contains("\"p\""));
-        assert_eq!(from_stored(stored, Some(&key), "settings").unwrap(), value);
-        // text columns too
-        let text = seal_text("a-role-password", Some(&key));
-        assert!(text.starts_with("sealed:v2."), "{text}");
         assert_eq!(
-            open_text(&text, Some(&key), "project secrets").unwrap(),
+            from_stored(stored, Some(&key), "settings:smtp", "settings").unwrap(),
+            value
+        );
+        // text columns too
+        let text = seal_text("a-role-password", Some(&key), "project:p:role_password");
+        assert!(text.starts_with("sealed:v3."), "{text}");
+        assert_eq!(
+            open_text(
+                &text,
+                Some(&key),
+                "project secrets",
+                "project:p:role_password"
+            )
+            .unwrap(),
             "a-role-password"
         );
+    }
+
+    fn long_key() -> SecretsKey {
+        SecretsKey::new(&format!("{KEY}-and-more-to-make-it-a-longer-key")).unwrap()
+    }
+
+    #[test]
+    fn a_value_opens_only_where_it_was_sealed() {
+        let key = long_key();
+        let sealed = key.seal(b"secret", "project:a:role_password");
+        assert_eq!(
+            key.open(&sealed, "project:a:role_password").unwrap(),
+            b"secret"
+        );
+        for moved in [
+            "project:b:role_password",
+            "project:a:url",
+            "param:auth_secret",
+            "",
+        ] {
+            assert!(key.open(&sealed, moved).is_none(), "{moved}");
+        }
+        // stored forms, too: a value copied to another param doesn't open
+        let stored = to_stored(&json!("s"), Some(&key), "settings:smtp");
+        assert!(from_stored(stored.clone(), Some(&key), "settings:s3", "settings").is_err());
+        assert!(from_stored(stored, Some(&key), "settings:smtp", "settings").is_ok());
+        let text = seal_text("pw", Some(&key), &project_context("a", "role_password"));
+        assert!(
+            open_text(
+                &text,
+                Some(&key),
+                "x",
+                &project_context("b", "role_password")
+            )
+            .is_err()
+        );
+        assert!(open_text(&text, Some(&key), "x", &project_context("a", "url")).is_err());
+    }
+
+    #[test]
+    fn values_sealed_before_contexts_are_still_read() {
+        let key = long_key();
+        // what 2.7 wrote: `v2.`, the same derived key, no associated data
+        let salt = [3u8; DERIVED_SALT_LEN];
+        let nonce = [5u8; NONCE_LEN];
+        let mut data = b"old".to_vec();
+        derive(key.master.as_ref().unwrap(), &salt)
+            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut data)
+            .unwrap();
+        let mut out = salt.to_vec();
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&data);
+        let old = format!("v2.{}", B64.encode(out));
+        for context in ["param:settings", "project:p:url", ""] {
+            assert_eq!(key.open(&old, context).unwrap(), b"old");
+        }
+        // and a v2 value isn't read as a v3 one
+        assert!(
+            key.open(&old.replacen("v2.", "v3.", 1), "param:settings")
+                .is_none()
+        );
+        // nor a v3 one as a v2 one, even sealed for the empty context (the same key, the same
+        // empty context: only the marker in the associated data tells them apart)
+        let empty = key.seal(b"x", "");
+        assert!(empty.starts_with("v3."));
+        assert_eq!(key.open(&empty, "").unwrap(), b"x");
+        assert!(key.open(&empty.replacen("v3.", "v2.", 1), "").is_none());
+        assert!(
+            key.open(&empty.replacen("v3.", "v2.", 1), "param:settings")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn client_secrets_belong_to_their_collection_and_provider() {
+        let key = long_key();
+        let mut data = json!({ "id": "c1", "oauth2": { "providers": [
+            { "name": "google", "clientSecret": "g" },
+            { "name": "github", "clientSecret": "h" },
+        ] } });
+        seal_collection(&mut data, Some(&key), "c1");
+        assert!(!data.to_string().contains("\"g\""));
+        let mut opened = data.clone();
+        open_collection(&mut opened, Some(&key), "c1").unwrap();
+        assert_eq!(opened["oauth2"]["providers"][1]["clientSecret"], "h");
+        // into another collection, or another provider of the same one
+        assert!(open_collection(&mut data.clone(), Some(&key), "c2").is_err());
+        // the id inside the definition doesn't count: only the row's
+        let mut other = data.clone();
+        other["id"] = json!("c2");
+        assert!(open_collection(&mut other, Some(&key), "c1").is_ok());
+        let mut forged = data.clone();
+        forged["id"] = json!("c1");
+        assert!(open_collection(&mut forged, Some(&key), "c2").is_err());
+        let mut swapped = data.clone();
+        let first = swapped["oauth2"]["providers"][0]["clientSecret"].clone();
+        swapped["oauth2"]["providers"][1]["clientSecret"] = first;
+        assert!(open_collection(&mut swapped, Some(&key), "c1").is_err());
+        // without a key: a configuration error
+        let err = open_collection(&mut data.clone(), None, "c1")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("encrypted"), "{err}");
     }
 
     // the layout PocketBase's `security.Encrypt` writes (`gcm.Seal(nonce, nonce, data, nil)`
@@ -558,28 +748,28 @@ mod tests {
             .unwrap();
         let mut layout = nonce.to_vec();
         layout.extend_from_slice(&data);
-        assert_eq!(key.open(&B64.encode(layout)).unwrap(), br#"{"a":1}"#);
+        assert_eq!(key.open(&B64.encode(layout), "").unwrap(), br#"{"a":1}"#);
     }
 
     #[test]
     fn stored_values() {
         let key = SecretsKey::new(KEY).unwrap();
         let value = json!({ "smtp": { "password": "p" } });
-        let stored = to_stored(&value, Some(&key));
+        let stored = to_stored(&value, Some(&key), "settings:smtp");
         assert!(is_sealed(&stored));
         assert!(!stored.to_string().contains("\"p\""));
         assert_eq!(
-            from_stored(stored.clone(), Some(&key), "settings").unwrap(),
+            from_stored(stored.clone(), Some(&key), "settings:smtp", "settings").unwrap(),
             value
         );
-        let err = from_stored(stored, None, "settings")
+        let err = from_stored(stored, None, "settings:smtp", "settings")
             .unwrap_err()
             .to_string();
         assert!(err.contains("encrypted"), "{err}");
         // plain values pass through, with or without a key
-        assert_eq!(to_stored(&value, None), value);
+        assert_eq!(to_stored(&value, None, "settings:smtp"), value);
         assert_eq!(
-            from_stored(value.clone(), Some(&key), "settings").unwrap(),
+            from_stored(value.clone(), Some(&key), "settings:smtp", "settings").unwrap(),
             value
         );
         assert!(!is_sealed(&json!({ "sealed": "x", "other": 1 })));

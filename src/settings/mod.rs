@@ -698,7 +698,7 @@ impl Settings {
                 revision = stored.as_u64().unwrap_or(0);
                 continue;
             }
-            let value = crate::secrets::from_stored(row.get(1), key, "settings")?;
+            let value = crate::secrets::from_stored(row.get(1), key, &name, "settings")?;
             match name.strip_prefix(SECTION_PREFIX) {
                 Some(section) => {
                     sections.insert(section.to_string(), value);
@@ -787,7 +787,7 @@ impl Settings {
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated = now()",
                     &[
                         &format!("{SECTION_PREFIX}{name}"),
-                        &crate::secrets::to_stored(&value, key),
+                        &crate::secrets::to_stored(&value, key, &format!("{SECTION_PREFIX}{name}")),
                     ],
                 )
                 .await?;
