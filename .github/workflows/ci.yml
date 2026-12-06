@@ -287,6 +287,8 @@ jobs:
     name: compatibility (${{ matrix.target }})
     needs: build
     runs-on: ubuntu-24.04
+    # a normal run takes about a minute; a hang should fail with a log, not sit for hours
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
