@@ -1247,6 +1247,133 @@ async fn command_center_and_connected_databases() {
     tdb.drop_db().await;
 }
 
+/// An installation whose settings are sealed (the server has an encryption key) is checked for
+/// its owners like any other: someone who isn't one changes nothing in its database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_owner_changes_nothing_in_an_encrypted_installation() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
+        o.encryption_key = Some("0123456789abcdef0123456789abcdef-test-key".to_string());
+    })
+    .await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let external = format!("{}_enc", tdb.name);
+    admin_exec(&tdb.admin_url, &format!("CREATE DATABASE {external}")).await;
+    let external_url = with_database(&tdb.admin_url, &external);
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "enc", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+            "databaseUrl": external_url, "ownRole": false,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, project_token) = sign_in(&app, "/p/enc", PROJECT_EMAIL, PROJECT_PASSWORD).await;
+    let project_bearer = format!("Bearer {project_token}");
+    let (status, member) = request(
+        &app,
+        "POST",
+        "/p/enc/api/collections/_superusers/records",
+        &[("authorization", project_bearer.as_str())],
+        Some(json!({
+            "email": "member@example.com", "password": PROJECT_PASSWORD,
+            "passwordConfirm": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{member}");
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        &format!("/p/enc/api/team/members/{}", member["id"].as_str().unwrap()),
+        &[("authorization", project_bearer.as_str())],
+        Some(json!({ "role": "developer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, _) = request(
+        &app,
+        "DELETE",
+        "/api/projects/enc?confirm=enc&backup=false",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // the newest migration is taken out, to see whether a refused connection applies it again
+    let (client, conn) = tokio_postgres::connect(&external_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let newest = async || {
+        client
+            .query_one(
+                "SELECT COALESCE(max(version), 0)::bigint FROM _slonbase.migrations",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let before = newest().await;
+    client
+        .execute(
+            "DELETE FROM _slonbase.migrations WHERE version = (SELECT max(version) FROM _slonbase.migrations)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let removed = newest().await;
+    assert!(removed < before, "{removed} < {before}");
+
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "again", "superuserEmail": "member@example.com",
+            "superuserPassword": PROJECT_PASSWORD, "databaseUrl": external_url,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["superuserEmail"].is_object(), "{res}");
+    assert_eq!(newest().await, removed, "nothing was migrated");
+
+    // and an owner of it can connect it again, with the key reading its settings
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "again", "superuserEmail": PROJECT_EMAIL,
+            "superuserPassword": PROJECT_PASSWORD, "databaseUrl": external_url,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(newest().await, before, "and its migrations are applied");
+
+    drop(app);
+    drop(client);
+    admin_exec(
+        &tdb.admin_url,
+        &format!("DROP DATABASE IF EXISTS {external} WITH (FORCE)"),
+    )
+    .await;
+    tdb.drop_db().await;
+}
+
 /// `slonbase setup` takes the database URL from `SLONBASE_SETUP_DATABASE_URL` and saves it, as
 /// `--database-url` does (the installer uses it so the password is not on the command line);
 /// `SLONBASE_DATABASE_URL` is still not saved, and a blank value counts as unset.

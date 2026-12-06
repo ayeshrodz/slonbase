@@ -174,7 +174,17 @@ pub async fn list(
         return Ok(response);
     }
     enrich(&core, &e.request, &c, &mut e.records).await?;
-    expand_records(&core, &e.auth, &e.request, &c, &mut e.records, &query).await?;
+    expand_records(
+        &core,
+        &e.auth,
+        &e.request,
+        &c,
+        &mut e.records,
+        &query,
+        expand::Budget::REQUEST,
+        None,
+    )
+    .await?;
     // `fields` here rather than in `picker::layer`, which would parse the answer again
     let mut items = Value::Array(e.records);
     let picked = match fields_param(&query)? {
@@ -279,7 +289,7 @@ pub async fn view(
         .on_record_view_request
         .trigger(Some(&c), e, |e| async { Ok(e) })
         .await?;
-    record_response(&core, e, &query).await
+    record_response(&core, e, &query, false).await
 }
 /// The request's parsed `fields` parameter; a 400 like PocketBase's when it can't be parsed.
 pub(super) fn fields_param(

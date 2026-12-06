@@ -7,7 +7,8 @@
 # slonbase, installs the signed slonbase package, and creates the first superuser. Every
 # step is printed. It never changes an existing role's password or touches an existing
 # database. It can be run again after a failure: the role it created and its password are
-# kept in /etc/slonbase/install.env (root only) until setup succeeds, and a rerun reuses them. Read it before running it: it is short, and the manual steps it automates are in
+# kept in /var/lib/slonbase-install/install.env (root only) until the script has set up the first
+# superuser, or a rerun finds slonbase configured; a rerun reuses them. Read it before running it: it is short, and the manual steps it automates are in
 # https://slonbase.com/docs/installation/
 #
 # Settings (environment variables, all optional):
@@ -32,6 +33,13 @@ die() {
     printf '\nerror: %s\n' "$*" >&2
     exit 1
 }
+
+# both go into SQL between double quotes
+for _name in "$DB_USER" "$DB_NAME"; do
+    case $_name in
+        '' | *[!A-Za-z0-9_]*) die "SLONBASE_DB_USER and SLONBASE_DB_NAME may only have letters, digits and underscores." ;;
+    esac
+done
 
 # ------------------------------------------------------------------ checks
 [ "$(id -u)" -eq 0 ] || die "run this as root: curl -fsSL $BASE_URL/install.sh | sudo sh"
@@ -152,7 +160,22 @@ else
     note "PostgreSQL server_version_num $version is running."
 
     say "Creating the database role and database"
-    STATE=/etc/slonbase/install.env
+    # not in /etc/slonbase, which the package gives to the slonbase user (and so does the service
+    # that is already running): root writes and reads this file, so only root may own its folder
+    STATE_DIR=/var/lib/slonbase-install
+    STATE=$STATE_DIR/install.env
+    if [ -e "$STATE_DIR" ] || [ -L "$STATE_DIR" ]; then
+        if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ "$(stat -c '%u %a' "$STATE_DIR")" != "0 700" ]; then
+            die "$STATE_DIR is not a folder that only root owns (mode 700). Remove it and run this again."
+        fi
+    else
+        ( umask 077 && mkdir "$STATE_DIR" )
+    fi
+    [ ! -L "$STATE" ] || die "$STATE is a symbolic link. Remove it and run this again."
+    if [ ! -e "$STATE" ] && [ -f /etc/slonbase/install.env ]; then
+        # the slonbase service user can write there, so its content is not trusted
+        die "an earlier version of this script left /etc/slonbase/install.env. If you trust it, move it with: install -m 600 -o root /etc/slonbase/install.env $STATE && rm /etc/slonbase/install.env . Otherwise remove it (and the role \"$DB_USER\", if it was created) and run this again."
+    fi
     role_exists=$(pg -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")
     db_exists=$(pg -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")
     if [ -s "$STATE" ]; then
@@ -160,6 +183,9 @@ else
         saved_user=$(sed -n 's/^DB_USER=//p' "$STATE")
         saved_name=$(sed -n 's/^DB_NAME=//p' "$STATE")
         DB_PASSWORD=$(sed -n 's/^DB_PASSWORD=//p' "$STATE")
+        case $DB_PASSWORD in
+            *[!0-9a-f]*) die "the password in $STATE is not one this script made. Remove $STATE (and the role, if it was created) and run this again." ;;
+        esac
         if [ "$saved_user" != "$DB_USER" ] || [ "$saved_name" != "$DB_NAME" ] || [ -z "$DB_PASSWORD" ]; then
             die "$STATE is from an install of role \"$saved_user\" and database \"$saved_name\". Run with SLONBASE_DB_USER=$saved_user SLONBASE_DB_NAME=$saved_name, or remove $STATE."
         fi
@@ -171,12 +197,12 @@ else
     else
         DB_PASSWORD=$(random_hex 24)
         # written before the role exists, so the password survives whatever fails next
-        mkdir -p /etc/slonbase
         ( umask 077 && printf 'DB_USER=%s\nDB_NAME=%s\nDB_PASSWORD=%s\n' "$DB_USER" "$DB_NAME" "$DB_PASSWORD" >"$STATE" )
     fi
     if [ "$role_exists" != 1 ]; then
         # the SQL goes in on stdin: a password in the command line shows in the process list
-        printf 'CREATE ROLE "%s" LOGIN PASSWORD '"'%s'"'\n' "$DB_USER" "$DB_PASSWORD" | pg -d postgres
+        # (the password is hex only, checked above or made by random_hex, so it needs no quoting)
+        printf "CREATE ROLE \"%s\" LOGIN PASSWORD '%s'\n" "$DB_USER" "$DB_PASSWORD" | pg -d postgres
     fi
     if [ "$db_exists" != 1 ]; then
         pg -d postgres -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
@@ -226,7 +252,7 @@ if [ -n "$EMAIL" ]; then
         run_as slonbase slonbase setup --config "$CONFIG" --email "$EMAIL"
     )
     # the password is in the configuration now
-    rm -f /etc/slonbase/install.env
+    rm -rf /var/lib/slonbase-install
     if [ "$SYSTEMD" = yes ]; then
         systemctl start slonbase
         tries=0
@@ -251,12 +277,18 @@ elif [ "$CONFIGURED" = yes ]; then
         systemctl restart slonbase >/dev/null 2>&1 || true
     fi
     note "Your configuration and data were left as they are."
+    # an earlier run that was finished in the browser left the role's password here
+    if [ -d /var/lib/slonbase-install ] && [ ! -L /var/lib/slonbase-install ]; then
+        rm -rf /var/lib/slonbase-install
+    fi
 else
     note "Finish in the browser with the one-time link:"
     note "    journalctl -u slonbase | grep 'setup?token'"
     if [ -n "$DB_PASSWORD" ]; then
         note "The setup wizard asks for the database. Enter:"
         note "    $DATABASE_URL"
+        note "The role's password is also kept in /var/lib/slonbase-install (root only). Once the"
+        note "wizard has finished, run this script again or remove that folder: rm -rf /var/lib/slonbase-install"
     fi
 fi
 note "Config:     $CONFIG   Files and backups: /var/lib/slonbase"

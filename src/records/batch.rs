@@ -21,7 +21,6 @@ use super::txtask::TxHandle;
 
 use super::api::{WriteContext, create_in, delete_in, update_in};
 use super::files::{RecordBody, Upload};
-use super::store;
 use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::model::{Collection, RuleAction};
@@ -435,6 +434,7 @@ async fn run_batch(
                 &event.collection,
                 Value::Object(event.record),
                 &query,
+                true,
             )
             .await?;
             let mut body = body;
@@ -481,34 +481,6 @@ async fn run_request(
         // multipart batches carry JSON field values as text
         form_values(&c, &mut body);
     }
-    // an upsert updates the record with the body's id, if it exists
-    let action = match action {
-        Action::Upsert => {
-            let id = body
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let exists = !id.is_empty() && {
-                let (c, id) = (c.clone(), id.clone());
-                tx.run(move |tx, _| {
-                    Box::pin(async move {
-                        store::find_by_id(tx, &c, &id)
-                            .await
-                            .map(|found| found.is_some())
-                            .map_err(|e| ApiError::internal(e.into()))
-                    })
-                })
-                .await?
-            };
-            if exists {
-                Action::Update(id)
-            } else {
-                Action::Create
-            }
-        }
-        other => other,
-    };
     let request = Arc::new(super::api::request_info(
         &method,
         &query,
@@ -517,6 +489,51 @@ async fn run_request(
         auth,
         registry,
     ));
+    // an upsert updates the record with the body's id, if it exists and the caller may update
+    // it: a record they may not update looks like one that isn't there (a create, with its
+    // own rule), so the upsert isn't a way to ask whether an id is taken
+    let action = match action {
+        Action::Upsert => {
+            let id = body
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let exists = !id.is_empty()
+                && super::api::ensure_allowed(&c, RuleAction::Update, auth).is_ok()
+                && {
+                    let (c, id, auth, request) =
+                        (c.clone(), id.clone(), auth.clone(), request.clone());
+                    tx.run(move |tx, _| {
+                        Box::pin(async move {
+                            // only a record that isn't there, or that the rule hides, is a
+                            // create; a failing query is the request's error
+                            match super::api::current_in(
+                                tx,
+                                &c,
+                                &id,
+                                RuleAction::Update,
+                                &auth,
+                                &request,
+                            )
+                            .await
+                            {
+                                Ok(_) => Ok(true),
+                                Err(e) if e.status == StatusCode::NOT_FOUND => Ok(false),
+                                Err(e) => Err(e),
+                            }
+                        })
+                    })
+                    .await?
+                };
+            if exists {
+                Action::Update(id)
+            } else {
+                Action::Create
+            }
+        }
+        other => other,
+    };
     let hooks = &core.hooks;
     let (hook, rule) = match &action {
         Action::Create => (&hooks.on_record_create_request, RuleAction::Create),

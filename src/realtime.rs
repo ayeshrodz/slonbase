@@ -12,7 +12,7 @@
 //! topics) or `viewRule` (for `collection/{id}` topics), evaluated in one SQL query per
 //! event against the event's record values (which also works for deleted records).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -182,6 +182,11 @@ struct Client {
     subscriptions: Mutex<Subscriptions>,
     /// The client's address, kept only while a per-address limit is set.
     ip: Option<std::net::IpAddr>,
+    /// The `expand` of this client (with the collection) that has been refused for asking for
+    /// too much for an event: later events are sent without it instead of paying for the same
+    /// refusal again. Kept on the client, not on its topics, which are replaced whenever it
+    /// subscribes again.
+    expand_refused: Mutex<HashSet<String>>,
 }
 
 /// What `server.realtime_*` limits (all 0 = off: nothing is limited unless asked).
@@ -320,6 +325,7 @@ impl Hub {
                 sender,
                 subscriptions: Mutex::new(Subscriptions::default()),
                 ip: if limits.max_per_ip > 0 { ip } else { None },
+                expand_refused: Mutex::default(),
             }),
         );
         Ok(receiver)
@@ -655,12 +661,27 @@ pub async fn subscribe(
         .get("clientId")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if core.realtime.get(client_id).is_none() {
-        if let Some(response) = forward(&core, client_id, &headers, &body).await? {
+    // only a request that could be for a client of ours is passed on: an id of the shape
+    // `connect` makes, and subscriptions that parse (what the other instance would check first)
+    if core.realtime.get(client_id).is_none() && is_client_id(client_id) {
+        parse_topics(body.get("subscriptions").unwrap_or(&Value::Null))?;
+        let sent: serde_json::Map<String, Value> = ["clientId", "subscriptions"]
+            .iter()
+            .filter_map(|k| Some((k.to_string(), body.get(*k)?.clone())))
+            .collect();
+        if let Some(response) = forward(&core, client_id, &headers, &sent).await? {
             return Ok(response);
         }
     }
     subscribe_here(&core, auth, &headers, body).await
+}
+
+/// Whether `id` looks like the id of a client `connect` made (40 characters of `[a-z0-9]`).
+fn is_client_id(id: &str) -> bool {
+    id.len() == 40
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// How long a forwarded subscribe request waits for the instance holding the client.
@@ -685,8 +706,12 @@ async fn forward(
     let pool_error = |e| ApiError::internal(anyhow::anyhow!(db::describe_pool_error(e)));
     let db_error = |e: tokio_postgres::Error| ApiError::internal(e.into());
     let hub = &core.realtime;
+    // (without the cookies: nothing here reads them, and the row would hold a credential that
+    // isn't the one the request is authenticated by. The rest stays, as topic rules can read any
+    // header with `@request.headers`)
     let headers: serde_json::Map<String, Value> = headers
         .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "cookie" | "proxy-authorization"))
         .filter_map(|(k, v)| {
             Some((
                 k.as_str().to_string(),
@@ -1078,13 +1103,16 @@ async fn prepare(
     }
     drop_ended_sessions(core, &mut targets).await;
     let mut messages = Vec::new();
+    // what each client has had expanded for this event: one budget for all of its topics
+    let mut spent: HashMap<String, Arc<std::sync::atomic::AtomicUsize>> = HashMap::new();
     for chunk in targets.chunks(CHECK_CHUNK) {
         match check_access(core, &c, &record, chunk).await {
             Ok(results) => {
                 for (target, access) in chunk.iter().zip(results) {
                     if let Some(email_visible) = access {
+                        let used = spent.entry(target.client_id.clone()).or_default().clone();
                         let message =
-                            render(core, &c, action, &record, target, email_visible).await;
+                            render(core, &c, action, &record, target, email_visible, &used).await;
                         messages.push((target.clone(), message));
                     }
                 }
@@ -1289,6 +1317,30 @@ async fn check_access(
         .collect())
 }
 
+/// The record as one subscriber gets it: enriched and expanded within what an event may have.
+async fn respond_event(
+    core: &Arc<Core>,
+    target: &Target,
+    request: &RequestInfo,
+    c: &Arc<Collection>,
+    record: &Value,
+    query: &HashMap<String, String>,
+    spent: &Arc<std::sync::atomic::AtomicUsize>,
+) -> Result<Value, ApiError> {
+    crate::records::api::respond_within(
+        core,
+        &target.auth,
+        request,
+        c,
+        record.clone(),
+        query,
+        false,
+        crate::records::expand::Budget::EVENT,
+        Some(spent.clone()),
+    )
+    .await
+}
+
 /// A subscriber's message for a change it may see.
 async fn render(
     core: &Arc<Core>,
@@ -1297,6 +1349,7 @@ async fn render(
     record: &Values,
     target: &Target,
     email_visible: bool,
+    spent: &Arc<std::sync::atomic::AtomicUsize>,
 ) -> Message {
     let fields = visible_fields(c, target.auth.is_superuser());
     let mut values = Values::new();
@@ -1312,16 +1365,59 @@ async fn render(
     // enriched, and with the `expand` of the subscription's options (the subscriber's rules
     // apply to related records)
     let request = target_request(core, target);
-    let record = match crate::records::api::respond(
-        core,
-        &target.auth,
-        &request,
-        c,
-        record.clone(),
-        &target.topic.query,
-    )
-    .await
+    // What an event may have expanded is bounded for each client, however many topics it holds
+    // or how often it subscribes again: the topics share one budget (`spent`), and an `expand`
+    // that is too much by itself is remembered on the client, so that it is paid for once.
+    use std::sync::atomic::Ordering::Relaxed;
+    let budget = crate::records::expand::Budget::EVENT;
+    let key = target
+        .topic
+        .query
+        .get("expand")
+        .filter(|e| !e.trim().is_empty())
+        // the topic as subscribed (its record and options), as what an `expand` costs depends
+        // on the record it is for
+        .map(|_| target.topic.raw.clone());
+    let mut query = std::borrow::Cow::Borrowed(&target.topic.query);
+    if let Some(key) = &key
+        && (spent.load(Relaxed) > budget.copies
+            || target
+                .client
+                .expand_refused
+                .lock()
+                .expect("expand refusals lock")
+                .contains(key))
     {
+        query.to_mut().remove("expand");
+    }
+    let mut result = respond_event(core, target, &request, c, &record, &query, spent).await;
+    if let (Err(err), Some(key)) = (&result, &key)
+        && crate::records::expand::is_budget_error(err)
+    {
+        // Either refusal ends this client's expands for the event, so that it pays for one
+        // refusal at most however many topics it has or subscribes to (a refused topic that is
+        // not remembered yet, or can't be, is not paid for again by the client's others).
+        spent.fetch_add(budget.copies + 1, Relaxed);
+        // One that asked for more than an event may have by itself, whatever else was spent, is
+        // remembered (for as many as a client may subscribe to). Only the budget the client's
+        // other topics left is not: a smaller event can fit.
+        if crate::records::expand::is_own_budget_error(err) {
+            let mut refused = target
+                .client
+                .expand_refused
+                .lock()
+                .expect("expand refusals lock");
+            if refused.len() < MAX_SUBSCRIPTIONS && refused.insert(key.clone()) {
+                tracing::warn!(
+                    collection = %c.name,
+                    "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
+                );
+            }
+        }
+        query.to_mut().remove("expand");
+        result = respond_event(core, target, &request, c, &record, &query, spent).await;
+    }
+    let record = match result {
         Ok(record) => record,
         Err(err) => {
             tracing::debug!(error = %err.message, "realtime enrich or expand failed; sending the record as is");
@@ -2033,5 +2129,24 @@ mod topic_tests {
         let topics = parse_topics(&json!(sent)).unwrap();
         let raw: Vec<&str> = topics.iter().map(|t| t.raw.as_str()).collect();
         assert_eq!(raw, ["posts/*", "users/abc"]);
+    }
+}
+
+#[cfg(test)]
+mod client_id_tests {
+    use super::is_client_id;
+
+    #[test]
+    fn only_the_ids_connect_makes_are_forwarded() {
+        assert!(is_client_id(&crate::ids::random_id(40)));
+        for bad in [
+            "",
+            "abc",
+            &"A".repeat(40),
+            &"a".repeat(41),
+            &"a-".repeat(20),
+        ] {
+            assert!(!is_client_id(bad), "{bad}");
+        }
     }
 }

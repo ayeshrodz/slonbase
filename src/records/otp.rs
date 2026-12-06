@@ -65,6 +65,7 @@ pub async fn request_otp(
         ));
     }
     let record = find_by_email(&core, &c, email).await?;
+    let email = email.to_string();
     let length = c
         .auth_options()
         .expect("auth collection")
@@ -90,6 +91,7 @@ pub async fn request_otp(
                 e.collection.clone(),
                 e.record.clone(),
                 e.str("password").to_string(),
+                email,
             )
             .await?;
             e.response = Some(Json(json!({ "otpId": otp_id })).into_response());
@@ -100,16 +102,29 @@ pub async fn request_otp(
 }
 
 /// Creates and emails the event's one-time password, returning its id: an id that
-/// looks like a real one when there's no record, and the last one when the record has
-/// too many.
+/// looks like a real one when there's no record or the record has too many codes.
 async fn create_otp(
     core: Arc<Core>,
     c: Arc<Collection>,
     record: Option<AuthRecord>,
     password: String,
+    email: String,
 ) -> Result<String, ApiError> {
     let Some(record) = record else {
-        return Ok(ids::random_id(ids::DEFAULT_ID_LENGTH));
+        // asked again within the interval, an unknown email gets the same id back, as a known
+        // one does: two requests must not tell them apart
+        let id = ids::random_id(ids::DEFAULT_ID_LENGTH);
+        let account = format!(
+            "{}/unknown/{}",
+            c.id,
+            email.to_lowercase().chars().take(254).collect::<String>()
+        );
+        return Ok(
+            match crate::guard::claim_mail(&core, &account, "otp", &id).await {
+                Ok(()) => id,
+                Err(sent) => sent,
+            },
+        );
     };
     let options = c.auth_options().expect("auth collection").otp.clone();
 
@@ -118,22 +133,25 @@ async fn create_otp(
         .query(
             "SELECT id FROM _slonbase.otps
              WHERE collection_id = $1 AND record_id = $2 AND attempts < $4
-               AND created > now() - $3::bigint * interval '1 second'
-             ORDER BY created DESC",
+               AND created > now() - $3::bigint * interval '1 second'",
             &[&c.id, &record.id(), &options.duration, &MAX_ATTEMPTS],
         )
         .await
         .map_err(db_error)?;
-    if active.len() as i64 >= MAX_ACTIVE {
-        return Ok(active[0].get::<_, String>(0));
-    }
     drop(client);
 
+    // asked again within the interval: the code already sent stands, and nothing is sent. This
+    // comes before the count below is acted on, so that a record with many codes is asked the
+    // same as an unknown email: a new id for each interval, and the same one within it
     let id = ids::random_id(ids::DEFAULT_ID_LENGTH);
-    // asked again within a minute: the code already sent stands, and nothing is sent
     let account = format!("{}/{}", c.id, record.id());
     if let Err(sent) = crate::guard::claim_mail(&core, &account, "otp", &id).await {
         return Ok(sent);
+    }
+    if active.len() as i64 >= MAX_ACTIVE {
+        // too many codes: none is made, and the id handed back is one that doesn't exist, as
+        // for an unknown email
+        return Ok(id);
     }
 
     // hashing, saving and sending happen in the background, so the answer takes as long

@@ -113,6 +113,7 @@ fn bad_filter(e: impl std::fmt::Display) -> ApiError {
 }
 
 /// Applies the `expand` query parameter to response records.
+#[allow(clippy::too_many_arguments)]
 async fn expand_records(
     core: &Arc<Core>,
     auth: &RequestAuth,
@@ -120,15 +121,23 @@ async fn expand_records(
     c: &Arc<Collection>,
     records: &mut [Value],
     query: &HashMap<String, String>,
+    budget: expand::Budget,
+    spent: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<(), ApiError> {
     let Some(raw) = query.get("expand") else {
         return Ok(());
     };
-    let tree = expand::Tree::parse(raw);
+    let (tree, cut) = expand::Tree::parse_with(raw, budget.nodes);
+    if cut && budget.refuse_overflow {
+        return Err(expand::budget_error());
+    }
     let ctx = expand::Context {
         core,
         auth,
         request,
+        expanded: spent.unwrap_or_default(),
+        own: Default::default(),
+        limit: budget.copies,
     };
     expand::apply(&ctx, c.clone(), records, &tree).await
 }
@@ -173,6 +182,9 @@ pub(crate) async fn enrich(
 }
 
 /// A single record response, enriched and with `expand` applied.
+///
+/// After a write (`committed`) a refused `expand` must not turn a saved record into an
+/// error: the client would retry and save it twice, so the record comes back without it.
 pub(crate) async fn respond(
     core: &Arc<Core>,
     auth: &RequestAuth,
@@ -180,10 +192,49 @@ pub(crate) async fn respond(
     c: &Arc<Collection>,
     record: Value,
     query: &HashMap<String, String>,
+    committed: bool,
+) -> Result<Value, ApiError> {
+    respond_within(
+        core,
+        auth,
+        request,
+        c,
+        record,
+        query,
+        committed,
+        expand::Budget::REQUEST,
+        None,
+    )
+    .await
+}
+
+/// [`respond`] with a given `expand` budget, which may be shared (`spent` counts what has been
+/// used of it already, by this and other responses).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn respond_within(
+    core: &Arc<Core>,
+    auth: &RequestAuth,
+    request: &RequestInfo,
+    c: &Arc<Collection>,
+    record: Value,
+    query: &HashMap<String, String>,
+    committed: bool,
+    budget: expand::Budget,
+    spent: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<Value, ApiError> {
     let mut records = [record];
     enrich(core, request, c, &mut records).await?;
-    expand_records(core, auth, request, c, &mut records, query).await?;
+    // (only a write that is answered with `expand` needs the record as it was)
+    let before = (committed && query.get("expand").is_some_and(|e| !e.trim().is_empty()))
+        .then(|| records.clone());
+    match expand_records(core, auth, request, c, &mut records, query, budget, spent).await {
+        Err(e) if committed && expand::is_budget_error(&e) => {
+            if let Some(before) = before {
+                records = before;
+            }
+        }
+        other => other?,
+    }
     let [record] = records;
     Ok(record)
 }
@@ -194,6 +245,7 @@ async fn record_response(
     core: &Arc<Core>,
     e: RecordRequestEvent,
     query: &HashMap<String, String>,
+    committed: bool,
 ) -> Result<Response, ApiError> {
     if let Some(response) = e.response {
         return Ok(response);
@@ -205,6 +257,7 @@ async fn record_response(
         &e.collection,
         Value::Object(e.record),
         query,
+        committed,
     )
     .await?;
     // (`fields` is applied by `picker::layer`)
@@ -223,7 +276,7 @@ pub async fn create(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     let e = create_request(&core, &collection, &query, &method, &headers, auth, input).await?;
-    record_response(&core, e, &query).await
+    record_response(&core, e, &query, true).await
 }
 
 /// Creates a record as a create request does, request hooks included.
@@ -381,7 +434,7 @@ pub async fn update(
             Ok(e)
         })
         .await?;
-    record_response(&core, e, &query).await
+    record_response(&core, e, &query, true).await
 }
 
 /// `DELETE /api/collections/{collection}/records/{id}`

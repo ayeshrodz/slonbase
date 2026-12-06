@@ -64,6 +64,52 @@ changes, listed in its **Upgrading** section.
   `package.yml` no longer put `${{ inputs.* }}` in a shell script (the minutes and the version are
   checked), the CLA workflow's permissions are the job's rather than the file's, and its
   allowlist no longer matches every account that starts with `bot`.
+- **A null email is an email change (#224).** On an auth collection whose email is optional,
+  `PATCH` with `{"email": null}` cleared the email without the check that guards changing it and
+  without rotating the token key. A null, or anything that isn't a string, now counts as a change.
+- **Asking for a sign-in code twice doesn't tell known emails from unknown (#225).** A known
+  email got the first code's id back when asked again within `security.authEmailInterval`, an
+  unknown one a fresh id each time. Unknown emails are throttled the same way now, and so is a
+  record that already has the most codes active (it used to hand back the last id then).
+- **An upsert in a batch doesn't say whether an id exists (#226).** `PUT` in `POST /api/batch`
+  updates an existing record only if the caller may update it, as a record they may not update
+  looks like one that isn't there.
+- **S3 requests don't go through a proxy from the environment (#227).** `HTTP_PROXY` and
+  `HTTPS_PROXY` made the proxy resolve the host, past the check that keeps S3 endpoints off
+  private and metadata addresses. S3 connections are direct now, as webhooks already are. When
+  **Upgrading:** when the server's only way out is an egress proxy, allow the S3 endpoint
+  through the firewall first; storage and backups to S3 do not connect otherwise.
+- **`POST /api/realtime` is checked before it is forwarded (#228).** In a deployment of several
+  instances, a request with an id that `connect` could not have made, or subscriptions that
+  don't parse, is answered where it arrives instead of being written to the database and sent to
+  the other instances; only `clientId` and `subscriptions` are forwarded, with the request's
+  headers but not its cookies.
+- **Connecting a project's database checks its owner first (#229).** For a database that already
+  holds an installation, the superuser's role is read before anything is migrated or started
+  there, so someone who isn't an owner changes nothing in it. This holds when the installation's
+  settings are sealed by an encryption key, and settings that can't be read refuse the
+  connection.
+- **`expand` is bounded (#219).** One `expand` names at most 24 relations, and a request that
+  would put more than 50,000 records in the answer (counting each copy, which a path back and
+  forth between two collections multiplies at every step) is refused with a 400 instead of being
+  built. Ids are de-duplicated with a set rather than a list scan. The copies a level would make
+  are counted before any is made, so a refused `expand` costs its queries and not the copies.
+  An event of a realtime subscription gets a far smaller budget (8 relations, 2,000 records),
+  shared by all the topics of a client: one that asks for more by itself is sent its events
+  without `expand` from then on (remembered on the client, so subscribing again doesn't undo
+  it), and once a client's topics have used the budget for an event the rest of them go without,
+  so one client can't slow the delivery for everyone else.
+- **The installer's saved state can't be used against it (#223).** The role's generated password
+  was kept in `/etc/slonbase/install.env`, in a folder the `slonbase` user owns, and read back by
+  root on a rerun. It is now in `/var/lib/slonbase-install/` (root only, refused if it isn't), a
+  symbolic link or a password that isn't hexadecimal stops the script, the `CREATE ROLE`
+  statement is sent on `psql`'s standard input with the (hexadecimal) password, never on a command
+  line, and the folder is removed once the script has created the first superuser, or on the next
+  run once slonbase is configured (the final notes say so when setup is finished in the browser).
+- **The console role is documented as a guard against mistakes (#217).** A statement on slonbase's
+  own connection can still switch back with `RESET ROLE`; the configuration page now says so, as
+  the security page did. Confining it for real needs a separate login for the console, which is
+  not part of this release.
 - **An API key can't make accounts that outlive it (#218).** An owner's key, which may expire
   and be limited to some addresses, could still impersonate a superuser (a token with neither
   limit) or write the superusers and their OAuth2 links. It is now refused both in the guard and
