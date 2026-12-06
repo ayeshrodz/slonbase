@@ -233,7 +233,9 @@ export function fileUrl(record, name, opts = {}) {
 export function realtime(topics, onEvent) {
   let source = null;
   let closed = false;
+  let timer = null;
   const connect = () => {
+    if (closed) return;
     source = new EventSource(BASE + "/api/realtime");
     source.addEventListener("PB_CONNECT", async (e) => {
       const { clientId } = JSON.parse(e.data);
@@ -250,12 +252,13 @@ export function realtime(topics, onEvent) {
     }
     source.onerror = () => {
       source.close();
-      if (!closed) setTimeout(connect, 3000);
+      if (!closed) timer = setTimeout(connect, 3000);
     };
   };
   connect();
   return () => {
     closed = true;
+    clearTimeout(timer);
     if (source) source.close();
   };
 }

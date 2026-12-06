@@ -73,8 +73,18 @@ pub fn render(
             "Subject: must come to 1 to {MAX_SUBJECT} characters on one line."
         ));
     }
-    let body = templating::render(body, data, Mode::Html).map_err(|e| format!("Body: {e}"))?;
-    let html = crate::mail::render(&crate::mail::wrap(settings, &body), settings, "");
+    // the placeholders (`{APP_NAME}` and the like) are filled in the template and the layout, and
+    // never in what `data` brought: a value with `{APP_LOGO}` in it stays text
+    let template = crate::mail::render(body, settings, "");
+    let body = templating::render(&template, data, Mode::Html).map_err(|e| format!("Body: {e}"))?;
+    const MARK: &str = "\u{1}slonbase-content\u{1}";
+    let wrapped = crate::mail::wrap(settings, &body);
+    let html = if wrapped == body {
+        body
+    } else {
+        crate::mail::render(&crate::mail::wrap(settings, MARK), settings, "")
+            .replacen(MARK, &body, 1)
+    };
     Ok(Rendered { subject, html })
 }
 
@@ -611,5 +621,19 @@ mod tests {
         let data = json!({ "name": "a\nBcc: x@y.co" });
         assert!(render(&settings, "Hi {{ name }}", "x", &data).is_err());
         assert!(render(&settings, "{{ nothing }}", "x", &data).is_err());
+    }
+
+    #[test]
+    fn data_is_never_filled_with_the_templates_placeholders() {
+        let mut settings = Settings::default();
+        settings.meta.app_name = "Acme".into();
+        let data = json!({ "name": "{APP_NAME} {APP_LOGO} {APP_URL}" });
+        let out = render(&settings, "Hi", "<p>{APP_NAME}: {{ name }}</p>", &data).unwrap();
+        assert!(
+            out.html
+                .contains("<p>Acme: {APP_NAME} {APP_LOGO} {APP_URL}</p>"),
+            "{}",
+            out.html
+        );
     }
 }

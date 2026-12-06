@@ -41,8 +41,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - name: Soak
+        env:
+          MINUTES: ${{ inputs.minutes || '20' }}
         run: |
-          minutes="${{ inputs.minutes || '20' }}"
+          case $MINUTES in
+            '' | *[!0-9]*) echo "minutes must be a whole number" >&2; exit 1 ;;
+          esac
+          minutes=$MINUTES
           SOAK_DURATION=$((minutes * 60)) SOAK_SAMPLE=30 soak/run.sh
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -54,6 +54,17 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **Hardening of four smaller things (#230).** An SVG upload is checked by element name, so
+  `<svg:script>`, an `<set>` followed by a tab or a newline, and `data:image/svg+xml` inside it are
+  refused; the hook file natives (`$os.readFile`, the template reader) open a file once and read at
+  most the limit; the placeholders of a mail template (`{APP_LOGO}`, `{APP_URL}` and the others) are
+  filled in the template and the layout, never in what the data brought, and `{APP_URL}` is
+  escaped.
+- **The workflows take their inputs through the environment (#238).** `soak.yml` and
+  `package.yml` no longer put `${{ inputs.* }}` in a shell script (the minutes and the version are
+  checked), the CLA workflow's permissions are the job's rather than the file's, and its
+  allowlist no longer matches every account that starts with `bot`.
+
 - **Sealed secrets belong to the place they were sealed for.** With an encryption key longer
   than 32 characters, a sealed value (the settings, the token signing secret, an OAuth2 client
   secret, a project's role password or database URL) is now written as `v3.…` and authenticates
@@ -212,6 +223,24 @@ changes, listed in its **Upgrading** section.
   `<!-- release-type: ... -->`). The card's list is centred in its panel and more spaced.
 
 ### Fixed
+
+- **A required relation holds when the two records share an id (#231).** Deleting a record
+  referenced by a required relation of another collection was allowed when the referencing record
+  had the same id (a `profiles` record with its user's id, say) and blanked the required field.
+  The exclusion is for a collection that refers to itself only. A multiple relation with
+  `minSelect` above one now also blocks the delete that would take it below its minimum.
+- **A routerUse or mail hook that catches `e.next()` answers (#232).** `try { e.next() } catch`
+  in a `routerUse` handler, `onMailerSend` or an after-error hook answered with a 500 ("the request
+  was lost") instead of the handler's own response; they keep their event now.
+- **A run's detail can hold a NUL (#233).** The text an automation, SQL, HTTP or JS step
+  failed with was written to the job runs as it came, and PostgreSQL refuses a NUL in text: the
+  run stayed "running". It is stripped and cut to 4000 characters, as the queue's already was.
+- **Indexes for what the cleanup and the log page read (#235).** `_slonbase.logs (_seq)`, and
+  the timestamps the cleanup deletes by (`rate_limits`, `realtime_forwards`, `mail_sent`), so
+  neither scans its table; a sort by `@rowid` no longer adds a second, redundant sort key.
+- **The dashboard lets go of what it opens (#234).** The realtime reconnect timer is cancelled
+  when the page goes away, the previews of files not uploaded yet are revoked, the click-outside
+  listener can't be left behind when its component unmounts first, and an icon's title is escaped.
 
 - **Settings → File storage showed out-of-date figures.** The upload size and the per-collection
   table were measured at most every five minutes, so a new upload took that long to appear. They now

@@ -149,6 +149,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "secret_updates_quiet",
         sql: include_str!("../migrations/0026_secret_updates_quiet.sql"),
     },
+    Migration {
+        version: 27,
+        name: "cleanup_indexes",
+        sql: include_str!("../migrations/0027_cleanup_indexes.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.

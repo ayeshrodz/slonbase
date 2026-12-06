@@ -1665,6 +1665,12 @@ async fn mailer_event(
             e.message.html = html.to_string();
         }
     };
+    let rebuilt = MailerEvent {
+        message: e.message.clone(),
+        kind: e.kind.clone(),
+        collection: e.collection.clone(),
+        record: e.record.clone(),
+    };
     let slot = Arc::new(Mutex::new(Some(e)));
     let next_fn: NextFn = {
         let slot = slot.clone();
@@ -1680,10 +1686,8 @@ async fn mailer_event(
         })
     };
     pool.run(index, event, Some(next_fn)).await?;
-    slot.lock()
-        .expect("event lock")
-        .take()
-        .ok_or_else(|| ApiError::internal(anyhow::anyhow!("the email was lost")))
+    // (a handler that recovered from a failing `next` leaves the email as it was given)
+    Ok(slot.lock().expect("event lock").take().unwrap_or(rebuilt))
 }
 
 async fn list_request(
@@ -1813,6 +1817,12 @@ async fn error_event(
         "record": record_json(&e.collection, e.record.clone()),
         "error": { "status": e.error.status.as_u16(), "message": e.error.message, "data": e.error.data },
     });
+    let rebuilt = RecordErrorEvent {
+        core: e.core.clone(),
+        collection: e.collection.clone(),
+        record: e.record.clone(),
+        error: e.error.clone(),
+    };
     let slot = Arc::new(Mutex::new(Some(e)));
     let next_fn: NextFn = {
         let slot = slot.clone();
@@ -1827,8 +1837,7 @@ async fn error_event(
     };
     pool.run(index, event, Some(next_fn)).await?;
     // a handler that doesn't call `next` stops the chain; the event itself is done
-    let e = slot.lock().expect("event lock").take();
-    e.ok_or_else(|| ApiError::internal(anyhow::anyhow!("the after-error event was dropped")))
+    Ok(slot.lock().expect("event lock").take().unwrap_or(rebuilt))
 }
 
 /// A collection after-error hook: the collection and the error.
@@ -1842,6 +1851,11 @@ async fn collection_error_event(
         "collection": e.collection,
         "error": { "status": e.error.status.as_u16(), "message": e.error.message, "data": e.error.data },
     });
+    let rebuilt = CollectionErrorEvent {
+        core: e.core.clone(),
+        collection: e.collection.clone(),
+        error: e.error.clone(),
+    };
     let slot = Arc::new(Mutex::new(Some(e)));
     let next_fn: NextFn = {
         let slot = slot.clone();
@@ -1855,8 +1869,7 @@ async fn collection_error_event(
         })
     };
     pool.run(index, event, Some(next_fn)).await?;
-    let e = slot.lock().expect("event lock").take();
-    e.ok_or_else(|| ApiError::internal(anyhow::anyhow!("the after-error event was dropped")))
+    Ok(slot.lock().expect("event lock").take().unwrap_or(rebuilt))
 }
 
 async fn route(pool: Pool, index: usize, app: Arc<App>, req: Request) -> Response {
@@ -2045,6 +2058,13 @@ async fn middleware(
     };
     let event = request_event_json(&parts, &e.auth, body_json, Map::new());
     e.request = Some(Request::from_parts(parts, body));
+    // what is left of the event when `next` fails and the handler recovers from it
+    let rebuilt = RequestEvent {
+        core: e.core.clone(),
+        auth: e.auth.clone(),
+        request: None,
+        response: None,
+    };
 
     let slot = Arc::new(Mutex::new(Some(e)));
     let next_fn: NextFn = {
@@ -2059,11 +2079,7 @@ async fn middleware(
         })
     };
     let state = pool.run(index, event, Some(next_fn)).await?;
-    let mut e = slot
-        .lock()
-        .expect("event lock")
-        .take()
-        .ok_or_else(|| ApiError::internal(anyhow::anyhow!("the request was lost")))?;
+    let mut e = slot.lock().expect("event lock").take().unwrap_or(rebuilt);
     // the handler's own response wins; else the rest of the chain's, with its headers
     if let Some(response) = response_from(&state["response"]) {
         e.response = Some(response);
