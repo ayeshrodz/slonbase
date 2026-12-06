@@ -162,6 +162,19 @@ async fn rules_stored_by_an_earlier_version_are_ignored_on_load() {
     let (_dir2, config2) = temp_config();
     let app = new_app(&config2, Some(tdb.url.clone()));
     app.bootstrap().await.unwrap();
+    // what was loaded, not only what the requests below enforce
+    let registry = app.core().unwrap().registry();
+    let su = registry.get("_superusers").unwrap();
+    assert!(
+        su.list_rule.is_none()
+            && su.view_rule.is_none()
+            && su.create_rule.is_none()
+            && su.update_rule.is_none()
+            && su.delete_rule.is_none()
+            && su.auth.as_ref().unwrap().manage_rule.is_none()
+    );
+    let ext = registry.get("_externalAuths").unwrap();
+    assert!(ext.create_rule.is_none() && ext.update_rule.is_none());
     let (status, res) = request(
         &app,
         "GET",

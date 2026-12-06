@@ -83,7 +83,14 @@ export function Rules({ draft, setDraft, errors }) {
       <code>@request.headers.*</code> and <code>@now</code>. Superusers bypass every rule.
     </${Callout}>
     <div class="stack tight">
-      ${RULES.filter((r) => draft.type !== "view" || r.key === "listRule" || r.key === "viewRule").map(
+      ${draft.name === "_externalAuths" &&
+      html`<${Callout}>
+        Nobody creates or changes provider links through the API, so <strong>Create</strong> and <strong>Update</strong> stay
+        superusers only here.
+      </${Callout}>`}
+      ${RULES.filter((r) => draft.type !== "view" || r.key === "listRule" || r.key === "viewRule")
+        .filter((r) => draft.name !== "_externalAuths" || (r.key !== "createRule" && r.key !== "updateRule"))
+        .map(
         (r, i) => html`<div style=${{ "--i": i }}>
           <${RuleCard} rule=${r} value=${draft[r.key]} onChange=${(v) => set(r.key, v)} fields=${fields} error=${errors[r.key]} />
         </div>`
