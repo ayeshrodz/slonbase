@@ -378,23 +378,19 @@ fn validate_password(
     Ok(())
 }
 
-/// Hashes a password with the field's bcrypt cost (off the async threads).
+/// Hashes a password (off the async threads): with the field's bcrypt cost, or as Argon2id when
+/// `security.password_hash` says so (see [`crate::passwords`]).
 pub async fn hash_password(field: &Field, plain: String) -> anyhow::Result<String> {
     let cost = match &field.kind {
         FieldKind::Password(o) if o.cost != 0 => o.cost,
         _ => 10,
     };
-    Ok(tokio::task::spawn_blocking(move || bcrypt::hash(plain, cost)).await??)
+    crate::passwords::hash(plain, cost).await
 }
 
-/// Checks a password against a stored hash (off the async threads).
+/// Checks a password against a stored bcrypt or Argon2id hash (off the async threads).
 pub async fn verify_password(plain: String, hash: String) -> bool {
-    if hash.is_empty() {
-        return false;
-    }
-    tokio::task::spawn_blocking(move || bcrypt::verify(plain, &hash).unwrap_or(false))
-        .await
-        .unwrap_or(false)
+    crate::passwords::verify(plain, hash).await
 }
 
 fn required() -> Failure {

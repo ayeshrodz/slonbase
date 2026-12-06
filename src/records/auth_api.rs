@@ -5,8 +5,7 @@
 //! whether or not the email exists, and send the email in the background, so they can't
 //! be used to find out which emails are registered.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -35,22 +34,55 @@ use crate::ip::Client;
 use crate::mail;
 use crate::validation::Errors;
 
-/// Real bcrypt hashes (by cost) to compare against when no record matched, so that
-/// unknown identities take as long to reject as wrong passwords.
-static DUMMY_HASHES: LazyLock<std::sync::Mutex<HashMap<u32, String>>> =
-    LazyLock::new(Default::default);
-
+/// A real hash to compare against when no record matched, so that unknown identities take as
+/// long to reject as wrong passwords.
 fn dummy_hash(c: &Collection) -> String {
-    let cost = match c.field(FIELD_PASSWORD).map(|f| &f.kind) {
+    crate::passwords::dummy_hash(bcrypt_cost(c))
+}
+
+/// The bcrypt cost of the collection's password field.
+fn bcrypt_cost(c: &Collection) -> u32 {
+    match c.field(FIELD_PASSWORD).map(|f| &f.kind) {
         Some(crate::collections::model::FieldKind::Password(o)) if o.cost != 0 => o.cost,
         _ => 10,
-    };
-    DUMMY_HASHES
-        .lock()
-        .expect("dummy hashes lock")
-        .entry(cost)
-        .or_insert_with(|| bcrypt::hash(crate::ids::random_secret(16), cost).expect("bcrypt hash"))
-        .clone()
+    }
+}
+
+/// After a sign-in with a hash that is older than `security.password_hash` (bcrypt, when it is
+/// Argon2id now), stores the password again under the setting, in the background: only the
+/// hash changes (no tokens are invalidated, no hook runs), and only if nobody changed the
+/// password meanwhile.
+fn rehash_in_background(core: &Arc<Core>, c: &Collection, id: &str, plain: &str, old: String) {
+    if !crate::passwords::needs_rehash(&old) {
+        return;
+    }
+    let (core, table, id, plain, cost) = (
+        core.clone(),
+        table_ref(&c.name),
+        id.to_string(),
+        plain.to_string(),
+        bcrypt_cost(c),
+    );
+    tokio::spawn(async move {
+        let result: anyhow::Result<()> = async {
+            let new = crate::passwords::hash(plain, cost).await?;
+            let client = core.db().get().await?;
+            client
+                .execute(
+                    &format!(
+                        "UPDATE {table} SET {col} = $2::text WHERE id = $1::text AND {col} = $3::text",
+                        col = quote_ident(FIELD_PASSWORD)
+                    ),
+                    &[&id, &new, &old],
+                )
+                .await?;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "couldn't store a password under the configured hash");
+        }
+    });
 }
 
 pub(super) fn auth_collection(core: &Core, name: &str) -> Result<Arc<Collection>, ApiError> {
@@ -598,6 +630,13 @@ pub async fn auth_with_password(
             if !auth_rule_allows(&e.core, &record, &ctx.method).await? {
                 return Err(failed());
             }
+            rehash_in_background(
+                &e.core,
+                &e.collection,
+                record.id(),
+                e.str("password"),
+                record.str(FIELD_PASSWORD).to_string(),
+            );
             let token = record.issue_auth_token(&e.core, None, true);
             let response =
                 auth_hooks::respond(&e.core, record, token, METHOD_PASSWORD, None, ctx).await?;

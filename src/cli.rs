@@ -81,6 +81,11 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_REQUIRE_BACKUP_ENCRYPTION")]
     require_backup_encryption: Option<bool>,
 
+    /// How new passwords are hashed: bcrypt (PocketBase's) or argon2id [default: bcrypt,
+    /// argon2id when hardened]. Passwords hashed either way keep working.
+    #[arg(long, global = true, env = "SLONBASE_PASSWORD_HASH")]
+    password_hash: Option<String>,
+
     /// Extra PEM CA bundle to trust for database TLS connections.
     #[arg(long, global = true, env = "SLONBASE_DATABASE_CA_FILE")]
     database_ca_file: Option<PathBuf>,
@@ -439,6 +444,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         security_profile: cli.security_profile,
         tls_key_exchange: cli.tls_key_exchange,
         require_backup_encryption: cli.require_backup_encryption,
+        password_hash: cli.password_hash,
     };
 
     match cli.command.unwrap_or(Command::Serve { setup_token: None }) {

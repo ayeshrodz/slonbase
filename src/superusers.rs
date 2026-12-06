@@ -3,7 +3,6 @@
 //! auth records.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use anyhow::Result;
 use deadpool_postgres::Pool;
@@ -18,11 +17,6 @@ pub const MAX_PASSWORD_BYTES: usize = 72;
 const MAX_EMAIL_LENGTH: usize = 255;
 const BCRYPT_COST: u32 = 12;
 const TABLE: &str = r#"slonbase."_superusers""#;
-
-/// Hash compared against when an email doesn't exist,
-/// so failed logins take the same time either way.
-static DUMMY_HASH: LazyLock<String> =
-    LazyLock::new(|| bcrypt::hash(ids::random_secret(16), BCRYPT_COST).expect("bcrypt hash"));
 
 /// Field validation errors, keyed by field name.
 pub type FieldErrors = BTreeMap<&'static str, String>;
@@ -61,13 +55,11 @@ pub fn validate(email: &str, password: &str) -> FieldErrors {
 }
 
 async fn hash_password(password: String) -> Result<String> {
-    Ok(tokio::task::spawn_blocking(move || bcrypt::hash(password, BCRYPT_COST)).await??)
+    crate::passwords::hash(password, BCRYPT_COST).await
 }
 
 async fn verify_password(password: String, hash: String) -> bool {
-    tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
-        .await
-        .unwrap_or(false)
+    crate::passwords::verify(password, hash).await
 }
 
 pub async fn count(pool: &Pool) -> Result<i64> {
@@ -146,7 +138,8 @@ pub async fn verify(pool: &Pool, email: &str, password: &str) -> Result<bool> {
 
     let (hash, found) = match row {
         Some(row) => (row.get::<_, String>(0), true),
-        None => (DUMMY_HASH.clone(), false),
+        // compared against something, so failed logins take the same time either way
+        None => (crate::passwords::dummy_hash(BCRYPT_COST), false),
     };
     let valid = verify_password(password.to_string(), hash).await;
     Ok(found && valid)

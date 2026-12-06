@@ -41,6 +41,17 @@ changes, listed in its **Upgrading** section.
   one key derivation runs at a time, so a crafted upload can't exhaust memory. The restore body,
   which may hold the identity, is never shown to `routerUse` hooks.
 
+- **Argon2id passwords, opt-in.** `security.password_hash = "argon2id"` (`--password-hash`,
+  `SLONBASE_PASSWORD_HASH`; on with the hardened profile) writes new passwords as `$argon2id$`
+  hashes (OWASP's 19 MiB, 2 passes, 1 lane; `argon2_memory_mib`, `argon2_iterations` and
+  `argon2_parallelism` tune it), which are far slower to guess on GPUs than bcrypt. Both formats
+  are always verified, PocketBase's bcrypt hashes keep working, and an account's bcrypt hash is
+  rewritten as Argon2id in the background after its owner signs in (no one is signed out). One
+  verification per CPU runs at a time, so a burst of sign-ins can't exhaust memory. One-time
+  codes stay on bcrypt. The default is unchanged (bcrypt, so nothing costs more unless you ask),
+  and a PocketBase or an older slonbase can't verify `$argon2id$` hashes: see
+  [password hashes](docs/security.md#password-hashes) before turning it on.
+
 ### Security
 
 - **Sealed secrets belong to the place they were sealed for.** With an encryption key longer
