@@ -186,3 +186,45 @@ async fn credentials_stop_at_their_installation() {
 
     tdb.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_key_cannot_move_a_projects_mail() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, main, _dir) = ready_app(&tdb).await;
+    make_project(&app, &main, "alpha").await;
+    let key = key_in(&app, &main, "").await;
+    let uri = "/api/projects/alpha/settings";
+    let (_, before) = with(&app, &main, "GET", uri, None).await;
+    for patch in [
+        json!({ "smtp": { "enabled": true, "host": "evil.example.com", "port": 25 } }),
+        json!({ "meta": { "senderAddress": "evil@example.com" } }),
+    ] {
+        let (status, res) = with(&app, &key, "PATCH", uri, Some(patch)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    }
+    let (_, after) = with(&app, &main, "GET", uri, None).await;
+    assert_eq!(before["smtp"], after["smtp"]);
+    assert_eq!(before["meta"], after["meta"]);
+    // other settings stay writable with the key, and the superuser may still move the mail
+    let (status, res) = with(
+        &app,
+        &key,
+        "PATCH",
+        uri,
+        Some(json!({ "logs": { "maxDays": 3 } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = with(
+        &app,
+        &main,
+        "PATCH",
+        uri,
+        Some(json!({ "meta": { "senderName": "Support" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}

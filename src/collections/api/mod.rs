@@ -488,6 +488,21 @@ fn import_target(registry: &Registry, map: &Map<String, Value>) -> Option<Arc<Co
         .cloned()
 }
 
+/// The stored collections an imported definition can change: the one it matches as sent, and
+/// the one it matches once the import has applied it (a system definition loses its id first,
+/// so it can end up on another collection than its id says).
+fn import_targets(registry: &Registry, map: &Map<String, Value>) -> Vec<Arc<Collection>> {
+    let mut targets: Vec<Arc<Collection>> = import_target(registry, map).into_iter().collect();
+    let mut applied = map.clone();
+    if crate::collections::tx::importable_system(registry, &mut applied)
+        && let Some(target) = import_target(registry, &applied)
+        && !targets.iter().any(|t| t.id == target.id)
+    {
+        targets.push(target);
+    }
+    targets
+}
+
 /// An imported definition over the stored collection it replaces (keys it lacks keep their
 /// stored values).
 fn merged_over(old: Option<&Collection>, map: Map<String, Value>) -> Map<String, Value> {
