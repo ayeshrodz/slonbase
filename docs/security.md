@@ -193,8 +193,9 @@ hashes relies on. Both formats are always verified.
   default bcrypt, but not in memory. One verification per CPU runs at a time and the others
   queue, so a burst of sign-ins runs at most that many at once. Each takes the memory its own
   hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
-  the CPU count times the largest accepted cost, not times 19 MiB; with only hashes this
-  slonbase wrote it is the CPU count times `argon2_memory_mib`. Raising `argon2_memory_mib` or
+  the CPU count times the largest accepted cost, not times 19 MiB, and not times the current
+  `argon2_memory_mib` either: a hash written under a higher setting is verified at the cost it
+  was written with until its owner signs in and it is rewritten. Raising `argon2_memory_mib` or
   `argon2_iterations` raises both costs in proportion. Keep the sign-in lockout and rate limits
   on.
 - **Hashes asking too much are refused.** A hash stored in the database (an import, an
