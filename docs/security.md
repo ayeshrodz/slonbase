@@ -194,11 +194,12 @@ hashes relies on. Both formats are always verified.
   queue, so a burst of sign-ins runs at most that many at once. Each takes the memory its own
   hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
   the CPU count times the largest accepted cost, not times 19 MiB, and not times the current
-  `argon2_memory_mib` either: a hash written under a higher setting is verified at the cost it
-  was written with, and stays that way: a hash is rewritten only when it is bcrypt or has less
-  memory or fewer passes than the setting asks for, never to lower its cost. Raising `argon2_memory_mib` or
-  `argon2_iterations` raises both costs in proportion. Keep the sign-in lockout and rate limits
-  on.
+  `argon2_memory_mib` either: a hash keeps the cost it was written with until it is rewritten.
+  A rewrite happens at a sign-in when the hash is bcrypt, or has less memory or fewer passes
+  than the setting; it uses the whole current setting, so it can lower one parameter while
+  raising another. A hash with at least the setting's memory and passes is never rewritten.
+  Raising `argon2_memory_mib` or `argon2_iterations` raises both costs in proportion. Keep the
+  sign-in lockout and rate limits on.
 - **Hashes asking too much are refused.** A hash stored in the database (an import, an
   `UPDATE`) that asks for more than 256 MiB, 10 passes or 16 lanes, or more than 1 GiB of memory times passes
   (256 MiB for 4 passes), isn't verified, so a planted hash can't be used to exhaust memory or
