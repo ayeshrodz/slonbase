@@ -138,6 +138,9 @@ impl std::error::Error for CompileError {}
 
 /// Most `@collection` lookups in one expression.
 const MAX_LOOKUPS: usize = 6;
+/// What a client's filter may join: each `@collection` alias without a condition of its own
+/// multiplies the rows to look at, so a client gets few (the rules a superuser writes get more).
+const MAX_CLIENT_LOOKUPS: usize = 2;
 
 fn fail<T>(msg: impl Into<String>) -> Result<T, CompileError> {
     Err(CompileError(msg.into()))
@@ -901,10 +904,13 @@ impl Compiler<'_, '_> {
         {
             Some((_, sql_alias, _, _)) => sql_alias.clone(),
             None => {
-                if self.lookups.len() >= MAX_LOOKUPS {
-                    return fail(format!(
-                        "at most {MAX_LOOKUPS} @collection lookups are allowed"
-                    ));
+                let max = if self.scope.allow_hidden {
+                    MAX_LOOKUPS
+                } else {
+                    MAX_CLIENT_LOOKUPS
+                };
+                if self.lookups.len() >= max {
+                    return fail(format!("at most {max} @collection lookups are allowed"));
                 }
                 self.aliases += 1;
                 let sql_alias = format!("__c{}", self.aliases);

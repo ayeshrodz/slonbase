@@ -244,3 +244,102 @@ async fn batch_requests() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// What a reverse proxy says about the client is the proxy's: a request in a batch can't set it,
+/// whatever a rule or a hook makes of it.
+#[tokio::test]
+async fn a_batch_request_cannot_set_what_a_proxy_sets() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let admin = Some(token.as_str());
+    let (status, res) = call(&app, admin, "POST", "/api/collections", Some(json!({
+        "name": "notes", "listRule": "", "viewRule": "",
+        "createRule": "@request.headers.x_forwarded_user = \"alice\" || @request.headers.x_note = \"ok\"",
+        "fields": [{ "name": "title", "type": "text" }],
+    }))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    call(
+        &app,
+        admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6 } })),
+    )
+    .await;
+    let create = |headers: Value| {
+        json!({ "requests": [{
+        "method": "POST", "url": "/api/collections/notes/records", "headers": headers, "body": { "title": "x" },
+    }] })
+    };
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(create(json!({ "X-Forwarded-User": "alice" }))),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "spoofed proxy header: {res}");
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(create(json!({ "X-Note": "ok" }))),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an ordinary header still works: {res}"
+    );
+    // `x_forwarded_user` and `X-Forwarded-User` are the same key to a rule
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(create(json!({ "X_Forwarded_User": "alice" }))),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "underscored proxy header: {res}");
+    // and a proxy's own value is not replaced by a differently spelt one
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/batch",
+        &[("x-forwarded-user", "bob")],
+        Some(create(json!({ "x_forwarded_user": "alice" }))),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "override of a proxy header: {res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn an_oversized_batch_is_too_large_not_a_bad_request() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    call(
+        &app,
+        Some(token.as_str()),
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6, "maxBodySize": 100 } })),
+    )
+    .await;
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/batch",
+        &[("content-length", "5000")],
+        Some(json!({ "requests": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{res}");
+    tdb.drop_db().await;
+}

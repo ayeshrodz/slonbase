@@ -174,3 +174,38 @@ async fn collection_lookups() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// Each `@collection` alias a client's filter names is another join, with no condition on a
+/// collection anyone may list: a client gets two, the superuser's rules more.
+#[tokio::test]
+async fn a_client_filter_joins_only_a_few_collections() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let admin = Some(token.as_str());
+    let (status, res) = call(
+        &app,
+        admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts", "listRule": "", "viewRule": "", "createRule": "",
+            "fields": [{ "name": "title", "type": "text" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let filter = |n: usize| {
+        (1..=n)
+            .map(|i| format!("@collection.posts:a{i}.title != \"x\""))
+            .collect::<Vec<_>>()
+            .join(" && ")
+    };
+    let uri = |n: usize| format!("/api/collections/posts/records?filter={}", q(&filter(n)));
+    let (status, res) = call(&app, None, "GET", &uri(2), None).await;
+    assert_eq!(status, StatusCode::OK, "two aliases: {res}");
+    let (status, res) = call(&app, None, "GET", &uri(3), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "three aliases: {res}");
+    tdb.drop_db().await;
+}
