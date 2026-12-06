@@ -1781,3 +1781,211 @@ async fn restricted_roles_cannot_change_the_oauth2_links() {
     assert_eq!(all["totalItems"], 1, "{all}");
     tdb.drop_db().await;
 }
+
+/// An owner's API key may expire and be limited to some addresses: it must not make a
+/// superuser, an OAuth2 link, or a superuser's token, which would have neither limit.
+#[tokio::test]
+async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (status, key) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let key = key["key"].as_str().unwrap().to_string();
+
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        &format!("/api/collections/_superusers/impersonate/{owner_id}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "impersonate: {res}");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        "/api/collections/_superusers/records",
+        Some(json!({ "email": "mallory@example.com", "password": "member-password-1", "passwordConfirm": "member-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create superuser: {res}");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        "/api/collections/_externalAuths/records",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create link: {res}");
+    // nor is changing the definition of the superusers: an open createRule would let anyone
+    // make an account the key's limits don't follow
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/collections/_superusers",
+        Some(json!({ "createRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "patch superusers: {res}");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/collections/_superusers",
+        Some(json!({ "otp": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "otp on superusers: {res}");
+    let (_, definition) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+    let mut opened = definition.clone();
+    opened["createRule"] = json!("");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [opened], "deleteMissing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "import superusers: {res}");
+    // a system definition loses its id before the import looks for what it replaces, so the id
+    // of an ordinary collection must not hide the superusers behind it
+    let (status, posts) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{posts}");
+    let mut disguised = definition.clone();
+    disguised["id"] = posts["id"].clone();
+    disguised["createRule"] = json!("");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [disguised], "deleteMissing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "disguised import: {res}");
+    let (_, after) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+    assert!(
+        after["createRule"].is_null(),
+        "the rule is unchanged: {after}"
+    );
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/records",
+        &[],
+        Some(json!({ "email": "guest@example.com", "password": "member-password-1", "passwordConfirm": "member-password-1" })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "a guest makes no superuser: {res}");
+    // nor is naming the mail server: a superuser's password reset is sent by mail, and needs no
+    // sign-in, so whoever reads that mail signs in as the superuser
+    let (_, before) = as_(&app, &owner, "GET", "/api/settings", None).await;
+    for patch in [
+        json!({ "smtp": { "enabled": true, "host": "127.0.0.1", "port": 2525, "tls": false } }),
+        json!({ "meta": { "senderAddress": "attacker@example.com" } }),
+    ] {
+        let (status, res) = as_(&app, &key, "PATCH", "/api/settings", Some(patch)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "mail settings: {res}");
+    }
+    let (_, after_mail) = as_(&app, &owner, "GET", "/api/settings", None).await;
+    assert_eq!(before["smtp"], after_mail["smtp"], "smtp is unchanged");
+    assert_eq!(
+        before["meta"], after_mail["meta"],
+        "the sender is unchanged"
+    );
+    // other settings are still the key's to change (and so is the mail's own, unchanged)
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appName": "Renamed" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "other settings: {res}");
+    // a batch is no way around it: the write itself is refused for a key
+    let (status, _) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6 } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        "/api/batch",
+        Some(json!({ "requests": [{
+            "method": "POST",
+            "url": "/api/collections/_superusers/records",
+            "body": { "email": "mallory@example.com", "password": "member-password-1", "passwordConfirm": "member-password-1" },
+        }] })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "batch create superuser: {res}");
+    let (_, list) = as_(
+        &app,
+        &owner,
+        "GET",
+        "/api/collections/_superusers/records?filter=email%3D%27mallory%40example.com%27",
+        None,
+    )
+    .await;
+    assert_eq!(list["totalItems"], 0, "no account was made: {list}");
+    // reading is still allowed, and so is the owner's own session
+    let (status, res) = as_(
+        &app,
+        &key,
+        "GET",
+        "/api/collections/_superusers/records",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list: {res}");
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/collections/_superusers/impersonate/{owner_id}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "owner impersonates: {res}");
+
+    // ending a superuser's sessions creates nothing, so a key may still do it (an incident script)
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        &format!("/api/collections/_superusers/records/{owner_id}/revoke-tokens"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "revoke-tokens: {res}");
+    tdb.drop_db().await;
+}

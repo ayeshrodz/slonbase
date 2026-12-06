@@ -64,6 +64,33 @@ changes, listed in its **Upgrading** section.
   `package.yml` no longer put `${{ inputs.* }}` in a shell script (the minutes and the version are
   checked), the CLA workflow's permissions are the job's rather than the file's, and its
   allowlist no longer matches every account that starts with `bot`.
+- **An API key can't make accounts that outlive it (#218).** An owner's key, which may expire
+  and be limited to some addresses, could still impersonate a superuser (a token with neither
+  limit) or write the superusers and their OAuth2 links. It is now refused both in the guard and
+  where the write happens; reading is unchanged. The same goes for changing the definition of
+  the superusers or the OAuth2 links, directly or by an import: an open `createRule` there would
+  let anyone make an account, and OTP or OAuth2 there is another way to a token the key's limits
+  don't follow. Nor can a key change the mail settings (`smtp`, the sender): a superuser's
+  password reset needs no sign-in and goes out by mail, so a key that named the mail server could
+  read the link and sign in as the superuser. That holds for a project's settings, changed from
+  the main installation, too.
+- **A batch request can't set what a proxy sets (#221).** A request in the body of
+  `POST /api/batch` could replace a header of the outer request, or add `X-Forwarded-*`,
+  `Forwarded`, `X-Real-IP` and the like, which rules and hooks read as
+  `@request.headers.*`. Those are now ignored, however they are spelt (`x_forwarded_user` is
+  the same key as `X-Forwarded-User`), and so are the headers an authenticating proxy adds
+  (`Remote-User`, `X-Auth-Request-*`, and the like) and those of `trustedProxy.headers`; other
+  headers still work.
+- **Heavy writes wait after the guard, and a batch is read within its limit (#222).** A request
+  refused for its credentials, address or rate no longer takes a turn for `POST /api/batch` or a
+  multipart form. A batch that's off is refused before its body is read, `batch.max_body_size`
+  holds for a body without a length, and a collection without file fields no longer holds an
+  upload in memory before it is refused.
+- **A client's filter joins at most two collections (#220).** Each `@collection` alias in a
+  client's filter is another join, which on a collection anyone may list multiplies the rows to
+  look at; the limit was six. Rules written by superusers keep six. `database.statement_timeout`
+  stays 0 by default, so a long migration or a large delete isn't cut short on upgrade; the
+  docs now recommend 30 to 60 seconds for a public API.
 
 - **Sealed secrets belong to the place they were sealed for.** With an encryption key longer
   than 32 characters, a sealed value (the settings, the token signing secret, an OAuth2 client

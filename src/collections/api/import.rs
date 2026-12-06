@@ -40,14 +40,33 @@ pub async fn import(
     // whatever the definition calls it. The guard saw only /collections/import, so each
     // definition is checked as `PATCH /api/collections/{name}` of the collection it replaces,
     // found as the import finds it (by id, else by name in any case).
+    // (an API key of any role, an owner's too, may not change the definition of the superusers
+    // or the OAuth2 links either: that is the way to an account the key's limits don't follow)
+    if auth.credential.api_key.is_some() {
+        let denied = items.iter().find_map(|item| {
+            let Value::Object(map) = item else {
+                return None;
+            };
+            import_targets(&read, map).into_iter().find_map(|target| {
+                let path = format!("/api/collections/{}", target.name);
+                crate::roles::key_may_not(&Method::PATCH, &path).then(|| target.name.clone())
+            })
+        });
+        if let Some(name) = denied {
+            return Err(ApiError::forbidden(format!(
+                "An API key can't change the {name} collection."
+            )));
+        }
+    }
     if let Some(role) = auth.role {
         let denied = items.iter().find_map(|item| {
             let Value::Object(map) = item else {
                 return None;
             };
-            let name = import_target(&read, map)?.name.clone();
-            let path = format!("/api/collections/{name}");
-            (!crate::roles::allowed(role, &Method::PATCH, &path)).then_some(name)
+            import_targets(&read, map).into_iter().find_map(|target| {
+                let path = format!("/api/collections/{}", target.name);
+                (!crate::roles::allowed(role, &Method::PATCH, &path)).then(|| target.name.clone())
+            })
         });
         if let Some(name) = denied {
             return Err(ApiError::forbidden(format!(

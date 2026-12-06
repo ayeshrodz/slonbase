@@ -320,7 +320,10 @@ pub(crate) async fn update_settings(
 ) -> Result<Json<Value>, ApiError> {
     require_superuser(&auth)?;
     let core = project_core(&app, &name)?;
-    let saved = crate::settings::apply_patch(&core, Map::from_iter(body)).await?;
+    let patch = Map::from_iter(body);
+    // a key can't move a project's mail either (its superuser's password reset goes by mail)
+    crate::settings::refuse_mail_routing_for_key(&auth, &core.settings().public_json(), &patch)?;
+    let saved = crate::settings::apply_patch(&core, patch).await?;
     tracing::info!(project = %name, sections = ?saved.public_json().as_object().map(|o| o.len()), "changed a project's settings from the main installation");
     Ok(Json(saved.public_json()))
 }

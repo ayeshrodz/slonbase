@@ -329,6 +329,11 @@ fn app_router(app: Arc<App>) -> Router {
             app.config().effective.server.compression,
             compress_json,
         ))
+        // heavy writes take their turn after the guard has accepted the request
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::http_policy::heavy_turn,
+        ))
         // inner layers run last: the guard runs inside the logger, so rejections are logged
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),

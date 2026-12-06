@@ -73,6 +73,14 @@ pub async fn update(
             merge(target, value.clone());
         }
     }
+    // where mail goes is not for an API key of any role to change: a superuser's password reset
+    // needs no sign-in and is sent by mail, so a key that could name the mail server (or the
+    // sender) could read the link and sign in as the superuser, with neither of the key's limits
+    if auth.credential.api_key.is_some() && changes_mail_routing(&old, &new) {
+        return Err(ApiError::forbidden(
+            "An API key can't change the mail settings (smtp, the sender).",
+        ));
+    }
     let request = request_info(
         &core,
         &auth,
@@ -126,6 +134,37 @@ pub async fn update(
         Some(settings) => Json(settings.public_json()).into_response(),
         None => StatusCode::OK.into_response(),
     })
+}
+
+/// Refuses an API key a settings patch that moves where mail goes (see `update`).
+pub(crate) fn refuse_mail_routing_for_key(
+    auth: &RequestAuth,
+    old: &Value,
+    patch: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    if auth.credential.api_key.is_none() {
+        return Ok(());
+    }
+    let mut new = old.clone();
+    for (section, value) in patch {
+        if let Some(target) = new.get_mut(section) {
+            merge(target, value.clone());
+        }
+    }
+    if changes_mail_routing(old, &new) {
+        return Err(ApiError::forbidden(
+            "An API key can't change the mail settings (smtp, the sender).",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `new` differs from `old` in the mail server or the sender of the emails.
+pub(crate) fn changes_mail_routing(old: &Value, new: &Value) -> bool {
+    let sender = |v: &Value, key: &str| v["meta"][key].clone();
+    old["smtp"] != new["smtp"]
+        || sender(old, "senderAddress") != sender(new, "senderAddress")
+        || sender(old, "senderName") != sender(new, "senderName")
 }
 
 /// The request as hooks see it.
