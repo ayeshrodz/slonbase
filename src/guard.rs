@@ -764,6 +764,10 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
             return ApiError::forbidden("An API key can't create or delete API keys.")
                 .into_response();
         }
+        if via_key && crate::roles::key_may_not(request.method(), &role_path) {
+            return ApiError::forbidden("An API key can't change superusers or impersonate them.")
+                .into_response();
+        }
         let role = auth
             .role
             .unwrap_or_else(|| crate::roles::role_of(&core, su.id()));
@@ -814,14 +818,14 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
             segments.next(),
             segments.next(),
         ) {
-            if let Some(cap) = registry
+            // (a collection without file fields holds no file at all)
+            let cap = registry
                 .get(collection)
                 .and_then(|c| crate::records::files::upload_cap(c, settings.files.default_max_size))
-            {
-                request
-                    .extensions_mut()
-                    .insert(crate::records::files::UploadCap(cap));
-            }
+                .unwrap_or(0);
+            request
+                .extensions_mut()
+                .insert(crate::records::files::UploadCap(cap));
         }
     }
 

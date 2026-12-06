@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::app::App;
+use crate::error::ApiError;
 use crate::settings::Security;
 
 /// `scheme://host[:port]`, nothing more.
@@ -179,21 +180,6 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         }
     }
 
-    // heavy writes take turns, leaving one connection free for everything else (a signed-in
-    // superuser's bulk import included: it's the pool, not the caller, that has to stay usable)
-    let heavy = request.method() == Method::POST
-        && (path == "/api/batch"
-            || request
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|t| t.starts_with("multipart/form-data")));
-    let _turn = if heavy {
-        core.heavy_writes.acquire().await.ok()
-    } else {
-        None
-    };
-
     let https = settings.meta.app_url.starts_with("https://");
     let hsts = security.hsts && https;
     let mut response = next.run(request).await;
@@ -217,6 +203,47 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         );
     }
     response
+}
+
+/// Heavy writes (a batch, a multipart form) take turns, leaving one connection free for
+/// everything else (a signed-in superuser's bulk import included: it's the pool, not the
+/// caller, that has to stay usable). Inside the guard: a request refused for its credentials, its
+/// address or its rate takes no turn, and a batch that's off is refused before its body is read.
+pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let Ok(core) = app.core() else {
+        return next.run(request).await;
+    };
+    let path = request.uri().path();
+    let batch = request.method() == Method::POST && path == "/api/batch";
+    let heavy = batch
+        || request.method() == Method::POST
+            && request
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|t| t.starts_with("multipart/form-data"));
+    if !heavy {
+        return next.run(request).await;
+    }
+    let mut request = request;
+    if batch {
+        let settings = core.settings().batch.clone();
+        if !settings.enabled || settings.max_requests == 0 {
+            return ApiError::forbidden("Batch requests are not allowed.").into_response();
+        }
+        // a batch is read up to its own limit, whatever its length header says (or doesn't)
+        let limit = match settings.max_body_size {
+            0 => crate::records::batch::MAX_BODY,
+            size => size.min(crate::records::batch::MAX_BODY),
+        };
+        let (parts, body) = request.into_parts();
+        request = Request::from_parts(
+            parts,
+            Body::new(http_body_util::Limited::new(body, limit as usize)),
+        );
+    }
+    let _turn = core.heavy_writes.acquire().await.ok();
+    next.run(request).await
 }
 
 #[cfg(test)]

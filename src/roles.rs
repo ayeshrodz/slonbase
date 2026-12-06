@@ -160,6 +160,14 @@ pub fn may_write_record(
     let Some(role) = auth.role else {
         return true;
     };
+    // an API key, an owner's too, may expire and be limited to some addresses: a superuser or
+    // an OAuth2 link it made would sign in with neither limit
+    if auth.credential.api_key.is_some()
+        && (c.is_superusers()
+            || c.name == crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME)
+    {
+        return false;
+    }
     if role == Role::Owner {
         return true;
     }
@@ -170,6 +178,19 @@ pub fn may_write_record(
         return true;
     }
     own_update.is_some_and(|id| auth.superuser.as_ref().is_some_and(|su| su.id() == id))
+}
+
+/// Whether `path` is a write to the superusers, their impersonation, or their OAuth2 links:
+/// not for an API key of any role (an owner's too). The key may expire and be limited to some
+/// addresses, and an account or a token it made would have neither limit.
+pub fn key_may_not(method: &Method, path: &str) -> bool {
+    let read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+    let externals = crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME;
+    !read
+        && (path
+            .strip_prefix("/api/collections/_superusers/")
+            .is_some_and(|rest| rest.starts_with("records") || rest.starts_with("impersonate"))
+            || under_collection(path, externals))
 }
 
 /// Whether `role` may make a request (`method` and the installation's `path`).

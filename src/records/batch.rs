@@ -31,7 +31,7 @@ use crate::error::ApiError;
 use crate::hooks::{DataEvent, RecordRequestEvent};
 
 /// The default and maximum body size (PocketBase's default).
-const MAX_BODY: u64 = 128 << 20;
+pub(crate) const MAX_BODY: u64 = 128 << 20;
 
 enum Action {
     Create,
@@ -118,6 +118,11 @@ fn parse(
             if name == header::AUTHORIZATION {
                 continue; // the batch's auth applies
             }
+            // what a reverse proxy sets (or strips) on the request is the proxy's to say: a
+            // request in the body can't replace it, or add what the proxy would have
+            if base_headers.contains_key(&name) || proxy_header(name.as_str()) {
+                continue;
+            }
             if let Some(value) = value.as_str().and_then(|v| HeaderValue::from_str(v).ok()) {
                 headers.insert(name, value);
             }
@@ -155,6 +160,28 @@ fn parse(
         body,
         uploads: own_uploads,
     })
+}
+
+/// Whether a header says who the client is or how it reached the server: forwarding headers,
+/// a CDN's, and the ones that frame the HTTP message.
+fn proxy_header(name: &str) -> bool {
+    matches!(
+        name,
+        "forwarded"
+            | "x-real-ip"
+            | "true-client-ip"
+            | "x-client-ip"
+            | "x-original-forwarded-for"
+            | "x-original-url"
+            | "x-rewrite-url"
+            | "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+    ) || name.starts_with("x-forwarded-")
+        || name.starts_with("cf-")
+        || name.starts_with("x-amzn-")
+        || name.starts_with("x-azure-")
 }
 
 /// `POST /api/batch`

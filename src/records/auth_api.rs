@@ -754,6 +754,12 @@ pub async fn impersonate(
     let core = app.core()?;
     ctx.auth.require_superuser()?;
     let c = auth_collection(&core, &collection)?;
+    // a token for a superuser, made with an API key, would outlive the key and its limits
+    if c.is_superusers() && ctx.auth.credential.api_key.is_some() {
+        return Err(ApiError::forbidden(
+            "An API key can't impersonate a superuser.",
+        ));
+    }
     // (the guard decides this first from the path; checked here too, where the token is made)
     if let Some(role) = ctx.auth.role {
         let allowed = role == crate::roles::Role::Owner

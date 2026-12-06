@@ -1781,3 +1781,74 @@ async fn restricted_roles_cannot_change_the_oauth2_links() {
     assert_eq!(all["totalItems"], 1, "{all}");
     tdb.drop_db().await;
 }
+
+/// An owner's API key may expire and be limited to some addresses: it must not make a
+/// superuser, an OAuth2 link, or a superuser's token, which would have neither limit.
+#[tokio::test]
+async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (status, key) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let key = key["key"].as_str().unwrap().to_string();
+
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        &format!("/api/collections/_superusers/impersonate/{owner_id}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "impersonate: {res}");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        "/api/collections/_superusers/records",
+        Some(json!({ "email": "mallory@example.com", "password": "member-password-1", "passwordConfirm": "member-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create superuser: {res}");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        "/api/collections/_externalAuths/records",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create link: {res}");
+    // reading is still allowed, and so is the owner's own session
+    let (status, res) = as_(
+        &app,
+        &key,
+        "GET",
+        "/api/collections/_superusers/records",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list: {res}");
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/collections/_superusers/impersonate/{owner_id}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "owner impersonates: {res}");
+
+    tdb.drop_db().await;
+}

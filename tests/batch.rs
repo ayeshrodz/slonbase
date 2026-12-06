@@ -244,3 +244,56 @@ async fn batch_requests() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// What a reverse proxy says about the client is the proxy's: a request in a batch can't set it,
+/// whatever a rule or a hook makes of it.
+#[tokio::test]
+async fn a_batch_request_cannot_set_what_a_proxy_sets() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let admin = Some(token.as_str());
+    let (status, res) = call(&app, admin, "POST", "/api/collections", Some(json!({
+        "name": "notes", "listRule": "", "viewRule": "",
+        "createRule": "@request.headers.x_forwarded_user = \"alice\" || @request.headers.x_note = \"ok\"",
+        "fields": [{ "name": "title", "type": "text" }],
+    }))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    call(
+        &app,
+        admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6 } })),
+    )
+    .await;
+    let create = |headers: Value| {
+        json!({ "requests": [{
+        "method": "POST", "url": "/api/collections/notes/records", "headers": headers, "body": { "title": "x" },
+    }] })
+    };
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(create(json!({ "X-Forwarded-User": "alice" }))),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "spoofed proxy header: {res}");
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(create(json!({ "X-Note": "ok" }))),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an ordinary header still works: {res}"
+    );
+    tdb.drop_db().await;
+}
