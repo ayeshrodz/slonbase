@@ -1977,5 +1977,15 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     .await;
     assert_eq!(status, StatusCode::OK, "owner impersonates: {res}");
 
+    // ending a superuser's sessions creates nothing, so a key may still do it (an incident script)
+    let (status, res) = as_(
+        &app,
+        &key,
+        "POST",
+        &format!("/api/collections/_superusers/records/{owner_id}/revoke-tokens"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "revoke-tokens: {res}");
     tdb.drop_db().await;
 }

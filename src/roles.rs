@@ -194,7 +194,8 @@ pub fn key_may_not(method: &Method, path: &str) -> bool {
                 .is_some_and(|rest| {
                     let rest = rest.trim_start_matches('/');
                     rest.is_empty()
-                        || rest.starts_with("records")
+                        // ending a superuser's sessions only closes doors, so a key may do it
+                        || (rest.starts_with("records") && !rest.ends_with("/revoke-tokens"))
                         || rest.starts_with("impersonate")
                         || rest.starts_with("truncate")
                 })
