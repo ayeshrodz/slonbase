@@ -325,17 +325,18 @@ pub(super) async fn auth_alert(
     Ok(())
 }
 
-/// `{ALERT_INFO}`: when and where the sign-in came from (HTML-escaped).
+/// `{ALERT_INFO}`: when and where the sign-in came from, as text (escape it for a body). Braces
+/// in what the client sent are dropped, so the details can't bring a placeholder in.
 pub(crate) fn alert_info(ip: &str, user_agent: &str) -> String {
     let when = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
     let mut info = when.to_string();
     for part in [ip, user_agent] {
         if !part.is_empty() {
             info.push_str(" - ");
-            info.push_str(part);
+            info.extend(part.chars().filter(|c| !matches!(c, '{' | '}')));
         }
     }
-    mail::html_escape(&info)
+    info
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -450,8 +451,14 @@ pub(crate) fn send_auth_alert(core: &Core, record: &AuthRecord, info: &str) {
     let settings = core.settings();
     let (subject, html) = mail::compose(
         &settings,
-        &options.email_template.subject.replace("{ALERT_INFO}", info),
-        &options.email_template.body.replace("{ALERT_INFO}", info),
+        &options
+            .email_template
+            .subject
+            .replace("{ALERT_INFO}", &mail::subject_text(info)),
+        &options
+            .email_template
+            .body
+            .replace("{ALERT_INFO}", &mail::html_escape(info)),
         "",
         Some(record),
     );
