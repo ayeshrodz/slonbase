@@ -120,16 +120,18 @@ async fn expand_records(
     c: &Arc<Collection>,
     records: &mut [Value],
     query: &HashMap<String, String>,
+    budget: expand::Budget,
 ) -> Result<(), ApiError> {
     let Some(raw) = query.get("expand") else {
         return Ok(());
     };
-    let tree = expand::Tree::parse(raw);
+    let tree = expand::Tree::parse_with(raw, budget.nodes);
     let ctx = expand::Context {
         core,
         auth,
         request,
         expanded: Default::default(),
+        limit: budget.copies,
     };
     expand::apply(&ctx, c.clone(), records, &tree).await
 }
@@ -186,10 +188,37 @@ pub(crate) async fn respond(
     query: &HashMap<String, String>,
     committed: bool,
 ) -> Result<Value, ApiError> {
+    respond_within(
+        core,
+        auth,
+        request,
+        c,
+        record,
+        query,
+        committed,
+        expand::Budget::REQUEST,
+    )
+    .await
+}
+
+/// [`respond`] with a given `expand` budget.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn respond_within(
+    core: &Arc<Core>,
+    auth: &RequestAuth,
+    request: &RequestInfo,
+    c: &Arc<Collection>,
+    record: Value,
+    query: &HashMap<String, String>,
+    committed: bool,
+    budget: expand::Budget,
+) -> Result<Value, ApiError> {
     let mut records = [record];
     enrich(core, request, c, &mut records).await?;
-    let before = committed.then(|| records.clone());
-    match expand_records(core, auth, request, c, &mut records, query).await {
+    // (only a write that is answered with `expand` needs the record as it was)
+    let before = (committed && query.get("expand").is_some_and(|e| !e.trim().is_empty()))
+        .then(|| records.clone());
+    match expand_records(core, auth, request, c, &mut records, query, budget).await {
         Err(e) if committed && expand::is_budget_error(&e) => {
             if let Some(before) = before {
                 records = before;

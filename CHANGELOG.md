@@ -57,12 +57,18 @@ changes, listed in its **Upgrading** section.
 - **`expand` is bounded (#219).** One `expand` names at most 24 relations, and a request that
   would put more than 50,000 records in the answer (counting each copy, which a path back and
   forth between two collections multiplies at every step) is refused with a 400 instead of being
-  built. Ids are de-duplicated with a set rather than a list scan.
+  built. Ids are de-duplicated with a set rather than a list scan. The copies a level would make
+  are counted before any is made, so a refused `expand` costs its queries and not the copies.
+  An event of a realtime subscription gets a far smaller budget (8 relations, 2,000 records): a
+  subscription that asks for more is sent its events without `expand` from then on, so one
+  client can't slow the delivery for everyone else.
 - **The installer's saved state can't be used against it (#223).** The role's generated password
   was kept in `/etc/slonbase/install.env`, in a folder the `slonbase` user owns, and read back by
   root on a rerun. It is now in `/var/lib/slonbase-install/` (root only, refused if it isn't), a
-  symbolic link or a password that isn't hexadecimal stops the script, the password reaches
-  `CREATE ROLE` as a `psql` variable, and the folder is removed once setup succeeds.
+  symbolic link or a password that isn't hexadecimal stops the script, the `CREATE ROLE`
+  statement is sent on `psql`'s standard input with the (hexadecimal) password, never on a command
+  line, and the folder is removed once the script has created the first superuser, or on the next
+  run once slonbase is configured (the final notes say so when setup is finished in the browser).
 - **The console role is documented as a guard against mistakes (#217).** A statement on slonbase's
   own connection can still switch back with `RESET ROLE`; the configuration page now says so, as
   the security page did. Confining it for real needs a separate login for the console, which is

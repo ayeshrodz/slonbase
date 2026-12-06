@@ -1597,3 +1597,103 @@ async fn connections_are_limited_per_address() {
     drop((first, other, app));
     tdb.drop_db().await;
 }
+
+/// What an event may have expanded is far below what a request may: a subscription that asks
+/// for more is sent its events without `expand` (and is not charged for it again).
+#[tokio::test]
+async fn a_subscription_cannot_make_every_event_pay_for_a_huge_expand() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "id": "pbc_people000001", "name": "people", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "name", "type": "text" }],
+        })),
+    )
+    .await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts", "listRule": "", "viewRule": "",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "author", "type": "relation", "collectionId": "pbc_people000001", "maxSelect": 1 },
+            ],
+        })),
+    )
+    .await;
+    let person = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({ "name": "p" })),
+    )
+    .await;
+    let author = person["id"].as_str().unwrap().to_string();
+    for i in 0..60 {
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": format!("t{i}"), "author": author })),
+        )
+        .await;
+    }
+    let path = "author.posts_via_author.author.posts_via_author";
+    let mut heavy = Stream::open(&app).await;
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": path } }));
+    subscribe(&app, None, &heavy.client_id, &[&topic]).await;
+    let mut light = Stream::open(&app).await;
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    subscribe(&app, None, &light.client_id, &[&topic]).await;
+
+    // the same expand is fine for a request (it is far below its budget)
+    let one = as_admin(
+        &app,
+        &admin,
+        "GET",
+        &format!("/api/collections/posts/records?perPage=1&expand={path}"),
+        None,
+    )
+    .await;
+    assert!(one["items"][0]["expand"]["author"].is_object(), "{one}");
+
+    for i in 0..2 {
+        let created = as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": format!("n{i}"), "author": author })),
+        )
+        .await;
+        // the heavy subscription still gets every event, without what it asked for too much of
+        let data = loop {
+            // (events of the writes above may still be on their way)
+            let (_, data) = heavy.expect().await;
+            if data["record"]["id"] == created["id"] {
+                break data;
+            }
+        };
+        assert!(data["record"].get("expand").is_none(), "{data}");
+        // and an ordinary expand is still done
+        let data = loop {
+            let (_, data) = light.expect().await;
+            if data["record"]["id"] == created["id"] {
+                break data;
+            }
+        };
+        assert_eq!(data["record"]["expand"]["author"]["id"], json!(author));
+    }
+}

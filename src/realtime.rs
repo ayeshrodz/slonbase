@@ -111,6 +111,10 @@ struct Topic {
     record_id: Option<String>,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
+    /// Set once this subscription's `expand` has been refused for asking for too much: later
+    /// events are sent without it instead of paying for the same refusal again (shared by the
+    /// copies of the topic made for each event).
+    expand_refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Topic {
@@ -161,6 +165,7 @@ impl Topic {
             record_id,
             query,
             headers,
+            expand_refused: Default::default(),
         })
     }
 }
@@ -1289,6 +1294,28 @@ async fn check_access(
         .collect())
 }
 
+/// The record as one subscriber gets it: enriched and expanded within what an event may have.
+async fn respond_event(
+    core: &Arc<Core>,
+    target: &Target,
+    request: &RequestInfo,
+    c: &Arc<Collection>,
+    record: &Value,
+    query: &HashMap<String, String>,
+) -> Result<Value, ApiError> {
+    crate::records::api::respond_within(
+        core,
+        &target.auth,
+        request,
+        c,
+        record.clone(),
+        query,
+        false,
+        crate::records::expand::Budget::EVENT,
+    )
+    .await
+}
+
 /// A subscriber's message for a change it may see.
 async fn render(
     core: &Arc<Core>,
@@ -1312,17 +1339,27 @@ async fn render(
     // enriched, and with the `expand` of the subscription's options (the subscriber's rules
     // apply to related records)
     let request = target_request(core, target);
-    let record = match crate::records::api::respond(
-        core,
-        &target.auth,
-        &request,
-        c,
-        record.clone(),
-        &target.topic.query,
-        false,
-    )
-    .await
+    let refused = &target.topic.expand_refused;
+    // a subscription whose `expand` was refused before gets its events without it
+    let mut query = std::borrow::Cow::Borrowed(&target.topic.query);
+    if refused.load(std::sync::atomic::Ordering::Relaxed) {
+        query.to_mut().remove("expand");
+    }
+    let mut result = respond_event(core, target, &request, c, &record, &query).await;
+    if let Err(err) = &result
+        && crate::records::expand::is_budget_error(err)
     {
+        if !refused.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                collection = %c.name,
+                topic = %target.topic.raw,
+                "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
+            );
+        }
+        query.to_mut().remove("expand");
+        result = respond_event(core, target, &request, c, &record, &query).await;
+    }
+    let record = match result {
         Ok(record) => record,
         Err(err) => {
             tracing::debug!(error = %err.message, "realtime enrich or expand failed; sending the record as is");

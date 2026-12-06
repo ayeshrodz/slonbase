@@ -7,7 +7,8 @@
 # slonbase, installs the signed slonbase package, and creates the first superuser. Every
 # step is printed. It never changes an existing role's password or touches an existing
 # database. It can be run again after a failure: the role it created and its password are
-# kept in /var/lib/slonbase-install/install.env (root only) until setup succeeds, and a rerun reuses them. Read it before running it: it is short, and the manual steps it automates are in
+# kept in /var/lib/slonbase-install/install.env (root only) until the script has set up the first
+# superuser, or a rerun finds slonbase configured; a rerun reuses them. Read it before running it: it is short, and the manual steps it automates are in
 # https://slonbase.com/docs/installation/
 #
 # Settings (environment variables, all optional):
@@ -276,12 +277,18 @@ elif [ "$CONFIGURED" = yes ]; then
         systemctl restart slonbase >/dev/null 2>&1 || true
     fi
     note "Your configuration and data were left as they are."
+    # an earlier run that was finished in the browser left the role's password here
+    if [ -d /var/lib/slonbase-install ] && [ ! -L /var/lib/slonbase-install ]; then
+        rm -rf /var/lib/slonbase-install
+    fi
 else
     note "Finish in the browser with the one-time link:"
     note "    journalctl -u slonbase | grep 'setup?token'"
     if [ -n "$DB_PASSWORD" ]; then
         note "The setup wizard asks for the database. Enter:"
         note "    $DATABASE_URL"
+        note "The role's password is also kept in /var/lib/slonbase-install (root only). Once the"
+        note "wizard has finished, run this script again or remove that folder: rm -rf /var/lib/slonbase-install"
     fi
 fi
 note "Config:     $CONFIG   Files and backups: /var/lib/slonbase"

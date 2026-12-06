@@ -174,7 +174,16 @@ pub async fn list(
         return Ok(response);
     }
     enrich(&core, &e.request, &c, &mut e.records).await?;
-    expand_records(&core, &e.auth, &e.request, &c, &mut e.records, &query).await?;
+    expand_records(
+        &core,
+        &e.auth,
+        &e.request,
+        &c,
+        &mut e.records,
+        &query,
+        expand::Budget::REQUEST,
+    )
+    .await?;
     // `fields` here rather than in `picker::layer`, which would parse the answer again
     let mut items = Value::Array(e.records);
     let picked = match fields_param(&query)? {
