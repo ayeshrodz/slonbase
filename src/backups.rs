@@ -920,6 +920,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         if let Err(err) = crate::secrets::from_stored(
             row.get(1),
             core.secrets_key(),
+            &param,
             crate::secrets::param_name(&param),
         ) {
             return Err(Unreadable(format!(

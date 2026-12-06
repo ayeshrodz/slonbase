@@ -122,7 +122,7 @@ async fn load_auth_secret(
         .execute(
             "INSERT INTO _slonbase.params (key, value) VALUES ('auth_secret', $1)
              ON CONFLICT (key) DO NOTHING",
-            &[&crate::secrets::to_stored(&new, key)],
+            &[&crate::secrets::to_stored(&new, key, "auth_secret")],
         )
         .await?;
     let stored = client
@@ -132,7 +132,7 @@ async fn load_auth_secret(
         )
         .await?
         .get(0);
-    match crate::secrets::from_stored(stored, key, "token signing secret")? {
+    match crate::secrets::from_stored(stored, key, "auth_secret", "token signing secret")? {
         serde_json::Value::String(secret) => Ok(secret),
         _ => anyhow::bail!("the token signing secret isn't text"),
     }

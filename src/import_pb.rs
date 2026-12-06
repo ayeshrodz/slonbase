@@ -535,7 +535,7 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         // encrypted with PB_ENCRYPTION: the same format as slonbase's encryption key
         let raw = match (raw, core.secrets_key()) {
             (Some(raw), Some(key)) if serde_json::from_str::<Value>(&raw).is_err() => {
-                match key.open(&raw) {
+                match key.open(&raw, "") {
                     Some(plain) => Some(String::from_utf8_lossy(&plain).into_owned()),
                     None => Some(raw),
                 }

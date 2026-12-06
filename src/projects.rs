@@ -566,7 +566,13 @@ impl Projects {
                         &role.as_ref().map(|(r, _)| r.clone()),
                         &role
                             .as_ref()
-                            .map(|(_, p)| crate::secrets::seal_text(p, core.secrets_key())),
+                            .map(|(_, p)| {
+                                crate::secrets::seal_text(
+                                    p,
+                                    core.secrets_key(),
+                                    &crate::secrets::project_context(name, "role_password"),
+                                )
+                            }),
                     ],
                 )
                 .await?
@@ -628,8 +634,8 @@ impl Projects {
             .map_err(|e| ApiError::internal(e.into()))?
             .ok_or_else(ApiError::not_found)?;
         let database: String = row.get(0);
-        let role = role_of(&core, row.get(1), row.get(2)).map_err(ApiError::internal)?;
-        let url = url_of(&core, row.get(3)).map_err(ApiError::internal)?;
+        let role = role_of(&core, name, row.get(1), row.get(2)).map_err(ApiError::internal)?;
+        let url = url_of(&core, name, row.get(3)).map_err(ApiError::internal)?;
         let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
 
         // the backup comes first: no backup, no delete
@@ -921,7 +927,11 @@ impl Projects {
                     &[
                         &name,
                         &database,
-                        &crate::secrets::seal_text(url, core.secrets_key()),
+                        &crate::secrets::seal_text(
+                            url,
+                            core.secrets_key(),
+                            &crate::secrets::project_context(name, "url"),
+                        ),
                     ],
                 )
                 .await?
@@ -1104,8 +1114,8 @@ async fn load_rows(core: &Core) -> anyhow::Result<Vec<Row>> {
                 database: r.get(1),
                 hosts: r.get(2),
                 created: r.get(3),
-                role: role_of(core, r.get(4), r.get(5))?,
-                url: url_of(core, r.get(6))?,
+                role: role_of(core, &r.get::<_, String>(0), r.get(4), r.get(5))?,
+                url: url_of(core, &r.get::<_, String>(0), r.get(6))?,
             })
         })
         .collect()
@@ -1114,22 +1124,35 @@ async fn load_rows(core: &Core) -> anyhow::Result<Vec<Row>> {
 /// A project's own role and its password, decrypted (see [`crate::secrets`]).
 fn role_of(
     core: &Core,
+    project: &str,
     role: Option<String>,
     password: Option<String>,
 ) -> anyhow::Result<Option<(String, String)>> {
     Ok(match (role, password) {
         (Some(role), Some(password)) => Some((
             role,
-            crate::secrets::open_text(&password, core.secrets_key(), "project role passwords")?,
+            crate::secrets::open_text(
+                &password,
+                core.secrets_key(),
+                "project role passwords",
+                &crate::secrets::project_context(project, "role_password"),
+            )?,
         )),
         _ => None,
     })
 }
 
 /// A connected database's URL, decrypted (see [`crate::secrets`]).
-fn url_of(core: &Core, url: Option<String>) -> anyhow::Result<Option<String>> {
-    url.map(|url| crate::secrets::open_text(&url, core.secrets_key(), "project database URLs"))
-        .transpose()
+fn url_of(core: &Core, project: &str, url: Option<String>) -> anyhow::Result<Option<String>> {
+    url.map(|url| {
+        crate::secrets::open_text(
+            &url,
+            core.secrets_key(),
+            "project database URLs",
+            &crate::secrets::project_context(project, "url"),
+        )
+    })
+    .transpose()
 }
 
 /// The superuser connecting an existing installation isn't one of its owners.
@@ -1294,8 +1317,8 @@ pub async fn database_of(core: &Core, name: &str) -> anyhow::Result<Option<Proje
     };
     Ok(Some(ProjectDatabase {
         database: r.get(0),
-        role: role_of(core, r.get(1), r.get(2))?,
-        url: url_of(core, r.get(3))?,
+        role: role_of(core, name, r.get(1), r.get(2))?,
+        url: url_of(core, name, r.get(3))?,
     }))
 }
 
