@@ -685,9 +685,19 @@ mod tests {
         for context in ["param:settings", "project:p:url", ""] {
             assert_eq!(key.open(&old, context).unwrap(), b"old");
         }
-        // and a v3 value isn't read as a v2 one
+        // and a v2 value isn't read as a v3 one
         assert!(
             key.open(&old.replacen("v2.", "v3.", 1), "param:settings")
+                .is_none()
+        );
+        // nor a v3 one as a v2 one, even sealed for the empty context (the same key, the same
+        // empty context: only the marker in the associated data tells them apart)
+        let empty = key.seal(b"x", "");
+        assert!(empty.starts_with("v3."));
+        assert_eq!(key.open(&empty, "").unwrap(), b"x");
+        assert!(key.open(&empty.replacen("v3.", "v2.", 1), "").is_none());
+        assert!(
+            key.open(&empty.replacen("v3.", "v2.", 1), "param:settings")
                 .is_none()
         );
     }
