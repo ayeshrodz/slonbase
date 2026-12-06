@@ -307,9 +307,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-      POCKETBASE_VERSION: "0.40.5"
-      # the zip's SHA-256, from that release's checksums.txt (update with the version)
-      POCKETBASE_SHA256: "1dbea1b01eb3dfe64953513859d01e759c96650c4e3264fa4eecd54b769382e4"
+      POCKETBASE_VERSION: "0.43.0"
+      # the zip's SHA-256 (PocketBase publishes releases at ganigeorgiev.com since 0.41; update with the version)
+      POCKETBASE_SHA256: "ee919171755ee3fadec1dbf127010263157b6390fb4b1158902a5b1d8a816156"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -338,7 +338,7 @@ jobs:
       - name: Download PocketBase
         if: matrix.target == 'pocketbase' && steps.pbcache.outputs.cache-hit != 'true'
         run: |
-          base="https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}"
+          base="https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v${POCKETBASE_VERSION}"
           zip="pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"
           mkdir -p "$HOME/pocketbase" && cd "$HOME/pocketbase"
           curl --retry 12 --retry-delay 15 --retry-max-time 240 --retry-all-errors -fsSLO "$base/$zip"
@@ -369,9 +369,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-      POCKETBASE_VERSION: "0.40.5"
-      # the zip's SHA-256, from that release's checksums.txt (update with the version)
-      POCKETBASE_SHA256: "1dbea1b01eb3dfe64953513859d01e759c96650c4e3264fa4eecd54b769382e4"
+      POCKETBASE_VERSION: "0.43.0"
+      # the zip's SHA-256 (PocketBase publishes releases at ganigeorgiev.com since 0.41; update with the version)
+      POCKETBASE_SHA256: "ee919171755ee3fadec1dbf127010263157b6390fb4b1158902a5b1d8a816156"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -393,7 +393,7 @@ jobs:
       - name: Download PocketBase
         if: steps.pbcache.outputs.cache-hit != 'true'
         run: |
-          base="https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}"
+          base="https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v${POCKETBASE_VERSION}"
           zip="pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"
           mkdir -p "$HOME/pocketbase" && cd "$HOME/pocketbase"
           curl --retry 12 --retry-delay 15 --retry-max-time 240 --retry-all-errors -fsSLO "$base/$zip"
@@ -494,9 +494,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-      POCKETBASE_VERSION: "0.40.5"
-      # the zip's SHA-256, from that release's checksums.txt (update with the version)
-      POCKETBASE_SHA256: "1dbea1b01eb3dfe64953513859d01e759c96650c4e3264fa4eecd54b769382e4"
+      POCKETBASE_VERSION: "0.43.0"
+      # the zip's SHA-256 (PocketBase publishes releases at ganigeorgiev.com since 0.41; update with the version)
+      POCKETBASE_SHA256: "ee919171755ee3fadec1dbf127010263157b6390fb4b1158902a5b1d8a816156"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -522,7 +522,7 @@ jobs:
       - name: Download PocketBase
         if: steps.pbcache.outputs.cache-hit != 'true'
         run: |
-          base="https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}"
+          base="https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v${POCKETBASE_VERSION}"
           zip="pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"
           mkdir -p "$HOME/pocketbase" && cd "$HOME/pocketbase"
           curl --retry 12 --retry-delay 15 --retry-max-time 240 --retry-all-errors -fsSLO "$base/$zip"
