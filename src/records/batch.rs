@@ -434,6 +434,7 @@ async fn run_batch(
                 &event.collection,
                 Value::Object(event.record),
                 &query,
+                true,
             )
             .await?;
             let mut body = body;

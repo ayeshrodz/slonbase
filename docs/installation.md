@@ -38,8 +38,11 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 `sudo sh install.sh`. It is about 250 lines of shell.)
 
 If it stops partway (a network failure, a typo in the email), run it again. The role it created
-and its generated password are kept in `/etc/slonbase/install.env` (readable by root only)
-until setup succeeds, and the rerun continues from there.
+and its generated password are kept in `/var/lib/slonbase-install/install.env` (readable by root only)
+until setup succeeds, and the rerun continues from there. The script removes the folder once it has
+created the first superuser itself. If you finish the setup in the browser instead (no email given),
+the folder stays until you run the script again after the wizard has finished, or remove it with
+`sudo rm -rf /var/lib/slonbase-install`.
 
 It asks for the email of the first superuser, then:
 
