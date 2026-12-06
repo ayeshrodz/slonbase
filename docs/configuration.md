@@ -171,7 +171,7 @@ database too; see [logs](#logs).
   closed afterwards, so nothing it sets outlives it.
 - **A role of its own** (`--sql-console-role`, `SLONBASE_SQL_CONSOLE_ROLE`): the console's
   statements run as this PostgreSQL role (`SET LOCAL ROLE`), so the console can have fewer
-  privileges than slonbase. slonbase's role must be a member of it. For a console that can only
+  privileges than slonbase. slonbase's role must be a member of it. It guards against mistakes, not against an owner: a statement on slonbase's own connection can switch back with `RESET ROLE`. (Owners can already run hooks and restore backups; to confine a console for real, give slonbase a role that doesn't hold what the console must not reach.) For a console that can only
   read slonbase's data:
 
   ```sql

@@ -54,6 +54,20 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **`expand` is bounded (#219).** One `expand` names at most 24 relations, and a request that
+  would put more than 50,000 records in the answer (counting each copy, which a path back and
+  forth between two collections multiplies at every step) is refused with a 400 instead of being
+  built. Ids are de-duplicated with a set rather than a list scan.
+- **The installer's saved state can't be used against it (#223).** The role's generated password
+  was kept in `/etc/slonbase/install.env`, in a folder the `slonbase` user owns, and read back by
+  root on a rerun. It is now in `/var/lib/slonbase-install/` (root only, refused if it isn't), a
+  symbolic link or a password that isn't hexadecimal stops the script, the password reaches
+  `CREATE ROLE` as a `psql` variable, and the folder is removed once setup succeeds.
+- **The console role is documented as a guard against mistakes (#217).** A statement on slonbase's
+  own connection can still switch back with `RESET ROLE`; the configuration page now says so, as
+  the security page did. Confining it for real needs a separate login for the console, which is
+  not part of this release.
+
 - **Sealed secrets belong to the place they were sealed for.** With an encryption key longer
   than 32 characters, a sealed value (the settings, the token signing secret, an OAuth2 client
   secret, a project's role password or database URL) is now written as `v3.…` and authenticates

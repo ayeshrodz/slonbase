@@ -129,6 +129,7 @@ async fn expand_records(
         core,
         auth,
         request,
+        expanded: Default::default(),
     };
     expand::apply(&ctx, c.clone(), records, &tree).await
 }

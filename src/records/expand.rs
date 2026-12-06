@@ -33,6 +33,12 @@ use crate::filter::{Params, RequestInfo, quote_ident};
 pub const MAX_DEPTH: usize = 6;
 /// Maximum records loaded per expanded path.
 const MAX_RELATED: usize = 5000;
+/// Maximum relations named in one `expand` (the nodes of its tree).
+const MAX_NODES: usize = 24;
+/// Maximum records put in the answer by one `expand`, counting each copy: a record that many
+/// others refer to is copied into each of them, and a path that goes back and forth between two
+/// collections multiplies the copies at every step.
+const MAX_EXPANDED: usize = 50_000;
 
 /// A parsed `expand` parameter.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -41,11 +47,19 @@ pub struct Tree(BTreeMap<String, Tree>);
 impl Tree {
     pub fn parse(raw: &str) -> Self {
         let mut tree = Tree::default();
+        let mut nodes = 0;
         for path in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let mut node = &mut tree;
             for part in path.split('.').take(MAX_DEPTH) {
                 if part.is_empty() {
                     break;
+                }
+                if !node.0.contains_key(part) {
+                    // (what is past the limit is left out, as a relation that isn't there is)
+                    if nodes >= MAX_NODES {
+                        break;
+                    }
+                    nodes += 1;
                 }
                 node = node.0.entry(part.to_string()).or_default();
             }
@@ -62,6 +76,35 @@ pub struct Context<'a> {
     pub core: &'a std::sync::Arc<Core>,
     pub auth: &'a RequestAuth,
     pub request: &'a RequestInfo,
+    /// Records put in the answer so far (see [`MAX_EXPANDED`]).
+    pub expanded: std::sync::atomic::AtomicUsize,
+}
+
+impl Context<'_> {
+    /// Counts `record` and what is expanded in it, a copy of which is about to be made.
+    fn charge(&self, record: &Value) -> Result<(), ApiError> {
+        fn weight(record: &Value) -> usize {
+            1 + match record.get("expand") {
+                Some(Value::Object(map)) => map
+                    .values()
+                    .map(|v| match v {
+                        Value::Array(list) => list.iter().map(weight).sum(),
+                        other => weight(other),
+                    })
+                    .sum(),
+                _ => 0,
+            }
+        }
+        let total = self
+            .expanded
+            .fetch_add(weight(record), std::sync::atomic::Ordering::Relaxed);
+        if total >= MAX_EXPANDED {
+            return Err(ApiError::bad_request(
+                "The expand parameter would return too many records. Expand fewer relations, or fewer records at once.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -99,9 +142,10 @@ pub fn apply<'a>(
                     expand_map(record);
                 }
                 let mut ids: Vec<String> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
                 for record in records.iter() {
                     for id in values::as_strings(record.get(&field.name).unwrap_or(&Value::Null)) {
-                        if !ids.contains(&id) {
+                        if seen.insert(id.clone()) {
                             ids.push(id);
                         }
                     }
@@ -126,10 +170,13 @@ pub fn apply<'a>(
                 for record in records.iter_mut() {
                     let refs = values::as_strings(record.get(&field.name).unwrap_or(&Value::Null));
                     let value = if field.is_multi() {
-                        let list: Vec<Value> = refs
-                            .iter()
-                            .filter_map(|id| by_id.get(id).cloned())
-                            .collect();
+                        let mut list: Vec<Value> = Vec::new();
+                        for id in &refs {
+                            if let Some(r) = by_id.get(id) {
+                                ctx.charge(r)?;
+                                list.push(r.clone());
+                            }
+                        }
                         // none found (missing or forbidden): no key, as in PocketBase
                         if list.is_empty() {
                             continue;
@@ -137,7 +184,10 @@ pub fn apply<'a>(
                         Value::Array(list)
                     } else {
                         match refs.first().and_then(|id| by_id.get(id)) {
-                            Some(r) => r.clone(),
+                            Some(r) => {
+                                ctx.charge(r)?;
+                                r.clone()
+                            }
                             None => continue,
                         }
                     };
@@ -184,6 +234,7 @@ pub fn apply<'a>(
             let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
             for r in related {
                 for id in values::as_strings(r.get(&field.name).unwrap_or(&Value::Null)) {
+                    ctx.charge(&r)?;
                     grouped.entry(id).or_default().push(r.clone());
                 }
             }
