@@ -1862,6 +1862,29 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "import superusers: {res}");
+    // a system definition loses its id before the import looks for what it replaces, so the id
+    // of an ordinary collection must not hide the superusers behind it
+    let (status, posts) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{posts}");
+    let mut disguised = definition.clone();
+    disguised["id"] = posts["id"].clone();
+    disguised["createRule"] = json!("");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [disguised], "deleteMissing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "disguised import: {res}");
     let (_, after) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
     assert!(
         after["createRule"].is_null(),

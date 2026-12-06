@@ -47,9 +47,10 @@ pub async fn import(
             let Value::Object(map) = item else {
                 return None;
             };
-            let name = import_target(&read, map)?.name.clone();
-            let path = format!("/api/collections/{name}");
-            crate::roles::key_may_not(&Method::PATCH, &path).then_some(name)
+            import_targets(&read, map).into_iter().find_map(|target| {
+                let path = format!("/api/collections/{}", target.name);
+                crate::roles::key_may_not(&Method::PATCH, &path).then(|| target.name.clone())
+            })
         });
         if let Some(name) = denied {
             return Err(ApiError::forbidden(format!(
@@ -62,9 +63,10 @@ pub async fn import(
             let Value::Object(map) = item else {
                 return None;
             };
-            let name = import_target(&read, map)?.name.clone();
-            let path = format!("/api/collections/{name}");
-            (!crate::roles::allowed(role, &Method::PATCH, &path)).then_some(name)
+            import_targets(&read, map).into_iter().find_map(|target| {
+                let path = format!("/api/collections/{}", target.name);
+                (!crate::roles::allowed(role, &Method::PATCH, &path)).then(|| target.name.clone())
+            })
         });
         if let Some(name) = denied {
             return Err(ApiError::forbidden(format!(
