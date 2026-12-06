@@ -295,6 +295,26 @@ async fn a_batch_request_cannot_set_what_a_proxy_sets() {
         StatusCode::OK,
         "an ordinary header still works: {res}"
     );
+    // `x_forwarded_user` and `X-Forwarded-User` are the same key to a rule
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(create(json!({ "X_Forwarded_User": "alice" }))),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "underscored proxy header: {res}");
+    // and a proxy's own value is not replaced by a differently spelt one
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/batch",
+        &[("x-forwarded-user", "bob")],
+        Some(create(json!({ "x_forwarded_user": "alice" }))),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "override of a proxy header: {res}");
     tdb.drop_db().await;
 }
 

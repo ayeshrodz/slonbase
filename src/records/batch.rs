@@ -80,6 +80,7 @@ fn parse(
     uploads: &mut Vec<Upload>,
     registry: &crate::collections::store::Registry,
     base_headers: &HeaderMap,
+    reserved: &std::collections::HashSet<String>,
 ) -> Result<SubRequest, ApiError> {
     let str_of = |key: &str| raw.get(key).and_then(Value::as_str).unwrap_or_default();
     let method = Method::from_bytes(str_of("method").to_ascii_uppercase().as_bytes())
@@ -119,8 +120,15 @@ fn parse(
                 continue; // the batch's auth applies
             }
             // what a reverse proxy sets (or strips) on the request is the proxy's to say: a
-            // request in the body can't replace it, or add what the proxy would have
-            if base_headers.contains_key(&name) || proxy_header(name.as_str()) {
+            // request in the body can't replace it, or add what the proxy would have. Names are
+            // compared as `@request.headers` reads them, where `x_user` and `X-User` are one key.
+            let normal = normal_header(name.as_str());
+            if base_headers
+                .keys()
+                .any(|k| normal_header(k.as_str()) == normal)
+                || proxy_header(&normal)
+                || reserved.contains(&normal)
+            {
                 continue;
             }
             if let Some(value) = value.as_str().and_then(|v| HeaderValue::from_str(v).ok()) {
@@ -162,6 +170,11 @@ fn parse(
     })
 }
 
+/// A header name as rules see it (case and `_`/`-` don't matter), in its dashed form.
+fn normal_header(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
 /// Whether a header says who the client is or how it reached the server: forwarding headers,
 /// a CDN's, and the ones that frame the HTTP message.
 fn proxy_header(name: &str) -> bool {
@@ -182,6 +195,12 @@ fn proxy_header(name: &str) -> bool {
         || name.starts_with("cf-")
         || name.starts_with("x-amzn-")
         || name.starts_with("x-azure-")
+        // who an authenticating proxy says the user is
+        || matches!(name, "remote-user" | "remote-email" | "remote-name" | "remote-groups")
+        || name.starts_with("x-auth-request-")
+        || name.starts_with("x-goog-authenticated-user-")
+        || name.starts_with("x-ms-client-principal")
+        || name.starts_with("tailscale-user-")
 }
 
 /// `POST /api/batch`
@@ -302,10 +321,18 @@ async fn run_batch(
     // the parts' own content type, not the batch's
     base_headers.remove(header::CONTENT_TYPE);
     base_headers.remove(header::CONTENT_LENGTH);
+    // the headers the operator says a trusted proxy sets are the proxy's too
+    let reserved: std::collections::HashSet<String> = core
+        .settings()
+        .trusted_proxy
+        .headers
+        .iter()
+        .map(|h| normal_header(h))
+        .collect();
     let mut requests = Vec::with_capacity(raw_requests.len());
     for (i, raw) in raw_requests.iter().enumerate() {
-        let request =
-            parse(i, raw, &mut uploads, &registry, &base_headers).map_err(|e| failed_at(i, e))?;
+        let request = parse(i, raw, &mut uploads, &registry, &base_headers, &reserved)
+            .map_err(|e| failed_at(i, e))?;
         // a restricted dashboard role may do in a batch only what it may do directly (the
         // guard saw the batch's own path, not these)
         if let Some(role) = auth.role {
@@ -613,5 +640,31 @@ fn form_values(c: &Collection, body: &mut Map<String, Value>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn what_proxies_say_is_not_for_a_request_to_say() {
+        for name in [
+            "X-Forwarded-User",
+            "x_forwarded_user",
+            "Remote-User",
+            "REMOTE_EMAIL",
+            "X-Auth-Request-User",
+            "X-Goog-Authenticated-User-Email",
+            "X-MS-Client-Principal-Name",
+            "Tailscale-User-Login",
+            "CF-Connecting-IP",
+        ] {
+            assert!(proxy_header(&normal_header(name)), "{name}");
+        }
+        for name in ["X-Note", "Accept-Language", "x_custom"] {
+            assert!(!proxy_header(&normal_header(name)), "{name}");
+        }
+        assert_eq!(normal_header("X_Forwarded-User"), "x-forwarded-user");
     }
 }

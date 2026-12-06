@@ -1830,6 +1830,52 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "create link: {res}");
+    // nor is changing the definition of the superusers: an open createRule would let anyone
+    // make an account the key's limits don't follow
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/collections/_superusers",
+        Some(json!({ "createRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "patch superusers: {res}");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/collections/_superusers",
+        Some(json!({ "otp": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "otp on superusers: {res}");
+    let (_, definition) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+    let mut opened = definition.clone();
+    opened["createRule"] = json!("");
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [opened], "deleteMissing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "import superusers: {res}");
+    let (_, after) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+    assert!(
+        after["createRule"].is_null(),
+        "the rule is unchanged: {after}"
+    );
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/records",
+        &[],
+        Some(json!({ "email": "guest@example.com", "password": "member-password-1", "passwordConfirm": "member-password-1" })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "a guest makes no superuser: {res}");
     // a batch is no way around it: the write itself is refused for a key
     let (status, _) = as_(
         &app,

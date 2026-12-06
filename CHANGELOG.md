@@ -57,11 +57,17 @@ changes, listed in its **Upgrading** section.
 - **An API key can't make accounts that outlive it (#218).** An owner's key, which may expire
   and be limited to some addresses, could still impersonate a superuser (a token with neither
   limit) or write the superusers and their OAuth2 links. It is now refused both in the guard and
-  where the write happens; reading is unchanged.
+  where the write happens; reading is unchanged. The same goes for changing the definition of
+  the superusers or the OAuth2 links, directly or by an import: an open `createRule` there would
+  let anyone make an account, and OTP or OAuth2 there is another way to a token the key's limits
+  don't follow.
 - **A batch request can't set what a proxy sets (#221).** A request in the body of
   `POST /api/batch` could replace a header of the outer request, or add `X-Forwarded-*`,
   `Forwarded`, `X-Real-IP` and the like, which rules and hooks read as
-  `@request.headers.*`. Those are now ignored; other headers still work.
+  `@request.headers.*`. Those are now ignored, however they are spelt (`x_forwarded_user` is
+  the same key as `X-Forwarded-User`), and so are the headers an authenticating proxy adds
+  (`Remote-User`, `X-Auth-Request-*`, and the like) and those of `trustedProxy.headers`; other
+  headers still work.
 - **Heavy writes wait after the guard, and a batch is read within its limit (#222).** A request
   refused for its credentials, address or rate no longer takes a turn for `POST /api/batch` or a
   multipart form. A batch that's off is refused before its body is read, `batch.max_body_size`

@@ -180,16 +180,24 @@ pub fn may_write_record(
     own_update.is_some_and(|id| auth.superuser.as_ref().is_some_and(|su| su.id() == id))
 }
 
-/// Whether `path` is a write to the superusers, their impersonation, or their OAuth2 links:
-/// not for an API key of any role (an owner's too). The key may expire and be limited to some
-/// addresses, and an account or a token it made would have neither limit.
+/// Whether `path` is a write to the superusers, their impersonation, or their OAuth2 links, or
+/// to the definition of either collection (its rules, its OTP and OAuth2 settings): not for an
+/// API key of any role (an owner's too). The key may expire and be limited to some addresses,
+/// and an account or a token it made, or a way in it opened, would have neither limit.
 pub fn key_may_not(method: &Method, path: &str) -> bool {
     let read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
     let externals = crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME;
     !read
-        && (path
-            .strip_prefix("/api/collections/_superusers/")
-            .is_some_and(|rest| rest.starts_with("records") || rest.starts_with("impersonate"))
+        && (under_collection(path, "_superusers")
+            && path
+                .strip_prefix("/api/collections/_superusers")
+                .is_some_and(|rest| {
+                    let rest = rest.trim_start_matches('/');
+                    rest.is_empty()
+                        || rest.starts_with("records")
+                        || rest.starts_with("impersonate")
+                        || rest.starts_with("truncate")
+                })
             || under_collection(path, externals))
 }
 
