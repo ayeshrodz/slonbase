@@ -195,7 +195,8 @@ hashes relies on. Both formats are always verified.
   hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
   the CPU count times the largest accepted cost, not times 19 MiB, and not times the current
   `argon2_memory_mib` either: a hash written under a higher setting is verified at the cost it
-  was written with until its owner signs in and it is rewritten. Raising `argon2_memory_mib` or
+  was written with, and stays that way: a hash is rewritten only when it is bcrypt or has less
+  memory or fewer passes than the setting asks for, never to lower its cost. Raising `argon2_memory_mib` or
   `argon2_iterations` raises both costs in proportion. Keep the sign-in lockout and rate limits
   on.
 - **Hashes asking too much are refused.** A hash stored in the database (an import, an
