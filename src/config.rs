@@ -117,7 +117,7 @@ impl SecurityConfig {
     /// Argon2id's cost: memory in KiB, passes and lanes.
     pub fn argon2_params(&self) -> (u32, u32, u32) {
         (
-            self.argon2_memory_mib.unwrap_or(19) * 1024,
+            self.argon2_memory_mib.unwrap_or(19).saturating_mul(1024),
             self.argon2_iterations.unwrap_or(2),
             self.argon2_parallelism.unwrap_or(1),
         )

@@ -33,6 +33,8 @@ const OUTPUT_LEN: usize = 32;
 const MAX_MEMORY_KIB: u32 = 256 * 1024;
 const MAX_PASSES: u32 = 10;
 const MAX_LANES: u32 = 16;
+/// Argon2 needs at least this much memory (8 blocks of 1 KiB) for each lane.
+const MIN_KIB_PER_LANE: u32 = 8;
 /// Memory times passes, in KiB: 1 GiB-passes.
 pub(crate) const MAX_WORK_KIB: u64 = 1024 * 1024;
 
@@ -82,8 +84,10 @@ pub fn configure(security: &SecurityConfig) {
     };
     if !cost.acceptable() {
         let asked = cost;
-        cost.memory_kib = cost.memory_kib.clamp(1, MAX_MEMORY_KIB);
         cost.lanes = cost.lanes.clamp(1, MAX_LANES);
+        cost.memory_kib = cost
+            .memory_kib
+            .clamp(MIN_KIB_PER_LANE * cost.lanes, MAX_MEMORY_KIB);
         let passes_for_memory =
             u32::try_from(MAX_WORK_KIB / u64::from(cost.memory_kib)).unwrap_or(MAX_PASSES);
         cost.passes = cost
@@ -202,9 +206,9 @@ pub fn dummy_hash(bcrypt_cost: u32) -> String {
 impl Cost {
     /// Whether a hash of this cost is one `verify` accepts (and `hash` writes).
     fn acceptable(self) -> bool {
-        (1..=MAX_MEMORY_KIB).contains(&self.memory_kib)
+        (1..=MAX_LANES).contains(&self.lanes)
+            && (MIN_KIB_PER_LANE * self.lanes..=MAX_MEMORY_KIB).contains(&self.memory_kib)
             && (1..=MAX_PASSES).contains(&self.passes)
-            && (1..=MAX_LANES).contains(&self.lanes)
             && u64::from(self.memory_kib) * u64::from(self.passes) <= MAX_WORK_KIB
     }
 }
@@ -331,6 +335,17 @@ mod tests {
         // that wouldn't verify; the check comes before the memory is allocated
         assert!(argon2id_hash(b"x", cost(256, 5)).is_err());
         assert!(argon2id_hash(b"x", cost(0, 1)).is_err());
+        // Argon2 itself needs 8 KiB for each lane
+        let kib = |memory_kib, lanes| Cost {
+            memory_kib,
+            passes: 1,
+            lanes,
+        };
+        assert!(kib(8, 1).acceptable());
+        assert!(!kib(7, 1).acceptable());
+        assert!(kib(128, 16).acceptable());
+        assert!(!kib(127, 16).acceptable());
+        assert!(argon2id_hash(b"x", kib(8, 1)).is_ok());
     }
 
     #[test]

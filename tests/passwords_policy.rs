@@ -30,6 +30,13 @@ fn a_cost_the_verifier_would_refuse_is_brought_down() {
     assert_eq!(configured(200, 10, 1), (200 * MIB, 5, 1));
     // far past everything
     assert_eq!(configured(4096, 99, 99), (256 * MIB, 4, 16));
-    assert_eq!(configured(0, 0, 0), (1, 1, 1));
+    // below what Argon2 itself needs (8 KiB for each lane): raised, so a hash can be made
+    assert_eq!(configured(0, 0, 0), (8, 1, 1));
+    assert_eq!(configured(0, 1, 16), (8 * 16, 1, 16));
+    // a size in MiB that doesn't fit in KiB
+    assert_eq!(configured(u32::MAX, 3, 1), (256 * MIB, 3, 1));
+    // whatever was asked, the dummy hash for unknown identities can be made
+    configured(0, 0, 0);
+    assert!(passwords::dummy_hash(10).starts_with("$argon2id$"));
     passwords::configure(&SecurityConfig::default());
 }
