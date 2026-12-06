@@ -284,7 +284,7 @@ bcrypt. Argon2id makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB
 doesn't: with the default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
 cost 10 but holds 19 MiB for its duration, and at most one sign-in per CPU hashes at a time, the
 rest wait, so a burst of logins runs at most that many at once, each using the memory its own
-hash asks for (a hash stored by someone else may ask for up to 256 MiB). `argon2_memory_mib`
+hash asks for (one stored by someone else, or written under a higher setting, may ask for up to 256 MiB). `argon2_memory_mib`
 times `argon2_iterations` can't exceed 1024 (256 MiB for 4 passes), the most a hash may ask for
 and still be verified.
 Raise `argon2_memory_mib` and `argon2_iterations` only after measuring: see
