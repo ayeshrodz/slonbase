@@ -47,8 +47,7 @@ jobs:
           case $MINUTES in
             '' | *[!0-9]*) echo "minutes must be a whole number" >&2; exit 1 ;;
           esac
-          minutes=$MINUTES
-          SOAK_DURATION=$((minutes * 60)) SOAK_SAMPLE=30 soak/run.sh
+          SOAK_DURATION=$((MINUTES * 60)) SOAK_SAMPLE=30 soak/run.sh
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

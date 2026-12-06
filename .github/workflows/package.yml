@@ -65,9 +65,9 @@ jobs:
 
       - name: Package
         env:
-          VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version=$VERSION
+          version=$INPUT_VERSION
           case $version in
             *[!0-9A-Za-z.+-]*) echo "invalid version" >&2; exit 1 ;;
           esac
