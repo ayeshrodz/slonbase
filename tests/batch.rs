@@ -297,6 +297,56 @@ async fn an_upsert_does_not_say_whether_an_id_exists() {
     )
     .await;
     assert_eq!((s1, &r1), (s2, &r2), "same answer for both");
+
+    // a record the update rule hides is not one the caller may update, though they may try
+    let (status, res) = call(
+        &app,
+        admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "guarded", "listRule": null, "viewRule": null, "createRule": null,
+            "updateRule": "id = ''",
+            "fields": [{ "name": "title", "type": "text" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = call(
+        &app,
+        admin,
+        "POST",
+        "/api/collections/guarded/records",
+        Some(json!({ "id": "existing0000001", "title": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let guarded = |id: &str| {
+        json!({ "requests": [{
+        "method": "PUT", "url": "/api/collections/guarded/records", "body": { "id": id, "title": "y" },
+    }] })
+    };
+    let (s1, r1) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(guarded("existing0000001")),
+    )
+    .await;
+    let (s2, r2) = call(
+        &app,
+        None,
+        "POST",
+        "/api/batch",
+        Some(guarded("missing00000001")),
+    )
+    .await;
+    assert_eq!(
+        (s1, &r1),
+        (s2, &r2),
+        "same answer for both, as a create under its own rule"
+    );
     tdb.drop_db().await;
 }
 

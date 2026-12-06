@@ -1349,6 +1349,21 @@ async fn a_non_owner_changes_nothing_in_an_encrypted_installation() {
     assert!(res["data"]["superuserEmail"].is_object(), "{res}");
     assert_eq!(newest().await, removed, "nothing was migrated");
 
+    // and an owner of it can connect it again, with the key reading its settings
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "again", "superuserEmail": PROJECT_EMAIL,
+            "superuserPassword": PROJECT_PASSWORD, "databaseUrl": external_url,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(newest().await, before, "and its migrations are applied");
+
     drop(app);
     drop(client);
     admin_exec(
