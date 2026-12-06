@@ -1182,4 +1182,327 @@ mod tests {
             );
         }
     }
+
+    const KEY_POLICY: &[(&str, &str, Key)] = &[
+        ("DELETE", "/api/automations/{id}", Key::Allowed),
+        ("DELETE", "/api/backups/{key}", Key::Allowed),
+        ("DELETE", "/api/branding/assets/{id}", Key::Allowed),
+        (
+            "DELETE",
+            "/api/collections/{collection}",
+            Key::Checked("key_may_not"),
+        ),
+        (
+            "DELETE",
+            "/api/collections/{collection}/records/{id}",
+            Key::Checked("may_write_record"),
+        ),
+        (
+            "DELETE",
+            "/api/collections/{collection}/records/{id}/external-auths/{provider}",
+            Key::Allowed,
+        ),
+        (
+            "DELETE",
+            "/api/collections/{collection}/truncate",
+            Key::Checked("key_may_not"),
+        ),
+        ("DELETE", "/api/crons/{id}", Key::Allowed),
+        ("DELETE", "/api/logs", Key::Allowed),
+        ("DELETE", "/api/projects/{name}", Key::Allowed),
+        ("DELETE", "/api/team/keys/{id}", Key::Checked("via_key")),
+        ("DELETE", "/api/templates/{id}", Key::Allowed),
+        ("GET", "/api/automations", Key::Allowed),
+        ("GET", "/api/backups", Key::Allowed),
+        ("GET", "/api/backups/{key}", Key::Allowed),
+        ("GET", "/api/branding/assets", Key::Allowed),
+        ("GET", "/api/branding/assets/{id}", Key::Allowed),
+        ("GET", "/api/collections", Key::Allowed),
+        ("GET", "/api/collections/meta/counts", Key::Allowed),
+        (
+            "GET",
+            "/api/collections/meta/oauth2-providers",
+            Key::Allowed,
+        ),
+        ("GET", "/api/collections/meta/scaffolds", Key::Allowed),
+        ("GET", "/api/collections/{collection}", Key::Allowed),
+        (
+            "GET",
+            "/api/collections/{collection}/auth-methods",
+            Key::Allowed,
+        ),
+        ("GET", "/api/collections/{collection}/records", Key::Allowed),
+        (
+            "GET",
+            "/api/collections/{collection}/records/{id}",
+            Key::Allowed,
+        ),
+        (
+            "GET",
+            "/api/collections/{collection}/records/{id}/external-auths",
+            Key::Allowed,
+        ),
+        ("GET", "/api/crons", Key::Allowed),
+        ("GET", "/api/extensions", Key::Allowed),
+        ("GET", "/api/extensions/settings", Key::Allowed),
+        (
+            "GET",
+            "/api/files/{collection}/{record}/{filename}",
+            Key::Allowed,
+        ),
+        ("GET", "/api/health", Key::Allowed),
+        ("GET", "/api/jobs/runs", Key::Allowed),
+        ("GET", "/api/logs", Key::Allowed),
+        ("GET", "/api/logs/stats", Key::Allowed),
+        ("GET", "/api/logs/{id}", Key::Allowed),
+        ("GET", "/api/oauth2-redirect", Key::Allowed),
+        ("GET", "/api/projects", Key::Allowed),
+        ("GET", "/api/projects/overview", Key::Allowed),
+        ("GET", "/api/projects/{name}", Key::Allowed),
+        ("GET", "/api/projects/{name}/settings", Key::Allowed),
+        ("GET", "/api/realtime", Key::Allowed),
+        ("GET", "/api/settings", Key::Allowed),
+        ("GET", "/api/settings/storage", Key::Allowed),
+        ("GET", "/api/settings/warnings", Key::Allowed),
+        ("GET", "/api/setup", Key::Allowed),
+        ("GET", "/api/sql", Key::Allowed),
+        ("GET", "/api/system/status", Key::Allowed),
+        ("GET", "/api/team", Key::Allowed),
+        ("GET", "/api/team/me", Key::Allowed),
+        ("GET", "/api/templates", Key::Allowed),
+        ("PATCH", "/api/automations/{id}", Key::Allowed),
+        ("PATCH", "/api/branding/assets/{id}", Key::Allowed),
+        (
+            "PATCH",
+            "/api/collections/{collection}",
+            Key::Checked("key_may_not"),
+        ),
+        (
+            "PATCH",
+            "/api/collections/{collection}/records/{id}",
+            Key::Checked("may_write_record"),
+        ),
+        ("PATCH", "/api/crons/{id}", Key::Allowed),
+        ("PATCH", "/api/extensions/settings/{name}", Key::Allowed),
+        ("PATCH", "/api/projects/{name}", Key::Allowed),
+        (
+            "PATCH",
+            "/api/projects/{name}/settings",
+            Key::Checked("refuse_mail_routing_for_key"),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            Key::Checked("changes_mail_routing"),
+        ),
+        ("PATCH", "/api/team/members/{id}", Key::Allowed),
+        ("PATCH", "/api/templates/{id}", Key::Allowed),
+        ("POST", "/api/automations", Key::Allowed),
+        ("POST", "/api/automations/{id}", Key::Allowed),
+        ("POST", "/api/backups", Key::Allowed),
+        ("POST", "/api/backups/upload", Key::Allowed),
+        ("POST", "/api/backups/{key}/restore", Key::Allowed),
+        ("POST", "/api/batch", Key::Checked("may_write_record")),
+        ("POST", "/api/branding/assets", Key::Allowed),
+        ("POST", "/api/collections", Key::Allowed),
+        ("POST", "/api/collections/meta/dry-run-view", Key::Allowed),
+        (
+            "POST",
+            "/api/collections/{collection}/auth-refresh",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/auth-with-oauth2",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/auth-with-otp",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/auth-with-password",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/confirm-email-change",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/confirm-password-reset",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/confirm-verification",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/impersonate/{id}",
+            Key::Checked("api_key"),
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/records",
+            Key::Checked("may_write_record"),
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/records/{id}/revoke-tokens",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/request-email-change",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/request-otp",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/request-password-reset",
+            Key::Allowed,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/request-verification",
+            Key::Allowed,
+        ),
+        ("POST", "/api/cron-preview", Key::Allowed),
+        ("POST", "/api/crons", Key::Allowed),
+        ("POST", "/api/crons/{id}", Key::Allowed),
+        ("POST", "/api/files/token", Key::Checked("via_key")),
+        ("POST", "/api/oauth2-redirect", Key::Allowed),
+        ("POST", "/api/projects", Key::Allowed),
+        ("POST", "/api/projects/{name}/restart", Key::Allowed),
+        ("POST", "/api/realtime", Key::Allowed),
+        (
+            "POST",
+            "/api/settings/apple/generate-client-secret",
+            Key::Allowed,
+        ),
+        ("POST", "/api/settings/mail/preview", Key::Allowed),
+        ("POST", "/api/settings/rate-limits/explain", Key::Allowed),
+        ("POST", "/api/settings/storage/clear-thumbs", Key::Allowed),
+        ("POST", "/api/settings/test/email", Key::Allowed),
+        ("POST", "/api/settings/test/s3", Key::Allowed),
+        ("POST", "/api/setup/complete", Key::Allowed),
+        ("POST", "/api/setup/database/test", Key::Allowed),
+        ("POST", "/api/sql", Key::Allowed),
+        ("POST", "/api/team/keys", Key::Checked("via_key")),
+        ("POST", "/api/templates", Key::Allowed),
+        ("POST", "/api/templates/preview", Key::Allowed),
+        ("POST", "/api/templates/{id}/send", Key::Allowed),
+        ("POST", "/api/templates/{id}/test", Key::Allowed),
+        (
+            "PUT",
+            "/api/collections/import",
+            Key::Checked("key_may_not"),
+        ),
+    ];
+
+    /// What an API key may do on a route, whatever its role. `Checked` names the check the
+    /// handler itself makes (the guard can't see the request's body), and
+    /// `every_route_has_a_key_decision` fails for a route without a line here and for a check its
+    /// handler no longer calls, so a new route doesn't inherit "an owner's key may do anything".
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Key {
+        Allowed,
+        Denied,
+        Checked(&'static str),
+    }
+
+    /// The routes a key's request can't be decided for by the path alone, with the check and the
+    /// source file that must call it.
+    fn checked(method: &str, path: &str) -> Option<(&'static str, &'static str)> {
+        match (method, path) {
+            ("PUT", "/api/collections/import") => {
+                Some(("key_may_not", include_str!("collections/api/import.rs")))
+            }
+            ("PATCH", "/api/settings") => {
+                Some(("changes_mail_routing", include_str!("settings/api.rs")))
+            }
+            ("PATCH", "/api/projects/{name}/settings") => {
+                Some(("refuse_mail_routing_for_key", include_str!("fleet.rs")))
+            }
+            ("POST", "/api/collections/{collection}/impersonate/{id}") => {
+                Some(("api_key", include_str!("records/auth_api.rs")))
+            }
+            ("POST" | "PATCH" | "DELETE", "/api/batch")
+            | ("POST", "/api/collections/{collection}/records")
+            | ("PATCH" | "DELETE", "/api/collections/{collection}/records/{id}") => {
+                Some(("may_write_record", include_str!("records/api/write.rs")))
+            }
+            ("POST", "/api/team/keys")
+            | ("DELETE", "/api/team/keys/{id}")
+            | ("POST", "/api/files/token") => Some(("via_key", include_str!("guard.rs"))),
+            ("PATCH" | "DELETE", "/api/collections/{collection}")
+            | ("DELETE", "/api/collections/{collection}/truncate") => {
+                Some(("key_may_not", include_str!("guard.rs")))
+            }
+            _ => None,
+        }
+    }
+
+    fn key_decision(method: &str, path: &str) -> Key {
+        if let Some((check, _)) = checked(method, path) {
+            return Key::Checked(check);
+        }
+        if key_may_not(&method.parse().unwrap(), &sample(path)) {
+            Key::Denied
+        } else {
+            Key::Allowed
+        }
+    }
+
+    #[test]
+    fn every_route_has_a_key_decision() {
+        let routes = routes();
+        if std::env::var("PRINT_KEY_POLICY").is_ok() {
+            for (m, p) in &routes {
+                println!("KEY: (\"{m}\", \"{p}\", {:?}),", key_decision(m, p));
+            }
+        }
+        let mut missing = Vec::new();
+        for (m, p) in &routes {
+            let decided = key_decision(m, p);
+            match KEY_POLICY.iter().find(|(km, kp, _)| km == m && kp == p) {
+                None => missing.push(format!("{m} {p}")),
+                Some((_, _, want)) => {
+                    assert_eq!(
+                        format!("{decided:?}").split('(').next(),
+                        format!("{want:?}").split('(').next(),
+                        "{m} {p}: the key rules changed; update KEY_POLICY on purpose"
+                    );
+                    if let Key::Checked(check) = want {
+                        let (named, source) = checked(m, p)
+                            .unwrap_or_else(|| panic!("{m} {p} has no check registered"));
+                        assert_eq!(*check, named, "{m} {p}");
+                        assert!(
+                            source.contains(&format!("{check}(")) || source.contains(check),
+                            "{m} {p}: its handler never calls {check}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "routes without a key decision: {missing:?}"
+        );
+        for (m, p, _) in KEY_POLICY {
+            assert!(
+                routes.iter().any(|(rm, rp)| rm == m && rp == p),
+                "KEY_POLICY lists {m} {p}, which isn't a route any more"
+            );
+        }
+    }
 }
