@@ -141,6 +141,8 @@ impl reqwest::dns::Resolve for GuardedResolver {
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         crate::http::builder()
+            // (a proxy would resolve the host itself, past the resolver that checks it)
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(std::sync::Arc::new(GuardedResolver))
             .build()

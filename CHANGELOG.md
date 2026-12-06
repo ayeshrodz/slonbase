@@ -54,6 +54,31 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **A null email is an email change (#224).** On an auth collection whose email is optional,
+  `PATCH` with `{"email": null}` cleared the email without the check that guards changing it and
+  without rotating the token key. A null, or anything that isn't a string, now counts as a change.
+- **Asking for a sign-in code twice doesn't tell known emails from unknown (#225).** A known
+  email got the first code's id back when asked again within `security.authEmailInterval`, an
+  unknown one a fresh id each time. Unknown emails are throttled the same way now, and so is a
+  record that already has the most codes active (it used to hand back the last id then).
+- **An upsert in a batch doesn't say whether an id exists (#226).** `PUT` in `POST /api/batch`
+  updates an existing record only if the caller may update it, as a record they may not update
+  looks like one that isn't there.
+- **S3 requests don't go through a proxy from the environment (#227).** `HTTP_PROXY` and
+  `HTTPS_PROXY` made the proxy resolve the host, past the check that keeps S3 endpoints off
+  private and metadata addresses. S3 connections are direct now, as webhooks already are. When
+  **Upgrading:** when the server's only way out is an egress proxy, allow the S3 endpoint
+  through the firewall first; storage and backups to S3 do not connect otherwise.
+- **`POST /api/realtime` is checked before it is forwarded (#228).** In a deployment of several
+  instances, a request with an id that `connect` could not have made, or subscriptions that
+  don't parse, is answered where it arrives instead of being written to the database and sent to
+  the other instances; only `clientId` and `subscriptions` are forwarded, with the request's
+  headers but not its cookies.
+- **Connecting a project's database checks its owner first (#229).** For a database that already
+  holds an installation, the superuser's role is read before anything is migrated or started
+  there, so someone who isn't an owner changes nothing in it. This holds when the installation's
+  settings are sealed by an encryption key, and settings that can't be read refuse the
+  connection.
 - **`expand` is bounded (#219).** One `expand` names at most 24 relations, and a request that
   would put more than 50,000 records in the answer (counting each copy, which a path back and
   forth between two collections multiplies at every step) is refused with a 400 instead of being

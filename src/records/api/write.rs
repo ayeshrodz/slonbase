@@ -495,7 +495,15 @@ pub(super) async fn update_checked(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        if let Some(new_email) = body.get(FIELD_EMAIL).and_then(Value::as_str) {
+        // (a null is an empty email, which an optional email accepts, and anything that isn't
+        // a string is a change: neither may skip the check)
+        let sent_email = match body.get(FIELD_EMAIL) {
+            None => None,
+            Some(Value::String(email)) => Some(email.clone()),
+            Some(Value::Null) => Some(String::new()),
+            Some(other) => Some(other.to_string()),
+        };
+        if let Some(new_email) = sent_email.as_deref() {
             email_changed = !new_email.eq_ignore_ascii_case(&current_email);
             if email_changed && !can_manage {
                 // (PocketBase's code)
