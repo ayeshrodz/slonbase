@@ -706,8 +706,12 @@ async fn forward(
     let pool_error = |e| ApiError::internal(anyhow::anyhow!(db::describe_pool_error(e)));
     let db_error = |e: tokio_postgres::Error| ApiError::internal(e.into());
     let hub = &core.realtime;
+    // (without the cookies: nothing here reads them, and the row would hold a credential that
+    // isn't the one the request is authenticated by. The rest stays, as topic rules can read any
+    // header with `@request.headers`)
     let headers: serde_json::Map<String, Value> = headers
         .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "cookie" | "proxy-authorization"))
         .filter_map(|(k, v)| {
             Some((
                 k.as_str().to_string(),

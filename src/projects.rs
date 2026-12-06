@@ -871,7 +871,10 @@ impl Projects {
         }
         // and for an owner of it, which is read from the database as it is: nothing is migrated
         // or started there for someone who may not connect it
-        if installed && !is_owner_there(&pool, email).await {
+        // (read with the key the project is started with: its settings are sealed by it)
+        let secrets =
+            crate::secrets::from_config(&root.config().effective).map_err(ApiError::internal)?;
+        if installed && !is_owner_there(&pool, secrets.as_ref(), email).await {
             let mut errors = FieldErrors::new();
             errors.insert(
                 "superuserEmail",
@@ -1171,7 +1174,11 @@ struct NotAnOwner;
 
 /// Whether the superuser `email` of an installation (read through `pool`) is an owner of it.
 /// An installation without roles stored (an older one) has owners only.
-async fn is_owner_there(pool: &deadpool_postgres::Pool, email: &str) -> bool {
+async fn is_owner_there(
+    pool: &deadpool_postgres::Pool,
+    key: Option<&crate::secrets::SecretsKey>,
+    email: &str,
+) -> bool {
     let Ok(client) = pool.get().await else {
         return false;
     };
@@ -1188,9 +1195,10 @@ async fn is_owner_there(pool: &deadpool_postgres::Pool, email: &str) -> bool {
     let Some(id) = id else {
         return false;
     };
-    // (without the installation's key, and an older one without a settings table has no roles;
-    // the check once it has started stays as it was, for what this can't read)
-    match crate::settings::Settings::load(&client, None).await {
+    // Settings that can't be read (sealed for another key, unparseable) refuse the connection: the
+    // start that follows would fail on them anyway. An installation without a settings table
+    // (an older one) has no roles stored, so its superusers are owners.
+    match crate::settings::Settings::load(&client, key).await {
         Ok(settings) => {
             settings
                 .superuser_roles
@@ -1199,7 +1207,11 @@ async fn is_owner_there(pool: &deadpool_postgres::Pool, email: &str) -> bool {
                 .unwrap_or(crate::roles::Role::Owner)
                 == crate::roles::Role::Owner
         }
-        Err(_) => true,
+        Err(err) => {
+            err.downcast_ref::<tokio_postgres::Error>()
+                .and_then(|e| e.code())
+                == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE)
+        }
     }
 }
 
