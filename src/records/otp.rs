@@ -128,15 +128,6 @@ async fn create_otp(
     };
     let options = c.auth_options().expect("auth collection").otp.clone();
 
-    // asked again within the interval: the code already sent stands, and nothing is sent. This
-    // comes before the count below, so that a record with many codes is asked the same as an
-    // unknown email: a new id for each interval, and the same one within it
-    let id = ids::random_id(ids::DEFAULT_ID_LENGTH);
-    let account = format!("{}/{}", c.id, record.id());
-    if let Err(sent) = crate::guard::claim_mail(&core, &account, "otp", &id).await {
-        return Ok(sent);
-    }
-
     let client = core.db().get().await.map_err(pool_error)?;
     let active = client
         .query(
@@ -148,6 +139,15 @@ async fn create_otp(
         .await
         .map_err(db_error)?;
     drop(client);
+
+    // asked again within the interval: the code already sent stands, and nothing is sent. This
+    // comes before the count below is acted on, so that a record with many codes is asked the
+    // same as an unknown email: a new id for each interval, and the same one within it
+    let id = ids::random_id(ids::DEFAULT_ID_LENGTH);
+    let account = format!("{}/{}", c.id, record.id());
+    if let Err(sent) = crate::guard::claim_mail(&core, &account, "otp", &id).await {
+        return Ok(sent);
+    }
     if active.len() as i64 >= MAX_ACTIVE {
         // too many codes: none is made, and the id handed back is one that doesn't exist, as
         // for an unknown email

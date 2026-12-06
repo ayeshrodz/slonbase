@@ -506,7 +506,9 @@ async fn run_request(
                         (c.clone(), id.clone(), auth.clone(), request.clone());
                     tx.run(move |tx, _| {
                         Box::pin(async move {
-                            Ok(super::api::current_in(
+                            // only a record that isn't there, or that the rule hides, is a
+                            // create; a failing query is the request's error
+                            match super::api::current_in(
                                 tx,
                                 &c,
                                 &id,
@@ -515,7 +517,11 @@ async fn run_request(
                                 &request,
                             )
                             .await
-                            .is_ok())
+                            {
+                                Ok(_) => Ok(true),
+                                Err(e) if e.status == StatusCode::NOT_FOUND => Ok(false),
+                                Err(e) => Err(e),
+                            }
                         })
                     })
                     .await?
