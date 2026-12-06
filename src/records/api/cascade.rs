@@ -30,7 +30,7 @@ pub(super) fn delete_with_references<'b>(
         }
         let blocked = || {
             ApiError::bad_request(
-                "Failed to delete record. Make sure that the record is not part of a required relation reference.",
+                "Failed to delete record. Make sure that the record is not part of a required relation reference or one that needs a minimum number of records.",
             )
         };
 
@@ -51,9 +51,18 @@ pub(super) fn delete_with_references<'b>(
                 i64::from(options.required)
             };
             let (matches, single_left) = if field.is_multi() {
+                // (an optional relation may end up empty, so it is only blocked when some,
+                // but too few, would be left)
+                let floor = if options.required {
+                    String::new()
+                } else {
+                    format!(" AND jsonb_array_length({column}) > 1")
+                };
                 (
                     format!("{column} ? $1::text"),
-                    format!("{column} ? $1::text AND jsonb_array_length({column}) <= {needed}"),
+                    format!(
+                        "{column} ? $1::text AND jsonb_array_length({column}) <= {needed}{floor}"
+                    ),
                 )
             } else {
                 (

@@ -83,9 +83,9 @@ pub fn render(
     let mut filled = Vec::new();
     for name in crate::mail::PLACEHOLDERS {
         let placeholder = format!("{{{name}}}");
-        if template.contains(&placeholder) {
+        if replace_placeholder(&template, &placeholder, "") != template {
             let marker = format!("\u{1}{nonce}:{name}\u{1}");
-            template = template.replace(&placeholder, &marker);
+            template = replace_placeholder(&template, &placeholder, &marker);
             filled.push((marker, crate::mail::render(&placeholder, settings, "")));
         }
     }
@@ -103,6 +103,29 @@ pub fn render(
             .replacen(MARK, &body, 1)
     };
     Ok(Rendered { subject, html })
+}
+
+/// `template` with each `{NAME}` replaced, except where it is the inside of a `{{NAME}}`
+/// (that one is template code, a value of the data).
+fn replace_placeholder(template: &str, placeholder: &str, with: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut before = String::new();
+    while let Some(at) = rest.find(placeholder) {
+        let after = &rest[at + placeholder.len()..];
+        let head = &rest[..at];
+        let prev = head
+            .chars()
+            .next_back()
+            .or_else(|| before.chars().next_back());
+        let inside = prev == Some('{') && after.starts_with('}');
+        out.push_str(head);
+        out.push_str(if inside { placeholder } else { with });
+        before = placeholder.to_string();
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Sends the template `id`, rendered with `data`, to each address. Returns how many were sent.
@@ -673,5 +696,14 @@ mod tests {
                 out.html
             );
         }
+    }
+
+    #[test]
+    fn a_data_value_named_like_a_placeholder_is_still_data() {
+        let mut settings = Settings::default();
+        settings.meta.app_name = "Acme".into();
+        let data = json!({ "APP_NAME": "Ann" });
+        let out = render(&settings, "Hi", "<p>{APP_NAME} / {{APP_NAME}}</p>", &data).unwrap();
+        assert!(out.html.contains("<p>Acme / Ann</p>"), "{}", out.html);
     }
 }

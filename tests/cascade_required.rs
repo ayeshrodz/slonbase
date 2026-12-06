@@ -111,3 +111,49 @@ async fn a_required_relation_holds_when_both_records_share_an_id() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn an_optional_relation_may_end_up_empty() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    for body in [
+        json!({ "id": "pbc_owners000002", "name": "people", "listRule": "", "viewRule": "", "fields": [{ "name": "name", "type": "text" }] }),
+        json!({ "name": "groups", "listRule": "", "viewRule": "", "fields": [
+            { "name": "members", "type": "relation", "collectionId": "pbc_owners000002", "maxSelect": 5, "minSelect": 1 },
+        ] }),
+    ] {
+        let (status, res) = call(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let (_, person) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({ "name": "a" })),
+    )
+    .await;
+    let id = person["id"].as_str().unwrap().to_string();
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/groups/records",
+        Some(json!({ "members": [id] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the only member goes: the list is empty, which an optional relation allows
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/people/records/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    tdb.drop_db().await;
+}

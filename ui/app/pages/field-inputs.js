@@ -99,12 +99,15 @@ export function FileInput({ field, record, state, onChange }) {
   const removed = state.removed || [];
   const added = state.added || [];
   // the previews of files not uploaded yet: made once per list of them, and let go of after
-  const [previews, setPreviews] = useState([]);
+  // (each kept with its file: until the new list is ready, no tile shows another file's image)
+  const [previews, setPreviews] = useState({ files: [], urls: [] });
   useEffect(() => {
-    const urls = (state.added || []).map((f) => (f.type.startsWith("image/") ? URL.createObjectURL(f) : ""));
-    setPreviews(urls);
+    const files = state.added || [];
+    const urls = files.map((f) => (f.type.startsWith("image/") ? URL.createObjectURL(f) : ""));
+    setPreviews({ files, urls });
     return () => urls.forEach((u) => u && URL.revokeObjectURL(u));
   }, [state.added]);
+  const previewOf = (file) => previews.urls[previews.files.indexOf(file)] || "";
   useEffect(() => {
     if (field.protected && existing.length) getFileToken().then(setToken).catch(() => {});
   }, []);
@@ -154,7 +157,7 @@ export function FileInput({ field, record, state, onChange }) {
       ${added.map(
         (file, i) => html`<div class="file-tile new">
           ${file.type.startsWith("image/")
-            ? html`<img class="preview" src=${previews[i] || ""} alt=${file.name} />`
+            ? html`<img class="preview" src=${previewOf(file) || undefined} alt=${file.name} />`
             : html`<div class="preview"><${Icon} name="file" size=${22} /></div>`}
           <div class="name">${file.name}</div>
           <div class="name tiny faint" style="padding-top:0">${bytes(file.size)}</div>

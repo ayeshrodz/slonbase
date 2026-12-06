@@ -135,10 +135,6 @@ pub fn check_svg(text: &str) -> Result<(), &'static str> {
             return Err("SVG images can't have scripts, animations, embedded documents or DTDs.");
         }
     }
-    // an image inside the image may be another SVG, with whatever this refuses
-    if lower.contains("data:image/svg") {
-        return Err("SVG images can't contain other SVG images.");
-    }
     // event handler attributes (onload=, onclick= ...) anywhere in a tag
     let bytes = lower.as_bytes();
     for (i, w) in bytes.windows(3).enumerate() {
@@ -172,6 +168,10 @@ pub fn check_svg(text: &str) -> Result<(), &'static str> {
                 .trim_start()
                 .trim_start_matches(['"', '\''])
                 .trim_start();
+            // (an image inside the image may be another SVG, with whatever this refuses)
+            if value.starts_with("data:image/svg") {
+                return Err("SVG images can't contain other SVG images.");
+            }
             if !(value.starts_with('#') || value.starts_with("data:image/")) {
                 return Err(
                     "SVG images can only link inside the file (#id) or to data:image/ URLs.",
@@ -183,6 +183,9 @@ pub fn check_svg(text: &str) -> Result<(), &'static str> {
         let value = lower[pos + 4..]
             .trim_start()
             .trim_start_matches(['"', '\'']);
+        if value.starts_with("data:image/svg") {
+            return Err("SVG images can't contain other SVG images.");
+        }
         if !(value.starts_with('#') || value.starts_with("data:image/")) {
             return Err("SVG images can only link inside the file (#id) or to data:image/ URLs.");
         }
@@ -567,6 +570,8 @@ mod svg_tests {
     fn what_a_prefix_or_whitespace_hides_is_still_refused() {
         let ok = r##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/><use href="#a"/></svg>"##;
         assert!(check_svg(ok).is_ok());
+        // text that merely mentions the scheme is harmless
+        assert!(check_svg("<svg><text>data:image/svg+xml</text></svg>").is_ok());
         for bad in [
             r#"<svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></svg>"#,
             "<svg><set\tattributeName=\"x\" to=\"y\"/></svg>",

@@ -695,7 +695,12 @@ fn fs_read(shared: &Shared, path: &str, within: &str) -> Result<Value, ApiError>
     let real = fs_path_within(shared, path, within)?;
     // (opened once, and read up to the limit: the checks and the read are of the same file)
     let failed = |e: std::io::Error| bad(format!("{path}: {e}."));
-    let file = std::fs::File::open(&real).map_err(failed)?;
+    // (not blocking: opening a FIFO would otherwise wait for a writer before the check below)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(&real).map_err(failed)?;
     let meta = file.metadata().map_err(failed)?;
     if !meta.is_file() {
         return Err(bad(format!("{path} isn't a file.")));
