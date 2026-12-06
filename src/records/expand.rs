@@ -10,7 +10,7 @@
 //! back-relations) for the caller, and returned with the same field visibility as a
 //! direct request. Unknown or forbidden paths are skipped, as in PocketBase.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -33,6 +33,86 @@ use crate::filter::{Params, RequestInfo, quote_ident};
 pub const MAX_DEPTH: usize = 6;
 /// Maximum records loaded per expanded path.
 const MAX_RELATED: usize = 5000;
+/// Maximum relations named in one `expand` (the nodes of its tree).
+const MAX_NODES: usize = 24;
+/// Maximum records put in the answer by one `expand`, counting each copy: a record that many
+/// others refer to is copied into each of them, and a path that goes back and forth between two
+/// collections multiplies the copies at every step.
+const MAX_EXPANDED: usize = 50_000;
+
+/// What a request is told when it asks for more than [`MAX_EXPANDED`].
+pub const BUDGET_MESSAGE: &str = "The expand parameter would return too many records. Expand fewer relations, or fewer records at once.";
+
+/// The key of `data` that marks the refusal for asking for too many expanded records.
+const BUDGET_KEY: &str = "expand";
+const BUDGET_CODE: &str = "expand_too_large";
+/// The same refusal when what this `expand` asks for is fine by itself, but the budget it
+/// shares with others (the topics of one client) is spent.
+const SHARED_BUDGET_CODE: &str = "expand_budget_spent";
+
+/// How much one `expand` may ask for.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    /// Relations named (the nodes of the tree).
+    pub nodes: usize,
+    /// Records put in the answer, counting each copy.
+    pub copies: usize,
+    /// Whether naming more relations than `nodes` is refused. A request leaves the rest out, as
+    /// PocketBase does; an event is refused, so that its subscription is sent no `expand` and
+    /// not a part of it.
+    pub refuse_overflow: bool,
+}
+
+impl Budget {
+    /// One request.
+    pub const REQUEST: Budget = Budget {
+        nodes: MAX_NODES,
+        copies: MAX_EXPANDED,
+        refuse_overflow: false,
+    };
+    /// What a realtime subscription may have rendered for each event: an event is one record,
+    /// and it is rendered for every subscriber, so the bound is far below a request's.
+    pub const EVENT: Budget = Budget {
+        nodes: 8,
+        copies: 2_000,
+        refuse_overflow: true,
+    };
+}
+
+fn budget_code(err: &ApiError) -> Option<&str> {
+    err.data
+        .get(BUDGET_KEY)
+        .and_then(|v| v.get("code"))
+        .and_then(Value::as_str)
+}
+
+/// Whether `err` is a refusal for asking for too many expanded records (by itself, or for
+/// what a shared budget has left).
+pub fn is_budget_error(err: &ApiError) -> bool {
+    matches!(
+        budget_code(err),
+        Some(BUDGET_CODE) | Some(SHARED_BUDGET_CODE)
+    )
+}
+
+/// Whether `err` is the refusal for an `expand` that asks for too much by itself, whatever
+/// else was spent.
+pub fn is_own_budget_error(err: &ApiError) -> bool {
+    budget_code(err) == Some(BUDGET_CODE)
+}
+
+fn refusal(code: &str) -> ApiError {
+    let mut err = ApiError::bad_request(BUDGET_MESSAGE);
+    err.data.insert(
+        BUDGET_KEY.to_string(),
+        serde_json::json!({ "code": code, "message": BUDGET_MESSAGE }),
+    );
+    err
+}
+
+pub fn budget_error() -> ApiError {
+    refusal(BUDGET_CODE)
+}
 
 /// A parsed `expand` parameter.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -40,17 +120,32 @@ pub struct Tree(BTreeMap<String, Tree>);
 
 impl Tree {
     pub fn parse(raw: &str) -> Self {
+        Self::parse_with(raw, MAX_NODES).0
+    }
+
+    /// [`Tree::parse`] with at most `max_nodes` relations, and whether some were left out.
+    pub fn parse_with(raw: &str, max_nodes: usize) -> (Self, bool) {
         let mut tree = Tree::default();
+        let mut cut = false;
+        let mut nodes = 0;
         for path in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let mut node = &mut tree;
             for part in path.split('.').take(MAX_DEPTH) {
                 if part.is_empty() {
                     break;
                 }
+                if !node.0.contains_key(part) {
+                    // (what is past the limit is left out, as a relation that isn't there is)
+                    if nodes >= max_nodes {
+                        cut = true;
+                        break;
+                    }
+                    nodes += 1;
+                }
                 node = node.0.entry(part.to_string()).or_default();
             }
         }
-        tree
+        (tree, cut)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -62,6 +157,46 @@ pub struct Context<'a> {
     pub core: &'a std::sync::Arc<Core>,
     pub auth: &'a RequestAuth,
     pub request: &'a RequestInfo,
+    /// Records put in the answer so far (see [`MAX_EXPANDED`]).
+    pub expanded: Arc<std::sync::atomic::AtomicUsize>,
+    /// Records this `expand` alone has put in the answer; `expanded` may be shared.
+    pub own: std::sync::atomic::AtomicUsize,
+    /// How many records the answer may hold (see [`Budget`]).
+    pub limit: usize,
+}
+
+/// What `record` and the records expanded in it count for when copied.
+fn weight(record: &Value) -> usize {
+    1 + match record.get("expand") {
+        Some(Value::Object(map)) => map
+            .values()
+            .map(|v| match v {
+                Value::Array(list) => list.iter().map(weight).sum(),
+                other => weight(other),
+            })
+            .sum::<usize>(),
+        _ => 0,
+    }
+}
+
+impl Context<'_> {
+    /// Counts the copies a level is about to make, before any is made, so that a request
+    /// that asks for too many costs its queries and not the copies.
+    fn reserve(&self, cost: usize) -> Result<(), ApiError> {
+        // (a cost past the limit is the same refusal: capped, the sum can't wrap)
+        let cost = cost.min(self.limit.saturating_add(1));
+        use std::sync::atomic::Ordering::Relaxed;
+        // too much by itself: refused without charging what is shared
+        let own = self.own.fetch_add(cost, Relaxed).saturating_add(cost);
+        if own > self.limit {
+            return Err(budget_error());
+        }
+        let shared = self.expanded.fetch_add(cost, Relaxed).saturating_add(cost);
+        if shared > self.limit {
+            return Err(refusal(SHARED_BUDGET_CODE));
+        }
+        Ok(())
+    }
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -99,9 +234,10 @@ pub fn apply<'a>(
                     expand_map(record);
                 }
                 let mut ids: Vec<String> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
                 for record in records.iter() {
                     for id in values::as_strings(record.get(&field.name).unwrap_or(&Value::Null)) {
-                        if !ids.contains(&id) {
+                        if seen.insert(id.clone()) {
                             ids.push(id);
                         }
                     }
@@ -123,13 +259,34 @@ pub fn apply<'a>(
                     .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
                     .collect();
 
+                // what the copies below come to, weighed (once for each record) before any is made
+                let weights: HashMap<&str, usize> = by_id
+                    .iter()
+                    .map(|(id, r)| (id.as_str(), weight(r)))
+                    .collect();
+                let mut cost = 0usize;
+                for record in records.iter() {
+                    let refs = values::as_strings(record.get(&field.name).unwrap_or(&Value::Null));
+                    let taken = if field.is_multi() {
+                        refs.len()
+                    } else {
+                        refs.len().min(1)
+                    };
+                    for id in &refs[..taken] {
+                        cost = cost.saturating_add(weights.get(id.as_str()).copied().unwrap_or(0));
+                    }
+                }
+                ctx.reserve(cost)?;
+
                 for record in records.iter_mut() {
                     let refs = values::as_strings(record.get(&field.name).unwrap_or(&Value::Null));
                     let value = if field.is_multi() {
-                        let list: Vec<Value> = refs
-                            .iter()
-                            .filter_map(|id| by_id.get(id).cloned())
-                            .collect();
+                        let mut list: Vec<Value> = Vec::new();
+                        for id in &refs {
+                            if let Some(r) = by_id.get(id) {
+                                list.push(r.clone());
+                            }
+                        }
                         // none found (missing or forbidden): no key, as in PocketBase
                         if list.is_empty() {
                             continue;
@@ -181,10 +338,26 @@ pub fn apply<'a>(
             .await?;
             apply(ctx, source.clone(), &mut related, children).await?;
 
+            let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            // a record is copied into each requested record it refers to: weighed once, and
+            // counted before the first copy
+            let mut cost = 0usize;
+            for r in &related {
+                let hits = values::as_strings(r.get(&field.name).unwrap_or(&Value::Null))
+                    .iter()
+                    .filter(|id| requested.contains(id.as_str()))
+                    .count();
+                if hits > 0 {
+                    cost = cost.saturating_add(hits.saturating_mul(weight(r)));
+                }
+            }
+            ctx.reserve(cost)?;
             let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
             for r in related {
                 for id in values::as_strings(r.get(&field.name).unwrap_or(&Value::Null)) {
-                    grouped.entry(id).or_default().push(r.clone());
+                    if requested.contains(id.as_str()) {
+                        grouped.entry(id).or_default().push(r.clone());
+                    }
                 }
             }
             for record in records.iter_mut() {
@@ -264,6 +437,61 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_budget_refusal_is_taken_for_it() {
+        assert!(is_budget_error(&budget_error()));
+        // the same words from elsewhere (a hook's error) are not it
+        assert!(!is_budget_error(&ApiError::bad_request(BUDGET_MESSAGE)));
+        assert!(!is_budget_error(&ApiError::bad_request("something else")));
+    }
+
+    #[test]
+    fn an_event_may_name_fewer_relations_than_a_request() {
+        let many = (0..30)
+            .map(|i| format!("r{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (tree, cut) = Tree::parse_with(&many, Budget::EVENT.nodes);
+        assert_eq!((tree.0.len(), cut), (8, true));
+        let (tree, cut) = Tree::parse_with(&many, Budget::REQUEST.nodes);
+        assert_eq!((tree.0.len(), cut), (24, true));
+        // a path that is within the limit, however often it is named, is not an overflow
+        let (_, cut) = Tree::parse_with("a.b,a.b,a.c", Budget::EVENT.nodes);
+        assert!(!cut);
+    }
+
+    #[test]
+    fn the_parser_stops_at_the_node_limit() {
+        fn count(t: &Tree) -> usize {
+            t.0.values().map(|c| 1 + count(c)).sum()
+        }
+        // 30 distinct names: only MAX_NODES are kept
+        let many = (0..30)
+            .map(|i| format!("r{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(count(&Tree::parse(&many)), MAX_NODES);
+        // paths that share a prefix cost one node for the shared part
+        let shared = Tree::parse("a.b,a.c,a.b.d");
+        assert_eq!(count(&shared), 4);
+        // a path that already exists is still read after the limit is reached
+        let raw = format!("{many},r0.deeper");
+        let tree = Tree::parse(&raw);
+        assert_eq!(count(&tree), MAX_NODES);
+        assert!(
+            !tree.0["r0"].0.contains_key("deeper"),
+            "a new node past the limit is dropped"
+        );
+        let raw = format!(
+            "{},r0",
+            (0..MAX_NODES)
+                .map(|i| format!("r{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(count(&Tree::parse(&raw)), MAX_NODES);
+    }
 
     #[test]
     fn parses_expand() {

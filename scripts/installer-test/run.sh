@@ -57,7 +57,7 @@ fi
 if command -v psql >/dev/null 2>&1 && [ "$(psql_as "SELECT count(*) FROM pg_roles WHERE rolname = 'itest'" 2>/dev/null || echo 0)" != 0 ]; then
     fail "a role was created although the package failed"
 fi
-[ ! -e /etc/slonbase/install.env ] || fail "a state file was written although the package failed"
+[ ! -e /var/lib/slonbase-install/install.env ] || fail "a state file was written although the package failed"
 echo "ok: nothing created"
 
 step "B1. setup fails after the role exists"
@@ -73,11 +73,11 @@ if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&
 fi
 kill "$watcher" 2>/dev/null || true
 # the generated role password is saved privately in the state file; it must not be on a command line
-pw=$(sed -n 's/^DB_PASSWORD=//p' /etc/slonbase/install.env)
+pw=$(sed -n 's/^DB_PASSWORD=//p' /var/lib/slonbase-install/install.env)
 [ -n "$pw" ] || fail "no saved role password to look for"
 if grep -qF "$pw" /tmp/cmdlines; then fail "the role's password was on a command line"; fi
 [ "$(psql_as "SELECT count(*) FROM pg_roles WHERE rolname = 'itest'")" = 1 ] || { cat /tmp/b1.log; fail "the role wasn't created"; }
-[ "$(stat -c %a /etc/slonbase/install.env)" = 600 ] || fail "the state file isn't private"
+[ "$(stat -c %a /var/lib/slonbase-install/install.env)" = 600 ] || fail "the state file isn't private"
 echo "ok: role kept, password saved privately"
 
 step "B2. the rerun reuses the role"
@@ -92,7 +92,7 @@ grep -q 'slonbase setup' /tmp/cmdlines || fail "the process watcher never saw sl
 if grep -q 'owner-password-1' /tmp/cmdlines; then fail "the superuser password was on a command line"; fi
 if grep -q 'postgres://itest' /tmp/cmdlines; then fail "the database URL was on a command line"; fi
 grep -q "Continuing an earlier install" /tmp/b2.log || fail "the rerun didn't reuse the saved password"
-[ ! -e /etc/slonbase/install.env ] || fail "the state file outlived setup"
+[ ! -e /var/lib/slonbase-install ] || fail "the state folder outlived setup"
 grep -q '^url' /etc/slonbase/config.toml || fail "no database in the configuration"
 echo "ok: installed"
 
