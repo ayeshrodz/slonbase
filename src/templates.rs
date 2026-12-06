@@ -73,10 +73,27 @@ pub fn render(
             "Subject: must come to 1 to {MAX_SUBJECT} characters on one line."
         ));
     }
-    // the placeholders (`{APP_NAME}` and the like) are filled in the template and the layout, and
-    // never in what `data` brought: a value with `{APP_LOGO}` in it stays text
-    let template = crate::mail::render(body, settings, "");
-    let body = templating::render(&template, data, Mode::Html).map_err(|e| format!("Body: {e}"))?;
+    // The placeholders (`{APP_NAME}` and the like) are filled in the template and the layout, and
+    // never in what `data` brought: a value with `{APP_LOGO}` in it stays text. And they are
+    // filled after the template is rendered, as what the settings hold (an application name
+    // with `{{` in it) isn't template code: in the template they stand as markers that only
+    // this render knows.
+    let nonce = crate::ids::random_id(24);
+    let mut template = body.to_string();
+    let mut filled = Vec::new();
+    for name in crate::mail::PLACEHOLDERS {
+        let placeholder = format!("{{{name}}}");
+        if template.contains(&placeholder) {
+            let marker = format!("\u{1}{nonce}:{name}\u{1}");
+            template = template.replace(&placeholder, &marker);
+            filled.push((marker, crate::mail::render(&placeholder, settings, "")));
+        }
+    }
+    let mut body =
+        templating::render(&template, data, Mode::Html).map_err(|e| format!("Body: {e}"))?;
+    for (marker, value) in filled {
+        body = body.replace(&marker, &value);
+    }
     const MARK: &str = "\u{1}slonbase-content\u{1}";
     let wrapped = crate::mail::wrap(settings, &body);
     let html = if wrapped == body {
@@ -635,5 +652,26 @@ mod tests {
             "{}",
             out.html
         );
+    }
+
+    #[test]
+    fn what_the_settings_hold_is_never_template_code() {
+        for name in ["Acme {{ team }}", "Acme {% shop", "Acme {#1"] {
+            let mut settings = Settings::default();
+            settings.meta.app_name = name.into();
+            let data = json!({ "who": "Ann" });
+            let out = render(
+                &settings,
+                "Hi",
+                "<p>Welcome to {APP_NAME}, {{ who }}</p>",
+                &data,
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                out.html.contains(&format!("<p>Welcome to {name}, Ann</p>")),
+                "{name}: {}",
+                out.html
+            );
+        }
     }
 }
