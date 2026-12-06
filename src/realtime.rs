@@ -1375,26 +1375,24 @@ async fn render(
     if let (Err(err), Some(key)) = (&result, &key)
         && crate::records::expand::is_budget_error(err)
     {
-        // asked for more than an event may have by itself, whatever else was spent: remembered
-        // (for as many as a client may subscribe to). Only the budget the client's other topics
-        // left is not: a smaller event can fit.
+        // Either refusal ends this client's expands for the event, so that it pays for one
+        // refusal at most however many topics it has or subscribes to (a refused topic that is
+        // not remembered yet, or can't be, is not paid for again by the client's others).
+        spent.fetch_add(budget.copies + 1, Relaxed);
+        // One that asked for more than an event may have by itself, whatever else was spent, is
+        // remembered (for as many as a client may subscribe to). Only the budget the client's
+        // other topics left is not: a smaller event can fit.
         if crate::records::expand::is_own_budget_error(err) {
             let mut refused = target
                 .client
                 .expand_refused
                 .lock()
                 .expect("expand refusals lock");
-            if refused.len() < MAX_SUBSCRIPTIONS {
-                if refused.insert(key.clone()) {
-                    tracing::warn!(
-                        collection = %c.name,
-                        "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
-                    );
-                }
-            } else if !refused.contains(key) {
-                // nothing more can be remembered: this event's budget is taken instead, so that
-                // the client's other topics don't each pay for a refusal again
-                spent.fetch_add(budget.copies + 1, Relaxed);
+            if refused.len() < MAX_SUBSCRIPTIONS && refused.insert(key.clone()) {
+                tracing::warn!(
+                    collection = %c.name,
+                    "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
+                );
             }
         }
         query.to_mut().remove("expand");

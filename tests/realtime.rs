@@ -1917,13 +1917,15 @@ async fn a_heavy_topic_is_refused_for_itself_whatever_the_client_has_other_topic
                 continue; // (an event of the writes above)
             }
             seen += 1;
-            // only the heavy one goes without: what it asks for is refused for itself, and
-            // it doesn't use up what the client's other topics have
-            assert_eq!(
-                data["record"].get("expand").is_none(),
-                event == heavy,
-                "{event}: {data}"
-            );
+            // the heavy one goes without: what it asks for is refused for itself. Until that
+            // is remembered (the first event) it ends the client's expands for the event, so
+            // the topics rendered after it go without too; from then on it is skipped at once
+            // and the others keep theirs
+            if event == heavy {
+                assert!(data["record"].get("expand").is_none(), "{event}: {data}");
+            } else if i > 0 {
+                assert!(data["record"].get("expand").is_some(), "{event}: {data}");
+            }
         }
     }
 }
