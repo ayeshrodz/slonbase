@@ -37,7 +37,7 @@ die() {
 # both go into SQL between double quotes
 for _name in "$DB_USER" "$DB_NAME"; do
     case $_name in
-        '' | [0-9]* | *[!A-Za-z0-9_]*) die "SLONBASE_DB_USER and SLONBASE_DB_NAME may only have letters, digits and underscores, and not start with a digit." ;;
+        '' | *[!A-Za-z0-9_]*) die "SLONBASE_DB_USER and SLONBASE_DB_NAME may only have letters, digits and underscores." ;;
     esac
 done
 

@@ -125,7 +125,10 @@ async fn expand_records(
     let Some(raw) = query.get("expand") else {
         return Ok(());
     };
-    let tree = expand::Tree::parse_with(raw, budget.nodes);
+    let (tree, cut) = expand::Tree::parse_with(raw, budget.nodes);
+    if cut && budget.refuse_overflow {
+        return Err(expand::budget_error());
+    }
     let ctx = expand::Context {
         core,
         auth,

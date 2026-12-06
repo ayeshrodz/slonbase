@@ -54,6 +54,10 @@ pub struct Budget {
     pub nodes: usize,
     /// Records put in the answer, counting each copy.
     pub copies: usize,
+    /// Whether naming more relations than `nodes` is refused. A request leaves the rest out, as
+    /// PocketBase does; an event is refused, so that its subscription is sent no `expand` and
+    /// not a part of it.
+    pub refuse_overflow: bool,
 }
 
 impl Budget {
@@ -61,12 +65,14 @@ impl Budget {
     pub const REQUEST: Budget = Budget {
         nodes: MAX_NODES,
         copies: MAX_EXPANDED,
+        refuse_overflow: false,
     };
     /// What a realtime subscription may have rendered for each event: an event is one record,
     /// and it is rendered for every subscriber, so the bound is far below a request's.
     pub const EVENT: Budget = Budget {
         nodes: 8,
         copies: 2_000,
+        refuse_overflow: true,
     };
 }
 
@@ -79,7 +85,7 @@ pub fn is_budget_error(err: &ApiError) -> bool {
         == Some(BUDGET_CODE)
 }
 
-fn budget_error() -> ApiError {
+pub fn budget_error() -> ApiError {
     let mut err = ApiError::bad_request(BUDGET_MESSAGE);
     err.data.insert(
         BUDGET_KEY.to_string(),
@@ -94,12 +100,13 @@ pub struct Tree(BTreeMap<String, Tree>);
 
 impl Tree {
     pub fn parse(raw: &str) -> Self {
-        Self::parse_with(raw, MAX_NODES)
+        Self::parse_with(raw, MAX_NODES).0
     }
 
-    /// [`Tree::parse`] with at most `max_nodes` relations.
-    pub fn parse_with(raw: &str, max_nodes: usize) -> Self {
+    /// [`Tree::parse`] with at most `max_nodes` relations, and whether some were left out.
+    pub fn parse_with(raw: &str, max_nodes: usize) -> (Self, bool) {
         let mut tree = Tree::default();
+        let mut cut = false;
         let mut nodes = 0;
         for path in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let mut node = &mut tree;
@@ -110,6 +117,7 @@ impl Tree {
                 if !node.0.contains_key(part) {
                     // (what is past the limit is left out, as a relation that isn't there is)
                     if nodes >= max_nodes {
+                        cut = true;
                         break;
                     }
                     nodes += 1;
@@ -117,7 +125,7 @@ impl Tree {
                 node = node.0.entry(part.to_string()).or_default();
             }
         }
-        tree
+        (tree, cut)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -418,8 +426,13 @@ mod tests {
             .map(|i| format!("r{i}"))
             .collect::<Vec<_>>()
             .join(",");
-        assert_eq!(Tree::parse_with(&many, Budget::EVENT.nodes).0.len(), 8);
-        assert_eq!(Tree::parse_with(&many, Budget::REQUEST.nodes).0.len(), 24);
+        let (tree, cut) = Tree::parse_with(&many, Budget::EVENT.nodes);
+        assert_eq!((tree.0.len(), cut), (8, true));
+        let (tree, cut) = Tree::parse_with(&many, Budget::REQUEST.nodes);
+        assert_eq!((tree.0.len(), cut), (24, true));
+        // a path that is within the limit, however often it is named, is not an overflow
+        let (_, cut) = Tree::parse_with("a.b,a.b,a.c", Budget::EVENT.nodes);
+        assert!(!cut);
     }
 
     #[test]

@@ -42,7 +42,7 @@ and its generated password are kept in `/var/lib/slonbase-install/install.env` (
 until setup succeeds, and the rerun continues from there. The script removes the folder once it has
 created the first superuser itself. If you finish the setup in the browser instead (no email given),
 the folder stays until you run the script again after the wizard has finished, or remove it with
-`rm -rf /var/lib/slonbase-install`.
+`sudo rm -rf /var/lib/slonbase-install`.
 
 It asks for the email of the first superuser, then:
 

@@ -1352,7 +1352,6 @@ async fn render(
         if !refused.swap(true, std::sync::atomic::Ordering::Relaxed) {
             tracing::warn!(
                 collection = %c.name,
-                topic = %target.topic.raw,
                 "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
             );
         }

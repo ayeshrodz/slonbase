@@ -1657,6 +1657,13 @@ async fn a_subscription_cannot_make_every_event_pay_for_a_huge_expand() {
     let mut light = Stream::open(&app).await;
     let topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
     subscribe(&app, None, &light.client_id, &[&topic]).await;
+    // more relations than an event may name: no `expand`, not the first few of them
+    let mut wide = Stream::open(&app).await;
+    let names: Vec<String> = std::iter::once("author".to_string())
+        .chain((0..8).map(|i| format!("r{i}")))
+        .collect();
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": names.join(",") } }));
+    subscribe(&app, None, &wide.client_id, &[&topic]).await;
 
     // the same expand is fine for a request (it is far below its budget)
     let one = as_admin(
@@ -1687,6 +1694,13 @@ async fn a_subscription_cannot_make_every_event_pay_for_a_huge_expand() {
             }
         };
         assert!(data["record"].get("expand").is_none(), "{data}");
+        let data = loop {
+            let (_, data) = wide.expect().await;
+            if data["record"]["id"] == created["id"] {
+                break data;
+            }
+        };
+        assert!(data["record"].get("expand").is_none(), "wide: {data}");
         // and an ordinary expand is still done
         let data = loop {
             let (_, data) = light.expect().await;
