@@ -46,6 +46,14 @@ pub struct SecretsKey {
 
 /// The prefix of a value sealed with a derived key and a context.
 const DERIVED_PREFIX: &str = "v3.";
+/// What a `v3.` value authenticates besides its contents: this marker (so a `v3.` value isn't
+/// accepted as a `v2.` one by changing the prefix, even for an empty context) and the context.
+fn v3_aad(context: &str) -> Vec<u8> {
+    let mut aad = b"slonbase secrets v3\0".to_vec();
+    aad.extend_from_slice(context.as_bytes());
+    aad
+}
+
 /// The prefix of one sealed with a derived key and no context (written up to 2.7, still read).
 const DERIVED_PREFIX_V2: &str = "v2.";
 const DERIVED_SALT_LEN: usize = 16;
@@ -139,7 +147,7 @@ impl SecretsKey {
         let mut out = Vec::new();
         let derived;
         let (key, aad) = match (&self.direct, &self.master) {
-            (Some(key), _) => (key, Aad::from(&[][..])),
+            (Some(key), _) => (key, Vec::new()),
             (None, Some(master)) => {
                 let mut salt = [0u8; DERIVED_SALT_LEN];
                 random
@@ -147,12 +155,16 @@ impl SecretsKey {
                     .expect("the system's random number generator");
                 out.extend_from_slice(&salt);
                 derived = derive(master, &salt);
-                (&derived, Aad::from(context.as_bytes()))
+                (&derived, v3_aad(context))
             }
             (None, None) => unreachable!("a key has a scheme"),
         };
-        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), aad, &mut data)
-            .expect("AES-GCM seals any length we store");
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad.as_slice()),
+            &mut data,
+        )
+        .expect("AES-GCM seals any length we store");
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&data);
         match self.master {
@@ -167,21 +179,21 @@ impl SecretsKey {
     pub fn open(&self, sealed: &str, context: &str) -> Option<Vec<u8>> {
         let sealed = sealed.trim();
         let (version, encoded) = if let Some(rest) = sealed.strip_prefix(DERIVED_PREFIX) {
-            (Some(Aad::from(context.as_bytes())), rest)
+            (Some(v3_aad(context)), rest)
         } else if let Some(rest) = sealed.strip_prefix(DERIVED_PREFIX_V2) {
-            (Some(Aad::from(&[][..])), rest)
+            (Some(Vec::new()), rest)
         } else {
             (None, sealed)
         };
         let data = B64.decode(encoded).ok()?;
         match (version, &self.direct, &self.master) {
-            (None, Some(key), _) => open_with(key, &data, Aad::from(&[][..])),
+            (None, Some(key), _) => open_with(key, &data, &[]),
             (Some(aad), _, Some(master)) => {
                 if data.len() < DERIVED_SALT_LEN {
                     return None;
                 }
                 let (salt, rest) = data.split_at(DERIVED_SALT_LEN);
-                open_with(&derive(master, salt), rest, aad)
+                open_with(&derive(master, salt), rest, &aad)
             }
             _ => None,
         }
@@ -189,14 +201,14 @@ impl SecretsKey {
 }
 
 /// Opens `nonce ‖ ciphertext ‖ tag` with `key`.
-fn open_with(key: &LessSafeKey, data: &[u8], aad: Aad<&[u8]>) -> Option<Vec<u8>> {
+fn open_with(key: &LessSafeKey, data: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
     if data.len() < NONCE_LEN {
         return None;
     }
     let (nonce, rest) = data.split_at(NONCE_LEN);
     let mut rest = rest.to_vec();
     let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
-    let plain = key.open_in_place(nonce, aad, &mut rest).ok()?;
+    let plain = key.open_in_place(nonce, Aad::from(aad), &mut rest).ok()?;
     Some(plain.to_vec())
 }
 
@@ -246,9 +258,10 @@ pub fn from_stored(
 }
 
 /// The OAuth2 client secrets in a collection definition (stored or not), each with its context:
-/// the collection's id and the provider's name.
-fn client_secrets(data: &mut Value) -> Vec<(String, &mut Value)> {
-    let id = data["id"].as_str().unwrap_or_default().to_string();
+/// the id of the collection's row (not the `id` in the definition, which whoever writes to the
+/// database also controls) and the provider's name.
+fn client_secrets<'a>(data: &'a mut Value, id: &str) -> Vec<(String, &'a mut Value)> {
+    let id = id.to_string();
     data.get_mut("oauth2")
         .and_then(|o| o.get_mut("providers"))
         .and_then(Value::as_array_mut)
@@ -266,9 +279,9 @@ fn client_secrets(data: &mut Value) -> Vec<(String, &mut Value)> {
 
 /// A collection definition's stored form: its OAuth2 client secrets sealed with `key` (as
 /// `{"sealed": ...}`, which a definition can't be read as, so nothing uses one unopened).
-pub fn seal_collection(data: &mut Value, key: Option<&SecretsKey>) {
+pub fn seal_collection(data: &mut Value, key: Option<&SecretsKey>, id: &str) {
     let Some(key) = key else { return };
-    for (context, secret) in client_secrets(data) {
+    for (context, secret) in client_secrets(data, id) {
         if secret.as_str().is_some_and(|s| !s.is_empty()) {
             *secret = json!({ "sealed": key.seal(secret.to_string().as_bytes(), &context) });
         }
@@ -276,8 +289,8 @@ pub fn seal_collection(data: &mut Value, key: Option<&SecretsKey>) {
 }
 
 /// Opens a stored collection definition's sealed client secrets.
-pub fn open_collection(data: &mut Value, key: Option<&SecretsKey>) -> Result<()> {
-    for (context, secret) in client_secrets(data) {
+pub fn open_collection(data: &mut Value, key: Option<&SecretsKey>, id: &str) -> Result<()> {
+    for (context, secret) in client_secrets(data, id) {
         if is_sealed(secret) {
             let Some(key) = key else {
                 return Err(KeyError(format!(
@@ -301,7 +314,7 @@ pub fn open_collection(data: &mut Value, key: Option<&SecretsKey>) -> Result<()>
 
 /// Whether a stored collection definition has a client secret that isn't sealed.
 fn has_plain_secret(data: &mut Value) -> bool {
-    client_secrets(data)
+    client_secrets(data, "")
         .into_iter()
         .any(|(_, s)| s.as_str().is_some_and(|s| !s.is_empty()))
 }
@@ -358,7 +371,7 @@ pub async fn seal_plain_rows(client: &impl GenericClient, key: &SecretsKey) -> R
         if !has_plain_secret(&mut data) {
             continue;
         }
-        seal_collection(&mut data, Some(key));
+        seal_collection(&mut data, Some(key), &id);
         sealed += client
             .execute(
                 "UPDATE _slonbase.collections SET data = $2 WHERE id = $1 AND data = $3",
@@ -455,8 +468,8 @@ pub async fn rekey(
         .await?
     {
         let (id, mut data): (String, Value) = (row.get(0), row.get(1));
-        open_collection(&mut data, from)?;
-        seal_collection(&mut data, to);
+        open_collection(&mut data, from, &id)?;
+        seal_collection(&mut data, to, &id);
         changed += tx
             .execute(
                 "UPDATE _slonbase.collections SET data = $2 WHERE id = $1",
@@ -686,21 +699,26 @@ mod tests {
             { "name": "google", "clientSecret": "g" },
             { "name": "github", "clientSecret": "h" },
         ] } });
-        seal_collection(&mut data, Some(&key));
+        seal_collection(&mut data, Some(&key), "c1");
         assert!(!data.to_string().contains("\"g\""));
         let mut opened = data.clone();
-        open_collection(&mut opened, Some(&key)).unwrap();
+        open_collection(&mut opened, Some(&key), "c1").unwrap();
         assert_eq!(opened["oauth2"]["providers"][1]["clientSecret"], "h");
         // into another collection, or another provider of the same one
+        assert!(open_collection(&mut data.clone(), Some(&key), "c2").is_err());
+        // the id inside the definition doesn't count: only the row's
         let mut other = data.clone();
         other["id"] = json!("c2");
-        assert!(open_collection(&mut other, Some(&key)).is_err());
+        assert!(open_collection(&mut other, Some(&key), "c1").is_ok());
+        let mut forged = data.clone();
+        forged["id"] = json!("c1");
+        assert!(open_collection(&mut forged, Some(&key), "c2").is_err());
         let mut swapped = data.clone();
         let first = swapped["oauth2"]["providers"][0]["clientSecret"].clone();
         swapped["oauth2"]["providers"][1]["clientSecret"] = first;
-        assert!(open_collection(&mut swapped, Some(&key)).is_err());
+        assert!(open_collection(&mut swapped, Some(&key), "c1").is_err());
         // without a key: a configuration error
-        let err = open_collection(&mut data.clone(), None)
+        let err = open_collection(&mut data.clone(), None, "c1")
             .unwrap_err()
             .to_string();
         assert!(err.contains("encrypted"), "{err}");
