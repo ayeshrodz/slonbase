@@ -71,14 +71,14 @@ impl ring::hkdf::KeyType for KeyLen {
 
 /// The AES key of one value: HKDF-SHA256 of the master key with the value's salt.
 fn derive(master: &[u8], salt: &[u8]) -> LessSafeKey {
-    let mut out = [0u8; KEY_LENGTH];
+    let mut out = zeroize::Zeroizing::new([0u8; KEY_LENGTH]);
     ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, salt)
         .extract(master)
         .expand(&[DERIVED_INFO], KeyLen(KEY_LENGTH))
         .expect("HKDF gives 32 bytes")
-        .fill(&mut out)
+        .fill(&mut *out)
         .expect("HKDF gives 32 bytes");
-    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &out).expect("a 32-byte key"))
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &*out).expect("a 32-byte key"))
 }
 
 /// The stored values need a key that wasn't given, or another one: a configuration error,
