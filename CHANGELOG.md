@@ -62,7 +62,8 @@ changes, listed in its **Upgrading** section.
   let anyone make an account, and OTP or OAuth2 there is another way to a token the key's limits
   don't follow. Nor can a key change the mail settings (`smtp`, the sender): a superuser's
   password reset needs no sign-in and goes out by mail, so a key that named the mail server could
-  read the link and sign in as the superuser.
+  read the link and sign in as the superuser. That holds for a project's settings, changed from
+  the main installation, too.
 - **A batch request can't set what a proxy sets (#221).** A request in the body of
   `POST /api/batch` could replace a header of the outer request, or add `X-Forwarded-*`,
   `Forwarded`, `X-Real-IP` and the like, which rules and hooks read as

@@ -136,8 +136,31 @@ pub async fn update(
     })
 }
 
+/// Refuses an API key a settings patch that moves where mail goes (see `update`).
+pub(crate) fn refuse_mail_routing_for_key(
+    auth: &RequestAuth,
+    old: &Value,
+    patch: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    if auth.credential.api_key.is_none() {
+        return Ok(());
+    }
+    let mut new = old.clone();
+    for (section, value) in patch {
+        if let Some(target) = new.get_mut(section) {
+            merge(target, value.clone());
+        }
+    }
+    if changes_mail_routing(old, &new) {
+        return Err(ApiError::forbidden(
+            "An API key can't change the mail settings (smtp, the sender).",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether `new` differs from `old` in the mail server or the sender of the emails.
-fn changes_mail_routing(old: &Value, new: &Value) -> bool {
+pub(crate) fn changes_mail_routing(old: &Value, new: &Value) -> bool {
     let sender = |v: &Value, key: &str| v["meta"][key].clone();
     old["smtp"] != new["smtp"]
         || sender(old, "senderAddress") != sender(new, "senderAddress")
