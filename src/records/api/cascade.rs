@@ -34,7 +34,16 @@ pub(super) fn delete_with_references<'b>(
             )
         };
 
-        for (other, field_name) in registry.references_to(&c.id) {
+        // The relations that delete their records go first, so a record one of them removes no
+        // longer counts against a minimum of another, whatever the order of the collections.
+        let mut references = registry.references_to(&c.id);
+        references.sort_by_key(|(other, name)| {
+            !matches!(
+                other.field(name).map(|f| &f.kind),
+                Some(FieldKind::Relation(o)) if o.cascade_delete
+            )
+        });
+        for (other, field_name) in references {
             let Some(field) = other.field(&field_name) else {
                 continue;
             };

@@ -157,3 +157,59 @@ async fn an_optional_relation_may_end_up_empty() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_cascade_removes_what_a_minimum_would_have_blocked_whatever_the_order() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    for body in [
+        json!({ "id": "pbc_owners000003", "name": "members", "listRule": "", "viewRule": "", "fields": [{ "name": "name", "type": "text" }] }),
+        // `list` comes first and needs two, `owner` (declared after it) deletes the team with it
+        json!({ "name": "teams", "listRule": "", "viewRule": "", "fields": [
+            { "name": "list", "type": "relation", "collectionId": "pbc_owners000003", "maxSelect": 5, "minSelect": 2 },
+            { "name": "owner", "type": "relation", "collectionId": "pbc_owners000003", "maxSelect": 1, "cascadeDelete": true },
+        ] }),
+    ] {
+        let (status, res) = call(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let make = |name: &'static str| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let (_, r) = call(
+                &app,
+                &token,
+                "POST",
+                "/api/collections/members/records",
+                Some(json!({ "name": name })),
+            )
+            .await;
+            r["id"].as_str().unwrap().to_string()
+        }
+    };
+    let (a, b) = (make("a").await, make("b").await);
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/teams/records",
+        Some(json!({ "list": [a, b], "owner": a })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the team goes with its owner, so its minimum isn't left short
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/members/records/{a}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, teams) = call(&app, &token, "GET", "/api/collections/teams/records", None).await;
+    assert_eq!(teams["totalItems"], 0, "{teams}");
+    tdb.drop_db().await;
+}

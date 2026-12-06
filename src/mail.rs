@@ -186,10 +186,10 @@ pub fn wrap(settings: &Settings, body: &str) -> String {
     layout.html.replacen("{CONTENT}", body, 1)
 }
 
-/// Fills `{RECORD:field}` with the record's fields (HTML-escaped). Hidden fields, the password
-/// and the token key stay empty. Done last, in one pass, so a record's values can't bring in
-/// other placeholders.
-pub fn fill_record(template: &str, record: Option<&crate::auth::AuthRecord>) -> String {
+/// Fills `{RECORD:field}` with the record's fields: HTML-escaped for a body (`html`), as they are
+/// (on one line) for a subject. Hidden fields, the password and the token key stay empty. Done
+/// last, in one pass, so a record's values can't bring in other placeholders.
+pub fn fill_record(template: &str, record: Option<&crate::auth::AuthRecord>, html: bool) -> String {
     const OPEN: &str = "{RECORD:";
     if !template.contains(OPEN) {
         return template.to_string();
@@ -216,7 +216,12 @@ pub fn fill_record(template: &str, record: Option<&crate::auth::AuthRecord>) -> 
                 other => other.to_string(),
             })
         });
-        out.push_str(&html_escape(&shown.unwrap_or_default()));
+        let shown = shown.unwrap_or_default();
+        if html {
+            out.push_str(&html_escape(&shown));
+        } else {
+            out.extend(shown.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        }
         rest = &after[end + 1..];
     }
     out.push_str(rest);
@@ -233,8 +238,12 @@ pub fn compose(
     record: Option<&crate::auth::AuthRecord>,
 ) -> (String, String) {
     (
-        fill_record(&render_text(subject, settings, token), record),
-        fill_record(&render(&wrap(settings, body), settings, token), record),
+        fill_record(&render_text(subject, settings, token), record, false),
+        fill_record(
+            &render(&wrap(settings, body), settings, token),
+            record,
+            true,
+        ),
     )
 }
 

@@ -297,6 +297,12 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A subject shows a record's fields as they are (#252).** `{RECORD:field}` was HTML-escaped in
+  a subject too, so a name like `Smith & Co` showed as `Smith &amp; Co`. Bodies stay escaped.
+- **Deleting a record no longer depends on the order of the relations (#253).** The relations that
+  delete their records are handled first, so a record one of them removes doesn't block the delete
+  through the minimum of another.
+
 - **A required relation holds when the two records share an id (#231).** Deleting a record
   referenced by a required relation of another collection was allowed when the referencing record
   had the same id (a `profiles` record with its user's id, say) and blanked the required field.

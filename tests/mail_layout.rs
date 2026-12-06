@@ -123,11 +123,8 @@ async fn layout_placeholders_preview_and_tests() {
     )
     .await;
     let mail = last_mail(&mailer, "ada@example.com").await;
-    // the subject: placeholders, the record's name escaped (and not a placeholder in turn)
-    assert_eq!(
-        mail.subject,
-        "Hi Ada &lt;b&gt;{TOKEN}&lt;/b&gt;, verify for Acme"
-    );
+    // the subject is plain text: the record's name as it is (and not a placeholder in turn)
+    assert_eq!(mail.subject, "Hi Ada <b>{TOKEN}</b>, verify for Acme");
     let html = &mail.html;
     assert!(html.starts_with("<!doctype html>"), "in the layout: {html}");
     assert!(html.contains("Sent by Acme"), "{html}");
