@@ -41,7 +41,8 @@ the collection, the token's kind and the record's own token key, and every reque
 record in the database. So changing a password, deleting the record or
 `POST .../records/{id}/revoke-tokens` ("sign out everywhere") ends all of its tokens at once, on
 every instance. That database lookup is deliberate: a cache would delay revocation.
-Passwords are hashed with bcrypt; OTPs and MFA are available; an encryption key seals the
+Passwords are hashed with bcrypt, or with Argon2id if you turn it on (`security.password_hash`, see
+[password hashes](#password-hashes)); OTPs and MFA are available; an encryption key seals the
 signing secret and the settings' secrets at rest.
 
 **Abuse.** Rate limits (on for new installations) count per address, shared by the instances
@@ -158,12 +159,64 @@ is what is recorded or kept for long:
   [configuration](configuration.md#backups)).
 - **What slonbase stores** uses symmetric cryptography, which quantum computers only weaken by
   half (Grover's algorithm): 256-bit AES-GCM for encrypted settings and backup contents, HMAC-SHA256 for
-  tokens, bcrypt for passwords. RSA and elliptic curves appear only where others choose them: the
+  tokens, bcrypt or Argon2id for passwords. RSA and elliptic curves appear only where others choose them: the
   signatures of OAuth2 providers' tokens and the certificates of the servers slonbase connects
   to, which authenticate a connection as it happens and protect nothing stored.
 
 Changing these costs some performance, so it's left to `[security]`: the `balanced` profile has
 what costs nothing measurable, and `hardened` adds the rest.
+
+## Password hashes
+
+New passwords are hashed with bcrypt (cost 10 for records, 12 for superusers), PocketBase's
+choice, so data moves to and from PocketBase unchanged. `security.password_hash = "argon2id"`
+(on with the hardened profile) writes Argon2id (`$argon2id$v=19$m=19456,t=2,p=1$…`, OWASP's
+minimum) instead: its memory use makes guessing a stolen hash much slower on GPUs and custom
+hardware than bcrypt's 4 KiB working set does, which is what the AI-assisted cracking of leaked
+hashes relies on. Both formats are always verified.
+
+- **Migration is gradual.** A bcrypt hash is rewritten as Argon2id once, in the background,
+  after its owner signs in correctly. Accounts nobody uses stay on bcrypt. Users aren't signed
+  out, and their tokens stay valid (the rewrite is a plain `UPDATE` of the hash, with no hooks
+  and no token key change).
+- **Unknown identities.** A sign-in with an identity that doesn't exist verifies against a dummy
+  hash, so that "no such account" takes as long as "wrong password". While accounts are still
+  being migrated the dummy uses the configured algorithm, so the time of an unknown identity and
+  of a not-yet-migrated account differ (about as much as bcrypt and Argon2id do): an attacker
+  who can measure it can tell which accounts exist and which have signed in since the switch.
+  Until every account you care about has signed in, treat account existence as visible, as it
+  already is through sign-up and password reset in most applications, and keep the sign-in
+  lockout and rate limits on.
+- **Cost under load.** With the default cost a verification holds 19 MiB for its duration and
+  takes about 24 ms on one core of a 4-core test machine, where bcrypt cost 10 takes about 59 ms
+  (cost 12, the superusers', about 229 ms): the default Argon2id is cheaper in CPU than the
+  default bcrypt, but not in memory. One verification per CPU runs at a time and the others
+  queue, so a burst of sign-ins runs at most that many at once. Each takes the memory its own
+  hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
+  the CPU count times the largest accepted cost, not times 19 MiB, and not times the current
+  `argon2_memory_mib` either: a hash keeps the cost it was written with until it is rewritten.
+  A rewrite happens at a sign-in when the hash is bcrypt, or has less memory or fewer passes
+  than the setting; it uses the whole current setting, so it can lower one parameter while
+  raising another. A hash with at least the setting's memory and passes is never rewritten.
+  Raising `argon2_memory_mib` or `argon2_iterations` raises both costs in proportion. Keep the
+  sign-in lockout and rate limits on.
+- **Hashes asking too much are refused.** A hash stored in the database (an import, an
+  `UPDATE`) that asks for more than 256 MiB, 10 passes or 16 lanes, or more than 1 GiB of memory times passes
+  (256 MiB for 4 passes), isn't verified, so a planted hash can't be used to exhaust memory or
+  time. The settings are held to the same product, so a hash this slonbase writes is one it
+  verifies.
+- **Going back.** `bcrypt` again works: Argon2id hashes stay verifiable by this slonbase. A
+  PocketBase, or any other program that reads only bcrypt, can't verify `$argon2id$` hashes:
+  keep `bcrypt` if you may move back, or have those users reset their password.
+- **One-time codes** (OTP) stay on bcrypt: they are short-lived and attempt-limited.
+
+Measured on 4 cores (release build; throughput with 160 verifications queued at once):
+
+| Hash | One verification | Verifications per second |
+|---|---|---|
+| bcrypt, cost 10 (records) | 59 ms | 70 |
+| bcrypt, cost 12 (superusers) | 229 ms | 17 |
+| Argon2id, 19 MiB, 2 passes, 1 lane | 24 ms | 164 |
 
 ## Known limits
 

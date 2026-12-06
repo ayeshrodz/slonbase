@@ -31,6 +31,7 @@ file, and then the defaults.
 | `--backups-encryption-key` | `SLONBASE_BACKUPS_ENCRYPTION_KEY` | `backups.encryption_key` | none (not encrypted) |
 | `--backups-recipient` | `SLONBASE_BACKUPS_RECIPIENT` | `backups.recipient` | none (see [encryption](#backups)): new backups are encrypted for this offline key |
 | `--require-backup-encryption` | `SLONBASE_REQUIRE_BACKUP_ENCRYPTION` | `security.require_backup_encryption` | off (on with the hardened profile): refuse to write unencrypted backups |
+| `--password-hash` | `SLONBASE_PASSWORD_HASH` | `security.password_hash` | `bcrypt` (`argon2id` with the hardened profile): how new passwords are hashed |
 | `--encryption-key` | `SLONBASE_ENCRYPTION_KEY` | `server.encryption_key` | none (settings not encrypted) |
 | `--sql-console` | `SLONBASE_SQL_CONSOLE` | `server.sql_console` | off |
 | `--sql-console-writes` | `SLONBASE_SQL_CONSOLE_WRITES` | `server.sql_console_writes` | off (the console only reads) |
@@ -261,12 +262,36 @@ tls_key_exchange = "hybrid"    # hybrid | pq_required | classical; --tls-key-exc
                                # SLONBASE_TLS_KEY_EXCHANGE (hardened: pq_required)
 require_backup_encryption = false  # refuse unencrypted backups (hardened: true);
                                # --require-backup-encryption, SLONBASE_REQUIRE_BACKUP_ENCRYPTION
+password_hash = "bcrypt"        # bcrypt | argon2id; --password-hash, SLONBASE_PASSWORD_HASH
+                               # (hardened: argon2id)
+argon2_memory_mib = 19         # Argon2id's memory (1 to 256), passes (1 to 10) and lanes (1 to 16)
+argon2_iterations = 2
+argon2_parallelism = 1
 ```
 
 `require_backup_encryption` makes a backup, scheduled or not, fail rather than be written in
 the clear when neither `backups.recipient` nor `backups.encryption_key` is set; so does an
 unencrypted upload. The Health page and `GET /api/settings/warnings` say so
 (`backupsRefused`). See [backup encryption](#backups).
+
+`password_hash` is how a password is hashed when it is set or changed: `bcrypt` (PocketBase's, the
+default) or `argon2id` (OWASP's recommendation, `$argon2id$` hashes). Both kinds are always
+verified, so turning it on breaks no one, and PocketBase hashes imported into a collection keep
+working. With `argon2id`, a bcrypt hash is rewritten as Argon2id in the background right after
+its owner signs in with the right password (a plain `UPDATE` of the hash: it doesn't sign
+anyone out or run hooks), so accounts move over as they are used; nothing is rehashed back to
+bcrypt. Argon2id makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB of memory
+doesn't: with the default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
+cost 10 but holds 19 MiB for its duration, and at most one sign-in per CPU hashes at a time, the
+rest wait, so a burst of logins runs at most that many at once, each using the memory its own
+hash asks for (one stored by someone else, or written under a higher setting, may ask for up to 256 MiB). `argon2_memory_mib`
+times `argon2_iterations` can't exceed 1024 (256 MiB for 4 passes), the most a hash may ask for
+and still be verified.
+Raise `argon2_memory_mib` and `argon2_iterations` only after measuring: see
+[security](security.md#password-hashes). One-time codes (OTP) stay on bcrypt, being short-lived
+and limited in attempts. Going back to `bcrypt` doesn't break accounts either, but an
+installation moved back to PocketBase (or exported to it) can't verify `$argon2id$` hashes: let
+those users reset their password, or keep `bcrypt` if you may need that.
 
 `tls_key_exchange` is the key exchange of slonbase's TLS connections out: to PostgreSQL, SMTP,
 S3, OAuth2 providers and webhooks.

@@ -71,9 +71,58 @@ pub struct SecurityConfig {
     /// `backups.recipient`). Unset: off, or on with the hardened profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub require_backup_encryption: Option<bool>,
+    /// How new passwords are hashed (see [`crate::passwords`]): `bcrypt` (PocketBase's) or
+    /// `argon2id`. Unset: `bcrypt`, or `argon2id` with the hardened profile. Hashes made
+    /// either way are always verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password_hash: Option<PasswordHash>,
+    /// Argon2id's memory in MiB (1 to 256) [default: 19, OWASP's].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argon2_memory_mib: Option<u32>,
+    /// Argon2id's passes (1 to 10) [default: 2].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argon2_iterations: Option<u32>,
+    /// Argon2id's lanes (1 to 16) [default: 1].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argon2_parallelism: Option<u32>,
+}
+
+/// The algorithm new passwords are hashed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordHash {
+    Bcrypt,
+    Argon2id,
+}
+
+impl PasswordHash {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "bcrypt" => Some(PasswordHash::Bcrypt),
+            "argon2id" => Some(PasswordHash::Argon2id),
+            _ => None,
+        }
+    }
 }
 
 impl SecurityConfig {
+    /// The algorithm new passwords are hashed with.
+    pub fn password_hash(&self) -> PasswordHash {
+        self.password_hash.unwrap_or(match self.profile {
+            SecurityProfile::Balanced => PasswordHash::Bcrypt,
+            SecurityProfile::Hardened => PasswordHash::Argon2id,
+        })
+    }
+
+    /// Argon2id's cost: memory in KiB, passes and lanes.
+    pub fn argon2_params(&self) -> (u32, u32, u32) {
+        (
+            self.argon2_memory_mib.unwrap_or(19).saturating_mul(1024),
+            self.argon2_iterations.unwrap_or(2),
+            self.argon2_parallelism.unwrap_or(1),
+        )
+    }
+
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -425,6 +474,8 @@ pub struct Overrides {
     pub tls_key_exchange: Option<String>,
     /// `security.require_backup_encryption`.
     pub require_backup_encryption: Option<bool>,
+    /// `security.password_hash`: `bcrypt` or `argon2id`.
+    pub password_hash: Option<String>,
 }
 
 /// The result of loading the configuration.
@@ -456,6 +507,7 @@ pub struct Loaded {
 pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
     let loaded = read(path, overrides)?;
     crate::tls::configure(loaded.effective.security.key_exchange());
+    crate::passwords::configure(&loaded.effective.security);
     Ok(loaded)
 }
 
@@ -580,6 +632,38 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     }
     if let Some(required) = overrides.require_backup_encryption {
         effective.security.require_backup_encryption = Some(required);
+    }
+    if let Some(algorithm) = overrides.password_hash.as_deref() {
+        effective.security.password_hash =
+            Some(PasswordHash::parse(algorithm).with_context(|| {
+                format!("the password hash must be bcrypt or argon2id, not {algorithm:?}")
+            })?);
+    }
+    let security = &effective.security;
+    for (name, value, range) in [
+        ("argon2_memory_mib", security.argon2_memory_mib, 1..=256),
+        ("argon2_iterations", security.argon2_iterations, 1..=10),
+        ("argon2_parallelism", security.argon2_parallelism, 1..=16),
+    ] {
+        if let Some(value) = value
+            && !range.contains(&value)
+        {
+            anyhow::bail!(
+                "security.{name} must be between {} and {}",
+                range.start(),
+                range.end()
+            );
+        }
+    }
+
+    // A hash this slonbase writes has to be one it verifies: see `passwords::MAX_WORK_KIB`.
+    let (memory_kib, passes, _) = security.argon2_params();
+    if u64::from(memory_kib) * u64::from(passes) > crate::passwords::MAX_WORK_KIB {
+        anyhow::bail!(
+            "security.argon2_memory_mib times security.argon2_iterations must not exceed {} \
+             (e.g. 256 MiB for 4 passes)",
+            crate::passwords::MAX_WORK_KIB / 1024
+        );
     }
 
     if effective.database.max_connections == 0 {
@@ -740,6 +824,8 @@ mod tests {
             "profile",
             "tls_key_exchange",
             "require_backup_encryption",
+            "password_hash",
+            "argon2",
             "recipient",
         ] {
             assert!(!written.contains(key), "{key} in:\n{written}");
@@ -796,6 +882,66 @@ mod tests {
             ..Overrides::default()
         };
         assert!(read("", bad).is_err());
+    }
+
+    #[test]
+    fn security_password_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let read = |body: &str, overrides: Overrides| {
+            fs::write(&path, body).unwrap();
+            read(&path, overrides)
+        };
+        let hash = |l: Loaded| l.effective.security.password_hash();
+        assert_eq!(
+            hash(read("", Overrides::default()).unwrap()),
+            PasswordHash::Bcrypt
+        );
+        let hardened = "[security]\nprofile = \"hardened\"\n";
+        assert_eq!(
+            hash(read(hardened, Overrides::default()).unwrap()),
+            PasswordHash::Argon2id
+        );
+        // a setting wins over the profile, and a flag over the file
+        let both = "[security]\nprofile = \"hardened\"\npassword_hash = \"bcrypt\"\n";
+        assert_eq!(
+            hash(read(both, Overrides::default()).unwrap()),
+            PasswordHash::Bcrypt
+        );
+        let flag = Overrides {
+            password_hash: Some("argon2id".into()),
+            ..Overrides::default()
+        };
+        assert_eq!(hash(read(both, flag).unwrap()), PasswordHash::Argon2id);
+        let bad = Overrides {
+            password_hash: Some("md5".into()),
+            ..Overrides::default()
+        };
+        assert!(read("", bad).is_err());
+        assert!(
+            read(
+                "[security]\npassword_hash = \"scrypt\"\n",
+                Overrides::default()
+            )
+            .is_err()
+        );
+        // the cost has to stay in a range a login can afford
+        for body in [
+            "[security]\nargon2_memory_mib = 0\n",
+            "[security]\nargon2_memory_mib = 257\n",
+            "[security]\nargon2_iterations = 11\n",
+            "[security]\nargon2_parallelism = 17\n",
+            // each is allowed alone, but the verifier refuses the product (1 GiB of passes)
+            "[security]\nargon2_memory_mib = 256\nargon2_iterations = 5\n",
+        ] {
+            assert!(read(body, Overrides::default()).is_err(), "{body}");
+        }
+        let tuned = read(
+            "[security]\nargon2_memory_mib = 64\nargon2_iterations = 3\nargon2_parallelism = 2\n",
+            Overrides::default(),
+        )
+        .unwrap();
+        assert_eq!(tuned.effective.security.argon2_params(), (64 * 1024, 3, 2));
     }
 
     #[test]
