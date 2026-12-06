@@ -78,7 +78,7 @@ async fn layout_placeholders_preview_and_tests() {
         &[],
         Some(json!({
             "email": "ada@example.com", "password": "first-password", "passwordConfirm": "first-password",
-            "name": "Ada <b>{TOKEN}</b>", "secret": "s3cr3t-value"
+            "name": "Ada \"A\" & <b>{TOKEN}</b>\nline2", "secret": "s3cr3t-value"
         })),
     )
     .await;
@@ -124,12 +124,17 @@ async fn layout_placeholders_preview_and_tests() {
     .await;
     let mail = last_mail(&mailer, "ada@example.com").await;
     // the subject is plain text: the record's name as it is (and not a placeholder in turn)
-    assert_eq!(mail.subject, "Hi Ada <b>{TOKEN}</b>, verify for Acme");
+    assert_eq!(
+        mail.subject,
+        "Hi Ada \"A\" & <b>{TOKEN}</b> line2, verify for Acme"
+    );
     let html = &mail.html;
     assert!(html.starts_with("<!doctype html>"), "in the layout: {html}");
     assert!(html.contains("Sent by Acme"), "{html}");
     assert!(
-        html.contains("Hello Ada &lt;b&gt;{TOKEN}&lt;/b&gt; [] [] [] []"),
+        html.contains(
+            "Hello Ada &quot;A&quot; &amp; &lt;b&gt;{TOKEN}&lt;/b&gt;\nline2 [] [] [] []"
+        ),
         "{html}"
     );
     assert!(!html.contains("s3cr3t-value"), "hidden fields stay out");

@@ -213,3 +213,66 @@ async fn a_cascade_removes_what_a_minimum_would_have_blocked_whatever_the_order(
     assert_eq!(teams["totalItems"], 0, "{teams}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_block_by_a_minimum_undoes_what_a_cascade_deleted() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    for body in [
+        json!({ "id": "pbc_owners000004", "name": "people", "listRule": "", "viewRule": "", "fields": [{ "name": "name", "type": "text" }] }),
+        json!({ "name": "cards", "listRule": "", "viewRule": "", "fields": [
+            { "name": "owner", "type": "relation", "collectionId": "pbc_owners000004", "maxSelect": 1, "cascadeDelete": true },
+        ] }),
+        json!({ "name": "crews", "listRule": "", "viewRule": "", "fields": [
+            { "name": "members", "type": "relation", "collectionId": "pbc_owners000004", "maxSelect": 5, "minSelect": 2 },
+        ] }),
+    ] {
+        let (status, res) = call(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let mut ids = Vec::new();
+    for name in ["a", "b"] {
+        let (_, r) = call(
+            &app,
+            &token,
+            "POST",
+            "/api/collections/people/records",
+            Some(json!({ "name": name })),
+        )
+        .await;
+        ids.push(r["id"].as_str().unwrap().to_string());
+    }
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/cards/records",
+        Some(json!({ "owner": ids[0] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/crews/records",
+        Some(json!({ "members": ids })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the crew keeps two members, so the delete is refused, and the card it removed comes back
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/people/records/{}", ids[0]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (_, cards) = call(&app, &token, "GET", "/api/collections/cards/records", None).await;
+    assert_eq!(cards["totalItems"], 1, "{cards}");
+    tdb.drop_db().await;
+}

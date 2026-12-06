@@ -220,13 +220,37 @@ pub fn fill_record(template: &str, record: Option<&crate::auth::AuthRecord>, htm
         if html {
             out.push_str(&html_escape(&shown));
         } else {
-            out.extend(shown.chars().map(|c| if c.is_control() { ' ' } else { c }));
+            out.push_str(&subject_text(&shown));
         }
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
 }
+
+/// A value as part of a subject: on one line (controls, bidi controls and line separators become
+/// spaces, runs of spaces one), and at most [`SUBJECT_VALUE_MAX`] characters.
+pub(crate) fn subject_text(value: &str) -> String {
+    let spaced: String = value
+        .chars()
+        .map(|c| {
+            let odd = c.is_control()
+                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2028}' | '\u{2029}' | '\u{2066}'..='\u{2069}');
+            if odd { ' ' } else { c }
+        })
+        .collect();
+    let mut out = String::new();
+    for word in spaced.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out.chars().take(SUBJECT_VALUE_MAX).collect()
+}
+
+/// The most a record's field or the sign-in's details add to a subject.
+const SUBJECT_VALUE_MAX: usize = 200;
 
 /// A template made into a message's subject and HTML: placeholders filled, the body in the
 /// layout, then the record's fields.
@@ -418,5 +442,14 @@ mod tests {
         settings.mail_layout.enabled = true;
         settings.mail_layout.html = "<div>{CONTENT}</div><div>{CONTENT}</div>".into();
         assert_eq!(wrap(&settings, "x"), "<div>x</div><div>{CONTENT}</div>");
+    }
+
+    #[test]
+    fn a_value_in_a_subject_is_one_short_plain_line() {
+        assert_eq!(
+            subject_text("Smith & \"Co\" <b>\r\nx\u{202E}y\u{2028}z   "),
+            "Smith & \"Co\" <b> x y z"
+        );
+        assert_eq!(subject_text(&"a".repeat(500)).chars().count(), 200);
     }
 }

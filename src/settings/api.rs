@@ -353,18 +353,16 @@ pub async fn test_email(
 
 /// A template filled with sample values (for the test email and the preview).
 pub(super) fn sample_mail(settings: &Settings, subject: &str, body: &str) -> (String, String) {
-    let sample = |text: &str| {
+    let info = crate::records::auth_api::alert_info("127.0.0.1", "Test client");
+    let sample = |text: &str, info: &str| {
         text.replace("{OTP}", "123456")
             .replace("{OTP_ID}", "OTP_ID")
-            .replace(
-                "{ALERT_INFO}",
-                &crate::records::auth_api::alert_info("127.0.0.1", "Test client"),
-            )
+            .replace("{ALERT_INFO}", info)
     };
     crate::mail::compose(
         settings,
-        &sample(subject),
-        &sample(body),
+        &sample(subject, &crate::mail::subject_text(&info)),
+        &sample(body, &crate::mail::html_escape(&info)),
         "TEST_TOKEN",
         None,
     )

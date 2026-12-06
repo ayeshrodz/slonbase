@@ -297,13 +297,19 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- **A subject shows a record's fields as they are (#252).** `{RECORD:field}` was HTML-escaped in
-  a subject too, so a name like `Smith & Co` showed as `Smith &amp; Co`. Bodies stay escaped.
+- **A mail subject shows a record's fields as they are (#252).** `{RECORD:field}` (and
+  `{ALERT_INFO}`) was HTML-escaped in a subject too, so a name like `Smith & Co` showed as
+  `Smith &amp; Co`. Bodies stay escaped. In a subject a value is one line of plain text: control
+  and bidi characters and line separators become spaces, runs of spaces one, at most 200
+  characters. The sign-in details of `{ALERT_INFO}` drop `{` and `}`, so they can't bring in a
+  placeholder.
 - **A relation's minimum no longer blocks a delete that another relation to the same record
   would cascade (#253).** The relations that delete their records are handled first, so a record
   one of them removes doesn't block the delete through the minimum of another relation to the
   deleted record. A required relation between two records that are both removed by the cascade
-  can still depend on which is deleted first.
+  can still depend on which is deleted first. The deletes a cascade makes (and their hooks and
+  realtime events) now come before a blocking minimum of another relation, so a block rolls them
+  back after a hook with an outside effect may have run.
 
 - **A required relation holds when the two records share an id (#231).** Deleting a record
   referenced by a required relation of another collection was allowed when the referencing record
