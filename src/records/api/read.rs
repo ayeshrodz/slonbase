@@ -279,7 +279,7 @@ pub async fn view(
         .on_record_view_request
         .trigger(Some(&c), e, |e| async { Ok(e) })
         .await?;
-    record_response(&core, e, &query).await
+    record_response(&core, e, &query, false).await
 }
 /// The request's parsed `fields` parameter; a 400 like PocketBase's when it can't be parsed.
 pub(super) fn fields_param(

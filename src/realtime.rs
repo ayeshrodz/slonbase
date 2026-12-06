@@ -1319,6 +1319,7 @@ async fn render(
         c,
         record.clone(),
         &target.topic.query,
+        false,
     )
     .await
     {

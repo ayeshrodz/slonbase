@@ -10,7 +10,7 @@
 //! back-relations) for the caller, and returned with the same field visibility as a
 //! direct request. Unknown or forbidden paths are skipped, as in PocketBase.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -39,6 +39,14 @@ const MAX_NODES: usize = 24;
 /// others refer to is copied into each of them, and a path that goes back and forth between two
 /// collections multiplies the copies at every step.
 const MAX_EXPANDED: usize = 50_000;
+
+/// What a request is told when it asks for more than [`MAX_EXPANDED`].
+pub const BUDGET_MESSAGE: &str = "The expand parameter would return too many records. Expand fewer relations, or fewer records at once.";
+
+/// Whether `err` is the refusal for asking for too many expanded records.
+pub fn is_budget_error(err: &ApiError) -> bool {
+    err.message == BUDGET_MESSAGE
+}
 
 /// A parsed `expand` parameter.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -95,13 +103,12 @@ impl Context<'_> {
                 _ => 0,
             }
         }
+        let size = weight(record);
         let total = self
             .expanded
-            .fetch_add(weight(record), std::sync::atomic::Ordering::Relaxed);
-        if total >= MAX_EXPANDED {
-            return Err(ApiError::bad_request(
-                "The expand parameter would return too many records. Expand fewer relations, or fewer records at once.",
-            ));
+            .fetch_add(size, std::sync::atomic::Ordering::Relaxed);
+        if total + size > MAX_EXPANDED {
+            return Err(ApiError::bad_request(BUDGET_MESSAGE));
         }
         Ok(())
     }
@@ -231,9 +238,13 @@ pub fn apply<'a>(
             .await?;
             apply(ctx, source.clone(), &mut related, children).await?;
 
+            let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
             let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
             for r in related {
                 for id in values::as_strings(r.get(&field.name).unwrap_or(&Value::Null)) {
+                    if !requested.contains(id.as_str()) {
+                        continue;
+                    }
                     ctx.charge(&r)?;
                     grouped.entry(id).or_default().push(r.clone());
                 }
@@ -315,6 +326,38 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parser_stops_at_the_node_limit() {
+        fn count(t: &Tree) -> usize {
+            t.0.values().map(|c| 1 + count(c)).sum()
+        }
+        // 30 distinct names: only MAX_NODES are kept
+        let many = (0..30)
+            .map(|i| format!("r{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(count(&Tree::parse(&many)), MAX_NODES);
+        // paths that share a prefix cost one node for the shared part
+        let shared = Tree::parse("a.b,a.c,a.b.d");
+        assert_eq!(count(&shared), 4);
+        // a path that already exists is still read after the limit is reached
+        let raw = format!("{many},r0.deeper");
+        let tree = Tree::parse(&raw);
+        assert_eq!(count(&tree), MAX_NODES);
+        assert!(
+            !tree.0["r0"].0.contains_key("deeper"),
+            "a new node past the limit is dropped"
+        );
+        let raw = format!(
+            "{},r0",
+            (0..MAX_NODES)
+                .map(|i| format!("r{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(count(&Tree::parse(&raw)), MAX_NODES);
+    }
 
     #[test]
     fn parses_expand() {

@@ -174,6 +174,9 @@ pub(crate) async fn enrich(
 }
 
 /// A single record response, enriched and with `expand` applied.
+///
+/// After a write (`committed`) a refused `expand` must not turn a saved record into an
+/// error: the client would retry and save it twice, so the record comes back without it.
 pub(crate) async fn respond(
     core: &Arc<Core>,
     auth: &RequestAuth,
@@ -181,10 +184,19 @@ pub(crate) async fn respond(
     c: &Arc<Collection>,
     record: Value,
     query: &HashMap<String, String>,
+    committed: bool,
 ) -> Result<Value, ApiError> {
     let mut records = [record];
     enrich(core, request, c, &mut records).await?;
-    expand_records(core, auth, request, c, &mut records, query).await?;
+    let before = committed.then(|| records.clone());
+    match expand_records(core, auth, request, c, &mut records, query).await {
+        Err(e) if committed && expand::is_budget_error(&e) => {
+            if let Some(before) = before {
+                records = before;
+            }
+        }
+        other => other?,
+    }
     let [record] = records;
     Ok(record)
 }
@@ -195,6 +207,7 @@ async fn record_response(
     core: &Arc<Core>,
     e: RecordRequestEvent,
     query: &HashMap<String, String>,
+    committed: bool,
 ) -> Result<Response, ApiError> {
     if let Some(response) = e.response {
         return Ok(response);
@@ -206,6 +219,7 @@ async fn record_response(
         &e.collection,
         Value::Object(e.record),
         query,
+        committed,
     )
     .await?;
     // (`fields` is applied by `picker::layer`)
@@ -224,7 +238,7 @@ pub async fn create(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     let e = create_request(&core, &collection, &query, &method, &headers, auth, input).await?;
-    record_response(&core, e, &query).await
+    record_response(&core, e, &query, true).await
 }
 
 /// Creates a record as a create request does, request hooks included.
@@ -382,7 +396,7 @@ pub async fn update(
             Ok(e)
         })
         .await?;
-    record_response(&core, e, &query).await
+    record_response(&core, e, &query, true).await
 }
 
 /// `DELETE /api/collections/{collection}/records/{id}`

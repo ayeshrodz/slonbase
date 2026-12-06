@@ -171,6 +171,10 @@ else
         ( umask 077 && mkdir "$STATE_DIR" )
     fi
     [ ! -L "$STATE" ] || die "$STATE is a symbolic link. Remove it and run this again."
+    if [ ! -e "$STATE" ] && [ -f /etc/slonbase/install.env ]; then
+        # the slonbase service user can write there, so its content is not trusted
+        die "an earlier version of this script left /etc/slonbase/install.env. If you trust it, move it with: install -m 600 -o root /etc/slonbase/install.env $STATE && rm /etc/slonbase/install.env . Otherwise remove it (and the role \"$DB_USER\", if it was created) and run this again."
+    fi
     role_exists=$(pg -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")
     db_exists=$(pg -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")
     if [ -s "$STATE" ]; then
@@ -196,8 +200,8 @@ else
     fi
     if [ "$role_exists" != 1 ]; then
         # the SQL goes in on stdin: a password in the command line shows in the process list
-        # (the password is a psql variable, quoted by psql, never part of the text)
-        printf 'CREATE ROLE "%s" LOGIN PASSWORD :'"'pw'"'\n' "$DB_USER" | pg -d postgres -v pw="$DB_PASSWORD"
+        # (the password is hex only, checked above or made by random_hex, so it needs no quoting)
+        printf "CREATE ROLE \"%s\" LOGIN PASSWORD '%s'\n" "$DB_USER" "$DB_PASSWORD" | pg -d postgres
     fi
     if [ "$db_exists" != 1 ]; then
         pg -d postgres -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
