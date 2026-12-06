@@ -1356,7 +1356,9 @@ async fn render(
         .query
         .get("expand")
         .filter(|e| !e.trim().is_empty())
-        .map(|e| format!("{}\u{1f}{e}", c.id));
+        // the topic as subscribed (its record and options), as what an `expand` costs depends
+        // on the record it is for
+        .map(|_| target.topic.raw.clone());
     let mut query = std::borrow::Cow::Borrowed(&target.topic.query);
     if let Some(key) = &key
         && (spent.load(Relaxed) > budget.copies
@@ -1382,11 +1384,17 @@ async fn render(
                 .expand_refused
                 .lock()
                 .expect("expand refusals lock");
-            if refused.len() < MAX_SUBSCRIPTIONS && refused.insert(key.clone()) {
-                tracing::warn!(
-                    collection = %c.name,
-                    "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
-                );
+            if refused.len() < MAX_SUBSCRIPTIONS {
+                if refused.insert(key.clone()) {
+                    tracing::warn!(
+                        collection = %c.name,
+                        "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
+                    );
+                }
+            } else if !refused.contains(key) {
+                // nothing more can be remembered: this event's budget is taken instead, so that
+                // the client's other topics don't each pay for a refusal again
+                spent.fetch_add(budget.copies + 1, Relaxed);
             }
         }
         query.to_mut().remove("expand");

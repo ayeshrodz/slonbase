@@ -1713,6 +1713,120 @@ async fn a_subscription_cannot_make_every_event_pay_for_a_huge_expand() {
 }
 
 #[tokio::test]
+async fn a_refused_expand_is_remembered_for_its_own_topic_only() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "id": "pbc_people000001", "name": "people", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "name", "type": "text" }],
+        })),
+    )
+    .await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts", "listRule": "", "viewRule": "",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "author", "type": "relation", "collectionId": "pbc_people000001", "maxSelect": 1 },
+            ],
+        })),
+    )
+    .await;
+    let person = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({ "name": "p" })),
+    )
+    .await;
+    let author = person["id"].as_str().unwrap().to_string();
+    for i in 0..60 {
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": format!("t{i}"), "author": author })),
+        )
+        .await;
+    }
+    let other = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/people/records",
+        Some(json!({ "name": "q" })),
+    )
+    .await;
+    let small = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(json!({ "title": "small", "author": other["id"] })),
+    )
+    .await;
+    let big = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(json!({ "title": "big", "author": author })),
+    )
+    .await;
+    let options =
+        json!({ "query": { "expand": "author.posts_via_author.author.posts_via_author" } });
+    let topics = [
+        topic_with_options(
+            &format!("posts/{}", big["id"].as_str().unwrap()),
+            options.clone(),
+        ),
+        topic_with_options(&format!("posts/{}", small["id"].as_str().unwrap()), options),
+    ];
+    let mut client = Stream::open(&app).await;
+    subscribe(&app, None, &client.client_id, &[&topics[0], &topics[1]]).await;
+    for i in 0..3 {
+        for (record, expanded) in [(&big, false), (&small, true)] {
+            let id = record["id"].as_str().unwrap();
+            as_admin(
+                &app,
+                &admin,
+                "PATCH",
+                &format!("/api/collections/posts/records/{id}"),
+                Some(json!({ "title": format!("v{i}") })),
+            )
+            .await;
+            let data = loop {
+                let (_, data) = client.expect().await;
+                if data["record"]["id"] == json!(id)
+                    && data["record"]["title"] == json!(format!("v{i}"))
+                {
+                    break data;
+                }
+            };
+            // the topic for the record with a huge `expand` is refused, the other is not
+            assert_eq!(
+                data["record"].get("expand").is_some(),
+                expanded,
+                "{i}: {data}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_heavy_topic_is_refused_for_itself_whatever_the_client_has_other_topics() {
     let Some(tdb) = TestDb::create().await else {
         return;
