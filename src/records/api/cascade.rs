@@ -34,8 +34,9 @@ pub(super) fn delete_with_references<'b>(
             )
         };
 
-        // The relations that delete their records go first, so a record one of them removes no
-        // longer counts against a minimum of another, whatever the order of the collections.
+        // The relations to this record that delete their records go first, so a record one of
+        // them removes no longer counts against a minimum of another relation to it (a required
+        // relation between two records the cascade removes can still depend on their order).
         let mut references = registry.references_to(&c.id);
         references.sort_by_key(|(other, name)| {
             !matches!(
