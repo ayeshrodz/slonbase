@@ -834,3 +834,119 @@ async fn sql_console_runs_as_its_role() {
     )
     .await;
 }
+
+/// `server.sql_console_url`: the console runs on a login of its own, which a statement can't
+/// leave (`SET ROLE`, `RESET ROLE` and `set_config('role', ...)` change nothing about it).
+#[tokio::test]
+async fn sql_console_cannot_leave_its_login() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_first, token, _dir) = ready_app(&tdb).await;
+    let login = "console_login_test";
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "DROP ROLE IF EXISTS {login};
+             CREATE ROLE {login} LOGIN PASSWORD 'console-pw-1';
+             GRANT USAGE ON SCHEMA slonbase TO {login};"
+        ))
+        .await
+        .unwrap();
+    let (_dir0, config) = temp_config();
+    std::fs::write(&config, "[server]\nsql_console = true\n").unwrap();
+    let before = new_app(&config, Some(tdb.url.clone()));
+    before.bootstrap().await.unwrap();
+    let (status, res) = admin(
+        &before,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    client
+        .batch_execute(&format!("GRANT SELECT ON slonbase.posts TO {login};"))
+        .await
+        .unwrap();
+    drop(before);
+
+    let console_url = tdb
+        .url
+        .replacen("postgres:postgres@", &format!("{login}:console-pw-1@"), 1);
+    let (_dir1, config) = temp_config();
+    std::fs::write(
+        &config,
+        format!("[server]\nsql_console = true\nsql_console_writes = true\nsql_console_url = \"{console_url}\"\n"),
+    )
+    .unwrap();
+    let app = new_app(&config, Some(tdb.url.clone()));
+    app.bootstrap().await.unwrap();
+    let sql = |query: &str| Some(json!({ "query": query }));
+
+    // what the login may read works
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/sql",
+        sql("SELECT count(*) FROM posts"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // and what it may not stays out of reach, whatever the statement does with roles
+    for query in [
+        "SELECT count(*) FROM _superusers",
+        "RESET ROLE; SELECT count(*) FROM _superusers",
+        "SET ROLE NONE; SELECT count(*) FROM _superusers",
+        "SELECT set_config('role', 'none', true), (SELECT count(*) FROM _superusers)",
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/sql", sql(query)).await;
+        assert!(!status.is_success(), "{query}: {res}");
+        assert!(
+            res.to_string().contains("permission denied"),
+            "{query}: {res}"
+        );
+    }
+    // a view's query is tried and saved on the login too
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/meta/dry-run-view",
+        Some(json!({ "query": "SELECT id, email FROM _superusers" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res.to_string().contains("permission denied"), "{res}");
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/meta/dry-run-view",
+        Some(json!({ "query": "SELECT id, title FROM posts" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "secrets", "type": "view", "viewQuery": "SELECT id, email FROM _superusers" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    drop(app);
+    client
+        .batch_execute(&format!(
+            "REVOKE ALL ON slonbase.posts FROM {login}; REVOKE ALL ON SCHEMA slonbase FROM {login};"
+        ))
+        .await
+        .unwrap();
+    tdb.drop_db().await;
+    let _ = client
+        .batch_execute(&format!("DROP ROLE IF EXISTS {login}"))
+        .await;
+}

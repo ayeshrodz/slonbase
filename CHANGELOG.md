@@ -54,6 +54,15 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **The SQL console can run on a login of its own (#217).** `server.sql_console_url`
+  (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`) is a connection URL for a PostgreSQL login
+  with only the privileges the console should have. The console's statements and the checks of a
+  view's query (`dry-run-view`, creating or changing a view) run on connections of that login,
+  which a statement can't leave: `RESET ROLE` and `set_config('role', ...)` undo `SET ROLE`, not a
+  login. `sql_console_role` stays, and is still what a collections import checks its new view
+  queries with; the docs say which of the two guards against mistakes and which against an
+  owner.
+
 - **Hardening of four smaller things (#230).** An SVG upload is checked by element name, so
   `<svg:script>`, an `<set>` followed by a tab or a newline, and `data:image/svg+xml` inside it are
   refused; the hook file natives (`$os.readFile`, the template reader) open a file once and read at

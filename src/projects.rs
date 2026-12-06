@@ -1318,6 +1318,7 @@ pub fn project_config(
         effective.database.url = Some(url);
         // a connected database is reached directly, not through the main server's pooler
         effective.database.listen_url = None;
+        effective.server.sql_console_url = None;
         effective.database.dbname = None;
         effective.database.user = None;
     } else {

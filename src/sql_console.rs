@@ -260,11 +260,7 @@ pub(crate) async fn execute(
         ));
     };
 
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = console_client(core).await?;
     let outcome = run_on(&mut client, core, query, &keyword, writes, max_rows).await;
     // the query may have changed the session (SET, temporary tables): close the connection
     // rather than hand it to another request
@@ -276,12 +272,47 @@ pub(crate) async fn execute(
 /// console runs, and every other SQL a superuser writes (a view's query, tried or saved), runs
 /// with that role's privileges.
 pub(crate) fn console_role(core: &crate::core::Core) -> Option<String> {
+    // (with a login of its own, nothing is switched: the connection already is that login)
+    if core.sql_console_pool.is_some() {
+        return None;
+    }
+    role_switch(core)
+}
+
+/// `SET LOCAL ROLE` to `sql_console_role`, whether or not the console has a login of its own:
+/// a collections import checks its new view queries inside its own transaction, where the
+/// console's connections can't see the collections it creates, so it can only switch roles.
+pub(crate) fn role_switch(core: &crate::core::Core) -> Option<String> {
     core.sql_console_role.as_deref().map(|role| {
         format!(
             "SET LOCAL ROLE {}",
             crate::filter::compile::quote_ident(role)
         )
     })
+}
+
+/// Whether the console's statements, and a view query's checks, are confined: to a role
+/// (`sql_console_role`) or to a login of its own (`sql_console_url`).
+pub(crate) fn confined(core: &crate::core::Core) -> bool {
+    core.sql_console_role.is_some() || core.sql_console_pool.is_some()
+}
+
+/// A connection for what the console runs: one of the console's login when it has one, else
+/// one of the installation's pool.
+pub(crate) async fn console_client(
+    core: &crate::core::Core,
+) -> Result<deadpool_postgres::Object, ApiError> {
+    match &core.sql_console_pool {
+        Some(pool) => pool
+            .get()
+            .await
+            .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e))),
+        None => core
+            .db()
+            .get()
+            .await
+            .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e))),
+    }
 }
 
 async fn run_on(

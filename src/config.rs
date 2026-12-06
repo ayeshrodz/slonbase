@@ -300,6 +300,12 @@ pub struct ServerConfig {
     /// slonbase's role must be a member of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sql_console_role: Option<String>,
+    /// A connection URL for a PostgreSQL login that has only the privileges the SQL console
+    /// should have. The console's statements (and a view query's checks) then run on
+    /// connections of that login, which a statement can't leave (`SET ROLE` can be undone,
+    /// a login can't). Not set: they run as slonbase's own login, as `sql_console_role` says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql_console_url: Option<String>,
     /// Gzips JSON answers for clients that take it (on by default; answers carrying tokens
     /// never are). Turn it off when bandwidth costs nothing, to save its CPU.
     #[serde(skip_serializing_if = "is_true")]
@@ -362,6 +368,7 @@ impl Default for ServerConfig {
             sql_console: false,
             sql_console_writes: false,
             sql_console_role: None,
+            sql_console_url: None,
             compression: true,
             dev: false,
             metrics_bind: None,
@@ -458,6 +465,7 @@ pub struct Overrides {
     pub sql_console: Option<bool>,
     pub sql_console_writes: Option<bool>,
     pub sql_console_role: Option<String>,
+    pub sql_console_url: Option<String>,
     pub compression: Option<bool>,
     pub dev: bool,
     pub hooks_dir: Option<PathBuf>,
@@ -579,6 +587,17 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     }
     if let Some(role) = overrides.sql_console_role {
         effective.server.sql_console_role = Some(role);
+    }
+    if let Some(url) = overrides.sql_console_url {
+        effective.server.sql_console_url = Some(url);
+    }
+    if effective
+        .server
+        .sql_console_url
+        .as_deref()
+        .is_some_and(|url| url.trim().is_empty())
+    {
+        anyhow::bail!("server.sql_console_url must be a PostgreSQL connection URL");
     }
     if let Some(role) = effective.server.sql_console_role.as_deref()
         && (role.is_empty() || role.len() > 63)

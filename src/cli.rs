@@ -136,9 +136,20 @@ struct Cli {
     /// Run the SQL console's statements as this PostgreSQL role (`SET LOCAL ROLE`), e.g. a
     /// role that can only read; slonbase's own role must be a member of it. This guards against
     /// mistakes by the owners who use the console, not against them: a statement can switch
-    /// back to slonbase's role (`RESET ROLE`).
+    /// back to slonbase's role (`RESET ROLE`). For that, use `--sql-console-url`.
     #[arg(long, global = true, env = "SLONBASE_SQL_CONSOLE_ROLE")]
     sql_console_role: Option<String>,
+
+    /// Run the SQL console's statements on connections of a PostgreSQL login that has only the
+    /// privileges the console should have (a URL like `postgres://console:pw@host/db`). Unlike
+    /// `--sql-console-role`, a statement can't switch back to slonbase's own login.
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_SQL_CONSOLE_URL",
+        hide_env_values = true
+    )]
+    sql_console_url: Option<String>,
 
     /// Don't gzip JSON answers (saves their CPU where bandwidth costs nothing).
     #[arg(long, global = true, env = "SLONBASE_NO_COMPRESSION")]
@@ -431,6 +442,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         sql_console: cli.sql_console.then_some(true),
         sql_console_writes: cli.sql_console_writes.then_some(true),
         sql_console_role: cli.sql_console_role,
+        sql_console_url: cli.sql_console_url,
         compression: cli.no_compression.then_some(false),
         dev: cli.dev,
         hooks_dir: cli.hooks_dir,

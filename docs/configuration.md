@@ -36,6 +36,7 @@ file, and then the defaults.
 | `--sql-console` | `SLONBASE_SQL_CONSOLE` | `server.sql_console` | off |
 | `--sql-console-writes` | `SLONBASE_SQL_CONSOLE_WRITES` | `server.sql_console_writes` | off (the console only reads) |
 | `--sql-console-role` | `SLONBASE_SQL_CONSOLE_ROLE` | `server.sql_console_role` | none (slonbase's own role) |
+| `--sql-console-url` | `SLONBASE_SQL_CONSOLE_URL` | `server.sql_console_url` | none (slonbase's own login; a login of its own for the console, see [the SQL console](#sql-console)) |
 | `--no-compression` | `SLONBASE_NO_COMPRESSION` | `server.compression` | on ([gzip for JSON](api.md#compression)) |
 | | | `storage.s3_allow_hosts` | `[]` (S3 endpoints that may be on a private address, such as a MinIO on the internal network; see [files in S3](configuration.md#s3-endpoints-on-private-networks)) |
 | | | `server.realtime_max_connections` | `0` (most open realtime connections on this instance; a new one gets `429`; `0`: no limit) |
@@ -183,6 +184,16 @@ database too; see [logs](#logs).
   -- and, to keep the superusers' password hashes and token keys out of its reach:
   REVOKE SELECT ON slonbase._superusers FROM slonbase_console;
   ```
+
+- **A login of its own** (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`): a connection URL for
+  a PostgreSQL login that has only the privileges the console should have (create it as above
+  with `LOGIN PASSWORD '...'`, without the `GRANT ... TO slonbase`). The console's statements,
+  and the checks of a view's query (`dry-run-view`, creating or changing a view), then run on
+  connections of that login, two at most. A statement can't leave it: unlike `SET ROLE`,
+  `RESET ROLE` and `set_config('role', ...)` have nothing to switch back to. This is the setting
+  that confines the console against an owner; the role setting guards against mistakes. A
+  collections import still checks its new view queries with `--sql-console-role` (inside its own
+  transaction, where the console's connections can't see the tables it creates).
 
   A view's query is SQL an owner writes too, so with a role set it is checked against the role:
   trying one (`dry-run-view`) runs it as the role, and creating a view, changing its query or
