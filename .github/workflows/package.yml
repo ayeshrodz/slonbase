@@ -64,8 +64,13 @@ jobs:
         run: cross build --release --locked --target ${{ matrix.target }}
 
       - name: Package
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version="${{ inputs.version }}"
+          version=$INPUT_VERSION
+          case $version in
+            *[!0-9A-Za-z.+-]*) echo "invalid version" >&2; exit 1 ;;
+          esac
           if [ -z "$version" ]; then
             version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           fi

@@ -524,7 +524,7 @@ async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Fail
 
 /// A failure's message as stored: at most 4000 characters, and without NUL (PostgreSQL refuses
 /// it in text, so a message with one could never be recorded).
-fn short(message: &str) -> String {
+pub(crate) fn short(message: &str) -> String {
     message.chars().filter(|c| *c != '\0').take(4000).collect()
 }
 
@@ -558,5 +558,14 @@ mod tests {
         let long = format!("{}\0{}", "a".repeat(3999), "b".repeat(10));
         assert_eq!(short(&long).chars().count(), 4000);
         assert!(!short(&long).contains('\0'));
+    }
+}
+
+#[cfg(test)]
+mod short_tests {
+    #[test]
+    fn a_recorded_message_has_no_nul_and_is_cut() {
+        assert_eq!(super::short("a\0b"), "ab");
+        assert_eq!(super::short(&"x".repeat(5000)).len(), 4000);
     }
 }

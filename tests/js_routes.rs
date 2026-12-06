@@ -463,3 +463,48 @@ async fn watching_the_hook_files() {
         .expect("a change is noticed")
         .unwrap();
 }
+
+/// A middleware that recovers from a failing `e.next()` answers with its own response.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn middleware_recovers_from_a_failing_next() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks_dir.path().join("main.pb.js"),
+        r#"
+routerUse((e) => {
+  if (e.request.url.path !== "/api/js/recover") return e.next();
+  try {
+    e.next();
+  } catch (err) {
+    return e.json(418, { recovered: true });
+  }
+});
+routerUse((e) => {
+  if (e.request.url.path === "/api/js/recover") throw new BadRequestError("inner");
+  e.next();
+});
+routerAdd("GET", "/api/js/recover", (e) => e.json(200, { ok: true }));
+"#,
+    )
+    .unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &HooksConfig {
+            dir: hooks_dir.path().to_path_buf(),
+            pool_size: 2,
+            watch: false,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, _token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, res) = request(&app, "GET", "/api/js/recover", &[], None).await;
+    assert_eq!(status, StatusCode::IM_A_TEAPOT, "{res}");
+    assert_eq!(res["recovered"], true);
+    tdb.drop_db().await;
+}

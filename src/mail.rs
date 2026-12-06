@@ -135,7 +135,7 @@ pub fn render(template: &str, settings: &Settings, token: &str) -> String {
     };
     template
         .replace("{APP_NAME}", &name)
-        .replace("{APP_URL}", base)
+        .replace("{APP_URL}", &html_escape(base))
         .replace("{APP_LOGO_URL}", &html_escape(&logo_url))
         .replace("{APP_LOGO}", &logo)
         .replace(

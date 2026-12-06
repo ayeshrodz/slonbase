@@ -156,8 +156,11 @@ export function useClickOutside(ref, onOutside, active = true) {
     const fn = (e) => {
       if (ref.current && !ref.current.contains(e.target)) onOutside(e);
     };
-    setTimeout(() => document.addEventListener("mousedown", fn));
-    return () => document.removeEventListener("mousedown", fn);
+    const timer = setTimeout(() => document.addEventListener("mousedown", fn));
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("mousedown", fn);
+    };
   }, [active]);
 }
 

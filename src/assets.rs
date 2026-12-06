@@ -111,6 +111,34 @@ pub fn check_svg(text: &str) -> Result<(), &'static str> {
     if REFUSED.iter().any(|p| lower.contains(p)) {
         return Err("SVG images can't have scripts, animations, embedded documents or DTDs.");
     }
+    // the same elements under a namespace prefix (`<svg:script>`) or followed by any whitespace
+    // (`<set\t...>`), which the substrings above don't see
+    for tag in lower.split('<').skip(1) {
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '>' | '/'))
+            .collect();
+        let local = name.rsplit(':').next().unwrap_or_default();
+        if matches!(
+            local,
+            "script"
+                | "foreignobject"
+                | "iframe"
+                | "embed"
+                | "object"
+                | "handler"
+                | "listener"
+                | "set"
+        ) || local.starts_with("animate")
+        {
+            return Err("SVG images can't have scripts, animations, embedded documents or DTDs.");
+        }
+    }
+    // an image inside the image may be another SVG, with whatever this refuses
+    if lower.contains("data:image/svg") {
+        return Err("SVG images can't contain other SVG images.");
+    }
     // event handler attributes (onload=, onclick= ...) anywhere in a tag
     let bytes = lower.as_bytes();
     for (i, w) in bytes.windows(3).enumerate() {
@@ -528,5 +556,25 @@ mod tests {
         assert!(valid_id("abcdefghij12345"));
         assert!(!valid_id("abc"));
         assert!(!valid_id("ABCDEFGHIJ12345"));
+    }
+}
+
+#[cfg(test)]
+mod svg_tests {
+    use super::check_svg;
+
+    #[test]
+    fn what_a_prefix_or_whitespace_hides_is_still_refused() {
+        let ok = r##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/><use href="#a"/></svg>"##;
+        assert!(check_svg(ok).is_ok());
+        for bad in [
+            r#"<svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></svg>"#,
+            "<svg><set\tattributeName=\"x\" to=\"y\"/></svg>",
+            "<svg><set\nattributeName=\"x\" to=\"y\"/></svg>",
+            r#"<svg><svg:animate attributeName="x"/></svg>"#,
+            r#"<svg><image href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="/></svg>"#,
+        ] {
+            assert!(check_svg(bad).is_err(), "{bad}");
+        }
     }
 }

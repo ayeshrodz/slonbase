@@ -14,6 +14,7 @@ pub fn compile_sort(
     allow_hidden: bool,
 ) -> Result<Vec<String>, CompileError> {
     let mut items = Vec::new();
+    let mut by_row = false;
     for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         if items.len() >= MAX_SORT_FIELDS {
             return Err(CompileError(format!(
@@ -27,10 +28,13 @@ pub fn compile_sort(
         };
         let item = match name {
             "@random" => "random()".to_string(),
-            "@rowid" => format!(
-                "{} {direction}",
-                crate::records::store::row_order(collection, alias)
-            ),
+            "@rowid" => {
+                by_row = true;
+                format!(
+                    "{} {direction}",
+                    crate::records::store::row_order(collection, alias)
+                )
+            }
             _ => {
                 let field = collection
                     .field(name)
@@ -53,10 +57,14 @@ pub fn compile_sort(
         };
         items.push(item);
     }
-    items.push(format!(
-        "{} ASC",
-        crate::records::store::row_order(collection, alias)
-    ));
+    // (the order of the rows breaks ties, unless it is sorted by already: then a plain scan of
+    // its index serves the whole sort)
+    if !by_row {
+        items.push(format!(
+            "{} ASC",
+            crate::records::store::row_order(collection, alias)
+        ));
+    }
     Ok(items)
 }
 
