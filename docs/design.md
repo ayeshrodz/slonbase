@@ -1372,6 +1372,9 @@ project's, in one transaction each.
 
 ## Roadmap
 
+What's next, and where help is welcome: the
+[roadmap](https://github.com/ayeshrodz/slonbase/blob/main/ROADMAP.md). What has been built so far:
+
 0. **Foundation** (done): server, config, setup mode and wizard, system migrations, packaging,
    CI and releases.
 1. **Collections** (done): schema management, CRUD, filter/sort/pagination, API rules,
