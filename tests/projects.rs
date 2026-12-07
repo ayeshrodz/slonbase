@@ -1524,7 +1524,23 @@ async fn project_console_ignores_the_main_console_login() {
         console_role.as_str(),
         "the project's console runs as sql_console_role, not as its own role or the main login"
     );
+    // clean up: the project (its database and role), the main database, then the roles
+    let (status, deleted) = request(
+        &app,
+        "DELETE",
+        "/api/projects/vault?confirm=vault",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
     drop(app);
     drop(dir);
+    let admin_url = tdb.admin_url.clone();
     tdb.drop_db().await;
+    admin_exec(
+        &admin_url,
+        &format!("DROP ROLE IF EXISTS {console_role}; DROP ROLE IF EXISTS {login}; DROP ROLE IF EXISTS {main_role};"),
+    )
+    .await;
 }

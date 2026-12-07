@@ -872,9 +872,12 @@ async fn sql_console_cannot_leave_its_login() {
         .unwrap();
     drop(before);
 
-    let console_url = tdb
-        .url
-        .replacen("postgres:postgres@", &format!("{login}:console-pw-1@"), 1);
+    // the test URL with the console login's credentials (whatever its own user and password)
+    let console_url = {
+        let (scheme, rest) = tdb.url.split_once("://").unwrap();
+        let rest = rest.split_once('@').map(|(_, host)| host).unwrap_or(rest);
+        format!("{scheme}://{login}:console-pw-1@{rest}")
+    };
     let (_dir1, config) = temp_config();
     std::fs::write(
         &config,
