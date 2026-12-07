@@ -799,7 +799,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
                 .into_response();
         }
         if via_key && crate::roles::key_may_not(request.method(), &role_path) {
-            return ApiError::forbidden("An API key can't change superusers or impersonate them.")
+            return ApiError::forbidden("An API key can't do that: change superusers or their links, impersonate them, restore backups, change members' roles or use the SQL console.")
                 .into_response();
         }
         let role = auth

@@ -1989,3 +1989,90 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     assert_eq!(status, StatusCode::NO_CONTENT, "revoke-tokens: {res}");
     tdb.drop_db().await;
 }
+
+/// A key may expire and be limited to some addresses, so even an owner's key can't do what would
+/// open a way in without those limits: restore or add a backup, change a member's role, use the
+/// SQL console, or change the application URL, the proxy headers, where superusers may sign in
+/// from, or where backups are kept. The owner's own session can, and so can the key for the rest.
+#[tokio::test]
+async fn an_owners_key_cannot_open_a_way_in_without_its_limits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (status, key) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let key = key["key"].as_str().unwrap().to_string();
+
+    for (method, uri, body) in [
+        ("POST", "/api/sql", json!({ "query": "select 1" })),
+        ("POST", "/api/backups/upload", json!({})),
+        ("POST", "/api/backups/some.zip/restore", json!({})),
+        (
+            "PATCH",
+            &format!("/api/team/members/{owner_id}") as &str,
+            json!({ "role": "admin" }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "meta": { "appURL": "https://evil.example.com" } }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "trustedProxy": { "headers": ["X-Real-IP"] } }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "superuserIPs": ["203.0.113.7"] }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "backups": { "s3": { "enabled": true, "bucket": "b", "endpoint": "https://s3.evil.example.com" } } }),
+        ),
+    ] {
+        let (status, res) = as_(&app, &key, method, uri, Some(body.clone())).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "key: {method} {uri} {body}: {res}"
+        );
+    }
+
+    // nothing changed, and what a key may change it still can
+    let (_, settings) = as_(&app, &owner, "GET", "/api/settings", None).await;
+    assert_ne!(settings["meta"]["appURL"], "https://evil.example.com");
+    assert_eq!(settings["superuserIPs"], json!([]));
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appName": "Named by a key" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the owner's session is not held to it
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appURL": "https://app.example.com" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}

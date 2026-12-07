@@ -101,8 +101,12 @@ The role applies however a request is made: a collection's id means the same as 
 each request inside a batch or an import is held to the role too (a batch that contains one the
 role forbids fails, and nothing in it is committed). **API keys** act for their superuser with at
 most their own role, and never change the credentials of that account or end its sessions: a
-read-only key can't take over the account it belongs to. The **SQL console** is for owners only,
-since it reads every table, password hashes and the signing secret included.
+read-only key can't take over the account it belongs to. A key, an owner's too, may expire and be
+limited to some addresses, so it can't do what would open a way in without those limits: write
+the superusers or their OAuth2 links, impersonate a user, restore a backup or add one to restore,
+change a member's role, use the **SQL console** (it reads every table, password hashes and the
+signing secret included, and is for owners only), or change the mail settings, the application URL,
+the proxy headers, the addresses superusers may sign in from, or where backups are kept.
 
 ```sh
 # create a collection anyone can read and add to

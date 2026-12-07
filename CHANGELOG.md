@@ -54,6 +54,16 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **An API key, an owner's too, can't open a way in outside its limits (Refs #250).** A key may
+  expire and be limited to some addresses, but an owner's key could still restore a backup (the
+  whole installation, its accounts and keys included), add a backup file to restore, change a
+  member's role, use the SQL console (which reads the signing secret and the password hashes),
+  and change the application URL (the links in password-reset mails), the proxy headers, the
+  addresses superusers may sign in from, or where backups are kept. These are now refused for any
+  key, in the guard (the paths) and in the settings handler (the fields), with a test for each.
+  Anything that used a key for them has to use a signed-in owner instead. The table of what a key
+  may do on each route (`KEY_POLICY`) records the decisions.
+
 - **The `_superusers` rules stay superusers-only for every caller (#251).** The collection's API
   rules can no longer be set to anything but null (a rule such as `createRule = ""` would let
   guests create superuser accounts), and rules an earlier version let be set are ignored on

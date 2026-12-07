@@ -76,10 +76,12 @@ pub async fn update(
     // where mail goes is not for an API key of any role to change: a superuser's password reset
     // needs no sign-in and is sent by mail, so a key that could name the mail server (or the
     // sender) could read the link and sign in as the superuser, with neither of the key's limits
-    if auth.credential.api_key.is_some() && changes_mail_routing(&old, &new) {
-        return Err(ApiError::forbidden(
-            "An API key can't change the mail settings (smtp, the sender).",
-        ));
+    if auth.credential.api_key.is_some() {
+        if let Some(what) = key_may_not_change(&old, &new) {
+            return Err(ApiError::forbidden(format!(
+                "An API key can't change {what}."
+            )));
+        }
     }
     let request = request_info(
         &core,
@@ -136,8 +138,8 @@ pub async fn update(
     })
 }
 
-/// Refuses an API key a settings patch that moves where mail goes (see `update`).
-pub(crate) fn refuse_mail_routing_for_key(
+/// Refuses an API key a settings patch that changes what it may not (see `key_may_not_change`).
+pub(crate) fn refuse_key_settings_change(
     auth: &RequestAuth,
     old: &Value,
     patch: &Map<String, Value>,
@@ -151,20 +153,42 @@ pub(crate) fn refuse_mail_routing_for_key(
             merge(target, value.clone());
         }
     }
-    if changes_mail_routing(old, &new) {
-        return Err(ApiError::forbidden(
-            "An API key can't change the mail settings (smtp, the sender).",
-        ));
+    if let Some(what) = key_may_not_change(old, &new) {
+        return Err(ApiError::forbidden(format!(
+            "An API key can't change {what}."
+        )));
     }
     Ok(())
 }
 
-/// Whether `new` differs from `old` in the mail server or the sender of the emails.
-pub(crate) fn changes_mail_routing(old: &Value, new: &Value) -> bool {
+/// What `new` changes in `old` that an API key of any role (an owner's too) may not, if anything.
+/// A key may expire and be limited to some addresses; these would let it open a way in that has
+/// neither limit, or take away what keeps one out:
+///
+/// * where mail goes (a superuser's password reset needs no sign-in and is sent by mail, so a
+///   key that could name the mail server or the sender could read the link),
+/// * the application's URL (the links in those mails),
+/// * the proxy headers the client address is read from, and the addresses superusers may sign
+///   in from (the limit the installation puts on where a superuser comes from),
+/// * where backups are kept (every backup holds the whole installation).
+pub(crate) fn key_may_not_change(old: &Value, new: &Value) -> Option<&'static str> {
     let sender = |v: &Value, key: &str| v["meta"][key].clone();
-    old["smtp"] != new["smtp"]
+    if old["smtp"] != new["smtp"]
         || sender(old, "senderAddress") != sender(new, "senderAddress")
         || sender(old, "senderName") != sender(new, "senderName")
+    {
+        Some("the mail settings (smtp, the sender)")
+    } else if sender(old, "appURL") != sender(new, "appURL") {
+        Some("the application URL")
+    } else if old["trustedProxy"] != new["trustedProxy"] {
+        Some("the reverse proxy headers")
+    } else if old["superuserIPs"] != new["superuserIPs"] {
+        Some("the addresses superusers may sign in from")
+    } else if old["backups"]["s3"] != new["backups"]["s3"] {
+        Some("where backups are kept")
+    } else {
+        None
+    }
 }
 
 /// The request as hooks see it.
