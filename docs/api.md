@@ -104,8 +104,9 @@ most their own role, and never change the credentials of that account or end its
 read-only key can't take over the account it belongs to. A key, an owner's too, may expire and be
 limited to some addresses, so it can't do what would open a way in without those limits: write
 the superusers or their OAuth2 links, impersonate a user, restore a backup or add one to restore,
-change a member's role, use the **SQL console** (it reads every table, password hashes and the
-signing secret included, and is for owners only), or change the mail settings, the application URL,
+change a member's role, run SQL by any route (the **SQL console**, a view's query, an SQL job or an
+automation's SQL step: they read every table, password hashes and the signing secret included, and
+are for owners signed in as themselves), or change the mail settings, the application URL,
 the proxy headers, the addresses superusers may sign in from, or where backups are kept.
 
 ```sh

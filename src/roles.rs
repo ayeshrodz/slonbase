@@ -400,6 +400,14 @@ pub fn may_run_sql(role: Role) -> bool {
 /// Requires the signed-in superuser to be one who may run SQL (see [`RUNS_SQL`]); `message`
 /// is what anyone else is told.
 pub fn require_sql(core: &Core, auth: &RequestAuth, message: &str) -> Result<(), ApiError> {
+    // an API key, an owner's too, may expire and be limited to some addresses, and what runs SQL
+    // reads the signing secret and the password hashes (or writes them): a person's, like the
+    // console itself (see `key_may_not`)
+    if auth.credential.api_key.is_some() {
+        return Err(ApiError::forbidden(
+            "An API key can't run SQL: sign in as the owner instead.".to_string(),
+        ));
+    }
     crate::services::access::require(core, auth, RUNS_SQL, message).map(|_| ())
 }
 
@@ -1193,7 +1201,11 @@ mod tests {
     }
 
     const KEY_POLICY: &[(&str, &str, Key)] = &[
-        ("DELETE", "/api/automations/{id}", Key::Allowed),
+        (
+            "DELETE",
+            "/api/automations/{id}",
+            Key::Checked("require_sql"),
+        ),
         ("DELETE", "/api/backups/{key}", Key::Allowed),
         ("DELETE", "/api/branding/assets/{id}", Key::Allowed),
         (
@@ -1216,7 +1228,7 @@ mod tests {
             "/api/collections/{collection}/truncate",
             Key::Checked("key_may_not"),
         ),
-        ("DELETE", "/api/crons/{id}", Key::Allowed),
+        ("DELETE", "/api/crons/{id}", Key::Checked("require_sql")),
         ("DELETE", "/api/logs", Key::Allowed),
         ("DELETE", "/api/projects/{name}", Key::Allowed),
         ("DELETE", "/api/team/keys/{id}", Key::Checked("via_key")),
@@ -1279,7 +1291,11 @@ mod tests {
         ("GET", "/api/team", Key::Allowed),
         ("GET", "/api/team/me", Key::Allowed),
         ("GET", "/api/templates", Key::Allowed),
-        ("PATCH", "/api/automations/{id}", Key::Allowed),
+        (
+            "PATCH",
+            "/api/automations/{id}",
+            Key::Checked("require_sql"),
+        ),
         ("PATCH", "/api/branding/assets/{id}", Key::Allowed),
         (
             "PATCH",
@@ -1291,7 +1307,7 @@ mod tests {
             "/api/collections/{collection}/records/{id}",
             Key::Checked("may_write_record"),
         ),
-        ("PATCH", "/api/crons/{id}", Key::Allowed),
+        ("PATCH", "/api/crons/{id}", Key::Checked("require_sql")),
         ("PATCH", "/api/extensions/settings/{name}", Key::Allowed),
         ("PATCH", "/api/projects/{name}", Key::Allowed),
         (
@@ -1302,15 +1318,19 @@ mod tests {
         ("PATCH", "/api/settings", Key::Checked("key_may_not_change")),
         ("PATCH", "/api/team/members/{id}", Key::Denied),
         ("PATCH", "/api/templates/{id}", Key::Allowed),
-        ("POST", "/api/automations", Key::Allowed),
-        ("POST", "/api/automations/{id}", Key::Allowed),
+        ("POST", "/api/automations", Key::Checked("require_sql")),
+        ("POST", "/api/automations/{id}", Key::Checked("require_sql")),
         ("POST", "/api/backups", Key::Allowed),
         ("POST", "/api/backups/upload", Key::Denied),
         ("POST", "/api/backups/{key}/restore", Key::Denied),
         ("POST", "/api/batch", Key::Checked("may_write_record")),
         ("POST", "/api/branding/assets", Key::Allowed),
-        ("POST", "/api/collections", Key::Allowed),
-        ("POST", "/api/collections/meta/dry-run-view", Key::Allowed),
+        ("POST", "/api/collections", Key::Checked("require_sql")),
+        (
+            "POST",
+            "/api/collections/meta/dry-run-view",
+            Key::Checked("require_sql"),
+        ),
         (
             "POST",
             "/api/collections/{collection}/auth-refresh",
@@ -1381,9 +1401,9 @@ mod tests {
             "/api/collections/{collection}/request-verification",
             Key::Allowed,
         ),
-        ("POST", "/api/cron-preview", Key::Allowed),
-        ("POST", "/api/crons", Key::Allowed),
-        ("POST", "/api/crons/{id}", Key::Allowed),
+        ("POST", "/api/cron-preview", Key::Checked("require_sql")),
+        ("POST", "/api/crons", Key::Checked("require_sql")),
+        ("POST", "/api/crons/{id}", Key::Checked("require_sql")),
         ("POST", "/api/files/token", Key::Checked("via_key")),
         ("POST", "/api/oauth2-redirect", Key::Allowed),
         ("POST", "/api/projects", Key::Allowed),
@@ -1488,6 +1508,32 @@ mod tests {
                 "key_may_not",
                 include_str!("guard.rs"),
                 "via_key && crate::roles::key_may_not(",
+            )),
+            ("POST", "/api/collections") => Some((
+                "require_sql",
+                include_str!("collections/api/write.rs"),
+                "require_view_owner(&core, &auth)?",
+            )),
+            ("POST", "/api/collections/meta/dry-run-view") => Some((
+                "require_sql",
+                include_str!("collections/api/meta.rs"),
+                "require_view_owner(&core, &auth)?",
+            )),
+            ("POST", "/api/crons" | "/api/automations" | "/api/cron-preview")
+            | ("PATCH", "/api/crons/{id}" | "/api/automations/{id}") => Some((
+                "require_sql",
+                include_str!("cron_jobs/api.rs"),
+                "owner_only(&core, &auth)?",
+            )),
+            ("DELETE", "/api/crons/{id}" | "/api/automations/{id}") => Some((
+                "require_sql",
+                include_str!("cron_jobs/api.rs"),
+                "owner_only(&core, &auth).is_ok()",
+            )),
+            ("POST", "/api/crons/{id}" | "/api/automations/{id}") => Some((
+                "require_sql",
+                include_str!("sql_console.rs"),
+                r#"crate::roles::require_sql(&core, &auth, "Only owners can run SQL jobs.")?"#,
             )),
             _ => None,
         }

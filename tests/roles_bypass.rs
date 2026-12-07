@@ -2014,7 +2014,6 @@ async fn an_owners_key_cannot_open_a_way_in_without_its_limits() {
     let key = key["key"].as_str().unwrap().to_string();
 
     for (method, uri, body) in [
-        ("POST", "/api/sql", json!({ "query": "select 1" })),
         ("POST", "/api/backups/upload", json!({})),
         ("POST", "/api/backups/some.zip/restore", json!({})),
         (
@@ -2172,4 +2171,124 @@ async fn a_key_is_refused_where_a_check_decides() {
     let (_, team) = as_(&app, &owner, "GET", "/api/team", None).await;
     assert!(team.to_string().contains(&key_id), "{team}");
     tdb.drop_db().await;
+}
+
+/// Whatever runs SQL as slonbase's role reads the signing secret and the password hashes (and
+/// writes them), so it is a person's, not an API key's, an owner's too: the console, a view's
+/// query, an SQL job or an automation's SQL step, by any route. (The console is on here: off, it
+/// refuses everyone, which proves nothing.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owners_key_cannot_run_sql_by_any_route() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_first, owner, _dir) = ready_app(&tdb).await;
+    let (status, made) = as_(
+        &_first,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let key = made["key"].as_str().unwrap().to_string();
+    // a second instance on the same database, with the console on
+    let (_dir2, config) = temp_config();
+    std::fs::write(
+        &config,
+        "[server]\nsql_console = true\nsql_console_writes = true\n",
+    )
+    .unwrap();
+    let app = new_app(&config, Some(tdb.url.clone()));
+    app.bootstrap().await.unwrap();
+
+    // the owner may make an SQL job, and so there is one for the key to reach
+    let (status, job) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/crons",
+        Some(
+            json!({ "name": "Owner's job", "expression": "0 0 29 2 *", "type": "sql",
+                     "config": { "statement": "SELECT 1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let id = job["id"].as_str().unwrap().to_string();
+
+    let reads_hashes = "SELECT id, password AS hash FROM _superusers";
+    let sql_job = json!({ "name": "Key's job", "expression": "0 0 29 2 *", "type": "sql",
+                          "config": { "statement": reads_hashes } });
+    let steps = json!({ "name": "Key's automation", "expression": "0 0 29 2 *", "type": "steps",
+                        "config": { "steps": [{ "name": "q", "type": "sql", "config": { "statement": reads_hashes } }] } });
+    let cases: Vec<(&str, String, Option<Value>)> = vec![
+        (
+            "POST",
+            "/api/sql".into(),
+            Some(json!({ "query": "select 1" })),
+        ),
+        (
+            "POST",
+            "/api/collections".into(),
+            Some(json!({ "name": "hashes", "type": "view", "viewQuery": reads_hashes })),
+        ),
+        (
+            "POST",
+            "/api/collections/meta/dry-run-view".into(),
+            Some(json!({ "query": reads_hashes })),
+        ),
+        ("POST", "/api/crons".into(), Some(sql_job.clone())),
+        ("POST", "/api/automations".into(), Some(steps)),
+        (
+            "PATCH",
+            format!("/api/crons/{id}"),
+            Some(json!({ "name": "Renamed by a key" })),
+        ),
+        (
+            "PATCH",
+            format!("/api/automations/{id}"),
+            Some(json!({ "name": "Renamed by a key" })),
+        ),
+        ("POST", format!("/api/crons/{id}"), None),
+        ("POST", format!("/api/automations/{id}"), None),
+        (
+            "POST",
+            "/api/cron-preview".into(),
+            Some(
+                json!({ "copyOf": id, "name": "preview", "expression": "0 0 29 2 *", "type": "sql",
+                         "config": { "statement": "SELECT 1" } }),
+            ),
+        ),
+        ("DELETE", format!("/api/crons/{id}"), None),
+        ("DELETE", format!("/api/automations/{id}"), None),
+    ];
+    for (method, uri, body) in cases {
+        let (status, res) = as_(&app, &key, method, &uri, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "key: {method} {uri}: {res}");
+        assert!(
+            !res.to_string().contains("disabled"),
+            "refused for being a key, not for the console being off: {method} {uri}: {res}"
+        );
+    }
+
+    // nothing was made or changed, and the owner's own session still can
+    let (_, jobs) = as_(&app, &owner, "GET", "/api/crons", None).await;
+    let names: Vec<&str> = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|j| j["name"].as_str())
+        .collect();
+    assert_eq!(names, ["Owner's job"], "{jobs}");
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/sql",
+        Some(json!({ "query": "select 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
 }
