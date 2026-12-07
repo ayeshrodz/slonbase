@@ -229,7 +229,7 @@ Open the printed link (the token in it is required) to create the first superuse
 two volumes: `pgdata` (the database) and `slonbase_data` (`/data`: files, backups, hooks and the
 config file).
 
-`SLONBASE_VERSION` in `.env` pins a release (`2.7.2`); the default is `latest`. When the image
+`SLONBASE_VERSION` in `.env` pins a release (`2.7.3`); the default is `latest`. When the image
 can't be pulled, or with `docker compose up --build`, Compose builds it from a checkout of the
 repository (run it there).
 
@@ -242,7 +242,7 @@ and has a health check (`slonbase health`).
 ```sh
 docker run -d --name slonbase -p 8090:8090 -v slonbase_data:/data \
   -e SLONBASE_DATABASE_URL='postgres://user:pass@db.example.com:5432/app?sslmode=require' \
-  ghcr.io/ayeshrodz/slonbase:2.7.2
+  ghcr.io/ayeshrodz/slonbase:2.7.3
 docker logs slonbase 2>&1 | grep "setup?token"
 ```
 
@@ -252,8 +252,8 @@ Without `SLONBASE_DATABASE_URL` the setup wizard asks for the connection and sav
 ## Plain binary
 
 ```sh
-curl -LO https://github.com/ayeshrodz/slonbase/releases/download/v2.7.2/slonbase-2.7.2-linux-amd64.tar.gz
-tar xzf slonbase-2.7.2-linux-amd64.tar.gz
+curl -LO https://github.com/ayeshrodz/slonbase/releases/download/v2.7.3/slonbase-2.7.3-linux-amd64.tar.gz
+tar xzf slonbase-2.7.3-linux-amd64.tar.gz
 ./slonbase serve      # starts in setup mode and prints the setup link
 ```
 
@@ -275,10 +275,10 @@ brew install postgresql@16 && brew services start postgresql@16
 "$(brew --prefix postgresql@16)/bin/createdb" slonbase   # an empty database, owned by you
 ```
 
-Then download, check and start slonbase (`V` is the version, such as `2.7.2`):
+Then download, check and start slonbase (`V` is the version, such as `2.7.3`):
 
 ```sh
-V=2.7.2
+V=2.7.3
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v$V/slonbase-$V-macos-arm64.tar.gz
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v$V/SHA256SUMS
 grep "macos-arm64.tar.gz" SHA256SUMS | shasum -a 256 -c     # must say: OK
@@ -353,10 +353,10 @@ CREATE ROLE slonbase LOGIN PASSWORD 'a-long-password';
 CREATE DATABASE slonbase OWNER slonbase;
 ```
 
-Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.7.2`):
+Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.7.3`):
 
 ```powershell
-$v = "2.7.2"
+$v = "2.7.3"
 $base = "https://github.com/ayeshrodz/slonbase/releases/download/v$v"
 Invoke-WebRequest "$base/slonbase-$v-windows-amd64.zip" -OutFile slonbase.zip
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
