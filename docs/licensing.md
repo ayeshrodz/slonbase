@@ -40,8 +40,9 @@ dependencies are under permissive licenses (MIT, Apache-2.0, BSD, ISC and simila
 
 Contributions are welcome. You keep the copyright in what you write, and it is accepted under the
 Apache License 2.0, the license of the project (section 5 of the license): what comes in under
-Apache 2.0 goes out under Apache 2.0. There is no contributor license agreement, and nobody gets a
-right to license your work under other terms.
+Apache 2.0 goes out under Apache 2.0. There is no contributor license agreement: the project gets
+no right to relicense your work, and distributes it only under Apache 2.0. As the license allows
+anyone (section 4), others may add their own terms to derivative works they distribute.
 
 Each commit carries a sign-off (`git commit -s`), the
 [Developer Certificate of Origin](https://developercertificate.org): a statement that you wrote

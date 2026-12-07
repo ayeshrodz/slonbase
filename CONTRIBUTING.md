@@ -97,8 +97,19 @@ adds it:
 Signed-off-by: Your Name <you@example.com>
 ```
 
-Forgot it? `git rebase --signoff origin/main` adds it to every commit of your branch, then push
-with `--force-with-lease`. A check on the pull request lists any commit without it. See
+Forgot it? Rebase your branch on slonbase's `main` with `--signoff`, which adds it to every
+commit, then push with `--force-with-lease`:
+
+```sh
+git fetch https://github.com/ayeshrodz/slonbase main
+git rebase --signoff FETCH_HEAD
+git push --force-with-lease
+```
+
+(Use slonbase's `main`, not your fork's: a commit already on your fork's `main` isn't replayed
+otherwise.) A rebase doesn't keep merge commits, so keep your branch free of them, or check
+`git diff FETCH_HEAD` before you push. A check on each pull request lists any commit without a
+sign-off; it skips pull requests opened by the maintainer and by bots. See
 [license and contributing terms](docs/licensing.md).
 
 ## Releases and maintaining
