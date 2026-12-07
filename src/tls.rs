@@ -11,7 +11,7 @@
 //!
 //! - `hybrid` (the default): X25519MLKEM768 first, then the classical groups;
 //! - `pq_required`: X25519MLKEM768 only, so a server without it is refused;
-//! - `classical`: the classical groups only (X25519, P-256, P-384), as before 2.8.
+//! - `classical`: the classical groups only (X25519, P-256, P-384), as before 2.7.3.
 //!
 //! For the Health page, a database connection reports its group once its handshake has
 //! succeeded (see `db`), and HTTP and SMTP keep the group their last key exchange used.

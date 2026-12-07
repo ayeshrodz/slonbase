@@ -1,7 +1,7 @@
 //! Configuration loading and persistence.
 //!
 //! Precedence (highest first): CLI flags > environment variables > config file > defaults.
-//! Flags and env vars are resolved by clap (see `main.rs`) and applied on top of the
+//! Flags and env vars are resolved by clap (see `cli.rs`) and applied on top of the
 //! file config via [`Overrides`].
 
 use std::fs;
@@ -323,8 +323,8 @@ pub struct ServerConfig {
     /// server with a private certificate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_ca_file: Option<PathBuf>,
-    /// Encrypts the settings and the token signing secret in the database (32 characters,
-    /// AES-256-GCM, PocketBase's `PB_ENCRYPTION` format). Every instance needs the same one.
+    /// Encrypts the settings and the token signing secret in the database (32 characters in
+    /// PocketBase's `PB_ENCRYPTION` format, or longer, up to 1024; AES-256-GCM). Every instance needs the same one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption_key: Option<String>,
     /// Most realtime connections (`/api/realtime`) this instance keeps open at once; a new one

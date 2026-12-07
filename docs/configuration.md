@@ -30,8 +30,11 @@ file, and then the defaults.
 | `--backups-path` | `SLONBASE_BACKUPS_PATH` | `backups.path` | `slonbase_data/backups` |
 | `--backups-encryption-key` | `SLONBASE_BACKUPS_ENCRYPTION_KEY` | `backups.encryption_key` | none (not encrypted) |
 | `--backups-recipient` | `SLONBASE_BACKUPS_RECIPIENT` | `backups.recipient` | none (see [encryption](#backups)): new backups are encrypted for this offline key |
-| `--require-backup-encryption` | `SLONBASE_REQUIRE_BACKUP_ENCRYPTION` | `security.require_backup_encryption` | off (on with the hardened profile): refuse to write unencrypted backups |
+| `--require-backup-encryption=true` | `SLONBASE_REQUIRE_BACKUP_ENCRYPTION` | `security.require_backup_encryption` | off (on with the hardened profile): refuse to write unencrypted backups |
 | `--password-hash` | `SLONBASE_PASSWORD_HASH` | `security.password_hash` | `bcrypt` (`argon2id` with the hardened profile): how new passwords are hashed |
+| `--security-profile` | `SLONBASE_SECURITY_PROFILE` | `security.profile` | `balanced` (or `hardened`; see [the profiles](#security-profile-and-post-quantum-tls)) |
+| `--tls-key-exchange` | `SLONBASE_TLS_KEY_EXCHANGE` | `security.tls_key_exchange` | `hybrid` (`pq_required` with the hardened profile; or `classical`) |
+| | | `security.argon2_memory_mib`, `argon2_iterations`, `argon2_parallelism` | `19` (MiB, 1 to 256), `2` (passes, 1 to 10) and `1` (lanes, 1 to 16): Argon2id's cost for new password hashes |
 | `--encryption-key` | `SLONBASE_ENCRYPTION_KEY` | `server.encryption_key` | none (settings not encrypted) |
 | `--sql-console` | `SLONBASE_SQL_CONSOLE` | `server.sql_console` | off |
 | `--sql-console-writes` | `SLONBASE_SQL_CONSOLE_WRITES` | `server.sql_console_writes` | off (the console only reads) |
@@ -45,7 +48,7 @@ file, and then the defaults.
 | | | `server.realtime_max_timeout_seconds` | `0` (closes a connection after this long; the default of `maxTimeout`; `0`: never) |
 | `--hooks-dir` | `SLONBASE_HOOKS_DIR` | `hooks.dir` | `slonbase_hooks` |
 | `--hooks-pool` | `SLONBASE_HOOKS_POOL` | `hooks.pool_size` | `10` |
-| `--hooks-watch` | `SLONBASE_HOOKS_WATCH` | `hooks.watch` | `true` |
+| `--hooks-watch=false` | `SLONBASE_HOOKS_WATCH` | `hooks.watch` | `true` (the flag takes a value: `--hooks-watch=false`) |
 | `--hooks-timeout` | `SLONBASE_HOOKS_TIMEOUT` | `hooks.timeout_seconds` | `0` (seconds a JavaScript handler may run; `0`: no limit). `setup` writes `60` into the config file of a new installation |
 | `--hooks-memory` | `SLONBASE_HOOKS_MEMORY` | `hooks.memory_limit_mb` | `0` (MB per JavaScript runtime; `0`: no limit). `setup` writes `128` into the config file of a new installation |
 | | | `hooks.db_wait_seconds` | `0` (the longest a database read from a hook may take; `0`: no limit) |
@@ -54,9 +57,11 @@ file, and then the defaults.
 | | | `hooks.files_dir` | none (the one directory hooks may read with `$os.readFile`, `$os.dirFS` and `e.fileFS`; off unless set) |
 | `--dev` | `SLONBASE_DEV` | `server.dev` | off ([development mode](extending.md#development-mode)) |
 | `--migrations-dir` | `SLONBASE_MIGRATIONS_DIR` | `migrations.dir` | `slonbase_migrations` |
-| `--automigrate` | `SLONBASE_AUTOMIGRATE` | `migrations.automigrate` | `false` |
+| `--automigrate=true` | `SLONBASE_AUTOMIGRATE` | `migrations.automigrate` | `false` (the flag takes a value: `--automigrate=true`) |
 | `--projects-path` | `SLONBASE_PROJECTS_PATH` | `projects.path` | `slonbase_data/projects` |
 | | | `projects.max_connections` | `4` |
+| `--project` | `SLONBASE_PROJECT` | | none: runs `superuser`, `import-pocketbase`, `migrate` and `types` on this project instead of the main installation ([projects](projects.md#command-line)) |
+| `project create --connect` | `SLONBASE_PROJECT_DATABASE_URL` | | none: the existing database a new project uses |
 | `serve --setup-token` | `SLONBASE_SETUP_TOKEN` | | random |
 | `setup --email`, `--password` | `SLONBASE_SUPERUSER_EMAIL`, `SLONBASE_SUPERUSER_PASSWORD` | | required by `setup` (the password is better in the environment) |
 | `rekey --to` | `SLONBASE_NEW_ENCRYPTION_KEY` | | none (removes the encryption) |
@@ -65,7 +70,10 @@ Settings with no flag or environment variable are set in the config file only.
 
 Relative paths are relative to the working directory. The Docker image sets
 `SLONBASE_CONFIG=/data/slonbase.toml` and keeps the paths under `/data`. The packages pass
-`--config /etc/slonbase/config.toml` and paths under `/var/lib/slonbase` in the service file.
+`--config /etc/slonbase/config.toml` and paths under `/var/lib/slonbase` in the service file. The
+file that `setup` writes keeps the relative defaults, so a command you run yourself on a packaged
+install (`project`, `migrate`, `import-pocketbase`) needs the same path flags as the service, such
+as `--projects-path /var/lib/slonbase/projects`, or it looks in the working directory.
 
 A config file with every option:
 
@@ -332,7 +340,7 @@ S3, OAuth2 providers and webhooks.
   embedding slonbase installed its own provider first) mail to such a server is refused until
   that provider offers only X25519MLKEM768. A Unix socket, `localhost` or a loopback address is
   left as it is.
-- **`classical`** offers X25519, P-256 and P-384 only, as before 2.8. The Health page and
+- **`classical`** offers X25519, P-256 and P-384 only, as before 2.7.3. The Health page and
   `GET /api/settings/warnings` list it (`tlsClassical`).
 
 The Health page shows which group a connection to this installation's database negotiates: it
@@ -574,7 +582,7 @@ download encrypted, and a copy in a bucket or on a laptop reveals nothing.
   `slonbase decrypt-backup <backup> <archive.zip>` turns one back into its zip.
 
 With both set, new backups are encrypted for the recipient, and the passphrase still opens the
-older ones: that's how to move from one to the other. Backups encrypted before 2.8 (PBKDF2) still
+older ones: that's how to move from one to the other. Backups encrypted before 2.7.3 (PBKDF2) still
 restore. The keys live in the configuration, never in the database, since the database is what's
 backed up. Encryption adds no measurable time to a backup: the archive itself is sealed with
 AES-256-GCM as before.

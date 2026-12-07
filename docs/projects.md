@@ -142,7 +142,7 @@ ALTER ROLE slonbase CREATEDB CREATEROLE;
 ## Databases on other servers
 
 Instead of creating a database on the main installation's server, a project can **connect an
-existing database**, on any PostgreSQL 14+ server, by URL:
+existing database**, on any PostgreSQL 15+ server, by URL:
 
 ```sh
 SLONBASE_PROJECT_DATABASE_URL='postgres://shop:secret@db2.internal:5432/shop?sslmode=require' \
@@ -231,8 +231,12 @@ slonbase project hosts shop shop.example.com www.shop.example.com   # --clear re
 slonbase project hosts shop                 # lists them
 ```
 
-Use the same `--config` (or environment) as the server; for the packages that's
-`sudo -u slonbase slonbase --config /etc/slonbase/config.toml project ...`. Running servers start
+Use the same `--config` (or environment) as the server. For the packages, run them as the
+service user and pass the folders the service gets from its flags, because the configuration file
+doesn't repeat them:
+`sudo -u slonbase slonbase --config /etc/slonbase/config.toml --projects-path /var/lib/slonbase/projects project ...`.
+Without `--projects-path`, a command looks for the projects' files in the working directory and
+reports paths there, not the ones the service uses. Running servers start
 and stop projects created or deleted from the command line within moments.
 
 `--project <name>` runs the other offline commands on a project instead of the main
