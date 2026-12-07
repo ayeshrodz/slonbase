@@ -181,24 +181,33 @@ pub fn may_write_record(
 }
 
 /// Whether `path` is a write to the superusers, their impersonation, or their OAuth2 links, or
-/// to the definition of either collection (its rules, its OTP and OAuth2 settings): not for an
-/// API key of any role (an owner's too). The key may expire and be limited to some addresses,
-/// and an account or a token it made, or a way in it opened, would have neither limit.
+/// to the definition of either collection (its rules, its OTP and OAuth2 settings), or one of
+/// the few things that give access outside a key's limits another way: restoring a backup (the
+/// whole installation, its accounts and keys included), adding a backup file to restore,
+/// changing a member's role, and the SQL console (it reads the signing secret and the password
+/// hashes): not for an API key of any role (an owner's too). The key may expire and be limited to
+/// some addresses, and an account or a token it made, or a way in it opened, would have neither
+/// limit. (A settings patch is held to the same by `settings::key_may_not_change`.)
 pub fn key_may_not(method: &Method, path: &str) -> bool {
     let read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
     let externals = crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME;
+    let outside_the_limits = path == "/api/sql"
+        || path == "/api/backups/upload"
+        || (path.starts_with("/api/backups/") && path.ends_with("/restore"))
+        || (*method == Method::PATCH && path.starts_with("/api/team/members/"));
     !read
-        && (under_collection(path, "_superusers")
-            && path
-                .strip_prefix("/api/collections/_superusers")
-                .is_some_and(|rest| {
-                    let rest = rest.trim_start_matches('/');
-                    rest.is_empty()
+        && (outside_the_limits
+            || under_collection(path, "_superusers")
+                && path
+                    .strip_prefix("/api/collections/_superusers")
+                    .is_some_and(|rest| {
+                        let rest = rest.trim_start_matches('/');
+                        rest.is_empty()
                         // ending a superuser's sessions only closes doors, so a key may do it
                         || (rest.starts_with("records") && !rest.ends_with("/revoke-tokens"))
                         || rest.starts_with("impersonate")
                         || rest.starts_with("truncate")
-                })
+                    })
             || under_collection(path, externals))
 }
 
@@ -391,6 +400,14 @@ pub fn may_run_sql(role: Role) -> bool {
 /// Requires the signed-in superuser to be one who may run SQL (see [`RUNS_SQL`]); `message`
 /// is what anyone else is told.
 pub fn require_sql(core: &Core, auth: &RequestAuth, message: &str) -> Result<(), ApiError> {
+    // an API key, an owner's too, may expire and be limited to some addresses, and what runs SQL
+    // reads the signing secret and the password hashes (or writes them): a person's, like the
+    // console itself (see `key_may_not`)
+    if auth.credential.api_key.is_some() {
+        return Err(ApiError::forbidden(
+            "An API key can't run SQL: sign in as the owner instead.".to_string(),
+        ));
+    }
     crate::services::access::require(core, auth, RUNS_SQL, message).map(|_| ())
 }
 
@@ -1184,7 +1201,11 @@ mod tests {
     }
 
     const KEY_POLICY: &[(&str, &str, Key)] = &[
-        ("DELETE", "/api/automations/{id}", Key::Allowed),
+        (
+            "DELETE",
+            "/api/automations/{id}",
+            Key::Checked("require_sql"),
+        ),
         ("DELETE", "/api/backups/{key}", Key::Allowed),
         ("DELETE", "/api/branding/assets/{id}", Key::Allowed),
         (
@@ -1207,7 +1228,7 @@ mod tests {
             "/api/collections/{collection}/truncate",
             Key::Checked("key_may_not"),
         ),
-        ("DELETE", "/api/crons/{id}", Key::Allowed),
+        ("DELETE", "/api/crons/{id}", Key::Checked("require_sql")),
         ("DELETE", "/api/logs", Key::Allowed),
         ("DELETE", "/api/projects/{name}", Key::Allowed),
         ("DELETE", "/api/team/keys/{id}", Key::Checked("via_key")),
@@ -1270,7 +1291,11 @@ mod tests {
         ("GET", "/api/team", Key::Allowed),
         ("GET", "/api/team/me", Key::Allowed),
         ("GET", "/api/templates", Key::Allowed),
-        ("PATCH", "/api/automations/{id}", Key::Allowed),
+        (
+            "PATCH",
+            "/api/automations/{id}",
+            Key::Checked("require_sql"),
+        ),
         ("PATCH", "/api/branding/assets/{id}", Key::Allowed),
         (
             "PATCH",
@@ -1282,44 +1307,30 @@ mod tests {
             "/api/collections/{collection}/records/{id}",
             Key::Checked("may_write_record"),
         ),
-        ("PATCH", "/api/crons/{id}", Key::Allowed),
+        ("PATCH", "/api/crons/{id}", Key::Checked("require_sql")),
         ("PATCH", "/api/extensions/settings/{name}", Key::Allowed),
         ("PATCH", "/api/projects/{name}", Key::Allowed),
         (
             "PATCH",
             "/api/projects/{name}/settings",
-            Key::Checked("refuse_mail_routing_for_key"),
+            Key::Checked("refuse_key_settings_change"),
         ),
-        (
-            "PATCH",
-            "/api/settings",
-            Key::Checked("changes_mail_routing"),
-        ),
-        (
-            "PATCH",
-            "/api/team/members/{id}",
-            Key::Open(
-                "an owner's key can change a member's role: the new role has no key's limits",
-            ),
-        ),
+        ("PATCH", "/api/settings", Key::Checked("key_may_not_change")),
+        ("PATCH", "/api/team/members/{id}", Key::Denied),
         ("PATCH", "/api/templates/{id}", Key::Allowed),
-        ("POST", "/api/automations", Key::Allowed),
-        ("POST", "/api/automations/{id}", Key::Allowed),
+        ("POST", "/api/automations", Key::Checked("require_sql")),
+        ("POST", "/api/automations/{id}", Key::Checked("require_sql")),
         ("POST", "/api/backups", Key::Allowed),
-        (
-            "POST",
-            "/api/backups/upload",
-            Key::Open("an owner's key can add a backup file to restore"),
-        ),
-        (
-            "POST",
-            "/api/backups/{key}/restore",
-            Key::Open("an owner's key can replace the whole installation with a backup"),
-        ),
+        ("POST", "/api/backups/upload", Key::Denied),
+        ("POST", "/api/backups/{key}/restore", Key::Denied),
         ("POST", "/api/batch", Key::Checked("may_write_record")),
         ("POST", "/api/branding/assets", Key::Allowed),
-        ("POST", "/api/collections", Key::Allowed),
-        ("POST", "/api/collections/meta/dry-run-view", Key::Allowed),
+        ("POST", "/api/collections", Key::Checked("require_sql")),
+        (
+            "POST",
+            "/api/collections/meta/dry-run-view",
+            Key::Checked("require_sql"),
+        ),
         (
             "POST",
             "/api/collections/{collection}/auth-refresh",
@@ -1390,9 +1401,9 @@ mod tests {
             "/api/collections/{collection}/request-verification",
             Key::Allowed,
         ),
-        ("POST", "/api/cron-preview", Key::Allowed),
-        ("POST", "/api/crons", Key::Allowed),
-        ("POST", "/api/crons/{id}", Key::Allowed),
+        ("POST", "/api/cron-preview", Key::Checked("require_sql")),
+        ("POST", "/api/crons", Key::Checked("require_sql")),
+        ("POST", "/api/crons/{id}", Key::Checked("require_sql")),
         ("POST", "/api/files/token", Key::Checked("via_key")),
         ("POST", "/api/oauth2-redirect", Key::Allowed),
         ("POST", "/api/projects", Key::Allowed),
@@ -1410,13 +1421,7 @@ mod tests {
         ("POST", "/api/settings/test/s3", Key::Allowed),
         ("POST", "/api/setup/complete", Key::Allowed),
         ("POST", "/api/setup/database/test", Key::Allowed),
-        (
-            "POST",
-            "/api/sql",
-            Key::Open(
-                "an owner's key can read the signing secret and password hashes, and write with --sql-console-writes",
-            ),
-        ),
+        ("POST", "/api/sql", Key::Denied),
         ("POST", "/api/team/keys", Key::Checked("via_key")),
         ("POST", "/api/templates", Key::Allowed),
         ("POST", "/api/templates/preview", Key::Allowed),
@@ -1434,8 +1439,6 @@ mod tests {
     /// superusers and the OAuth2 links).
     ///
     /// * `Allowed`: nothing stops an owner's key (a lower role's key only by its role).
-    /// * `Open`: allowed today, but nobody has decided that a key should be: the reason says
-    ///   what it can do (see #250). It reads as `Allowed` to the test.
     /// * `Denied`: `key_may_not` refuses it in the guard.
     /// * `Checked`: decided by a check outside the guard's path rules, named in `checked`: a
     ///   handler (it sees the request's body) or a rule of the guard that `key_may_not` can't
@@ -1444,16 +1447,15 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Key {
         Allowed,
-        Open(&'static str),
         Denied,
         Checked(&'static str),
     }
 
     impl Key {
-        /// The kind, without what it names: `Open` is `Allowed` until it is decided.
+        /// The kind, without what it names.
         fn kind(&self) -> &'static str {
             match self {
-                Key::Allowed | Key::Open(_) => "Allowed",
+                Key::Allowed => "Allowed",
                 Key::Denied => "Denied",
                 Key::Checked(_) => "Checked",
             }
@@ -1470,14 +1472,14 @@ mod tests {
                 "crate::roles::key_may_not(&Method::PATCH",
             )),
             ("PATCH", "/api/settings") => Some((
-                "changes_mail_routing",
+                "key_may_not_change",
                 include_str!("settings/api.rs"),
-                "api_key.is_some() && changes_mail_routing(",
+                "key_may_not_change(&old, &new)",
             )),
             ("PATCH", "/api/projects/{name}/settings") => Some((
-                "refuse_mail_routing_for_key",
+                "refuse_key_settings_change",
                 include_str!("fleet.rs"),
-                "crate::settings::refuse_mail_routing_for_key(",
+                "crate::settings::refuse_key_settings_change(",
             )),
             ("POST", "/api/collections/{collection}/impersonate/{id}") => Some((
                 "api_key",
@@ -1506,6 +1508,32 @@ mod tests {
                 "key_may_not",
                 include_str!("guard.rs"),
                 "via_key && crate::roles::key_may_not(",
+            )),
+            ("POST", "/api/collections") => Some((
+                "require_sql",
+                include_str!("collections/api/write.rs"),
+                "require_view_owner(&core, &auth)?",
+            )),
+            ("POST", "/api/collections/meta/dry-run-view") => Some((
+                "require_sql",
+                include_str!("collections/api/meta.rs"),
+                "require_view_owner(&core, &auth)?",
+            )),
+            ("POST", "/api/crons" | "/api/automations" | "/api/cron-preview")
+            | ("PATCH", "/api/crons/{id}" | "/api/automations/{id}") => Some((
+                "require_sql",
+                include_str!("cron_jobs/api.rs"),
+                "owner_only(&core, &auth)?",
+            )),
+            ("DELETE", "/api/crons/{id}" | "/api/automations/{id}") => Some((
+                "require_sql",
+                include_str!("cron_jobs/api.rs"),
+                "owner_only(&core, &auth).is_ok()",
+            )),
+            ("POST", "/api/crons/{id}" | "/api/automations/{id}") => Some((
+                "require_sql",
+                include_str!("sql_console.rs"),
+                r#"crate::roles::require_sql(&core, &auth, "Only owners can run SQL jobs.")?"#,
             )),
             _ => None,
         }
@@ -1553,14 +1581,11 @@ mod tests {
                 let known = KEY_POLICY.iter().any(|(km, kp, _)| km == m && kp == p);
                 let key = key_decision(m, p, "posts");
                 let key = if known || key.kind() != "Allowed" {
-                    format!("{key:?}")
+                    format!("Key::{key:?}")
                 } else {
                     "Key::Denied /* decide */".to_string()
                 };
-                println!(
-                    "KEY: (\"{m}\", \"{p}\", {}),",
-                    key.replace("Allowed", "Key::Allowed")
-                );
+                println!("KEY: (\"{m}\", \"{p}\", {key}),");
             }
         }
         let mut missing = Vec::new();
@@ -1625,6 +1650,17 @@ mod tests {
                 }
                 denied += usize::from(decided == Key::Denied);
             }
+        }
+        // a row for a route that is gone, or for a collection the rules don't know by name
+        for (m, p, c, _) in KEY_SYSTEM_POLICY {
+            assert!(
+                p.contains("{collection}") && routes.iter().any(|(rm, rp)| rm == m && rp == p),
+                "KEY_SYSTEM_POLICY lists {m} {p}, which isn't a route with a collection any more"
+            );
+            assert!(
+                ["_superusers", "_externalAuths"].contains(c),
+                "KEY_SYSTEM_POLICY lists {m} {p} for {c}, which no key rule names"
+            );
         }
         // the rows that matter most, by name
         for (m, p, c) in [

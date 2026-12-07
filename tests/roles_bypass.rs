@@ -1989,3 +1989,306 @@ async fn an_owner_key_cannot_make_accounts_that_outlive_it() {
     assert_eq!(status, StatusCode::NO_CONTENT, "revoke-tokens: {res}");
     tdb.drop_db().await;
 }
+
+/// A key may expire and be limited to some addresses, so even an owner's key can't do what would
+/// open a way in without those limits: restore or add a backup, change a member's role, use the
+/// SQL console, or change the application URL, the proxy headers, where superusers may sign in
+/// from, or where backups are kept. The owner's own session can, and so can the key for the rest.
+#[tokio::test]
+async fn an_owners_key_cannot_open_a_way_in_without_its_limits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (status, key) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let key = key["key"].as_str().unwrap().to_string();
+
+    for (method, uri, body) in [
+        ("POST", "/api/backups/upload", json!({})),
+        ("POST", "/api/backups/some.zip/restore", json!({})),
+        (
+            "PATCH",
+            &format!("/api/team/members/{owner_id}") as &str,
+            json!({ "role": "admin" }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "meta": { "appURL": "https://evil.example.com" } }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "trustedProxy": { "headers": ["X-Real-IP"] } }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "superuserIPs": ["203.0.113.7"] }),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            json!({ "backups": { "s3": { "enabled": true, "bucket": "b", "endpoint": "https://s3.evil.example.com" } } }),
+        ),
+    ] {
+        let (status, res) = as_(&app, &key, method, uri, Some(body.clone())).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "key: {method} {uri} {body}: {res}"
+        );
+    }
+
+    // nothing changed, and what a key may change it still can
+    let (_, settings) = as_(&app, &owner, "GET", "/api/settings", None).await;
+    assert_ne!(settings["meta"]["appURL"], "https://evil.example.com");
+    assert_eq!(settings["superuserIPs"], json!([]));
+    let (status, res) = as_(
+        &app,
+        &key,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appName": "Named by a key" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the owner's session is not held to it
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appURL": "https://app.example.com" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}
+
+/// The routes `KEY_POLICY` marks `Checked` are decided by a check the table can only find in the
+/// source (the text of the call), so these send the requests that check refuses: with the call
+/// there but unreachable, the text would still match and these would not.
+#[tokio::test]
+async fn a_key_is_refused_where_a_check_decides() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (status, made) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let key = made["key"].as_str().unwrap().to_string();
+    let key_id = made["id"].as_str().unwrap().to_string();
+    let (_, definition) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+
+    let superuser = json!({
+        "email": "made-by-a-key@example.com",
+        "password": "a-long-password-1",
+        "passwordConfirm": "a-long-password-1"
+    });
+    let records = "/api/collections/_superusers/records";
+    let one = format!("{records}/{owner_id}");
+    let impersonate = format!("/api/collections/_superusers/impersonate/{owner_id}");
+    let key_path = format!("/api/team/keys/{key_id}");
+    let cases: Vec<(&str, &str, Option<Value>)> = vec![
+        // via_key, in the guard
+        (
+            "POST",
+            "/api/team/keys",
+            Some(json!({ "name": "k", "role": "viewer" })),
+        ),
+        ("DELETE", key_path.as_str(), None),
+        ("POST", "/api/files/token", None),
+        // key_may_not, in the guard and in the import
+        (
+            "PATCH",
+            "/api/collections/_superusers",
+            Some(json!({ "authRule": "" })),
+        ),
+        ("DELETE", "/api/collections/_superusers", None),
+        ("DELETE", "/api/collections/_superusers/truncate", None),
+        (
+            "PUT",
+            "/api/collections/import",
+            Some(json!({ "collections": [definition], "deleteMissing": false })),
+        ),
+        // may_write_record, where the write happens (a batch skips the guard's path)
+        ("POST", records, Some(superuser.clone())),
+        ("PATCH", one.as_str(), Some(json!({ "name": "x" }))),
+        ("DELETE", one.as_str(), None),
+        (
+            "POST",
+            "/api/batch",
+            Some(json!({ "requests": [
+                { "method": "POST", "url": records, "body": superuser }
+            ] })),
+        ),
+        // api_key, in the impersonation, and `refreshable: false`, in the token refresh
+        ("POST", impersonate.as_str(), Some(json!({}))),
+        ("POST", "/api/collections/_superusers/auth-refresh", None),
+        // the mail routing of a settings patch
+        (
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "smtp": { "enabled": true, "host": "mail.evil.example.com" } })),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "meta": { "senderAddress": "ceo@evil.example.com" } })),
+        ),
+    ];
+    for (method, uri, body) in cases {
+        let (status, res) = as_(&app, &key, method, uri, body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "key: {method} {uri} {body:?}: {res}"
+        );
+    }
+    // nothing was made, and the key is still there
+    let (_, list) = as_(&app, &owner, "GET", records, None).await;
+    assert_eq!(list["totalItems"], 1, "{list}");
+    let (_, team) = as_(&app, &owner, "GET", "/api/team", None).await;
+    assert!(team.to_string().contains(&key_id), "{team}");
+    tdb.drop_db().await;
+}
+
+/// Whatever runs SQL as slonbase's role reads the signing secret and the password hashes (and
+/// writes them), so it is a person's, not an API key's, an owner's too: the console, a view's
+/// query, an SQL job or an automation's SQL step, by any route. (The console is on here: off, it
+/// refuses everyone, which proves nothing.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owners_key_cannot_run_sql_by_any_route() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_first, owner, _dir) = ready_app(&tdb).await;
+    let (status, made) = as_(
+        &_first,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let key = made["key"].as_str().unwrap().to_string();
+    // a second instance on the same database, with the console on
+    let (_dir2, config) = temp_config();
+    std::fs::write(
+        &config,
+        "[server]\nsql_console = true\nsql_console_writes = true\n",
+    )
+    .unwrap();
+    let app = new_app(&config, Some(tdb.url.clone()));
+    app.bootstrap().await.unwrap();
+
+    // the owner may make an SQL job, and so there is one for the key to reach
+    let (status, job) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/crons",
+        Some(
+            json!({ "name": "Owner's job", "expression": "0 0 29 2 *", "type": "sql",
+                     "config": { "statement": "SELECT 1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let id = job["id"].as_str().unwrap().to_string();
+
+    let reads_hashes = "SELECT id, password AS hash FROM _superusers";
+    let sql_job = json!({ "name": "Key's job", "expression": "0 0 29 2 *", "type": "sql",
+                          "config": { "statement": reads_hashes } });
+    let steps = json!({ "name": "Key's automation", "expression": "0 0 29 2 *", "type": "steps",
+                        "config": { "steps": [{ "name": "q", "type": "sql", "config": { "statement": reads_hashes } }] } });
+    let cases: Vec<(&str, String, Option<Value>)> = vec![
+        (
+            "POST",
+            "/api/sql".into(),
+            Some(json!({ "query": "select 1" })),
+        ),
+        (
+            "POST",
+            "/api/collections".into(),
+            Some(json!({ "name": "hashes", "type": "view", "viewQuery": reads_hashes })),
+        ),
+        (
+            "POST",
+            "/api/collections/meta/dry-run-view".into(),
+            Some(json!({ "query": reads_hashes })),
+        ),
+        ("POST", "/api/crons".into(), Some(sql_job.clone())),
+        ("POST", "/api/automations".into(), Some(steps)),
+        (
+            "PATCH",
+            format!("/api/crons/{id}"),
+            Some(json!({ "name": "Renamed by a key" })),
+        ),
+        (
+            "PATCH",
+            format!("/api/automations/{id}"),
+            Some(json!({ "name": "Renamed by a key" })),
+        ),
+        ("POST", format!("/api/crons/{id}"), None),
+        ("POST", format!("/api/automations/{id}"), None),
+        (
+            "POST",
+            "/api/cron-preview".into(),
+            Some(
+                json!({ "copyOf": id, "name": "preview", "expression": "0 0 29 2 *", "type": "sql",
+                         "config": { "statement": "SELECT 1" } }),
+            ),
+        ),
+        ("DELETE", format!("/api/crons/{id}"), None),
+        ("DELETE", format!("/api/automations/{id}"), None),
+    ];
+    for (method, uri, body) in cases {
+        let (status, res) = as_(&app, &key, method, &uri, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "key: {method} {uri}: {res}");
+        assert!(
+            !res.to_string().contains("disabled"),
+            "refused for being a key, not for the console being off: {method} {uri}: {res}"
+        );
+    }
+
+    // nothing was made or changed, and the owner's own session still can
+    let (_, jobs) = as_(&app, &owner, "GET", "/api/crons", None).await;
+    let names: Vec<&str> = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|j| j["name"].as_str())
+        .collect();
+    assert_eq!(names, ["Owner's job"], "{jobs}");
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/sql",
+        Some(json!({ "query": "select 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
