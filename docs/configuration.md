@@ -306,8 +306,10 @@ verified, so turning it on breaks no one, and PocketBase hashes imported into a 
 working. With `argon2id`, a bcrypt hash is rewritten as Argon2id in the background right after
 its owner signs in with the right password (a plain `UPDATE` of the hash: it doesn't sign
 anyone out or run hooks), so accounts move over as they are used; nothing is rehashed back to
-bcrypt. Argon2id makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB of memory
-doesn't: with the default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
+bcrypt. (A bcrypt hash of a password longer than 71 bytes stays bcrypt until the password is
+changed or reset, because bcrypt reads only 72 bytes; see [security](security.md).) Argon2id
+makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB of memory doesn't: with the
+default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
 cost 10 but holds 19 MiB for its duration, and at most one sign-in per CPU hashes at a time, the
 rest wait, so a burst of logins runs at most that many at once, each using the memory its own
 hash asks for (one stored by someone else, or written under a higher setting, may ask for up to 256 MiB). `argon2_memory_mib`

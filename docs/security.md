@@ -179,7 +179,10 @@ hashes relies on. Both formats are always verified.
 - **Migration is gradual.** A bcrypt hash is rewritten as Argon2id once, in the background,
   after its owner signs in correctly. Accounts nobody uses stay on bcrypt. Users aren't signed
   out, and their tokens stay valid (the rewrite is a plain `UPDATE` of the hash, with no hooks
-  and no token key change).
+  and no token key change). A bcrypt hash of a password longer than 71 bytes stays bcrypt until
+  the password is changed or reset: bcrypt reads only the first 72 bytes, so such a hash also
+  matches other passwords that start the same, and storing the password the user typed under
+  Argon2id could replace the real one. An Argon2id hash is never held back by length.
 - **Unknown identities.** A sign-in with an identity that doesn't exist verifies against a dummy
   hash, so that "no such account" takes as long as "wrong password". While accounts are still
   being migrated the dummy uses the configured algorithm, so the time of an unknown identity and
