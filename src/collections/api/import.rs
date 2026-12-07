@@ -311,7 +311,7 @@ pub(super) async fn import_locked(
     // a request's new view queries run as the console's role, when one is set, in the import's
     // transaction once the tables it imports exist
     let reads_as = match importer {
-        Importer::Request { .. } => crate::sql_console::console_role(core),
+        Importer::Request { .. } => crate::sql_console::role_switch(core),
         Importer::Server => None,
     };
     let imported = super::super::tx::import(

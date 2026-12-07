@@ -74,16 +74,41 @@ pub async fn dry_run_view(
                 .await
                 .map_err(|e| ApiError::internal(e.into()))?;
         }
-        let rows = tx
-            .query(&super::super::view::sample(&query, &fields, 10), &[])
-            .await
-            .map_err(|e| {
-                let message = e
-                    .as_db_error()
-                    .map(|db| db.message().to_string())
-                    .unwrap_or_else(|| e.to_string());
-                ApiError::bad_request(format!("Invalid view query. Raw error: \n{message}"))
-            })?;
+        let sample_sql = super::super::view::sample(&query, &fields, 10);
+        let invalid = |e: tokio_postgres::Error| {
+            let message = e
+                .as_db_error()
+                .map(|db| db.message().to_string())
+                .unwrap_or_else(|| e.to_string());
+            ApiError::bad_request(format!("Invalid view query. Raw error: \n{message}"))
+        };
+        // (or on a connection of the console's own login, which the query can't leave)
+        let rows = if core.sql_console_pool.is_some() {
+            let _ = tx.rollback().await;
+            let mut console = crate::sql_console::console_client(&core).await?;
+            let sampled = async {
+                let ctx = console
+                    .build_transaction()
+                    .read_only(true)
+                    .start()
+                    .await
+                    .map_err(|e| ApiError::internal(e.into()))?;
+                ctx.batch_execute(&format!(
+                    "{}; SET LOCAL statement_timeout = '15s'",
+                    super::super::view::SEARCH_PATH
+                ))
+                .await
+                .map_err(|e| ApiError::internal(e.into()))?;
+                let rows = ctx.query(&sample_sql, &[]).await.map_err(invalid);
+                let _ = ctx.rollback().await;
+                rows
+            }
+            .await;
+            let _ = deadpool_postgres::Object::take(console);
+            sampled?
+        } else {
+            tx.query(&sample_sql, &[]).await.map_err(invalid)?
+        };
         Ok::<_, ApiError>((fields, rows))
     }
     .await;

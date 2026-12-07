@@ -80,6 +80,8 @@ pub struct Core {
     pub sql_console_writes: bool,
     /// The role the SQL console runs as (`SET LOCAL ROLE`), if not slonbase's own.
     pub sql_console_role: Option<String>,
+    /// Connections of the login the SQL console runs as (`server.sql_console_url`), if set.
+    pub(crate) sql_console_pool: Option<Pool>,
     /// Development mode (see [`crate::config::ServerConfig::dev`]).
     pub dev: bool,
     /// The storage directory used unless S3 is enabled in the settings.
@@ -279,6 +281,18 @@ impl Core {
             sql_console: config.server.sql_console,
             sql_console_writes: config.server.sql_console_writes,
             sql_console_role: config.server.sql_console_role.clone(),
+            sql_console_pool: match config.server.sql_console_url.as_deref() {
+                Some(url) => {
+                    // (two at a time at most: the console allows no more)
+                    let mut database = config.database.clone();
+                    database.max_connections = 2;
+                    Some(
+                        crate::db::connect(url, &database)
+                            .context("server.sql_console_url is not a usable PostgreSQL URL")?,
+                    )
+                }
+                None => None,
+            },
             dev: config.server.dev,
             local_storage,
             storage: RwLock::new(Arc::new(storage)),

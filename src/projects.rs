@@ -1324,6 +1324,9 @@ pub fn project_config(
         effective.database.dbname = Some(database.to_string());
         effective.database.user = role;
     }
+    // a project never uses the main installation's console login (it would be rewritten to the
+    // project's database and role); its console follows `sql_console_role` instead
+    effective.server.sql_console_url = None;
     effective.database.max_connections = main.effective.projects.max_connections;
     // a project reserves its own share for jobs (1 of its 4), none when the main one doesn't
     effective.database.job_connections = match main.effective.database.job_connections {

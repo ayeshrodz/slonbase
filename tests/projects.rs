@@ -1432,3 +1432,115 @@ async fn setup_database_url_from_the_environment() {
 
     tdb.drop_db().await;
 }
+
+/// A project hosted on the main server doesn't inherit `server.sql_console_url`: its console
+/// follows `sql_console_role`, not the project's own role or the main installation's login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_console_ignores_the_main_console_login() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let main_role = format!("{}_main", tdb.name);
+    let console_role = format!("{}_cons", tdb.name);
+    let login = format!("{}_login", tdb.name);
+    admin_exec(
+        &tdb.admin_url,
+        &format!(
+            "CREATE ROLE {main_role} LOGIN PASSWORD 'main-role-password' CREATEDB CREATEROLE;
+             ALTER DATABASE {} OWNER TO {main_role};
+             CREATE ROLE {console_role} NOLOGIN;
+             CREATE ROLE {login} LOGIN PASSWORD 'console-pw-1';",
+            tdb.name
+        ),
+    )
+    .await;
+    let with_user = |user: &str, password: &str| {
+        let (scheme, rest) = tdb.url.split_once("://").unwrap();
+        let rest = rest.split_once('@').map(|(_, host)| host).unwrap_or(rest);
+        format!("{scheme}://{user}:{password}@{rest}")
+    };
+    let main_url = with_user(&main_role, "main-role-password");
+    let console_url = with_user(&login, "console-pw-1");
+    let (dir, config) = temp_config();
+    std::fs::write(
+        &config,
+        format!(
+            "[server]\nsql_console = true\nsql_console_role = \"{console_role}\"\nsql_console_url = \"{console_url}\"\n"
+        ),
+    )
+    .unwrap();
+    let app = new_app(&config, Some(main_url));
+    app.bootstrap().await.unwrap();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/setup/complete",
+        Some(app.setup_token()),
+        Some(json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, auth) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/auth-with-password",
+        &[],
+        Some(json!({ "identity": ADMIN_EMAIL, "password": ADMIN_PASSWORD })),
+    )
+    .await;
+    let bearer = format!("Bearer {}", auth["token"].as_str().unwrap());
+    let admin = [("authorization", bearer.as_str())];
+    let (status, project) = request(&app, "POST", "/api/projects", &admin, Some(json!({
+        "name": "vault", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD, "ownRole": true,
+    }))).await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    let project_role = format!("{}_vault", tdb.name);
+    // the project's role may switch to the console role
+    admin_exec(
+        &tdb.admin_url,
+        &format!("GRANT {console_role} TO {project_role}"),
+    )
+    .await;
+    let (_, owner) = request(
+        &app,
+        "POST",
+        "/p/vault/api/collections/_superusers/auth-with-password",
+        &[],
+        Some(json!({ "identity": PROJECT_EMAIL, "password": PROJECT_PASSWORD })),
+    )
+    .await;
+    let owner_bearer = format!("Bearer {}", owner["token"].as_str().unwrap());
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/p/vault/api/sql",
+        &[("authorization", owner_bearer.as_str())],
+        Some(json!({ "query": "SELECT current_user" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        res["rows"][0][0],
+        console_role.as_str(),
+        "the project's console runs as sql_console_role, not as its own role or the main login"
+    );
+    // clean up: the project (its database and role), the main database, then the roles
+    let (status, deleted) = request(
+        &app,
+        "DELETE",
+        "/api/projects/vault?confirm=vault",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    drop(app);
+    drop(dir);
+    let admin_url = tdb.admin_url.clone();
+    tdb.drop_db().await;
+    admin_exec(
+        &admin_url,
+        &format!("DROP ROLE IF EXISTS {console_role}; DROP ROLE IF EXISTS {login}; DROP ROLE IF EXISTS {main_role};"),
+    )
+    .await;
+}

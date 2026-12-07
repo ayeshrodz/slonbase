@@ -36,6 +36,7 @@ file, and then the defaults.
 | `--sql-console` | `SLONBASE_SQL_CONSOLE` | `server.sql_console` | off |
 | `--sql-console-writes` | `SLONBASE_SQL_CONSOLE_WRITES` | `server.sql_console_writes` | off (the console only reads) |
 | `--sql-console-role` | `SLONBASE_SQL_CONSOLE_ROLE` | `server.sql_console_role` | none (slonbase's own role) |
+| `--sql-console-url` | `SLONBASE_SQL_CONSOLE_URL` | `server.sql_console_url` | none (slonbase's own login; a login of its own for the console, see [the SQL console](#sql-console)) |
 | `--no-compression` | `SLONBASE_NO_COMPRESSION` | `server.compression` | on ([gzip for JSON](api.md#compression)) |
 | | | `storage.s3_allow_hosts` | `[]` (S3 endpoints that may be on a private address, such as a MinIO on the internal network; see [files in S3](configuration.md#s3-endpoints-on-private-networks)) |
 | | | `server.realtime_max_connections` | `0` (most open realtime connections on this instance; a new one gets `429`; `0`: no limit) |
@@ -184,7 +185,7 @@ database too; see [logs](#logs).
   REVOKE SELECT ON slonbase._superusers FROM slonbase_console;
   ```
 
-  A view's query is SQL an owner writes too, so with a role set it is checked against the role:
+  A view's query is SQL an owner writes too, so with `--sql-console-role` set it is checked against the role:
   trying one (`dry-run-view`) runs it as the role, and creating a view, changing its query or
   importing one through the API runs the new query as the role (for no rows) and refuses it if
   the role may not read the tables and views it names, or call the functions it calls. A
@@ -192,10 +193,27 @@ database too; see [logs](#logs).
   itself is then saved and read as slonbase's role, as every view is. Views written before the
   role was set keep working, and their rules can still change; only a new query is checked.
 
-  This is a guard against mistakes, not a boundary: the connection is still slonbase's
+  The role setting is a guard against mistakes, not a boundary: the connection is still slonbase's
   (`session_user`), so a statement can go back to slonbase's privileges with `RESET ROLE` or
   `SET ROLE`. Only owners use the console; treat it as giving them slonbase's own database
   privileges.
+
+- **A login of its own** (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`): a connection URL for
+  a PostgreSQL login that has only the privileges the console should have (create it as above
+  with `LOGIN PASSWORD '...'`, without the `GRANT ... TO slonbase`). The console's statements,
+  and the checks of a view's query (`dry-run-view`, creating or changing a view), then run on
+  connections of that login, two at most. A statement can't leave it: unlike `SET ROLE`,
+  `RESET ROLE` and `set_config('role', ...)` have nothing to switch back to. This is the setting
+  that confines the console against an owner; the role setting guards against mistakes. A
+  collections import still checks its new view queries with `--sql-console-role` (inside its own
+  transaction, where the console's connections can't see the tables it creates).
+
+  With `--sql-console-url` set, the paragraphs above about the role (the view check and the
+  guard against mistakes) don't apply: the console's connections are the login's, and its
+  privileges are the limit. If both are set, the login is used and the role is ignored. A
+  collections import still uses the role for its checks. A hosted project doesn't use the
+  main installation's login: its console follows `--sql-console-role`. A URL that isn't a
+  PostgreSQL URL stops startup; a login that can't connect is logged as a warning at startup.
 - Collections are tables in the `slonbase` schema, which the console searches first:
   `SELECT * FROM tasks` works as written.
 - Results can be exported from the dashboard as Excel (`.xlsx`), CSV, TSV or JSON: the rows the

@@ -51,14 +51,12 @@ async fn check_view_reads(
     errors_prefix: &str,
     failed: &str,
 ) -> Result<(), ApiError> {
-    let Some(set_role) = crate::sql_console::console_role(core) else {
+    if !crate::sql_console::confined(core) {
         return Ok(());
-    };
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    }
+    // (no role to switch to when the console has a login of its own)
+    let set_role = crate::sql_console::console_role(core).unwrap_or_default();
+    let mut client = crate::sql_console::console_client(core).await?;
     let checked = async {
         let tx = client
             .build_transaction()
