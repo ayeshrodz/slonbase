@@ -12,6 +12,10 @@ changes, listed in its **Upgrading** section.
 
 - **`serde_json` updated to 1.0.157**, which fixes RUSTSEC-2026-0649: deserializing a `RawValue` from
   a map skipped JSON validation. The dependency audit in CI flags it.
+- **The configuration warnings check the OAuth2 providers of `_superusers` too.** An OpenID Connect
+  provider without `extra.jwksURL`, or with a plain `http://` URL, was reported for every auth
+  collection except the superusers, which were skipped altogether. Their rules stay fixed, so the
+  open-rule checks still skip them.
 
 ## [2.7.3] - 2026-12-07
 

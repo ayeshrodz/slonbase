@@ -78,7 +78,8 @@ stored with the other private settings and shown hidden.
 
 Some settings are valid and documented, and are only safe with something more. slonbase lists
 them on the dashboard's Health page, in `GET /api/settings/warnings` and in the log at start. They
-change nothing by themselves:
+change nothing by themselves. The checks of OAuth2 providers cover every auth collection,
+`_superusers` included:
 
 - **`trustedProxy.headers` without `trustedProxy.peers`:** any client can send those headers and
   choose the address that rate limits and sign-in lockouts see. Name your proxies in
