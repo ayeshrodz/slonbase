@@ -167,3 +167,95 @@ async fn compression_can_be_turned_off() {
     serde_json::from_slice::<Value>(&body).unwrap();
     tdb.drop_db().await;
 }
+
+/// The answer that creates an API key carries its secret in `"key"`, so it is never compressed,
+/// however long it is (a long `allowedIPs` list takes it past the size that is compressed).
+#[tokio::test]
+async fn new_api_key_is_never_compressed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let ranges: Vec<String> = (0..60).map(|i| format!("10.{i}.0.0/16")).collect();
+    let body = json!({ "name": "ci", "role": "viewer", "allowedIPs": ranges })
+        .to_string()
+        .into_bytes();
+    let (status, headers, answer) = raw_request(
+        &app,
+        "POST",
+        "/api/team/keys",
+        &[
+            ("accept-encoding", "gzip"),
+            ("authorization", auth.as_str()),
+            ("content-type", "application/json"),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("content-encoding").is_none());
+    assert!(answer.len() > 1024, "{} bytes", answer.len());
+    let created: Value = serde_json::from_slice(&answer).unwrap();
+    assert!(
+        created["key"]
+            .as_str()
+            .is_some_and(|k| k.starts_with("sb_"))
+    );
+}
+
+/// Saving a job or an automation can answer with the signing secret made for its failure
+/// webhook (`secrets.notify`, once), so those answers are never compressed either.
+#[tokio::test]
+async fn new_webhook_secrets_are_never_compressed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("accept-encoding", "gzip"),
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+    ];
+    // a long statement takes the answer past the size that is compressed
+    let statement = format!("SELECT 1 /* {} */", "padding ".repeat(200));
+    for (n, path) in ["/api/crons", "/api/automations"].into_iter().enumerate() {
+        let body = json!({
+            "name": format!("Nightly check {n}"), "expression": "0 0 29 2 *", "type": "sql",
+            "config": { "statement": statement },
+            "notify": { "webhook": "https://93.184.216.34/hooks/T0K3N" },
+        })
+        .to_string()
+        .into_bytes();
+        let (status, h, answer) = raw_request(&app, "POST", path, &headers, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(h.get("content-encoding").is_none(), "POST {path}");
+        assert!(answer.len() > 1024, "{path}: {} bytes", answer.len());
+        let created: Value = serde_json::from_slice(&answer).unwrap();
+        assert!(
+            created["secrets"]["notify"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("whsec_")),
+            "{path}: {created}"
+        );
+
+        // rotating the secret answers with the new one
+        let id = created["id"].as_str().unwrap();
+        let body = json!({ "notify": { "webhook": "https://93.184.216.34/hooks/T0K3N", "rotateSecret": true } })
+            .to_string()
+            .into_bytes();
+        let (status, h, answer) =
+            raw_request(&app, "PATCH", &format!("{path}/{id}"), &headers, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(h.get("content-encoding").is_none(), "PATCH {path}");
+        assert!(answer.len() > 1024, "{path}: {} bytes", answer.len());
+        let rotated: Value = serde_json::from_slice(&answer).unwrap();
+        assert!(
+            rotated["secrets"]["notify"].is_string(),
+            "{path}: {rotated}"
+        );
+    }
+    tdb.drop_db().await;
+}

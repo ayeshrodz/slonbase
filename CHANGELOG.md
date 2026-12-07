@@ -21,6 +21,11 @@ changes, listed in its **Upgrading** section.
   the setting, but a password over 71 bytes was skipped in both cases. The cut-off is only needed
   for bcrypt, which reads 72 bytes, so it now applies to bcrypt hashes alone. The docs say that
   bcrypt hashes of such passwords stay bcrypt until the password is changed.
+- **The answers that carry a new secret are never compressed.** `POST /api/team/keys` returns the
+  new key's secret, and saving a cron job or an automation (`/api/crons`, `/api/automations`)
+  returns the signing secret of its failure webhook. A long `allowedIPs` list or statement made
+  such an answer large enough to be gzipped, which the API reference says never happens to answers
+  that carry a secret.
 
 ### Changed
 
@@ -53,7 +58,6 @@ changes, listed in its **Upgrading** section.
 - The site checks also cover `/docs/` and `/docs/api/`. That found three problems on those pages,
   fixed here: docs buttons 42 px high (44 px now), low contrast of the "New in" label, and long
   code in table cells that couldn't wrap on a phone.
-
 
 ## [2.7.3] - 2026-12-07
 

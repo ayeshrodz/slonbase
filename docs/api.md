@@ -278,9 +278,10 @@ JSON answers over 1 KB are gzipped when the client accepts it (`Accept-Encoding`
 and the SDKs do), so a page of 30 records is about a sixth of its size on the wire. Answers
 that carry a token or a secret are never compressed, so an attacker who can inject text into a
 page can't learn them from the compressed length (BREACH): sign-ins, token refreshes,
-impersonation, file tokens, setup, Apple client secrets, and any JSON answer with a `"token"`
-key, so a custom route that signs users in is covered too. Neither are files, which are served
-as stored, nor answers marked `Cache-Control: no-transform`.
+impersonation, file tokens, the answer that creates an API key, the ones that save a cron job or
+an automation (they carry a webhook's signing secret), setup, Apple client secrets, and any JSON
+answer with a `"token"` key, so a custom route that signs users in is covered too. Neither are
+files, which are served as stored, nor answers marked `Cache-Control: no-transform`.
 
 Compressing a page of records takes about 25 µs of CPU. Where bandwidth costs nothing (the
 clients on the same network, say), `--no-compression` (or `compression = false` in the
