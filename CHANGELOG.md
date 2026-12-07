@@ -18,6 +18,16 @@ changes, listed in its **Upgrading** section.
   versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
   15+ now.
 
+### Fixed
+
+- **`$app.runInTransaction` in a hook runs `fn` in one transaction.** It only called `fn`, so
+  each save committed on its own and an error after the first left it saved. Now the writes
+  commit together, or roll back when `fn` throws. The model hooks of a save in it run their
+  database calls in the same transaction, so a hook that saves a row the transaction holds no
+  longer waits for it forever. Only half of the database pool runs such transactions at once,
+  `hooks.db_wait_seconds` bounds each call in one (the transaction is rolled back past it), and a
+  save that fails and is caught leaves no file behind. It is documented in the extending guide.
+
 ## [2.7.4] - 2026-12-08
 
 **Security fixes, and PostgreSQL 14 deprecated.** Answers that carry a new secret are never compressed, long Argon2id passwords are brought up to the configured cost, and HSTS covers the dashboard as well as the API. PostgreSQL 14 is deprecated: this release still runs on it and logs a warning, and 2.8.0 will refuse it. The installer leaves PostgreSQL out on Fedora and RHEL when given a database, and a new `config.toml` keeps the folders the setup ran with.

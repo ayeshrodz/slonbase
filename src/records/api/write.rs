@@ -74,7 +74,45 @@ pub(crate) struct FileEffects {
     failed: Vec<(Change, ApiError)>,
 }
 
+/// How much a [`FileEffects`] held at some point (see [`FileEffects::mark`]).
+pub(crate) struct EffectsMark {
+    written: usize,
+    replaced: usize,
+    deleted_records: usize,
+    changes: usize,
+}
+
 impl FileEffects {
+    /// What is held now, to go back to with [`FileEffects::rewind`].
+    pub(crate) fn mark(&self) -> EffectsMark {
+        EffectsMark {
+            written: self.written.len(),
+            replaced: self.replaced.len(),
+            deleted_records: self.deleted_records.len(),
+            changes: self.changes.len(),
+        }
+    }
+
+    /// Forgets what a call added since `mark` whose writes were rolled back, and removes the
+    /// files it stored. (The writes that failed stay: they are reported to the after-error
+    /// hooks, as for any write that failed in a transaction that went on.)
+    pub(crate) async fn rewind(&mut self, core: &Core, mark: &EffectsMark) {
+        let written = self.written.split_off(mark.written.min(self.written.len()));
+        files::discard(core, &written).await;
+        self.replaced.truncate(mark.replaced);
+        self.deleted_records.truncate(mark.deleted_records);
+        self.changes.truncate(mark.changes);
+    }
+
+    /// Adds what `other` holds (a call whose writes were kept).
+    pub(crate) fn append(&mut self, other: FileEffects) {
+        self.written.extend(other.written);
+        self.replaced.extend(other.replaced);
+        self.deleted_records.extend(other.deleted_records);
+        self.changes.extend(other.changes);
+        self.failed.extend(other.failed);
+    }
+
     /// Applies the file changes for the transaction's outcome and returns it.
     pub(crate) async fn settle<T>(
         self,

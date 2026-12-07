@@ -44,6 +44,15 @@ pub(super) struct TxContext {
     core: Arc<Core>,
     tx: TxHandle,
     state: Arc<Mutex<TxState>>,
+    /// What the calls made by handlers of this transaction's own calls (the model hooks of a
+    /// record it saves) keep, until the call that ran them is done.
+    kept: Arc<tokio::sync::Mutex<FileEffects>>,
+    /// This is the context of such a handler.
+    nested: bool,
+    /// `hooks.db_wait_seconds`: the longest a call may take (a hook's transaction only).
+    db_wait: Option<std::time::Duration>,
+    /// Ends the transaction's task, where a call took longer than that.
+    abort: Option<tokio::task::AbortHandle>,
 }
 
 struct TxState {
@@ -56,10 +65,28 @@ struct TxState {
     deleted: Vec<Arc<Collection>>,
     /// The files of removed file fields, deleted once the migration commits.
     removed_files: Vec<crate::collections::store::RemovedFile>,
+    /// Why the transaction was ended before its function was done (a call took too long).
+    failed: Option<ApiError>,
 }
 
 thread_local! {
     static CURRENT: RefCell<Option<TxContext>> = const { RefCell::new(None) };
+}
+
+tokio::task_local! {
+    /// The transaction a call is running in, which the handlers it runs join.
+    static IN_CALL: TxContext;
+}
+
+/// The transaction of the call this task is running, for the handlers it starts.
+pub(super) fn in_call() -> Option<TxContext> {
+    IN_CALL.try_with(Clone::clone).ok()
+}
+
+/// Makes the transaction of a call the one the database calls of this thread run in (a
+/// handler that the call started), or none.
+pub(super) fn set_current(ctx: Option<TxContext>) {
+    CURRENT.with(|c| *c.borrow_mut() = ctx);
 }
 
 /// The migration running on this thread, if any.
@@ -76,6 +103,31 @@ fn db_error(e: tokio_postgres::Error) -> ApiError {
 }
 
 impl TxContext {
+    fn new(
+        core: &Arc<Core>,
+        tx: TxHandle,
+        registry: Arc<Registry>,
+        db_wait: Option<std::time::Duration>,
+        abort: Option<tokio::task::AbortHandle>,
+    ) -> Self {
+        TxContext {
+            core: core.clone(),
+            tx,
+            state: Arc::new(Mutex::new(TxState {
+                registry,
+                collections_changed: false,
+                settings: None,
+                deleted: Vec::new(),
+                removed_files: Vec::new(),
+                failed: None,
+            })),
+            kept: Arc::default(),
+            nested: false,
+            db_wait,
+            abort,
+        }
+    }
+
     fn registry(&self) -> Arc<Registry> {
         self.state.lock().expect("state lock").registry.clone()
     }
@@ -97,7 +149,9 @@ impl TxContext {
         }
     }
 
-    /// Runs `f` in the migration's transaction, in a savepoint that's rolled back if it fails.
+    /// Runs `f` in the migration's transaction, in a savepoint that's rolled back if it fails:
+    /// the files it stored are removed then, and what it added to the effects forgotten.
+    /// The handlers it starts (model hooks) run their database calls in the transaction too.
     fn run<T, F>(&self, handle: &tokio::runtime::Handle, f: F) -> Result<T, ApiError>
     where
         T: Send + 'static,
@@ -108,8 +162,19 @@ impl TxContext {
             + Send
             + 'static,
     {
-        handle.block_on(self.tx.run(move |tx, effects| {
-            Box::pin(async move {
+        if let Some(err) = self.state.lock().expect("state lock").failed.clone() {
+            return Err(err);
+        }
+        let core = self.core.clone();
+        let kept = self.kept.clone();
+        let nested = self.nested;
+        let for_handlers = TxContext {
+            nested: true,
+            ..self.clone()
+        };
+        let call = self.tx.run(move |tx, effects| {
+            Box::pin(IN_CALL.scope(for_handlers, async move {
+                let (mark, kept_mark) = (effects.mark(), kept.lock().await.mark());
                 tx.batch_execute("SAVEPOINT slonbase_call")
                     .await
                     .map_err(db_error)?;
@@ -120,9 +185,42 @@ impl TxContext {
                     "ROLLBACK TO SAVEPOINT slonbase_call"
                 };
                 tx.batch_execute(end).await.map_err(db_error)?;
+                let mut kept = kept.lock().await;
+                if result.is_err() {
+                    // (what the handlers of the call kept was rolled back with it)
+                    kept.rewind(&core, &kept_mark).await;
+                    effects.rewind(&core, &mark).await;
+                } else if nested {
+                    // (this call's own effects wait for the call that started the handler)
+                    kept.append(std::mem::take(effects));
+                } else {
+                    effects.append(std::mem::take(&mut *kept));
+                }
                 result
-            })
-        }))
+            }))
+        });
+        match self.db_wait {
+            None => handle.block_on(call),
+            Some(limit) => handle
+                .block_on(async { tokio::time::timeout(limit, call).await })
+                .unwrap_or_else(|_| Err(self.timed_out(limit))),
+        }
+    }
+
+    /// A call took longer than `hooks.db_wait_seconds`: the transaction ends here, rolled back
+    /// (a write that is dropped may still go through, which the rollback undoes), and every
+    /// call after it fails.
+    fn timed_out(&self, limit: std::time::Duration) -> ApiError {
+        let err = bad(format!(
+            "The database didn't answer within hooks.db_wait_seconds ({} s): the transaction \
+             was rolled back.",
+            limit.as_secs()
+        ));
+        self.state.lock().expect("state lock").failed = Some(err.clone());
+        if let Some(abort) = &self.abort {
+            abort.abort();
+        }
+        err
     }
 
     fn collections_saved(
@@ -471,17 +569,7 @@ async fn run_one(
         return Ok(false);
     }
 
-    let ctx = TxContext {
-        core: core.clone(),
-        tx: tx.clone(),
-        state: Arc::new(Mutex::new(TxState {
-            registry: Arc::new(registry),
-            collections_changed: false,
-            settings: None,
-            deleted: Vec::new(),
-            removed_files: Vec::new(),
-        })),
-    };
+    let ctx = TxContext::new(core, tx.clone(), Arc::new(registry), None, None);
     let outcome = match runtime.run(name, source, direction, ctx.clone()).await {
         Ok(()) => {
             let file = name.to_string();
@@ -509,14 +597,27 @@ async fn run_one(
         Err(message) => Err(ApiError::bad_request(message)),
     };
     drop(tx);
+    conclude(core, &ctx, effects, worker, outcome)
+        .await
+        .map_err(|err| anyhow::anyhow!("migration {name} failed: {}", err.message))?;
+    Ok(true)
+}
+
+/// Ends a transaction whose handles are gone: waits for its task, settles the files and, when
+/// `outcome` is a success, publishes the collections and settings it changed.
+async fn conclude(
+    core: &Arc<Core>,
+    ctx: &TxContext,
+    effects: Arc<tokio::sync::Mutex<FileEffects>>,
+    worker: tokio::task::JoinHandle<()>,
+    outcome: Result<(), ApiError>,
+) -> Result<(), ApiError> {
     if outcome.is_err() {
         worker.abort();
     }
     let _ = worker.await;
     let effects = std::mem::take(&mut *effects.lock().await);
-    if let Err(err) = effects.settle(core, outcome).await {
-        bail!("migration {name} failed: {}", err.message);
-    }
+    effects.settle(core, outcome).await?;
 
     let (registry, settings, deleted, removed_files) = {
         let mut state = ctx.state.lock().expect("state lock");
@@ -539,7 +640,112 @@ async fn run_one(
         }
     }
     crate::records::files::remove_field_files(core, &removed_files).await;
-    Ok(true)
+    Ok(())
+}
+
+/// The transaction of a `$app.runInTransaction` call in a hook, until it ends.
+struct HookTx {
+    /// The place among the few that hooks' transactions may take (see `Core::hook_transactions`).
+    permit: tokio::sync::OwnedSemaphorePermit,
+    ctx: TxContext,
+    effects: Arc<tokio::sync::Mutex<FileEffects>>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+thread_local! {
+    static HOOK_TX: RefCell<Option<HookTx>> = const { RefCell::new(None) };
+}
+
+/// Starts the transaction of `$app.runInTransaction` in a hook: the database calls of this
+/// thread run in it until [`end_hook_tx`]. Returns true, starting nothing, where one is
+/// already open (a migration's, or an outer `runInTransaction`'s): the call joins it.
+pub(super) fn begin_hook_tx(shared: &Shared, core: &Arc<Core>) -> Result<bool, ApiError> {
+    let handle = &shared.handle;
+    if current().is_some() {
+        return Ok(true);
+    }
+    // a transaction holds a connection until its function returns: only so many at once, so
+    // that the rest of the API always finds one (the wait is bounded like the handler is)
+    let permit = handle
+        .block_on(async {
+            tokio::time::timeout(
+                shared.tx_wait,
+                core.hook_transactions.clone().acquire_owned(),
+            )
+            .await
+        })
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            bad(format!(
+                "Too many $app.runInTransaction calls are running ({} at most at once, half the \
+                 database pool): none was free within {} s.",
+                core.hook_transaction_slots,
+                shared.tx_wait.as_secs()
+            ))
+        })?;
+    // (inside the runtime, which the transaction's task is spawned on)
+    let (tx, effects, worker) = handle.block_on(async { TxHandle::start(core) });
+    let ctx = TxContext::new(
+        core,
+        tx,
+        core.registry(),
+        shared.db_wait,
+        Some(worker.abort_handle()),
+    );
+    CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    HOOK_TX.with(|h| {
+        *h.borrow_mut() = Some(HookTx {
+            permit,
+            ctx,
+            effects,
+            worker,
+        })
+    });
+    Ok(false)
+}
+
+/// Ends the transaction of [`begin_hook_tx`]: commits it, or rolls it back.
+pub(super) fn end_hook_tx(
+    core: &Arc<Core>,
+    handle: &tokio::runtime::Handle,
+    commit: bool,
+) -> Result<(), ApiError> {
+    let Some(HookTx {
+        permit,
+        ctx,
+        effects,
+        worker,
+    }) = HOOK_TX.with(|h| h.borrow_mut().take())
+    else {
+        return Ok(());
+    };
+    CURRENT.with(|c| c.borrow_mut().take());
+    handle.block_on(async {
+        let failed = ctx.state.lock().expect("state lock").failed.clone();
+        let outcome = if let Some(err) = failed {
+            Err(err)
+        } else if commit {
+            ctx.tx.commit().await
+        } else {
+            Err(ApiError::bad_request("the transaction was rolled back"))
+        };
+        let result = conclude(core, &ctx, effects, worker, outcome).await;
+        // (the connection is back in the pool by now: the slot is free again)
+        drop(permit);
+        // (a rollback that was asked for is not a failure)
+        if commit { result } else { Ok(()) }
+    })
+}
+
+/// Rolls back a hook's transaction that its handler left open (it was stopped midway).
+pub(super) fn abandon_hook_tx(shared: &Arc<Shared>) {
+    if HOOK_TX.with(|h| h.borrow().is_none()) {
+        return;
+    }
+    if let Ok(core) = shared.core() {
+        let _ = end_hook_tx(&core, &shared.handle, false);
+    }
 }
 
 struct Job {
@@ -562,6 +768,7 @@ impl MigrationRuntime {
             core: RwLock::new(Arc::downgrade(core)),
             dir: crate::fsutil::canonicalize(hooks_dir).unwrap_or_else(|_| hooks_dir.to_path_buf()),
             db_wait: None,
+            tx_wait: std::time::Duration::from_secs(30),
             files_dir: None,
             // (migration files are the operator's, run once on deploy: not guarded)
             http_guard: super::native::HttpGuard {

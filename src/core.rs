@@ -31,6 +31,10 @@ pub struct Core {
     /// How many heavy writes (`/api/batch`, uploads) may run at once: the pool's size less one.
     /// The others wait here rather than for a connection (see `http_policy`).
     pub(crate) heavy_writes: tokio::sync::Semaphore,
+    /// How many `$app.runInTransaction` calls of hooks may run at once: half the pool, at least
+    /// one, so that the rest of the API always finds connections (and how many that is).
+    pub(crate) hook_transactions: Arc<tokio::sync::Semaphore>,
+    pub(crate) hook_transaction_slots: usize,
     /// The collections, with a generation that every replacement bumps.
     registry: RwLock<(u64, Arc<Registry>)>,
     auth_secret: RwLock<Arc<Vec<u8>>>,
@@ -247,6 +251,7 @@ impl Core {
         // but one, so everything else (the dashboard, health checks) always finds one free
         let heavy_writes =
             tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
+        let hook_transaction_slots = (pool.status().max_size / 2).max(1);
         let mut handlers = crate::queue::Handlers::default();
         crate::cron_jobs::register(&mut handlers);
         crate::hooks::register_jobs(&mut handlers);
@@ -258,6 +263,8 @@ impl Core {
             queue: crate::queue::Queue::new(handlers),
             maintenance_ticks: Default::default(),
             heavy_writes,
+            hook_transactions: Arc::new(tokio::sync::Semaphore::new(hook_transaction_slots)),
+            hook_transaction_slots,
             registry: RwLock::new((0, Arc::new(registry))),
             auth_secret: RwLock::new(Arc::new(secret.into_bytes())),
             settings: RwLock::new(Arc::new(settings)),

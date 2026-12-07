@@ -358,7 +358,16 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
     }
 
     let core = shared.core()?;
-    // in a migration, the database calls run in its transaction
+    // `$app.runInTransaction` outside a migration
+    match name {
+        "txBegin" => return super::migrate::begin_hook_tx(shared, &core).map(Value::Bool),
+        "txCommit" | "txRollback" => {
+            super::migrate::end_hook_tx(&core, handle, name == "txCommit")?;
+            return Ok(Value::Null);
+        }
+        _ => {}
+    }
+    // in a migration (or `runInTransaction`), the database calls run in its transaction
     if let Some(tx) = super::migrate::current() {
         if let Some(result) = super::migrate::call_in_tx(&tx, handle, name, &a) {
             return result;

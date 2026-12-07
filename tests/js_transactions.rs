@@ -1,0 +1,551 @@
+//! `$app.runInTransaction` in a hook: one transaction, rolled back when the function throws.
+//! See `setup_flow.rs` for how to point the tests at a database.
+#![cfg(feature = "js")]
+
+mod common;
+
+use axum::http::StatusCode;
+use serde_json::json;
+
+use common::*;
+use slonbase::config::HooksConfig;
+
+const HOOKS: &str = r#"
+function add(app, title) {
+  const r = new Record(app.findCollectionByNameOrId("notes"));
+  r.set("title", title);
+  app.save(r);
+}
+
+// saves, then never ends: the hook timeout stops it inside the transaction
+routerAdd("POST", "/api/js/spin", (e) => {
+  $app.runInTransaction((txApp) => {
+    add(txApp, "spin-1");
+    for (;;) {}
+  });
+});
+
+// the error is caught outside the transaction, and the handler goes on writing: the
+// transaction has ended at the throw, so only the later save stays
+routerAdd("POST", "/api/js/catch-after", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      add(txApp, "catch-1");
+      add(txApp, "catch-2");
+      throw new Error("stop");
+    });
+  } catch (_) {}
+  add($app, "catch-after");
+  e.json(200, { ok: true });
+});
+
+// saves, then runs out of memory: the runtime is stopped inside the transaction
+routerAdd("POST", "/api/js/oom", (e) => {
+  $app.runInTransaction((txApp) => {
+    add(txApp, "oom-1");
+    const kept = [];
+    for (;;) kept.push("x".repeat(1024 * 1024) + kept.length);
+  });
+});
+
+// holds its transaction (and so a connection) for a while
+routerAdd("POST", "/api/js/hold", (e) => {
+  $app.runInTransaction((txApp) => {
+    sleep(1500);
+  });
+  e.json(200, { ok: true });
+});
+
+routerAdd("POST", "/api/js/tx/{mode}", (e) => {
+  const mode = e.request.pathValue("mode");
+  try {
+    $app.runInTransaction((txApp) => {
+      add(txApp, mode + "-1");
+      add(txApp, mode + "-2");
+      if (mode === "throws") throw new Error("stop");
+      if (mode === "nested") {
+        try {
+          $app.runInTransaction((inner) => {
+            add(inner, "nested-3");
+            throw new Error("inner");
+          });
+        } catch (_) {}
+      }
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+"#;
+
+/// More hooks, for the tests of what a call inside the transaction runs and waits for.
+const MORE_HOOKS: &str = r#"
+// creating the record "B-trigger" saves another row (the one the route's transaction holds)
+onRecordCreate((e) => {
+  if (e.record.get("title") === "B-trigger") {
+    const [a] = $app.findRecordsByFilter("notes", "title != 'B-trigger'", "title", 1, 0);
+    a.set("title", a.get("title") + "+hook");
+    $app.save(a);
+  }
+  e.next();
+}, "notes");
+
+routerAdd("POST", "/api/js/hook-row", (e) => {
+  add($app, "A");
+  $app.runInTransaction((txApp) => {
+    const [a] = txApp.findRecordsByFilter("notes", "title = 'A'", "", 1, 0);
+    a.set("title", "A-locked");
+    txApp.save(a);
+    add(txApp, "B-trigger");
+  });
+  e.json(200, { ok: true });
+});
+
+// the first call waits for a table the test has locked; what comes after it fails too
+routerAdd("POST", "/api/js/wait", (e) => {
+  const seen = { first: "", second: "" };
+  try {
+    $app.runInTransaction((txApp) => {
+      try { txApp.findRecordsByFilter("notes", "", "", 1, 0); } catch (err) { seen.first = String(err); }
+      try { add(txApp, "after-wait"); } catch (err) { seen.second = String(err); }
+    });
+  } catch (err) {
+    seen.ended = String(err);
+    return e.json(400, seen);
+  }
+  e.json(200, seen);
+});
+
+// a record with the note "hook" gets another one, with a file, from its model hook
+onRecordCreate((e) => {
+  if (e.record.get("note") === "hook") {
+    const r = new Record($app.findCollectionByNameOrId("docs"));
+    r.set("title", "from-hook");
+    r.set("doc", $filesystem.fileFromBytes("hookfile", "hookfile.txt"));
+    $app.save(r);
+  }
+  e.next();
+}, "docs");
+
+// the save that runs the hook then fails on the unique index, and is caught
+routerAdd("POST", "/api/js/caught-hook-upload", (e) => {
+  const docs = $app.findCollectionByNameOrId("docs");
+  let caught = "";
+  $app.runInTransaction((txApp) => {
+    const first = new Record(docs);
+    first.set("title", "v");
+    first.set("doc", $filesystem.fileFromBytes("first", "first.txt"));
+    txApp.save(first);
+    const again = new Record(docs);
+    again.set("title", "v");
+    again.set("note", "hook");
+    try { txApp.save(again); } catch (err) { caught = String(err); }
+  });
+  e.json(200, { caught });
+});
+
+// a save that fails on a unique index and is caught, after one that stored a file
+routerAdd("POST", "/api/js/caught-upload", (e) => {
+  const docs = $app.findCollectionByNameOrId("docs");
+  const save = (title, text) => {
+    const r = new Record(docs);
+    r.set("title", title);
+    r.set("doc", $filesystem.fileFromBytes(text, text + ".txt"));
+    $app.save(r);
+  };
+  let caught = "";
+  $app.runInTransaction((txApp) => {
+    save("u", "first");
+    try { save("u", "second"); } catch (err) { caught = String(err); }
+  });
+  e.json(200, { caught });
+});
+"#;
+
+async fn app_with_hooks(
+    tdb: &TestDb,
+    pool_size: usize,
+    timeout_seconds: u64,
+    memory_limit_mb: usize,
+) -> (
+    std::sync::Arc<slonbase::app::App>,
+    String,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    app_with(tdb, HOOKS, pool_size, timeout_seconds, memory_limit_mb, 0).await
+}
+
+async fn app_with(
+    tdb: &TestDb,
+    source: &str,
+    pool_size: usize,
+    timeout_seconds: u64,
+    memory_limit_mb: usize,
+    db_wait_seconds: u64,
+) -> (
+    std::sync::Arc<slonbase::app::App>,
+    String,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    let hooks_dir = tempfile::tempdir().unwrap();
+    std::fs::write(hooks_dir.path().join("main.pb.js"), source).unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &HooksConfig {
+            dir: hooks_dir.path().to_path_buf(),
+            pool_size,
+            watch: false,
+            timeout_seconds,
+            memory_limit_mb,
+            db_wait_seconds,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, token, dir) = ready_app_with(tdb, ext).await;
+    let bearer = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &[("authorization", bearer.as_str())],
+        Some(json!({ "name": "notes", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    (app, token, dir, hooks_dir)
+}
+
+async fn titles(app: &std::sync::Arc<slonbase::app::App>, token: &str) -> Vec<String> {
+    let bearer = format!("Bearer {token}");
+    let (_, res) = request(
+        app,
+        "GET",
+        "/api/collections/notes/records?sort=title",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_throw_in_run_in_transaction_rolls_everything_back() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = app_with_hooks(&tdb, 2, 1, 0).await;
+    let titles = async || titles(&app, &token).await;
+
+    // two saves, then a throw: neither stays
+    let (status, res) = request(&app, "POST", "/api/js/tx/throws", &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["message"].as_str().unwrap().contains("stop"), "{res}");
+    assert_eq!(titles().await, Vec::<String>::new());
+
+    // no throw: both are saved
+    let (status, res) = request(&app, "POST", "/api/js/tx/commits", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(titles().await, ["commits-1", "commits-2"]);
+
+    // an inner call joins the outer transaction: its throw (caught here) leaves the
+    // outer one running, and what the inner one saved is kept with it
+    let (status, res) = request(&app, "POST", "/api/js/tx/nested", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        titles().await,
+        ["commits-1", "commits-2", "nested-1", "nested-2", "nested-3"]
+    );
+
+    // the throw caught outside: the transaction has ended there (the rollback is explicit),
+    // so the save after it is a write of its own and the two before it are gone
+    let (status, res) = request(&app, "POST", "/api/js/catch-after", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        titles().await,
+        [
+            "catch-after",
+            "commits-1",
+            "commits-2",
+            "nested-1",
+            "nested-2",
+            "nested-3"
+        ]
+    );
+
+    // a handler stopped by the hook timeout inside the transaction leaves nothing saved,
+    // and the next requests work
+    for _ in 0..3 {
+        let (status, _) = request(&app, "POST", "/api/js/spin", &[], None).await;
+        assert!(
+            status.is_server_error() || status.is_client_error(),
+            "{status}"
+        );
+        assert_eq!(titles().await.len(), 6);
+    }
+    let (status, res) = request(&app, "POST", "/api/js/tx/after", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(titles().await.len(), 8);
+}
+
+/// A runtime stopped for running out of memory inside the transaction: the transaction ends
+/// with it (the handler-end cleanup, `abandon_hook_tx`), not at the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handler_stopped_by_the_memory_limit_leaves_no_transaction_open() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = app_with_hooks(&tdb, 2, 0, 32).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+
+    for _ in 0..3 {
+        let (status, _) = request(&app, "POST", "/api/js/oom", &[], None).await;
+        assert!(status.is_server_error(), "{status}");
+        // (the cleanup runs on the runtime's thread right after the answer is made)
+        let mut waited = 0;
+        let (idle_in_tx, saved) = loop {
+            let idle_in_tx: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND state LIKE 'idle in transaction%'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            let saved = titles(&app, &token).await;
+            if (idle_in_tx == 0 && saved.is_empty()) || waited >= 50 {
+                break (idle_in_tx, saved);
+            }
+            waited += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        assert_eq!(idle_in_tx, 0, "a transaction is still open");
+        assert_eq!(saved, Vec::<String>::new());
+    }
+    let (status, _) = request(&app, "GET", "/api/health", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Hooks' transactions hold connections, so only half the pool may be taken by them at once:
+/// the rest wait for a slot (within the hook's timeout, 1 second here) and then fail, and the
+/// API keeps answering meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transactions_of_hooks_never_take_the_whole_pool() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = app_with_hooks(&tdb, 32, 1, 0).await;
+    let bearer = format!("Bearer {token}");
+    let (_, status) = request(
+        &app,
+        "GET",
+        "/api/system/status",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    let max = status["database"]["pool"]["max"].as_u64().unwrap() as usize;
+    // (the API's pool is a connection or so smaller than the one reported)
+    let most = (max / 2).max(1);
+
+    let holders: Vec<_> = (0..most + 4)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(async move { request(&app, "POST", "/api/js/hold", &[], None).await })
+        })
+        .collect();
+    // (all of them are in `sleep` or waiting for a slot by now)
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let started = std::time::Instant::now();
+    for _ in 0..5 {
+        assert_eq!(titles(&app, &token).await.len(), 0);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(900),
+        "listing records waited for the transactions: {:?}",
+        started.elapsed()
+    );
+
+    let (mut served, mut refused, mut cap) = (0, 0, None);
+    for holder in holders {
+        let (status, res) = holder.await.unwrap();
+        match status {
+            StatusCode::OK => served += 1,
+            StatusCode::BAD_REQUEST => {
+                let message = res["message"].as_str().unwrap();
+                assert!(
+                    message.contains("Too many $app.runInTransaction calls"),
+                    "{res}"
+                );
+                // "... are running (7 at most at once, ..."
+                cap = message
+                    .split('(')
+                    .nth(1)
+                    .and_then(|s| s.split(' ').next())
+                    .and_then(|n| n.parse::<usize>().ok());
+                refused += 1;
+            }
+            other => panic!("{other}: {res}"),
+        }
+    }
+    let cap = cap.expect("a call was refused");
+    assert!((1..=most).contains(&cap), "{cap} of a pool of {max}");
+    assert_eq!(served, cap, "pool max {max}");
+    assert_eq!(served + refused, most + 4);
+
+    // the slots are free again
+    let (status, res) = request(&app, "POST", "/api/js/tx/commits", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+/// A model hook of a record saved in a transaction saves a row that the transaction holds
+/// locked: its calls run in the transaction, so there is no lock to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_hook_of_a_save_in_a_transaction_does_not_wait_for_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let source = format!("{HOOKS}{MORE_HOOKS}");
+    let (app, token, _dir, _hooks) = app_with(&tdb, &source, 4, 0, 0, 0).await;
+    let call = tokio::spawn({
+        let app = app.clone();
+        async move { request(&app, "POST", "/api/js/hook-row", &[], None).await }
+    });
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+    let (status, res) = answered
+        .expect("the request waits for a row its own transaction holds")
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the hook changed the row the transaction had changed, and both were committed
+    assert_eq!(titles(&app, &token).await, ["A-locked+hook", "B-trigger"]);
+}
+
+/// A call in a transaction that waits longer than `hooks.db_wait_seconds` fails, and ends the
+/// transaction: what follows it fails too and nothing is committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_in_a_transaction_is_bound_by_the_database_wait() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let source = format!("{HOOKS}{MORE_HOOKS}");
+    let (app, token, _dir, _hooks) = app_with(&tdb, &source, 4, 0, 0, 1).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let table: String = client
+        .query_one(
+            "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE tablename = 'notes'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // the table is locked for a while, as by a long migration or a stuck transaction
+    client.batch_execute("BEGIN").await.unwrap();
+    client
+        .batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+        .await
+        .unwrap();
+    // (let go after a while, so that a call that isn't bound ends late instead of never)
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        client.batch_execute("ROLLBACK").await.unwrap();
+    });
+    let started = std::time::Instant::now();
+    let (status, res) = request(&app, "POST", "/api/js/wait", &[], None).await;
+    let waited = started.elapsed();
+    release.await.unwrap();
+
+    assert!(
+        waited < std::time::Duration::from_secs(4),
+        "the call waited {waited:?}: {res}"
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let first = res["first"].as_str().unwrap();
+    assert!(first.contains("hooks.db_wait_seconds"), "{res}");
+    let second = res["second"].as_str().unwrap();
+    assert!(second.contains("rolled back"), "{res}");
+    assert!(
+        res["ended"].as_str().unwrap().contains("rolled back"),
+        "{res}"
+    );
+    assert_eq!(titles(&app, &token).await, Vec::<String>::new());
+    // (the connection went back to the pool and the next call works)
+    let (status, res) = request(&app, "POST", "/api/js/tx/after-wait", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+/// A save that failed and was caught inside the transaction removes the files it stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caught_failed_save_in_a_transaction_removes_its_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let source = format!("{HOOKS}{MORE_HOOKS}");
+    let (app, token, dir, _hooks) = app_with(&tdb, &source, 2, 0, 0, 0).await;
+    let bearer = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &[("authorization", bearer.as_str())],
+        Some(json!({
+            "name": "docs",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "doc", "type": "file", "maxSelect": 1 },
+                { "name": "note", "type": "text" },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX idx_docs_title ON docs (title)"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let (status, res) = request(&app, "POST", "/api/js/caught-upload", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!res["caught"].as_str().unwrap().is_empty(), "{res}");
+    let stored = stored_files(&dir);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].contains("first"), "{stored:?}");
+
+    // the file that a model hook of the failed save stored goes with the call
+    let (status, res) = request(&app, "POST", "/api/js/caught-hook-upload", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!res["caught"].as_str().unwrap().is_empty(), "{res}");
+    let stored = stored_files(&dir);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(stored.iter().all(|f| !f.contains("hookfile")), "{stored:?}");
+}
+
+fn stored_files(dir: &tempfile::TempDir) -> Vec<String> {
+    let mut stored = Vec::new();
+    let mut stack = vec![dir.path().join("storage")];
+    while let Some(next) = stack.pop() {
+        for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                stored.push(path.file_name().unwrap().to_string_lossy().to_string());
+            }
+        }
+    }
+    stored
+}

@@ -54,6 +54,9 @@ pub(crate) struct Shared {
     http_guard: native::HttpGuard,
     /// `hooks.db_wait_seconds`: the longest a database call from a hook may take.
     db_wait: Option<std::time::Duration>,
+    /// How long `$app.runInTransaction` waits for one of the few transaction slots: the hook
+    /// timeout, or 30 seconds where hooks have none.
+    tx_wait: std::time::Duration,
     /// `hooks.files_dir`, as a real path: where hooks may read files.
     files_dir: Option<PathBuf>,
 }
@@ -84,6 +87,9 @@ struct Job {
     chain: Option<String>,
     /// The collection change the handler runs inside (see [`crate::collections::lock`]).
     schema: Option<u64>,
+    /// The transaction the handler's database calls run in (a model hook of a record saved in a
+    /// transaction).
+    tx: Option<migrate::TxContext>,
     /// How many handlers are waiting on this one's chain (see [`crate::nest`]).
     depth: usize,
     out: tokio::sync::mpsc::UnboundedSender<FromJs>,
@@ -460,6 +466,7 @@ impl Pool {
                 limit,
                 chain: crate::origin::current(),
                 schema: crate::collections::lock::current(),
+                tx: migrate::in_call(),
                 depth,
                 out,
                 resume,
@@ -670,6 +677,7 @@ fn worker(
         limits.start(job.limit);
         crate::origin::set_thread(job.chain);
         crate::collections::lock::set_thread(job.schema);
+        migrate::set_current(job.tx);
         crate::nest::set_thread(job.depth + 1);
         let result = ctx.with(|ctx| {
             let run = || -> rquickjs::Result<String> {
@@ -687,6 +695,9 @@ fn worker(
         // out of memory among the causes: the runtime is replaced)
         // (draining stops at the first job that throws)
         let drained = ctx.with(|ctx| ctx.drain_jobs().is_ok());
+        // (a transaction of `$app.runInTransaction` that the handler didn't end)
+        migrate::abandon_hook_tx(shared);
+        migrate::set_current(None);
         slot.borrow_mut().take();
         native::set_uploads(Vec::new());
         crate::origin::set_thread(None);
@@ -782,6 +793,10 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
             .files_dir
             .as_ref()
             .and_then(|dir| crate::fsutil::canonicalize(dir).ok()),
+        tx_wait: Some(config.timeout_seconds).filter(|s| *s > 0).map_or(
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs,
+        ),
         db_wait: Some(config.db_wait_seconds)
             .filter(|s| *s > 0)
             .map(std::time::Duration::from_secs),

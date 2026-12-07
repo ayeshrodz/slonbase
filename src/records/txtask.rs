@@ -125,7 +125,10 @@ async fn run_transaction(
         match message {
             TxMessage::Job(job) => {
                 let mut effects = effects.lock().await;
-                job(&tx, &mut effects).await;
+                if let Some(reply) = run_job(&tx, job, &mut effects, &mut jobs).await {
+                    let _ = reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
+                    return;
+                }
             }
             TxMessage::Commit(reply) => {
                 let _ = reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
@@ -133,6 +136,36 @@ async fn run_transaction(
             }
         }
     }
+}
+
+/// Runs `job`. While it runs, jobs that arrive are run too, on the same transaction, each with
+/// effects of its own: the job may be waiting for a handler (a model hook of a record it saves)
+/// whose database calls are part of this transaction, and would otherwise wait for it in turn.
+/// A commit that arrives meanwhile is handed back, to run once the jobs are done.
+async fn run_job(
+    tx: &Transaction<'_>,
+    job: TxJob,
+    effects: &mut FileEffects,
+    jobs: &mut mpsc::Receiver<TxMessage>,
+) -> Option<oneshot::Sender<Result<(), ApiError>>> {
+    use futures_util::StreamExt;
+    use futures_util::stream::FuturesUnordered;
+    let mut running: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
+    running.push(job(tx, effects));
+    let mut commit = None;
+    while !running.is_empty() {
+        tokio::select! {
+            Some(()) = running.next() => {}
+            Some(message) = jobs.recv() => match message {
+                TxMessage::Job(nested) => running.push(Box::pin(async move {
+                    let mut effects = FileEffects::default();
+                    nested(tx, &mut effects).await;
+                })),
+                TxMessage::Commit(reply) => commit = Some(reply),
+            },
+        }
+    }
+    commit
 }
 
 /// Answers every message with `error` (the transaction couldn't start).

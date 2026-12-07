@@ -161,6 +161,43 @@ $app.db().newQuery("DELETE FROM {{posts}} WHERE [[status]] = {:s}").bind({ s: "s
   `not`, `and`, `or`, `in`, `notIn`, `like`, `orLike`, `notLike`, `orNotLike` (with
   `.match(left, right)` and `.escape(...)`), `exists`, `notExists`, `between`, `notBetween`.
 
+### Transactions
+
+Every `$app.save()` and `$app.delete()` in a handler commits on its own. To make several writes
+apply together, run them in `$app.runInTransaction`:
+
+```js
+$app.runInTransaction((txApp) => {
+  txApp.save(order);
+  txApp.save(invoice);
+  if (!stockIsEnough) throw new Error("not enough stock"); // neither record is kept
+});
+```
+
+Everything `fn` does through `$app` or `txApp` (saves, deletes, finds, `$app.db()` queries) runs
+in one transaction. It commits when `fn` returns and rolls back, with the error thrown again, when
+`fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous: a
+transaction is rolled back if a handler ends (or is stopped) without finishing it. A call inside
+another `runInTransaction` joins it (a throw of the inner call that the outer function catches
+keeps what the inner call wrote), and migrations always run in one transaction already. A
+transaction holds a database connection until `fn` returns, so keep `fn` short: no `sleep`, no
+HTTP calls. At most half of the database pool (`database.max_connections`, or
+`projects.max_connections` in a project, 4 by default: two transactions; at least one) runs
+transactions of hooks at once, so the rest of the API always finds a free connection; a call that
+finds none free waits for one for as long as the hook's time limit (`hooks.timeout_seconds`, 30
+seconds without one) and then throws "Too many `$app.runInTransaction` calls are running".
+
+A save in the transaction runs the database calls of its model hooks (`onRecordCreate`,
+`onRecordUpdate`, `onRecordValidate` and the like) in the same transaction,
+so they see its uncommitted rows and don't wait for the locks it holds; the handlers that run
+after a save succeeded (`onRecordAfterCreateSuccess`, ...) run once the transaction commits. A
+call that waits for a lock another request holds keeps its connection while it waits: set
+`database.statement_timeout` (0, no limit, by default) so that it fails at some point, and
+`hooks.db_wait_seconds` to bound every database call of a transaction, the handlers it runs
+included. Past it the call throws, the transaction is rolled back, and the calls after it throw
+too. A call that fails and is caught leaves nothing behind: its writes are undone, and so are the
+files it stored.
+
 ### Templates
 
 `$template` renders Go's `html/template` language:

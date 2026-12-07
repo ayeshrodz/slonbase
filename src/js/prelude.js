@@ -1035,8 +1035,20 @@
       if (!(model instanceof Record)) throw new BadRequestError("$app.delete() expects a Record or a Collection.");
       call("delete", model._ref.name || model._ref.id, model.id);
     },
-    // in migrations everything already runs in the migration's transaction
-    runInTransaction: (fn) => fn($app),
+    // one transaction for everything `fn` does, rolled back if it throws; inside a migration
+    // (or another runInTransaction) everything already runs in one
+    runInTransaction: (fn) => {
+      if (call("txBegin")) return fn($app);
+      let result;
+      try {
+        result = fn($app);
+      } catch (e) {
+        call("txRollback");
+        throw e;
+      }
+      call("txCommit");
+      return result;
+    },
     db: () => dbBuilder,
     recordQuery,
     settings: () => settingsModel(call("settings")),
