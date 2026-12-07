@@ -38,7 +38,16 @@ if command -v apt-get >/dev/null 2>&1; then
     apt-get update -q >/dev/null && apt-get install -y -q curl ca-certificates >/dev/null
     psql_as() { su postgres -s /bin/sh -c "psql -X -qtA -c \"$1\""; }
 else
-    dnf install -y -q curl postgresql-server util-linux >/dev/null
+    dnf install -y -q curl util-linux >/dev/null
+    # with a database of its own given, the package's recommended server isn't installed with it
+    step "A0. an external database: no PostgreSQL server comes with the package"
+    SLONBASE_PACKAGE="$V1" SLONBASE_DATABASE_URL=postgres://u:p@127.0.0.1:1/x \
+        SLONBASE_EMAIL=a@example.com SLONBASE_PASSWORD=a-password-1 installer >/tmp/a0.log 2>&1 || true
+    command -v slonbase >/dev/null 2>&1 || { cat /tmp/a0.log; fail "the package wasn't installed"; }
+    if rpm -q postgresql-server >/dev/null 2>&1; then fail "postgresql-server came with the package"; fi
+    dnf remove -y -q slonbase >/dev/null
+    echo "ok: no server installed"
+    dnf install -y -q postgresql-server >/dev/null
     # Red Hat's defaults: peer on the socket, ident (no password) on localhost TCP
     su postgres -s /bin/sh -c 'initdb -D /var/lib/pgsql/data --auth-local=peer --auth-host=ident >/dev/null'
     # systemd-tmpfiles creates the socket directory at boot; there is no boot here

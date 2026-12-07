@@ -88,10 +88,17 @@ start_service() { # start_service <name>
 # ------------------------------------------------------------------ slonbase
 # first, so that a failed download changes nothing in PostgreSQL
 say "Installing slonbase"
+# with a database of its own given, the package's recommended PostgreSQL server isn't wanted
+WEAK_DEPS=
+NO_RECOMMENDS=
+if [ -n "${SLONBASE_DATABASE_URL:-}" ]; then
+    WEAK_DEPS=--setopt=install_weak_deps=False
+    NO_RECOMMENDS=--no-install-recommends
+fi
 if [ -n "${SLONBASE_PACKAGE:-}" ]; then
     case $PM in
-        apt) apt-get install -y "$SLONBASE_PACKAGE" ;;
-        dnf) dnf install -y "$SLONBASE_PACKAGE" ;;
+        apt) apt-get install -y ${NO_RECOMMENDS:+"$NO_RECOMMENDS"} "$SLONBASE_PACKAGE" ;;
+        dnf) dnf install -y ${WEAK_DEPS:+"$WEAK_DEPS"} "$SLONBASE_PACKAGE" ;;
     esac
 elif [ "$PM" = apt ]; then
     export DEBIAN_FRONTEND=noninteractive
@@ -103,7 +110,7 @@ elif [ "$PM" = apt ]; then
     apt-get install -y --no-install-recommends slonbase
 else
     curl -fsSL "$BASE_URL/slonbase.repo" -o /etc/yum.repos.d/slonbase.repo
-    dnf install -y slonbase
+    dnf install -y ${WEAK_DEPS:+"$WEAK_DEPS"} slonbase
 fi
 command -v slonbase >/dev/null 2>&1 || die "the slonbase package did not install."
 note "$(slonbase --version)"

@@ -28,6 +28,13 @@ changes, listed in its **Upgrading** section.
   `trustedProxy.peers`, the Health page showed the same warning twice, under two titles. It now
   shows the one that `GET /api/settings/warnings` lists.
 
+### Fixed
+
+- **The installer no longer installs PostgreSQL on Fedora and RHEL when you give it a database.**
+  With `SLONBASE_DATABASE_URL` set, `site/install.sh` now installs the package without weak
+  dependencies, so the `.rpm`'s recommended `postgresql-server` stays out, as the `.deb`'s
+  `postgresql` already did.
+
 ## [2.7.3] - 2026-12-07
 
 **Post-quantum TLS, backups only you can decrypt, and a broad round of security fixes.** Connections out use hybrid post-quantum key exchange, backups can be encrypted for an offline key, and Argon2id passwords are available, all under a new `[security]` section. API keys can no longer restore backups, run SQL or change members and the mail, proxy and backup settings, the SQL console can run on a login of its own, the `_superusers` rules are locked, and sealed secrets are bound to their field. Hooks, uploads, templates, realtime and the installer gain limits and checks. Read Upgrading first: with a long encryption key, stop every instance before starting this version.
