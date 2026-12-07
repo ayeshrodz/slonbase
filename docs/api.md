@@ -2,9 +2,10 @@
 
 slonbase serves a REST API for your collections, auth and files, and a realtime stream of their
 changes. The dashboard's API preview shows the endpoints of each of your collections, with
-examples. Use any HTTP client, or the PocketBase [JavaScript](https://github.com/pocketbase/js-sdk)
-and [Dart](https://github.com/pocketbase/dart-sdk) SDKs, which work with slonbase's API (a
-[test suite](../compat/) checks them in CI):
+examples. Use any HTTP client, or the PocketBase [JavaScript SDK](https://github.com/pocketbase/js-sdk),
+which works with slonbase's API: a [test suite](../compat/) runs it against slonbase and
+PocketBase 0.43 in CI. The [Dart SDK](https://github.com/pocketbase/dart-sdk) is expected to
+work too, but isn't tested in CI.
 
 ```js
 import PocketBase from "pocketbase";
@@ -17,62 +18,70 @@ pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record));
 
 ## Endpoints
 
-| Endpoint | Description |
-|---|---|
-| `POST /api/collections/{collection}/auth-with-password` | Sign in (`{"identity", "password"}`), returns `{token, record}`; use `_superusers` for superusers |
-| `POST /api/collections/{collection}/auth-with-oauth2` | Sign in with an OAuth2 provider (`{"provider", "code", "codeVerifier", "redirectURL", "createData"}`) |
-| `POST /api/collections/{collection}/request-otp`, `auth-with-otp` | Sign in with a one-time password sent by email |
-| `GET/POST /api/oauth2-redirect` | OAuth2 redirect for the SDKs' popup flow (`authWithOAuth2({provider})`) |
-| `GET /api/collections/{collection}/records/{id}/external-auths`, `DELETE .../{provider}` | Linked OAuth2 accounts, and unlinking one (by the record itself or a superuser: a superuser of any role unlinks their own account, only an owner another superuser's) |
-| `POST /api/collections/{collection}/auth-refresh` | A new token for a valid one |
-| `GET /api/collections/{collection}/auth-methods` | Available sign-in methods |
-| `POST /api/collections/{collection}/request-verification`, `confirm-verification` | Email verification |
-| `POST /api/collections/{collection}/request-password-reset`, `confirm-password-reset` | Password reset by email |
-| `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
-| `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
-| `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser (a superuser's own, or by another superuser) |
-| `GET/PATCH /api/settings` | Settings (superusers): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout` and `files` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
-| `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
-| `POST /api/settings/test/email` | Send a test email of a template |
-| `POST /api/settings/test/s3` | Check the S3 settings by writing, reading and deleting a test file |
-| `POST /api/settings/apple/generate-client-secret` | Sign in with Apple's client secret (`{"clientId", "teamId", "keyId", "privateKey", "duration"}`), superusers |
-| `GET /api/files/{collection}/{record}/{filename}` | Download a file (`thumb=100x100`, `download=1`, `token=` for protected files) |
-| `POST /api/files/token` | A short-lived token for protected files |
-| `GET /api/realtime`, `POST /api/realtime` | Realtime: an SSE stream, and setting its subscriptions (`posts/*`, `posts/{id}`) |
-| `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
-| `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
-| `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
-| `GET /api/collections/meta/scaffolds`, `meta/oauth2-providers` | Defaults and providers for the dashboard |
-| `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
-| `GET /api/sql` | Whether the SQL console is on, whether it may write, and its limits |
-| `POST /api/sql` | The SQL console (when enabled): `{"query", "maxRows"?}` |
-| `GET/DELETE /api/logs`, `GET /api/logs/{id}`, `GET /api/logs/stats` | Logs (filter, sort, per-hour stats), superusers |
-| `GET/POST /api/backups`, `POST /api/backups/upload`, `GET/DELETE /api/backups/{key}`, `POST /api/backups/{key}/restore` | Backups (download with a superuser file token) |
-| `GET /api/crons`, `POST /api/crons/{id}` | Scheduled jobs (hooks', the automatic backup and the ones made in the dashboard), with their schedule in words, next run and last run; the second runs one now. See [automations through the API](automations.md#through-the-api) for who sees a job's settings |
-| `POST /api/crons`, `PATCH /api/crons/{id}`, `DELETE /api/crons/{id}` | Make, change and delete a cron job of the dashboard (`{name, expression, type, enabled, config, retries?, retryDelaySeconds?, notify?, copyOf?}`; the fields are in [automations through the API](automations.md#through-the-api)). Admins and owners; their ids start with `user:` |
-| `POST /api/cron-preview` | Checks a job without saving it: its schedule in words, the next runs and, for a cleanup, how many records match now |
-| `GET /api/automations`, `POST /api/automations`, `PATCH /api/automations/{id}`, `DELETE /api/automations/{id}`, `POST /api/automations/{id}` | [Automations](automations.md): the same jobs as `/api/crons`, with the same roles and fields; an automation is a job of `type` `steps`. Its steps, triggers, secrets and run `meta` are in [automations through the API](automations.md#through-the-api) |
-| `GET /api/templates`, `POST /api/templates`, `PATCH /api/templates/{id}`, `DELETE /api/templates/{id}` | Email templates: `{name, description, subject, body, sample}` (Jinja syntax; `sample` is data to preview with). Everyone on the team reads them; admins and owners change them. One that an automation sends can't be deleted |
-| `POST /api/templates/preview`, `POST /api/templates/{id}/test` | The first renders `{subject, body, data}` to `{subject, html}` without saving or sending (developers and up); the second sends the saved template to `{email}` with `{data}` or its sample (admins and owners) |
-| `POST /api/templates/{id}/send` | Sends the template to `{to}` (one address or up to 10) rendered with `{data}` (at most 64 KB). Checked at once, sent in the background (each address up to 3 tries): `202` with `{id, queued, duplicate}`. An `Idempotency-Key` header queues nothing the second time (7 days); a key is the caller's own, and the same key with other addresses or data is refused with `422`. At most 100 emails a minute per caller (`429` beyond). Developers, admins and owners |
-| `GET /api/jobs/runs` | What backups, cron jobs and automations did, newest first: filter by `kind` (`backup`, or `cron` for cron jobs and automations), `job` (its id), `status`, and `limit` (50, at most 200); each run has its `trigger` and, for an automation, the `meta` of its steps. Superusers |
-| `GET /api/extensions` | What the instance has loaded: `hooks` (`files`, `handlers` with their `event` and `collections`, `routes` with `method` and `path`), `cronJobs` registered by code, `jobKinds` (the kinds of background jobs its workers run) `settingsSections`, `stepFunctions` (what `automationStep` registered) and `settingsPages`. Developers, admins and owners |
-| `GET /api/extensions/settings`, `PATCH /api/extensions/settings/{name}` | The settings pages hook files declared with `settingsAdd`: `[{name, title, fields, values}]` (developers and up), and saving `{values}` of one (admins and owners). A `secret` field comes back as `••••••••`, and the mask keeps the saved value |
-| `GET /api/settings/storage`, `POST /api/settings/storage/clear-thumbs` | Where files are, the free space and what uploads take; delete generated thumbnails |
-| `POST /api/settings/rate-limits/explain` | Which rate-limit rule a request meets (`{method, path, audience}`), superusers |
-| `POST /api/settings/mail/preview` | An email as it would be sent, with sample values (`{collection, template}` and/or `{subject, body, layout}`) |
-| `GET/POST /api/branding/assets`, `PATCH/DELETE /api/branding/assets/{id}` | The installation's images (superusers; upload as multipart `file`) |
-| `GET /api/branding/assets/{id}` | An image, for anyone (sign-in pages and emails show them) |
-| `GET /api/team`, `GET /api/team/me`, `PATCH /api/team/members/{id}` | Superusers and their roles (owners change roles); `GET /api/team` also lists `capabilities`, which roles may do what, as the rules below enforce it |
-| `POST /api/team/keys`, `DELETE /api/team/keys/{id}` | API keys (the key is in the answer, once) |
-| `POST /api/batch` | Several record creates, updates, upserts (`PUT`) and deletes in one transaction (enable `batch` in the settings) |
-| `GET/POST /api/collections/{collection}/records` | List (`page`, `perPage`, `sort`, `filter`, `expand`, `fields`, `skipTotal`) and create records |
-| `GET/PATCH/DELETE /api/collections/{collection}/records/{id}` | View, update and delete a record |
-| `GET /api/health` | Health check |
-| `GET /api/system/status` | The installation's status and checks, for the dashboard's Health page (superusers); `logs` has the requests, errors and warnings of the last 24 hours (`requests24h`, and `requestsPerHour`: 24 counts, oldest first), and `logging` says what the figures leave out: `enabled`, `partial` (why they count less than every request, in words) and `dropped` (log entries this instance could not write); see [what the dashboard's figures count](configuration.md#what-the-dashboards-figures-count). `instances` lists every instance seen in the last ten minutes with `id`, `host`, `version`, `uptimeSeconds`, `memoryBytes`, `pool` (`inUse`, `max`), `realtimeClients`, `sync` (`ok`, `broken` or `unknown`: whether changes from the other instances reach it), `ageSeconds`, `live` (reported in the last minute) and `current` (the one that answered); `checks` are the Health page's checks |
-| `GET /api/collections/meta/counts` | How many records each collection has, in one answer (`counts` by collection id, and `estimated` for the ids of tables counted from PostgreSQL's estimate), for the dashboard's overview (superusers) |
-| `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{name}` | Projects (superusers of the main installation; see [projects](projects.md)) |
-| `GET /api/projects/overview`, `GET/PATCH /api/projects/{name}/settings`, `POST /api/projects/{name}/restart` | The command center: every installation's numbers, a project's settings, a restart (see [projects](projects.md#the-command-center)) |
+The first column says where an endpoint comes from. **PB** is PocketBase's own API: the same
+path, body and answer, which the PocketBase SDKs call. **SB** is slonbase's own, with no
+counterpart in PocketBase (so the SDKs have no method for it). **PB+** is a PocketBase endpoint
+that slonbase extends, with extra sections, fields or actions that PocketBase doesn't have; the
+description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md).
+
+| | Endpoint | Description |
+|---|---|---|
+| PB | `POST /api/collections/{collection}/auth-with-password` | Sign in (`{"identity", "password"}`), returns `{token, record}`; use `_superusers` for superusers |
+| PB | `POST /api/collections/{collection}/auth-with-oauth2` | Sign in with an OAuth2 provider (`{"provider", "code", "codeVerifier", "redirectURL", "createData"}`) |
+| PB | `POST /api/collections/{collection}/request-otp`, `auth-with-otp` | Sign in with a one-time password sent by email |
+| PB | `GET/POST /api/oauth2-redirect` | OAuth2 redirect for the SDKs' popup flow (`authWithOAuth2({provider})`) |
+| PB | `GET /api/collections/{collection}/records/{id}/external-auths`, `DELETE .../{provider}` | PocketBase's pre-0.23 endpoints, kept for older SDKs (current SDKs read the `_externalAuths` collection instead): linked OAuth2 accounts, and unlinking one (by the record itself or a superuser: a superuser of any role unlinks their own account, only an owner another superuser's) |
+| PB | `POST /api/collections/{collection}/auth-refresh` | A new token for a valid one |
+| PB | `GET /api/collections/{collection}/auth-methods` | Available sign-in methods |
+| PB | `POST /api/collections/{collection}/request-verification`, `confirm-verification` | Email verification |
+| PB | `POST /api/collections/{collection}/request-password-reset`, `confirm-password-reset` | Password reset by email |
+| PB | `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
+| PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
+| SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser (a superuser's own, or by another superuser) |
+| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout` and `files` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
+| SB | `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
+| PB | `POST /api/settings/test/email` | Send a test email of a template |
+| PB | `POST /api/settings/test/s3` | Check the S3 settings by writing, reading and deleting a test file |
+| PB | `POST /api/settings/apple/generate-client-secret` | Sign in with Apple's client secret (`{"clientId", "teamId", "keyId", "privateKey", "duration"}`), superusers |
+| PB | `GET /api/files/{collection}/{record}/{filename}` | Download a file (`thumb=100x100`, `download=1`, `token=` for protected files) |
+| PB | `POST /api/files/token` | A short-lived token for protected files |
+| PB | `GET /api/realtime`, `POST /api/realtime` | Realtime: an SSE stream, and setting its subscriptions (`posts/*`, `posts/{id}`) |
+| PB | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
+| PB | `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
+| PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
+| PB | `GET /api/collections/meta/scaffolds` | The defaults of each collection type, for the dashboard |
+| SB | `GET /api/collections/meta/oauth2-providers` | The OAuth2 providers the dashboard offers |
+| SB | `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
+| SB | `GET /api/sql` | Whether the SQL console is on, whether it may write, and its limits |
+| SB | `POST /api/sql` | The SQL console (when enabled): `{"query", "maxRows"?}` |
+| PB | `GET /api/logs`, `GET /api/logs/{id}`, `GET /api/logs/stats` | Logs (filter, sort, per-hour stats), superusers |
+| SB | `DELETE /api/logs` | Deletes every stored log entry (superusers) |
+| PB+ | `GET/POST /api/backups`, `POST /api/backups/upload`, `GET/DELETE /api/backups/{key}`, `POST /api/backups/{key}/restore` | Backups (download with a superuser file token). Restoring a backup encrypted for an offline key takes its identity: `{"identity": "..."}` (see [backups](configuration.md#backups)) |
+| PB+ | `GET /api/crons`, `POST /api/crons/{id}` | Scheduled jobs (hooks', the automatic backup and the ones made in the dashboard), with their schedule in words, next run and last run; the second runs one now. See [automations through the API](automations.md#through-the-api) for who sees a job's settings |
+| SB | `POST /api/crons`, `PATCH /api/crons/{id}`, `DELETE /api/crons/{id}` | Make, change and delete a cron job of the dashboard (`{name, expression, type, enabled, config, retries?, retryDelaySeconds?, notify?, copyOf?}`; the fields are in [automations through the API](automations.md#through-the-api)). Admins and owners; their ids start with `user:` |
+| SB | `POST /api/cron-preview` | Checks a job without saving it: its schedule in words, the next runs and, for a cleanup, how many records match now |
+| SB | `GET /api/automations`, `POST /api/automations`, `PATCH /api/automations/{id}`, `DELETE /api/automations/{id}`, `POST /api/automations/{id}` | [Automations](automations.md): the same jobs as `/api/crons`, with the same roles and fields; an automation is a job of `type` `steps`. Its steps, triggers, secrets and run `meta` are in [automations through the API](automations.md#through-the-api) |
+| SB | `GET /api/templates`, `POST /api/templates`, `PATCH /api/templates/{id}`, `DELETE /api/templates/{id}` | Email templates: `{name, description, subject, body, sample}` (Jinja syntax; `sample` is data to preview with). Everyone on the team reads them; admins and owners change them. One that an automation sends can't be deleted |
+| SB | `POST /api/templates/preview`, `POST /api/templates/{id}/test` | The first renders `{subject, body, data}` to `{subject, html}` without saving or sending (developers and up); the second sends the saved template to `{email}` with `{data}` or its sample (admins and owners) |
+| SB | `POST /api/templates/{id}/send` | Sends the template to `{to}` (one address or up to 10) rendered with `{data}` (at most 64 KB). Checked at once, sent in the background (each address up to 3 tries): `202` with `{id, queued, duplicate}`. An `Idempotency-Key` header queues nothing the second time (7 days); a key is the caller's own, and the same key with other addresses or data is refused with `422`. At most 100 emails a minute per caller (`429` beyond). Developers, admins and owners |
+| SB | `GET /api/jobs/runs` | What backups, cron jobs and automations did, newest first: filter by `kind` (`backup`, or `cron` for cron jobs and automations), `job` (its id), `status`, and `limit` (50, at most 200); each run has its `trigger` and, for an automation, the `meta` of its steps. Superusers |
+| SB | `GET /api/extensions` | What the instance has loaded: `hooks` (`files`, `handlers` with their `event` and `collections`, `routes` with `method` and `path`), `cronJobs` registered by code, `jobKinds` (the kinds of background jobs its workers run) `settingsSections`, `stepFunctions` (what `automationStep` registered) and `settingsPages`. Developers, admins and owners |
+| SB | `GET /api/extensions/settings`, `PATCH /api/extensions/settings/{name}` | The settings pages hook files declared with `settingsAdd`: `[{name, title, fields, values}]` (developers and up), and saving `{values}` of one (admins and owners). A `secret` field comes back as `••••••••`, and the mask keeps the saved value |
+| SB | `GET /api/settings/storage`, `POST /api/settings/storage/clear-thumbs` | Where files are, the free space and what uploads take; delete generated thumbnails |
+| SB | `POST /api/settings/rate-limits/explain` | Which rate-limit rule a request meets (`{method, path, audience}`), superusers |
+| SB | `POST /api/settings/mail/preview` | An email as it would be sent, with sample values (`{collection, template}` and/or `{subject, body, layout}`) |
+| SB | `GET/POST /api/branding/assets`, `PATCH/DELETE /api/branding/assets/{id}` | The installation's images (superusers; upload as multipart `file`) |
+| SB | `GET /api/branding/assets/{id}` | An image, for anyone (sign-in pages and emails show them) |
+| SB | `GET /api/team`, `GET /api/team/me`, `PATCH /api/team/members/{id}` | Superusers and their roles (owners change roles); `GET /api/team` also lists `capabilities`, which roles may do what, as the rules below enforce it |
+| SB | `POST /api/team/keys`, `DELETE /api/team/keys/{id}` | API keys (the key is in the answer, once) |
+| PB | `POST /api/batch` | Several record creates, updates, upserts (`PUT`) and deletes in one transaction; off until you enable `batch` in the settings (see [batch requests](#batch-requests)) |
+| PB | `GET/POST /api/collections/{collection}/records` | List (`page`, `perPage`, `sort`, `filter`, `expand`, `fields`, `skipTotal`) and create records |
+| PB | `GET/PATCH/DELETE /api/collections/{collection}/records/{id}` | View, update and delete a record |
+| PB | `GET /api/health` | Health check |
+| SB | `GET /api/system/status` | The installation's status and checks, for the dashboard's Health page (superusers); `logs` has the requests, errors and warnings of the last 24 hours (`requests24h`, and `requestsPerHour`: 24 counts, oldest first), and `logging` says what the figures leave out: `enabled`, `partial` (why they count less than every request, in words) and `dropped` (log entries this instance could not write); see [what the dashboard's figures count](configuration.md#what-the-dashboards-figures-count). `instances` lists every instance seen in the last ten minutes with `id`, `host`, `version`, `uptimeSeconds`, `memoryBytes`, `pool` (`inUse`, `max`), `realtimeClients`, `sync` (`ok`, `broken` or `unknown`: whether changes from the other instances reach it), `ageSeconds`, `live` (reported in the last minute) and `current` (the one that answered); `checks` are the Health page's checks |
+| SB | `GET /api/collections/meta/counts` | How many records each collection has, in one answer (`counts` by collection id, and `estimated` for the ids of tables counted from PostgreSQL's estimate), for the dashboard's overview (superusers) |
+| SB | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{name}` | Projects (superusers of the main installation; see [projects](projects.md)) |
+| SB | `GET /api/projects/overview`, `GET/PATCH /api/projects/{name}/settings`, `POST /api/projects/{name}/restart` | The command center: every installation's numbers, a project's settings, a restart (see [projects](projects.md#the-command-center)) |
 
 Send the token as `Authorization: Bearer <token>` (or just the token). An API key
 (`sb_…`, Settings → Team) goes the same way: it acts for the superuser who made it, with its own
@@ -125,13 +134,30 @@ Collections are `base`, `auth` or `view`. Each base and auth collection is a rea
 in the `slonbase` schema (`TEXT`, `DOUBLE PRECISION`, `BOOLEAN`, `TIMESTAMPTZ`, `JSONB` columns),
 so other tools can query it directly.
 
-**Field types:** `text`, `editor`, `number`, `bool`, `email`, `url`, `date`, `autodate`, `select`,
-`json`, `relation`, `file`, `geoPoint`, and `password` (auth collections).
+**Field types** (every field also has a `name` and, as in PocketBase, `required`, `hidden`,
+`presentable` and the like where they apply):
+
+| Type | Options | Stored as |
+|---|---|---|
+| `text` | `min`, `max` (0: no limit), `pattern`, `autogeneratePattern`, `primaryKey` | `TEXT` |
+| `editor` | `maxSize`, `convertURLs` | `TEXT` |
+| `number` | `min`, `max`, `onlyInt` | `DOUBLE PRECISION` |
+| `bool` | | `BOOLEAN` |
+| `email`, `url` | `onlyDomains`, `exceptDomains` | `TEXT` |
+| `date` | `min`, `max` | `TIMESTAMPTZ` |
+| `autodate` | `onCreate`, `onUpdate` | `TIMESTAMPTZ` |
+| `select` | `values`, `maxSelect` | `TEXT`, or `JSONB` when `maxSelect` is above 1 |
+| `json` | `maxSize` | `JSONB` |
+| `relation` | `collectionId`, `cascadeDelete`, `minSelect`, `maxSelect` | `TEXT`, or `JSONB` when `maxSelect` is above 1 |
+| `file` | `maxSelect`, `maxSize` (0: the default, 5 MiB), `mimeTypes`, `thumbs`, `protected` | `TEXT`, or `JSONB` when `maxSelect` is above 1 |
+| `geoPoint` | | `JSONB`, as `{"lon", "lat"}` |
+| `password` (auth collections) | `min`, `max`, `pattern`, `cost` | `TEXT` (the hash) |
 
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's
 `autogeneratePattern` (any regular expression, e.g. `INV-[0-9]{6}`) fills it on create when
-empty, and `code:autogenerate` sets it to the given value followed by a generated one.
+empty, and `code:autogenerate` (text fields only) sets it to the given value followed by a generated
+one.
 
 **Auth collections** add the `password`, `tokenKey`, `email`, `emailVisibility` and `verified`
 system fields, and auth options: `authRule`, `manageRule`, `passwordAuth`, `oauth2`,
@@ -139,8 +165,8 @@ system fields, and auth options: `authRule`, `manageRule`, `passwordAuth`, `oaut
 record with `password` and `passwordConfirm`, or through OAuth2.
 
 **View collections** are read-only records from a SQL query, e.g.
-`SELECT author AS id, count(*) AS posts FROM posts GROUP BY author`. Collections are tables named
-after their collection. A view's fields come from the query's columns, and list/view rules,
+`SELECT author AS id, count(*) AS posts FROM posts GROUP BY author`. A view's fields come from
+the query's columns, and list/view rules,
 filters, sorting and expand work as usual. A column taken from a collection is a copy of that
 field (a select keeps its values, a relation its collection, a file field its options), found
 through PostgreSQL's own record of where each column comes from, so joins, subqueries and CTEs
@@ -150,7 +176,9 @@ hidden, help) are kept when its query changes; a hidden source field stays hidde
 collection's password hash is hidden text. A view record's files are served from the record
 they came from, after the view's own rule is checked. The query runs with the database role's privileges,
 and a `SELECT` can call any function the role may use, so creating or changing a view requires
-the SQL console to be enabled (`--sql-console`). Existing views keep working without it.
+the SQL console to be enabled (`--sql-console`), and with `--sql-console-role` set the query is
+also checked against that role (see [the SQL console](configuration.md#sql-console)). Existing
+views keep working without it.
 
 Before saving a view, `POST /api/collections/meta/dry-run-view` with `{"query": "SELECT ..."}`
 returns the fields slonbase would make of it and its first rows, `{"fields": [...], "sample":
@@ -202,11 +230,15 @@ Filters and rules share one small expression language:
   `@request.auth.team.owner = @request.auth.id`, `@request.auth.groups.name ?= 'editors'`),
   `@request.body.*`,
   `@request.query.*`, `@request.headers.*` and `@request.method`;
-- date macros such as `@now` and `@todayStart`;
-- JSON paths (`meta.key`), and the `:length`, `:lower`, `:each` and `:isset` modifiers;
+- date macros, in UTC: `@now`, `@yesterday`, `@tomorrow`, `@todayStart`, `@todayEnd`,
+  `@monthStart`, `@monthEnd`, `@yearStart`, `@yearEnd`; and numbers: `@second`, `@minute`,
+  `@hour`, `@weekday` (0 is Sunday), `@day`, `@month`, `@year`;
+- JSON paths (`meta.key`), and the `:length`, `:lower`, `:each` and `:isset` modifiers (on
+  request data, `:isset` and `:length` work on `@request.body.*` only);
 - `@collection.name[:alias].field` to look at other collections, e.g.
   `@collection.members.post = id && @collection.members.user = @request.auth.id` (true when some
-  row of `members` matches; each alias is a separate row, up to 6 per expression);
+  row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
+  up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25`;
 - `strftime(format, [time, modifiers...])`, which formats a date as
@@ -221,7 +253,14 @@ parameterized SQL, so PostgreSQL's planner and your indexes do the work.
 
 **Expand** loads related records into each record's `expand` key. It follows relation fields
 (`expand=author.org,editors`) and back-relations (`expand=comments_via_post`), up to 6 levels,
-and checks each record against its collection's view rule.
+and checks each record against its collection's view rule. A request names at most 24
+relations (the rest are left out) and loads at most 5000 records per path, and is refused when
+the answer would hold more than 50,000 records, counting each copy of a record that many others refer to.
+
+**Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
+is kept for up to 5 seconds, until any collection's data changes (from any instance or program),
+whichever comes first. Counts over view collections, and filters that depend on the time (`@now`,
+`strftime()`), are never kept. `skipTotal=1` skips the count.
 
 **Fields** picks what a JSON answer holds, as in PocketBase: any successful one (records,
 auth, settings, collections, batch, routes), and realtime records.
@@ -280,7 +319,8 @@ JPEG, GIF or WebP image. For a client app:
   (`fetch` with `redirect: "manual"` gives an opaque response). Read it with a client that
   doesn't follow redirects (`curl -i`), or leave the setting off when a page's script needs it.
 - **Sizes:** `WxH` fills the box and crops the middle, with `t` (top), `b` (bottom) or `f` (fits
-  inside, no crop) after it; `0xH` and `Wx0` keep the proportions. At most 4000 pixels a side.
+  inside, no crop) after it; `0xH` and `Wx0` keep the proportions. At most 4000 pixels a side, and
+  an image of more than 100 MiB is served as it is (`X-Thumb-Error` says it is too large to be resized).
 - **What comes out:** a JPEG stays a JPEG, a GIF a (still) GIF, a PNG a PNG, and a WebP a JPEG,
   or a PNG when it has transparency. A photograph is turned as its metadata says, so a picture
   taken with a phone held upright is upright. A file that isn't one of those types (an HEIC photo
@@ -306,12 +346,61 @@ JPEG, GIF or WebP image. For a client app:
 Realtime is a Server-Sent Events stream (`GET /api/realtime`) whose subscriptions a client sets
 with `POST /api/realtime`; with the SDK, `pb.collection("posts").subscribe("*", ...)`.
 Topics are `posts/*` and `posts/{id}`, optionally with `filter`, `expand` and `fields` options.
-Each subscriber only receives events its list or view rule allows. Changes are announced through
+A client may hold at most 1000 subscriptions, each topic at most 2500 characters. Each
+subscriber only receives events its list or view rule allows. Changes are announced through
 PostgreSQL `LISTEN/NOTIFY`, so they reach the subscribers of every instance sharing the database
-(see [several instances](deployment.md#several-instances)).
+(see [several instances](deployment.md#several-instances)). A server can also cap open streams
+(`realtime_max_connections`, `realtime_max_connections_per_ip`) and close idle or old ones
+(`realtime_idle_timeout_seconds`, `realtime_max_timeout_seconds`); see
+[the server configuration](configuration.md#server-configuration).
 
 Every change of a collection table is announced, whatever makes it: the records API, auth flows
 (verifying an email, resetting a password), hooks and migrations writing SQL, the SQL console,
 or other programs writing to the tables. A trigger on each table writes the event in the
 change's transaction, so rolled-back changes are never announced. A session can skip events for
 a bulk load with `SET slonbase.realtime = off`.
+
+## Batch requests
+
+`POST /api/batch` runs record creates, updates, upserts and deletes in one transaction: all of
+them apply, or none. It is off until `batch.enabled` is set in the settings; while it is off, the
+answer is `403` ("Batch requests are not allowed."). The body is
+
+```json
+{"requests": [
+  {"method": "POST",   "url": "/api/collections/posts/records", "body": {"title": "One"}},
+  {"method": "PATCH",  "url": "/api/collections/posts/records/abc123", "body": {"title": "Two"}},
+  {"method": "PUT",    "url": "/api/collections/posts/records", "body": {"id": "abc999", "title": "Three"}},
+  {"method": "DELETE", "url": "/api/collections/posts/records/def456"}
+]}
+```
+
+- `PUT` on the records URL is an upsert. A request may also carry `headers`, and a `?fields=`
+  in its URL. Its own `Authorization` header is ignored: every request runs with
+  the batch's auth and its rules, and with the request hooks. Headers a reverse proxy sets (the
+  forwarding ones, `Host`) can't be overridden.
+- With `multipart/form-data`, the JSON goes in `@jsonPayload` and the files of a request are
+  named `requests.{index}.{field}`.
+- The answer is a list with a `{"status", "body"}` for each request, in order. If one fails,
+  nothing is committed and the error names it under `data.requests.{index}`. If the batch takes
+  longer than the `timeout`, nothing is committed either, and the answer is `400` ("Batch
+  transaction failed: the batch took too long.").
+- Limits (settings `batch`): `maxRequests` (50), `timeout` in seconds (3) and `maxBodySize`
+  (0: 128 MiB, which is also the most it can be set to).
+
+## Settings
+
+`GET /api/settings` returns the settings by section, as listed under
+[application settings](configuration.md#application-settings), to superusers. Passwords and
+secrets (`smtp.password`, `s3.secret`, `backups.s3.secret`) come back empty, and a viewer also
+gets the servers and addresses blank (see [roles](#roles)). The sections that have their own
+endpoints (roles, API keys, automations, templates, extension values) are left out.
+
+`PATCH /api/settings` takes an object of sections and answers with the saved settings in the
+same shape. A section you send is merged into the stored one key by key (so `{"logs":
+{"maxDays": 7}}` leaves the other `logs` keys alone); lists and plain values are replaced as a
+whole. A password or secret sent empty, or left out, keeps the stored one. Unknown sections and
+the sections that have their own endpoints are ignored. An object section (every one but
+`superuserIPs`, a list of addresses) sent as something other than an object gets `400`, and invalid values get `400` with the reasons by key, in `data`, as for
+records: `{"data": {"meta": {"appName": {"code": "validation_required", ...}}}}`. As for any
+answer, `?fields=` picks what is returned.

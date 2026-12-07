@@ -364,14 +364,14 @@ These are the sections of `GET/PATCH /api/settings`, and of the dashboard's Sett
 | `meta` | `appName` (the browser tab, the sidebar, the sign-in page, emails), `appURL` (email links, OAuth2 redirects), `senderName`, `senderAddress`, `accentColor` (a named accent such as `ocean`, or `#rrggbb`), `hideControls`, and the images `logo`, `logoDark`, `favicon` (ids from Settings → Branding) |
 | `smtp` | Outgoing mail: `enabled`, `host`, `port`, `username`, `password`, `authMethod`, `tls`, `localName`. While it's disabled, emails are written to the log. |
 | `s3` | File storage in an S3 bucket instead of `--storage-path` |
-| `backups` | `cron` (automatic backups), `cronMaxKeep`, and `s3` (keep backups in a bucket) |
-| `logs` | `maxDays` (0 turns request logs off), `minLevel`, `logIP`, `logAuthId`, `maxDataSize`, and slonbase's `excludePaths`, `slowRequestMs`, `maxRows` |
-| `batch` | `enabled`, `maxRequests`, `timeout`, `maxBodySize` for `/api/batch` |
+| `backups` | `cron` (automatic backups), `cronMaxKeep` (3; a value below 1 keeps 1), and `s3` (keep backups in a bucket) |
+| `logs` | `maxDays` (5; 0 turns request logs off), `minLevel` (0), `logIP` (on), `logAuthId` (off), `maxDataSize` (0: 16 KiB), and slonbase's `excludePaths` (none), `slowRequestMs` (0: off), `maxRows` (0: no limit) |
+| `batch` | `enabled` (off), `maxRequests` (50), `timeout` (3 seconds), `maxBodySize` (0: 128 MiB, the most) for `/api/batch` |
 | `rateLimits` | `enabled`, `rules` |
 | `trustedProxy` | `headers` carrying the client IP, `useLeftmostIP` |
 | `superuserIPs` | Addresses or ranges superusers may use |
 | `security` | slonbase's: `allowedOrigins` (CORS; `["*"]` by default), `maxUploadMb` (128), `hsts`, `maintenance`, `maintenanceMessage`, `authEmailInterval` (seconds between auth emails to an account, 60), `loginLockout` (`attempts` 10, `minutes` 15; `attempts: 0` turns it off; `accountAttempts` 0, off, also counts an account's failures from every address, see below) |
-| `files` | slonbase's: `defaultMaxSize` (bytes, for file fields without a size of their own; 0 is 5 MB), `thumbs` (off: the original file is served instead of a thumbnail) |
+| `files` | slonbase's: `defaultMaxSize` (bytes, for file fields without a size of their own; 0 is 5 MiB), `thumbs` (off: the original file is served instead of a thumbnail) |
 | `login` | slonbase's: the sign-in page's `layout` (`split`, `centered`, `minimal`), `background` (`none`, `grid`, `asset`) and `backgroundAsset`, `title`, `subtitle`, `logo`, `notice`, `footerLinks` (up to 3, `https:` or `mailto:`), `showPoweredBy` |
 | `mailLayout` | slonbase's: `enabled`, `html` (a document with `{CONTENT}` where each email's body goes) |
 | `schedule` | slonbase's: `timezone`: `UTC` (default, as in PocketBase) or an IANA name (`Pacific/Auckland`) that cron expressions are read in, for the automatic backups, the cron jobs of hooks and scheduled [automations](automations.md); `pauseJobs` (default `false`): `true` stops the cron jobs made in the dashboard from running on their schedule ("Run now" still works; hook jobs and the backup are not affected) |
@@ -457,7 +457,8 @@ files (and the browser's checks that its copy is current), the redirect from `/`
 and successful health checks are skipped; a failed one is logged. slonbase's own warnings and
 errors are logged too. Logs are kept for `logs.maxDays` days (5 by default) in an unlogged PostgreSQL table, so
 writing them is cheap. They're written in batches in the background, and they don't survive a
-PostgreSQL crash. Browse them in the dashboard or with `/api/logs`. An entry's data is kept
+PostgreSQL crash. Browse them in the dashboard or with `/api/logs`; `DELETE /api/logs` deletes
+every entry. An entry's data is kept
 under `logs.maxDataSize` bytes (16 KiB when 0): a larger one keeps the attributes that fit and
 is marked `"__pb_truncated__": true`. Paths in `logs.excludePaths` aren't logged unless they
 fail with a server error; requests slower than `logs.slowRequestMs` are logged as warnings (and
@@ -528,8 +529,9 @@ sign-in and the `_superusers` endpoints only work from those addresses.
 
 `POST /api/batch` (`pb.createBatch()` in the SDKs) runs record creates, updates, upserts and
 deletes in one transaction: all of them apply, or none, and the response carries the failing
-request's error. Enable it with `batch.enabled`. Each request uses the batch's auth and rules and
-runs the request hooks.
+request's error. It is off by default: enable it with `batch.enabled`, or `/api/batch` answers
+`403`. Each request uses the batch's auth and rules and runs the request hooks. The request and
+answer formats are in [batch requests](api.md#batch-requests).
 
 ### Backups
 
