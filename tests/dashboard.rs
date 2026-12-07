@@ -950,3 +950,27 @@ async fn sql_console_cannot_leave_its_login() {
         .batch_execute(&format!("DROP ROLE IF EXISTS {login}"))
         .await;
 }
+
+/// A malformed `server.sql_console_url` stops startup, like a malformed `database.url`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_console_url_stops_startup() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_dir, config) = temp_config();
+    std::fs::write(
+        &config,
+        "[server]\nsql_console = true\nsql_console_url = \"postgres://u:pw@127.0.0.1:notaport/db\"\n",
+    )
+    .unwrap();
+    let app = new_app(&config, Some(tdb.url.clone()));
+    let err = tokio::time::timeout(std::time::Duration::from_secs(10), app.bootstrap())
+        .await
+        .expect("bootstrap returns instead of retrying")
+        .expect_err("a malformed console URL is a configuration error");
+    let message = format!("{err:#}");
+    assert!(message.contains("sql_console_url"), "{message}");
+    assert!(!message.contains("pw"), "the password stays out: {message}");
+    drop(app);
+    tdb.drop_db().await;
+}

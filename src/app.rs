@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use deadpool_postgres::Pool;
 
 use crate::config::Loaded;
@@ -234,6 +234,17 @@ impl App {
         // fails only on configuration errors (bad URL, unreadable CA file)
         let pool = db::connect_api(&url, &config.effective.database)?;
         let key = crate::secrets::from_config(&config.effective)?;
+        // the console's login too: a malformed URL stops startup like a malformed database URL
+        if let Some(console_url) = config.effective.server.sql_console_url.as_deref() {
+            let console = db::connect(console_url, &config.effective.database)
+                .context("server.sql_console_url is not a usable PostgreSQL URL")?;
+            if let Err(err) = console.get().await {
+                tracing::warn!(
+                    error = %format!("{err:#}"),
+                    "the SQL console's login (server.sql_console_url) cannot connect"
+                );
+            }
+        }
 
         let mut delay = Duration::from_secs(1);
         let mut failures = 0u32;

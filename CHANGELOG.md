@@ -73,7 +73,8 @@ changes, listed in its **Upgrading** section.
   which a statement can't leave: `RESET ROLE` and `set_config('role', ...)` undo `SET ROLE`, not a
   login. `sql_console_role` stays, and is still what a collections import checks its new view
   queries with; the docs say which of the two guards against mistakes and which against an
-  owner.
+  owner. A hosted project never uses the main installation's login (its console follows
+  `sql_console_role`), and a malformed URL stops startup instead of retrying.
 
 - **Hardening of four smaller things (#230).** An SVG upload is checked by element name, so
   `<svg:script>`, an `<set>` followed by a tab or a newline, and `data:image/svg+xml` inside it are
