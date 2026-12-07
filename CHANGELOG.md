@@ -8,6 +8,16 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Changed
+
+- **PostgreSQL 15 or newer is required.** PostgreSQL 14, deprecated in 2.7.4, is now refused at
+  start: slonbase does not start against a 14 server. It keeps answering "Starting", logs
+  "PostgreSQL 14.x is not supported (15 or newer is required)" at every try, says what to do in an
+  error line, and starts by itself once the server is upgraded. CI no longer tests on it. Upgrade
+  the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
+  versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
+  15+ now.
+
 ## [2.7.4] - 2026-12-08
 
 **Security fixes, and PostgreSQL 14 deprecated.** Answers that carry a new secret are never compressed, long Argon2id passwords are brought up to the configured cost, and HSTS covers the dashboard as well as the API. PostgreSQL 14 is deprecated: this release still runs on it and logs a warning, and 2.8.0 will refuse it. The installer leaves PostgreSQL out on Fedora and RHEL when given a database, and a new `config.toml` keeps the folders the setup ran with.

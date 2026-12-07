@@ -1307,7 +1307,7 @@ project's, in one transaction each.
 - Integration tests against real PostgreSQL (`SLONBASE_TEST_DATABASE_URL`). Each test creates and
   drops its own database. They cover the full wizard flow, reconnecting to an existing install,
   env-configured databases, concurrent migrations, and refusing foreign or newer schemas.
-- CI runs them against every supported PostgreSQL version, 14 (the oldest) to 18, for a release,
+- CI runs them against every supported PostgreSQL version, 15 (the oldest) to 18, for a release,
   every night, a run started by hand, and a change to CI itself, the dependencies or the
   migrations. Any other pull request that changes code runs them on the oldest and the newest,
   and one that changes only documentation, the project page or benchmarks runs none.

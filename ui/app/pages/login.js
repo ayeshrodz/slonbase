@@ -55,7 +55,7 @@ export function AuthFrame({ children, title, subtitle, primary = false, preview 
           <pre>${CODE.map((line, i) => html`${i ? "\n" : ""}${line}`)}</pre>
         </div>
       </div>
-      <div class="auth-art-foot mono"><span class="c-prompt">$</span> slonbase serve · PostgreSQL 14+ · one binary</div>
+      <div class="auth-art-foot mono"><span class="c-prompt">$</span> slonbase serve · PostgreSQL 15+ · one binary</div>
     </aside>`}
     <div class="auth-form">
       <div class="auth-brand">

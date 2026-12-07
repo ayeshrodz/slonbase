@@ -124,7 +124,7 @@ function CreateProject({ onClose, onCreated }) {
                 : html`<${Field}
                     label="Connection URL"
                     error=${errors.databaseUrl || errors.ownRole}
-                    help="An existing database, on any PostgreSQL 14+ server. slonbase adds its tables to it; a database that already holds a slonbase installation keeps its data and superusers. Deleting the project leaves the database as it is."
+                    help="An existing database, on any PostgreSQL 15+ server. slonbase adds its tables to it; a database that already holds a slonbase installation keeps its data and superusers. Deleting the project leaves the database as it is."
                   >
                     <${Input} value=${databaseUrl} onInput=${setDatabaseUrl} class="mono" placeholder="postgres://user:password@db2.internal:5432/shop?sslmode=require" autocomplete="off" required />
                   </${Field}>`}

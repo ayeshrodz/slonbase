@@ -158,9 +158,10 @@ else
     done
 
     version=$(pg -d postgres -c 'SHOW server_version_num')
-    [ "$version" -ge 140000 ] 2>/dev/null \
-        || die "PostgreSQL $version is older than 14, which slonbase needs. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
-    note "PostgreSQL server_version_num $version is running."
+    shown=$(pg -d postgres -c 'SHOW server_version')
+    [ "$version" -ge 150000 ] 2>/dev/null \
+        || die "PostgreSQL $shown is older than 15, which slonbase needs. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
+    note "PostgreSQL $shown is running."
 
     say "Creating the database role and database"
     # not in /etc/slonbase, which the package gives to the slonbase user (and so does the service

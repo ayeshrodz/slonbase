@@ -66,6 +66,17 @@ fn clear_waiting_status(main_app: bool, failures: u32) {
     }
 }
 
+/// The service's status line while the database is not usable: a server that answers but is too
+/// old is not "not ready".
+fn waiting_status(too_old: bool, target: &str, error: &str) -> String {
+    let what = if too_old {
+        "PostgreSQL version not supported"
+    } else {
+        "database not ready"
+    };
+    format!("{what} ({target}): {error}")
+}
+
 /// Where the database URL points, for a log line: the user, host, port and database, never the
 /// password or the query.
 fn database_target(url: &str) -> String {
@@ -316,8 +327,20 @@ impl App {
                 }
                 Err(err) => {
                     let status = format!("{err:#}");
+                    let too_old = err.chain().any(|e| e.is::<crate::db::UnsupportedVersion>());
                     failures += 1;
-                    if failures == next_report {
+                    if failures == next_report && too_old {
+                        next_report += REPORT_EVERY;
+                        tracing::error!(
+                            target = %database_target(&url),
+                            error = %status,
+                            attempts = failures,
+                            "the database runs a PostgreSQL version slonbase doesn't support: \
+                             upgrade the server, or point database.url (or SLONBASE_DATABASE_URL) \
+                             at a PostgreSQL 15 or newer; slonbase keeps checking and starts by \
+                             itself once it can"
+                        );
+                    } else if failures == next_report {
                         next_report += REPORT_EVERY;
                         // the service reports itself as running while it waits, so say what
                         // it is waiting for
@@ -335,9 +358,10 @@ impl App {
                     // (the line is the process's: only the main app reports to it, not a project
                     // whose restart can be cancelled)
                     if self.project.is_none() && failures >= UNREACHABLE_AFTER {
-                        crate::service_status::set(&format!(
-                            "database not ready ({}): {status}",
-                            database_target(&url)
+                        crate::service_status::set(&waiting_status(
+                            too_old,
+                            &database_target(&url),
+                            &status,
                         ));
                     }
                     self.set_mode(Mode::Starting { status });
@@ -411,7 +435,20 @@ pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey
 
 #[cfg(test)]
 mod target_tests {
-    use super::database_target;
+    use super::{database_target, waiting_status};
+
+    #[test]
+    fn a_server_too_old_is_not_reported_as_not_ready() {
+        let target = "postgres@127.0.0.1:5432/db";
+        let old = waiting_status(true, target, "PostgreSQL 14.25 is not supported");
+        assert!(
+            old.starts_with("PostgreSQL version not supported (postgres@"),
+            "{old}"
+        );
+        assert!(!old.contains("not ready"), "{old}");
+        let down = waiting_status(false, target, "connection refused");
+        assert!(down.starts_with("database not ready ("), "{down}");
+    }
 
     #[test]
     fn the_target_names_the_place_and_never_the_password() {
