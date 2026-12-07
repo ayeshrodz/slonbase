@@ -1535,14 +1535,11 @@ mod tests {
                 let known = KEY_POLICY.iter().any(|(km, kp, _)| km == m && kp == p);
                 let key = key_decision(m, p, "posts");
                 let key = if known || key.kind() != "Allowed" {
-                    format!("{key:?}")
+                    format!("Key::{key:?}")
                 } else {
                     "Key::Denied /* decide */".to_string()
                 };
-                println!(
-                    "KEY: (\"{m}\", \"{p}\", {}),",
-                    key.replace("Allowed", "Key::Allowed")
-                );
+                println!("KEY: (\"{m}\", \"{p}\", {key}),");
             }
         }
         let mut missing = Vec::new();
@@ -1607,6 +1604,17 @@ mod tests {
                 }
                 denied += usize::from(decided == Key::Denied);
             }
+        }
+        // a row for a route that is gone, or for a collection the rules don't know by name
+        for (m, p, c, _) in KEY_SYSTEM_POLICY {
+            assert!(
+                p.contains("{collection}") && routes.iter().any(|(rm, rp)| rm == m && rp == p),
+                "KEY_SYSTEM_POLICY lists {m} {p}, which isn't a route with a collection any more"
+            );
+            assert!(
+                ["_superusers", "_externalAuths"].contains(c),
+                "KEY_SYSTEM_POLICY lists {m} {p} for {c}, which no key rule names"
+            );
         }
         // the rows that matter most, by name
         for (m, p, c) in [

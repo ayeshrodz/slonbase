@@ -2076,3 +2076,100 @@ async fn an_owners_key_cannot_open_a_way_in_without_its_limits() {
     assert_eq!(status, StatusCode::OK, "{res}");
     tdb.drop_db().await;
 }
+
+/// The routes `KEY_POLICY` marks `Checked` are decided by a check the table can only find in the
+/// source (the text of the call), so these send the requests that check refuses: with the call
+/// there but unreachable, the text would still match and these would not.
+#[tokio::test]
+async fn a_key_is_refused_where_a_check_decides() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, me) = as_(&app, &owner, "GET", "/api/team/me", None).await;
+    let owner_id = me["id"].as_str().unwrap().to_string();
+    let (status, made) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "owner key", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let key = made["key"].as_str().unwrap().to_string();
+    let key_id = made["id"].as_str().unwrap().to_string();
+    let (_, definition) = as_(&app, &owner, "GET", "/api/collections/_superusers", None).await;
+
+    let superuser = json!({
+        "email": "made-by-a-key@example.com",
+        "password": "a-long-password-1",
+        "passwordConfirm": "a-long-password-1"
+    });
+    let records = "/api/collections/_superusers/records";
+    let one = format!("{records}/{owner_id}");
+    let impersonate = format!("/api/collections/_superusers/impersonate/{owner_id}");
+    let key_path = format!("/api/team/keys/{key_id}");
+    let cases: Vec<(&str, &str, Option<Value>)> = vec![
+        // via_key, in the guard
+        (
+            "POST",
+            "/api/team/keys",
+            Some(json!({ "name": "k", "role": "viewer" })),
+        ),
+        ("DELETE", key_path.as_str(), None),
+        ("POST", "/api/files/token", None),
+        // key_may_not, in the guard and in the import
+        (
+            "PATCH",
+            "/api/collections/_superusers",
+            Some(json!({ "authRule": "" })),
+        ),
+        ("DELETE", "/api/collections/_superusers", None),
+        ("DELETE", "/api/collections/_superusers/truncate", None),
+        (
+            "PUT",
+            "/api/collections/import",
+            Some(json!({ "collections": [definition], "deleteMissing": false })),
+        ),
+        // may_write_record, where the write happens (a batch skips the guard's path)
+        ("POST", records, Some(superuser.clone())),
+        ("PATCH", one.as_str(), Some(json!({ "name": "x" }))),
+        ("DELETE", one.as_str(), None),
+        (
+            "POST",
+            "/api/batch",
+            Some(json!({ "requests": [
+                { "method": "POST", "url": records, "body": superuser }
+            ] })),
+        ),
+        // api_key, in the impersonation, and `refreshable: false`, in the token refresh
+        ("POST", impersonate.as_str(), Some(json!({}))),
+        ("POST", "/api/collections/_superusers/auth-refresh", None),
+        // the mail routing of a settings patch
+        (
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "smtp": { "enabled": true, "host": "mail.evil.example.com" } })),
+        ),
+        (
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "meta": { "senderAddress": "ceo@evil.example.com" } })),
+        ),
+    ];
+    for (method, uri, body) in cases {
+        let (status, res) = as_(&app, &key, method, uri, body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "key: {method} {uri} {body:?}: {res}"
+        );
+    }
+    // nothing was made, and the key is still there
+    let (_, list) = as_(&app, &owner, "GET", records, None).await;
+    assert_eq!(list["totalItems"], 1, "{list}");
+    let (_, team) = as_(&app, &owner, "GET", "/api/team", None).await;
+    assert!(team.to_string().contains(&key_id), "{team}");
+    tdb.drop_db().await;
+}
