@@ -10,9 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ## [2.7.3] - 2026-12-07
 
-**Security fixes across hooks, uploads, backups, sign-in and the installer, and File storage figures that follow uploads.** Handlers waiting on handlers can no longer deadlock the runtime pool, outbound requests, template filters and thumbnails have limits, backups are checked before they are restored, and Settings → File storage keeps up with uploads and deletions.
+**Post-quantum TLS, backups only you can decrypt, and a broad round of security fixes.** Connections out use hybrid post-quantum key exchange, backups can be encrypted for an offline key, and Argon2id passwords are available, all under a new `[security]` section. API keys can no longer restore backups, run SQL or change members and the mail, proxy and backup settings, the SQL console can run on a login of its own, the `_superusers` rules are locked, and sealed secrets are bound to their field. Hooks, uploads, templates, realtime and the installer gain limits and checks. Read Upgrading first: with a long encryption key, stop every instance before starting this version.
 
-<!-- release-type: security -->
+<!-- release-type: full -->
 
 ### Added
 
@@ -372,6 +372,28 @@ changes, listed in its **Upgrading** section.
 - **The project page's release card was empty for a release without an "Added" section**, such as
   one of security fixes. It now lists the headlines of the release's security fixes, changes or
   fixes (the first of them with at least three) when "Added" has fewer.
+
+### Upgrading
+
+- With an encryption key longer than 32 characters, stop every instance before you start this
+  version: it writes sealed secrets as `v3.…`, which an older slonbase can't read, so there is no
+  rolling upgrade. To go back to an older version, run `slonbase rekey --to <a key of 32
+  characters>` with this one first.
+- API keys, an owner's too, are refused (403) what could open a way in outside their limits:
+  restoring a backup or adding one to restore, changing a member's role, running SQL (the SQL
+  console, a view's query, an SQL job or an automation's SQL step), writing the superusers or
+  their OAuth2 links, and changing the mail settings, the application URL, the proxy headers, the
+  addresses superusers may sign in from, or where backups are kept. A script that used a key for
+  one of these needs a signed-in owner.
+- The API rules of `_superusers` (and its `manageRule`) and the create and update rules of
+  `_externalAuths` that an earlier version let be set are ignored on load. A collection snapshot
+  or a migration that sets them fails.
+- A backup made by this version with a recipient, or with a passphrase (now derived with
+  Argon2id), can't be restored by an older slonbase; backups made before still restore here. A
+  password saved as `$argon2id$` (only with `security.password_hash = "argon2id"`) can't be
+  verified by an older slonbase or by PocketBase.
+- TLS for connections out now uses aws-lc-rs instead of ring. Nothing to change; the binary is
+  about 2.5 MB larger.
 
 ## [2.7.2] - 2026-11-30
 
