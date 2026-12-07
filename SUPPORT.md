@@ -8,5 +8,8 @@
 - **A security problem:** don't open an issue. Follow the [security policy](SECURITY.md).
 - **A feature idea:** open an issue describing the problem it would solve.
 
-slonbase is maintained by one person in their own time. There is no paid support and no service
-level agreement. Issues are answered as time allows, and security reports within 7 days.
+slonbase is maintained by one person today, and help is welcome: see the
+[roadmap](ROADMAP.md) and the issues labelled
+[`help wanted`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+Regular contributors are welcome to become co-maintainers. There is no paid support and no
+service level agreement. Issues are answered as time allows, and security reports within 7 days.

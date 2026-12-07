@@ -36,20 +36,23 @@ ships the IBM Plex Sans and JetBrains Mono fonts. Each keeps its own license; th
 [`NOTICE`](https://github.com/ayeshrodz/slonbase/blob/main/NOTICE) file lists them. The Rust
 dependencies are under permissive licenses (MIT, Apache-2.0, BSD, ISC and similar).
 
-## Contributing, and the CLA
+## Contributing, and the sign-off
 
-Contributions are welcome. You keep the copyright in what you write. Before a first pull request
-is merged, you sign the
-[contributor license agreement](https://github.com/ayeshrodz/slonbase/blob/main/CLA.md) once, by
-replying to a bot comment. It licenses your work to the project under the Apache License 2.0, and
-also lets the maintainer license it under other terms in future, so the project can change its
-licensing without tracking down every contributor.
+Contributions are welcome. You keep the copyright in what you write, and it is accepted under the
+Apache License 2.0, the license of the project (section 5 of the license): what comes in under
+Apache 2.0 goes out under Apache 2.0. There is no contributor license agreement: the project gets
+no right to relicense your work, and distributes it only under Apache 2.0. As the license allows
+anyone (section 4), others may add their own terms to derivative works they distribute.
 
-## What stays free, and what may be added
+Each commit carries a sign-off (`git commit -s`), the
+[Developer Certificate of Origin](https://developercertificate.org): a statement that you wrote
+the change or have the right to submit it under the project's license. See
+[signing off your commits](https://github.com/ayeshrodz/slonbase/blob/main/CONTRIBUTING.md#signing-off-your-commits).
 
-Everything released under the Apache License 2.0 stays under it. The maintainer may in future
-offer separately licensed commercial features and hosted services alongside the open source
-project; the CLA exists to make that possible. Nothing like that exists today, and the project
-isn't built for it: slonbase is a free project made to be used and to grow.
+## What stays free
+
+slonbase is free and open source under the Apache License 2.0, and so is everything contributed
+to it. Anyone, the maintainer included, may offer hosting or services built on it, as the
+license allows; the project's code and its contributions stay under Apache 2.0.
 
 This page is a plain-language summary, not legal advice. The [license text](https://github.com/ayeshrodz/slonbase/blob/main/LICENSE) is what applies.

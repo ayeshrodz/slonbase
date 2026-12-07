@@ -1,0 +1,50 @@
+# Checks that every commit of a pull request is signed off under the Developer Certificate of
+# Origin (https://developercertificate.org): a "Signed-off-by: Name <email>" line, which
+# `git commit -s` adds. See CONTRIBUTING.md, "Signing off your commits". The repository owner and
+# bots are exempt. It reads the commit messages through the API and runs no code from the pull
+# request.
+name: DCO
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dco:
+    runs-on: ubuntu-24.04
+    if: >-
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.pull_request.user.login != 'ayeshrodz' &&
+      github.event.pull_request.user.login != 'claude'
+    steps:
+      - name: Every commit is signed off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TOTAL: ${{ github.event.pull_request.commits }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # the API lists at most 250 commits of a pull request: never pass on a partial list
+          checked=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq '.[].sha' | wc -l)
+          if [ "$checked" -lt "$TOTAL" ]; then
+            echo "The pull request has $TOTAL commits and only $checked could be checked."
+            echo "Squash it into fewer commits (each signed off), or split it."
+            exit 1
+          fi
+          missing=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq \
+            '.[] | select(.commit.message | test("(?m)^Signed-off-by: .+ <.+>$") | not) | "\(.sha[0:7]) \(.commit.message | split("\n")[0])"')
+          if [ -n "$missing" ]; then
+            echo "These commits have no Signed-off-by line:"
+            echo "$missing"
+            echo
+            echo "Sign them off and push again:"
+            echo "  git fetch https://github.com/$REPO $BASE"
+            echo "  git rebase --signoff FETCH_HEAD && git push --force-with-lease"
+            echo "See CONTRIBUTING.md, \"Signing off your commits\"."
+            exit 1
+          fi
+          echo "Every commit is signed off."

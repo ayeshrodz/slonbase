@@ -1372,6 +1372,9 @@ project's, in one transaction each.
 
 ## Roadmap
 
+Where help is welcome, with the open issues by area: the [roadmap](../ROADMAP.md). The plan
+slonbase has followed so far, up to what comes next:
+
 0. **Foundation** (done): server, config, setup mode and wizard, system migrations, packaging,
    CI and releases.
 1. **Collections** (done): schema management, CRUD, filter/sort/pagination, API rules,

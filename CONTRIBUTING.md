@@ -3,6 +3,22 @@
 Thanks for your interest! Bug reports, fixes, documentation and compatibility reports are all
 welcome.
 
+## Your first contribution
+
+- **Pick something:** issues labelled
+  [`help wanted`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+  or [`good first issue`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
+  or an area in the [roadmap](ROADMAP.md). Say in the issue that you're taking it, so nobody
+  does it twice. For a larger change, describe your plan in the issue first.
+- **You don't need the whole setup to start.** Documentation (`docs/`, `README.md`) needs no Rust
+  at all. The dashboard (`ui/`) is plain ES modules with no JavaScript build step. For Rust code,
+  `cargo build` and `cargo test` without a database run the unit tests; the database is only for
+  the integration tests.
+- **Not sure about something?** Open a draft pull request or ask in
+  [Discussions](https://github.com/ayeshrodz/slonbase/discussions). If you can't run a check
+  this page asks for (the PocketBase comparison, for example), say so in the pull request and the
+  maintainer will help.
+
 ## Reporting bugs
 
 Open an issue with the slonbase version (`slonbase --version`), the PostgreSQL version, how you
@@ -13,7 +29,7 @@ Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 
 ## Development setup
 
-You need Rust 1.89 or newer,
+You need Rust 1.89 or newer and a C compiler (for the TLS and JavaScript engine crates),
 and for most tests a PostgreSQL server where a role can create databases:
 
 ```sh
@@ -66,12 +82,39 @@ build step. See [ui/README.md](ui/README.md).
 
 Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
-slonbase is licensed under the [Apache License 2.0](LICENSE). Before your first pull request is
-merged, you sign the [contributor license agreement](CLA.md): a bot comments on the pull request,
-and you reply with the sentence it shows. You keep your copyright; the agreement licenses your
-work to the project under Apache 2.0 and lets the maintainer license it under other terms in
-future (the project may one day offer separately licensed commercial features or hosted services).
-See [license and contributing terms](docs/licensing.md).
+## Signing off your commits
+
+slonbase is licensed under the [Apache License 2.0](LICENSE), and contributions are accepted under
+the same license (section 5 of the license). There is no contributor license agreement to sign:
+you keep your copyright, and your work stays under Apache 2.0.
+
+Instead, each commit carries a sign-off: a line saying you wrote the change or otherwise have the
+right to submit it under the project's license, as the
+[Developer Certificate of Origin](https://developercertificate.org) describes. `git commit -s`
+adds it:
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
+
+Forgot it? Rebase your branch on slonbase's `main` with `--signoff`, which adds it to every
+commit, then push with `--force-with-lease`:
+
+```sh
+git branch before-signoff
+git fetch https://github.com/ayeshrodz/slonbase main
+git rebase --signoff FETCH_HEAD
+git diff before-signoff HEAD   # must print nothing before you push
+git push --force-with-lease
+```
+
+(Use slonbase's `main`, not your fork's: a commit already on your fork's `main` isn't replayed
+otherwise.) A rebase doesn't keep merge commits, so an edit that only a merge commit holds is
+dropped: compare the result with `before-signoff` before you push. Any output means the rebase
+dropped an edit. (Signing off changes only commit messages, so the comparison prints nothing
+otherwise.) A check on each pull request lists any commit without a
+sign-off; it skips pull requests opened by the maintainer and by bots. See
+[license and contributing terms](docs/licensing.md).
 
 ## Releases and maintaining
 

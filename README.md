@@ -291,7 +291,10 @@ one machine and will differ on yours: the [bench README](bench/README.md) has th
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome; see
-[CONTRIBUTING.md](CONTRIBUTING.md). The quickest checks:
+[CONTRIBUTING.md](CONTRIBUTING.md). New here? Start with the issues labelled
+[`help wanted`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+and the [roadmap](ROADMAP.md) of where help is welcome. Contributions stay under Apache 2.0, with
+a sign-off on each commit and no CLA. The quickest checks:
 
 ```sh
 cargo test                                                    # unit tests
@@ -306,9 +309,9 @@ Please report security problems [privately](SECURITY.md).
 slonbase is licensed under the [Apache License 2.0](LICENSE): free to use, modify, host and sell
 services around, with an explicit patent grant. The name and logo are covered by the
 [trademark policy](TRADEMARKS.md). Releases up to 2.3.0 were MIT. Contributions are accepted
-under a short [CLA](CLA.md) (you keep your copyright). Everything released under Apache 2.0 stays
-under it; the maintainer may in future offer separately licensed commercial features or hosted
-services, which is what the CLA makes possible. See [license and contributing terms](docs/licensing.md).
+under the same Apache 2.0 license, with a
+[sign-off](CONTRIBUTING.md#signing-off-your-commits) on each commit and no CLA: you keep your
+copyright, and your work stays under Apache 2.0. See [license and contributing terms](docs/licensing.md).
 
 The dashboard vendors Preact (MIT) and htm (Apache-2.0); their licenses are in
 [ui/app/vendor](ui/app/vendor). It ships the IBM Plex Sans and JetBrains Mono fonts (SIL
