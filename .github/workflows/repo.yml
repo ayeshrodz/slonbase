@@ -27,6 +27,8 @@ on:
       - scripts/build-docs.mjs
       - scripts/build-site.mjs
       - scripts/docs/**
+      - CHANGELOG.md
+      - Cargo.toml
       - scripts/build-repo.sh
       - .github/workflows/repo.yml
 

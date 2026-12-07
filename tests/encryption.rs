@@ -123,6 +123,14 @@ async fn settings_and_signing_secret_encrypted_at_rest() {
         with_key(KEY),
     );
     keyed.bootstrap().await.unwrap();
+    // startup got past the key check, which is what "listening" waits for
+    tokio::time::timeout(std::time::Duration::from_secs(5), keyed.started_ok())
+        .await
+        .expect("a keyed start passes the key check");
+    // (and it can be asked again)
+    tokio::time::timeout(std::time::Duration::from_secs(1), keyed.started_ok())
+        .await
+        .expect("started_ok can be awaited more than once");
     let (settings, secret) = params(&tdb).await;
     assert!(sealed(&settings), "{settings}");
     assert!(sealed(&secret), "{secret}");
@@ -199,6 +207,15 @@ async fn settings_and_signing_secret_encrypted_at_rest() {
     assert!(
         err.contains("encrypted") && err.contains("SLONBASE_ENCRYPTION_KEY"),
         "{err}"
+    );
+    // the token signing secret is one thing, not several (this said "are encrypted")
+    assert!(!err.contains("secret are"), "{err}");
+    // and a start that ends with that error never got past the check
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), keyless.started_ok())
+            .await
+            .is_err(),
+        "a keyless start was reported as past the key check"
     );
     let (_dir4, config4) = temp_config();
     let wrong = new_app_configured(
@@ -311,7 +328,17 @@ async fn settings_and_signing_secret_encrypted_at_rest() {
     assert_eq!(status, StatusCode::OK, "earlier tokens still work: {res}");
     assert_eq!(res["meta"]["appName"], "Sealed app");
 
+    // a task that waits on the signal doesn't keep the app alive: when the app of a failed start
+    // goes, the wait ends with an error instead of for ever
+    let mut signal = keyless.started_signal();
     drop((keyed, keyless, wrong, other, unsealed));
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        signal.wait_for(|started| *started),
+    )
+    .await
+    .expect("the wait on a dropped app's signal never ended");
+    assert!(ended.is_err(), "a failed start's signal was given");
     other_db.drop_db().await;
     tdb.drop_db().await;
 }

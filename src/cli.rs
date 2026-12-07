@@ -18,7 +18,10 @@ use crate::{db, server, setup};
 #[command(
     name = "slonbase",
     version,
-    about = "Your whole backend, built on PostgreSQL"
+    about = "Your whole backend, built on PostgreSQL",
+    // every subcommand's help lists these too: under a heading of their own, so that what the
+    // subcommand itself takes comes first and the rest can be skipped
+    next_help_heading = "Server options"
 )]
 struct Cli {
     /// Path to the config file (created by the setup wizard if missing).
@@ -1194,7 +1197,18 @@ async fn serve(
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .with_context(|| format!("failed to listen on {bind}"))?;
-    tracing::info!(address = %bind, version = env!("CARGO_PKG_VERSION"), "slonbase listening");
+    // said after the first attempt to reach the database, unless that attempt ended startup with
+    // the encryption key error; the task holds the signal, not the app, so that it ends with the
+    // app when startup fails
+    {
+        let mut started = app.started_signal();
+        let address = bind.clone();
+        tokio::spawn(async move {
+            if started.wait_for(|started| *started).await.is_ok() {
+                tracing::info!(%address, version = env!("CARGO_PKG_VERSION"), "slonbase listening");
+            }
+        });
+    }
 
     // the server answers health checks (503) while the database is being prepared;
     // an unrecoverable bootstrap error shuts the server down gracefully
@@ -1374,5 +1388,36 @@ mod unix_tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["backup.identity"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subcommands_help_puts_the_server_options_under_their_own_heading() {
+        // (the global options reach the subcommands when the command is built)
+        let mut command = Cli::command();
+        command.build();
+        let help = command
+            .find_subcommand("project")
+            .and_then(|c| c.find_subcommand("create"))
+            .expect("project create")
+            .clone()
+            .render_long_help()
+            .to_string();
+        let (own, shared) = help
+            .split_once("Server options:")
+            .unwrap_or_else(|| panic!("no heading in {help}"));
+        assert!(
+            own.contains("--email <EMAIL>") && own.contains("--own-role"),
+            "{help}"
+        );
+        assert!(!own.contains("--database-url"), "{help}");
+        assert!(
+            shared.contains("--database-url") && shared.contains("--config"),
+            "{help}"
+        );
     }
 }

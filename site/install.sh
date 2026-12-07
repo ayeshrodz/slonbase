@@ -37,7 +37,7 @@ die() {
 # both go into SQL between double quotes
 for _name in "$DB_USER" "$DB_NAME"; do
     case $_name in
-        '' | *[!A-Za-z0-9_]*) die "SLONBASE_DB_USER and SLONBASE_DB_NAME may only have letters, digits and underscores." ;;
+        '' | *[!a-z0-9_]*) die "SLONBASE_DB_USER and SLONBASE_DB_NAME may only contain a-z, 0-9 and _." ;;
     esac
 done
 
@@ -60,10 +60,6 @@ esac
 
 SYSTEMD=no
 [ -d /run/systemd/system ] && SYSTEMD=yes
-
-case $DB_USER$DB_NAME in
-    *[!a-z0-9_]* | '') die "SLONBASE_DB_USER and SLONBASE_DB_NAME may only contain a-z, 0-9 and _." ;;
-esac
 
 random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 

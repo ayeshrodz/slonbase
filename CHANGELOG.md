@@ -22,18 +22,38 @@ changes, listed in its **Upgrading** section.
   for bcrypt, which reads 72 bytes, so it now applies to bcrypt hashes alone. The docs say that
   bcrypt hashes of such passwords stay bcrypt until the password is changed.
 
+### Changed
+
+- **A subcommand's `--help` puts the server options under their own heading.** What the command
+  itself takes comes first (`slonbase project create --help`), then "Server options".
+
 ### Fixed
 
 - **Health lists the trusted-proxy warning once.** With `trustedProxy.headers` set and no
   `trustedProxy.peers`, the Health page showed the same warning twice, under two titles. It now
   shows the one that `GET /api/settings/warnings` lists.
-
-### Fixed
-
 - **The installer no longer installs PostgreSQL on Fedora and RHEL when you give it a database.**
   With `SLONBASE_DATABASE_URL` set, `site/install.sh` now installs the package without weak
   dependencies, so the `.rpm`'s recommended `postgresql-server` stays out, as the `.deb`'s
   `postgresql` already did.
+- The error for a started-with-encrypted-settings-and-no-key now reads "the token signing secret
+  is encrypted" (it said "are").
+- `serve` logs "slonbase listening" after the first attempt to reach the database, whether that
+  succeeded or not, instead of right after binding. A missing or wrong encryption key is found
+  by that attempt, so a server that exits with that error no longer logs it; with a database
+  that is down, though, the line can still come before the key check (the key error then
+  follows once the database answers). With a database that doesn't answer, the line can come up
+  to the connect timeout (10 seconds) later; `/api/health` answers from the start.
+- `site/install.sh` checked `SLONBASE_DB_USER` and `SLONBASE_DB_NAME` twice, accepting capital
+  letters the first time and refusing them the second. It checks once, for `a-z`, `0-9` and `_`.
+- `scripts/fleet-test/run.sh` reads the database port from `FLEET_ADMIN_URL`, so it works with
+  PostgreSQL in Docker on another host port.
+- The package repositories' workflow also runs when `CHANGELOG.md` or `Cargo.toml` change (the
+  docs build reads them), and its `/packages/` page links to the installation guide.
+- The site checks also cover `/docs/` and `/docs/api/`. That found three problems on those pages,
+  fixed here: docs buttons 42 px high (44 px now), low contrast of the "New in" label, and long
+  code in table cells that couldn't wrap on a phone.
+
 
 ## [2.7.3] - 2026-12-07
 

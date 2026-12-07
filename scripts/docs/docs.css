@@ -726,6 +726,9 @@ kbd {
   vertical-align: top;
   color: var(--ink-2);
 }
+.table td code {
+  overflow-wrap: anywhere;
+}
 .table tr:last-child td {
   border-bottom: 0;
 }
@@ -831,7 +834,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 42px;
+  height: 44px;
   padding: 0 18px;
   border-radius: var(--r-ctl-lg);
   border: 1px solid var(--line-2);
@@ -867,7 +870,7 @@ kbd {
   color: var(--ink-2); text-decoration: none; font-size: 15px; transition: border-color .2s var(--ease-out);
 }
 .whats-new:hover { border-color: var(--accent); }
-.whats-new b { color: var(--accent); white-space: nowrap; }
+.whats-new b { color: var(--accent-text); white-space: nowrap; }
 .whats-new span { flex: 1; }
 .whats-new svg { flex: none; color: var(--accent); }
 .home-section {
