@@ -13,6 +13,12 @@ changes, listed in its **Upgrading** section.
 - **`serde_json` updated to 1.0.157**, which fixes RUSTSEC-2026-0649: deserializing a `RawValue` from
   a map skipped JSON validation. The dependency audit in CI flags it.
 
+### Fixed
+
+- **Health lists the trusted-proxy warning once.** With `trustedProxy.headers` set and no
+  `trustedProxy.peers`, the Health page showed the same warning twice, under two titles. It now
+  shows the one that `GET /api/settings/warnings` lists.
+
 ## [2.7.3] - 2026-12-07
 
 **Post-quantum TLS, backups only you can decrypt, and a broad round of security fixes.** Connections out use hybrid post-quantum key exchange, backups can be encrypted for an offline key, and Argon2id passwords are available, all under a new `[security]` section. API keys can no longer restore backups, run SQL or change members and the mail, proxy and backup settings, the SQL console can run on a login of its own, the `_superusers` rules are locked, and sealed secrets are bound to their field. Hooks, uploads, templates, realtime and the installer gain limits and checks. Read Upgrading first: with a long encryption key, stop every instance before starting this version.

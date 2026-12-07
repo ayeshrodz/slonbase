@@ -45,8 +45,8 @@ pub fn collect(core: &Core) -> Vec<Warning> {
             link: "#/settings/security",
             subject: "trustedProxy".into(),
             message: "trustedProxy.headers is set without trustedProxy.peers: any client can \
-                      send those headers, and so choose the address that rate limits and \
-                      sign-in lockouts see. Set trustedProxy.peers to the addresses of your \
+                      send those headers, and so choose the address that rate limits, \
+                      sign-in lockouts and the superuser address allowlist see. Set trustedProxy.peers to the addresses of your \
                       proxies, unless only the proxy can reach slonbase."
                 .into(),
         });
