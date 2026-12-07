@@ -9,8 +9,8 @@ decision changes.
   PocketBase made popular: collections defined at runtime, an auto-generated REST API, filtering
   and access rules, auth, realtime, files, hooks, an admin dashboard. Running on PostgreSQL makes
   the data ordinary tables and lets several instances share it.
-- **A single small binary** (currently ~18 MB static, an 8 MB download) with low memory use and
-  predictable latency.
+- **A single small binary** with low memory use and predictable latency (its size and memory
+  are measured in the [benchmarks](benchmarks.md)).
 - **Rock-solid operation**: safe startup ordering, safe concurrent instances, no data-loss paths,
   clear errors.
 - **Easy to install**: Docker Compose, `.deb`/`.rpm` packages, or a plain binary.
@@ -45,7 +45,7 @@ guarantees, and small static binaries.
 | HTTP | `axum` on `tokio`, `tower` middleware |
 | PostgreSQL | `tokio-postgres` + `deadpool-postgres` (tables are defined at runtime, so `sqlx`'s compile-time checks wouldn't help) |
 | TLS | `rustls` with Mozilla roots (`webpki-roots`), plus an optional CA file |
-| Passwords | `bcrypt` (cost 12), compatible with PocketBase hashes for migrations |
+| Passwords | `bcrypt` (cost 10 unless a password field says otherwise), compatible with PocketBase hashes for migrations; Argon2id when `security.password_hash` asks for it (and with the hardened profile) |
 | Config | TOML file + env vars + flags (`clap`) |
 
 Later phases added `image` (thumbnails), `lettre` (mail), `reqwest` (OAuth2 and a small
@@ -111,6 +111,12 @@ lock (`pg_advisory_xact_lock`). Several instances starting at once apply them ex
 a failed migration leaves the database unchanged. A database migrated by a newer slonbase is
 refused, so an accidental downgrade can't damage it.
 
+> **The phases below are history.** The sections from Phase 1 to Phase 5 record how each part was
+> designed and built, release by release, and some of what they say was changed later. Where a
+> later section or a guide says otherwise (the [API guide](api.md),
+> [configuration](configuration.md)),
+> the later one is current.
+
 ### Phase 1: collections and records
 
 **Storage.** Collection definitions are stored as PocketBase-format JSON in
@@ -137,7 +143,8 @@ other instances are seen.
 
 **Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset
 (plain column lists). The SQL that runs is regenerated with quoted identifiers, never passed
-through. Expressions, `COLLATE` and partial indexes are rejected for now.
+through. Expressions and `COLLATE` are rejected for now; partial indexes (`WHERE`) are accepted
+(see the [API guide](api.md#collections)).
 
 **Filters and rules** are parsed once into an AST and compiled per request into parameterized
 SQL. All values are bound as `text` parameters with explicit casts, never inlined. SQLite (and so
@@ -196,12 +203,16 @@ bodies, all missing in this phase, came in later phases (below).
 - `email`, `emailVisibility`, `verified`.
 
 They also get its auth options: `authRule`, `manageRule`, `passwordAuth`, token durations and
-email templates, plus `oauth2`, `otp` and `mfa` (see below). The auth alert option is accepted
-and stored for compatibility but not implemented yet. A collection's type can't change, and
+email templates, plus `oauth2`, `otp` and `mfa` (see below). The auth alert option sends an email
+when a record signs in from a
+new device (see [configuration](configuration.md#auth-alerts)). A collection's type can't change,
+and
 system fields can't be removed or renamed.
 
-**Indexes.** PocketBase's email index is partial (`WHERE email != ''`), which slonbase's safe index
-subset doesn't allow, so auth collections get two system-managed unique indexes that aren't listed
+**Indexes.** PocketBase's email index is partial (`WHERE email != ''`), which the index subset of
+this
+phase didn't allow (partial indexes came later), so auth collections get two system-managed unique
+indexes that aren't listed
 in `indexes`:
 - `lower(email) WHERE email <> ''` (case-insensitive, empty emails allowed)
 - `tokenKey`
@@ -306,7 +317,8 @@ it's off by default there and no verifier is sent.
   `pg_notify` to the others.
 - Linked accounts: `GET /api/collections/{c}/records/{id}/external-auths` and
   `DELETE .../external-auths/{provider}` (the record itself or superusers), PocketBase's
-  pre-0.23 endpoints. PocketBase 0.23's `_externalAuths` collection isn't exposed.
+  pre-0.23 endpoints. The `_externalAuths` collection of PocketBase 0.23 is also exposed, as a
+  system collection (see "Phase 4a").
 
 The HTTP client is `reqwest` with rustls and ring, using the Mozilla roots (like the database and
 SMTP connections), so the binary stays OpenSSL-free and works in a `scratch` image.
@@ -746,7 +758,7 @@ exports what it owns itself:
 
 **Encryption at rest** (`backups.recipient` or `backups.encryption_key`, `src/backup_crypt.rs`):
 the finished zip is sealed before it's stored, streaming, in 64 KiB chunks with AES-256-GCM
-(`ring`). Format 2 (since 2.8): the header is the magic `SLONBENC`, the format, a mode, the mode's
+(`ring`). Format 2 (since 2.7.3): the header is the magic `SLONBENC`, the format, a mode, the mode's
 fields and a random 7-byte nonce prefix. In passphrase mode the fields are the Argon2id cost
 (memory, passes, lanes; 64 MiB and 3 by default; when read, at most 256 MiB, 8 passes and 4
 lanes, and 1 GiB times passes in all) and a random 16-byte salt, and the key is Argon2id of the
@@ -757,7 +769,7 @@ from `aws-lc-rs`), and the key is HKDF-SHA256 of the two shared secrets, with th
 the recipient's X25519 key and its fingerprint as context: the backup stays secret while either
 X25519 or ML-KEM holds, as in X-Wing. Recipients (`slonbase1…`) and identity files
 (`SLONBASE-IDENTITY-1-…`) are base64url with an algorithm byte and a 4-byte checksum, so a typo is
-caught. Format 1 (before 2.8: PBKDF2-HMAC-SHA256, the iterations and a salt in the header) is
+caught. Format 1 (before 2.7.3: PBKDF2-HMAC-SHA256, the iterations and a salt in the header) is
 still read. The header is authenticated with every chunk, and a chunk's nonce is the prefix, its
 number and a last-chunk flag, so reordering, dropping, truncating or changing anything fails. Encrypted backups keep their `.zip` names
 (clients expect them) and are recognized by their magic: restores decrypt them into the temporary
@@ -868,7 +880,7 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
 - Request hooks wrap the record handlers. For updates and deletes, the record the hook sees is
   loaded with the caller's rule first (404 otherwise, so hooks never see records the caller can't
   touch); for updates it's merged with the request body, and only keys that differ from the stored
-  record are written. Batch requests don't run request hooks (their writes share a transaction).
+  record are written. Batch requests run request hooks too (see "Phase 4e").
 - After-success hooks get every change of a transaction (`FileEffects.changes`, including
   cascades and relations cleared by a delete) once it commits, from `settle`. They're local to the
   instance that made the change, unlike realtime events, so each change runs them once.
@@ -1047,15 +1059,17 @@ feature registers with them and leaves the request path (records, auth, rules, r
   - A handler that fails with a retryable failure is queued again for later (the wait the
     failure names, or 30 seconds doubling up to 5 minutes) until its attempts are used. The
     waiting job is a row, so retries survive restarts.
-  - Workers use a pool of their own (2 connections for the main database, 2 per project), and
-    `Core::db()` answers with that pool inside a job, so background work never waits on, or
+  - Workers use a reserve of connections of their own (`database.job_connections`: 2 by default,
+    1 when `max_connections` is below 8, so 1 for a project), carved out of `max_connections`,
+    and `Core::db()` answers with it inside a job, so background work never waits on, or
     takes, a connection of the API. A worker with nothing to do holds no connection and asks
     nothing of the database until a job is queued or due; it looks every 10 minutes for jobs
     left by instances that stopped. Finished jobs are deleted after a week.
   - Kinds today: `cron.user` (a run of a dashboard job; one history row however many attempts,
     found again through `job_runs.queue_job`), `cron.notice` (one failure or recovery notice to
-    one address or the webhook, 3 attempts), `cron.hook` (a run of a job registered by code) and
-    `backup.auto` (the automatic backup, 4 attempts). A scheduled run that waited more than 10
+    one address or the webhook, 3 attempts), `cron.hook` (a run of a job registered by code),
+    `backup.auto` (the automatic backup, 4 attempts) and `template.send` (an email of a template
+    sent through the API). A scheduled run that waited more than 10
     minutes before its first attempt is dropped.
 - **The settings' sections** (`settings::SECTIONS`): each top-level key of the settings is a
   section with a row of its own in `_slonbase.params` (`settings:<section>`, sealed like the
@@ -1246,8 +1260,9 @@ Precedence: flags > environment variables > config file > defaults. Unknown keys
 file are rejected, so typos fail loudly. Values from flags or env vars are never written back to
 the file.
 
-**Encryption at rest** (`server.encryption_key`, `src/secrets.rs`). The `settings` and
-`auth_secret` rows of `_slonbase.params` are stored as `{"sealed": base64}`: AES-256-GCM with
+**Encryption at rest** (`server.encryption_key`, `src/secrets.rs`). The settings' sections (one
+row each, see "Services, the job queue and the settings' sections") and the `auth_secret` row of
+`_slonbase.params` are stored as `{"sealed": base64}`: AES-256-GCM with
 the key's 32 bytes, a random 96-bit nonce before the ciphertext and tag, which is PocketBase's
 `security.Encrypt` layout, so a PocketBase import with the same key opens its settings (CI
 imports from a real PocketBase with `PB_ENCRYPTION`). Every read and write of those rows takes

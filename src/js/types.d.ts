@@ -33,7 +33,8 @@ declare class RecordModel<T = { [field: string]: any }> {
   setPassword(password: string): void;
   validatePassword(password: string): boolean;
   newAuthToken(): string;
-  newStaticAuthToken(durationSeconds?: number): string;
+  /** `duration` is in nanoseconds, as a Go duration; 0 uses the collection's. */
+  newStaticAuthToken(duration?: number): string;
   newVerificationToken(): string;
   newPasswordResetToken(): string;
   newEmailChangeToken(newEmail: string): string;
@@ -58,7 +59,7 @@ declare class Collection {
   name: string;
   type: "base" | "auth" | "view";
   system: boolean;
-  fields: Field[];
+  fields: FieldsList;
   indexes: string[];
   listRule: string | null;
   viewRule: string | null;
@@ -78,6 +79,44 @@ declare class Field {
   type: string;
   [key: string]: any;
 }
+
+/** A collection's fields, with PocketBase's FieldsList methods. */
+interface FieldsList extends Array<Field> {
+  /** Replaces the fields with the same id (or name, without an id), or appends them. */
+  add(...fields: Field[]): void;
+  /** Like `add`, but moves the fields to `pos`. */
+  addAt(pos: number, ...fields: Field[]): void;
+  getById(id: string): Field | null;
+  getByName(name: string): Field | null;
+  removeById(id: string): void;
+  removeByName(name: string): void;
+  fieldNames(): string[];
+  asMap(): { [name: string]: Field };
+  clone(): FieldsList;
+}
+
+// typed fields: `new TextField({ name: "title" })`
+declare class TextField extends Field {}
+declare class EditorField extends Field {}
+declare class NumberField extends Field {}
+declare class BoolField extends Field {}
+declare class EmailField extends Field {}
+declare class URLField extends Field {}
+declare class DateField extends Field {}
+declare class AutodateField extends Field {}
+declare class SelectField extends Field {}
+declare class FileField extends Field {}
+declare class RelationField extends Field {}
+declare class JSONField extends Field {}
+declare class GeoPointField extends Field {}
+declare class PasswordField extends Field {}
+
+declare function nullString(): any;
+declare function nullInt(): any;
+declare function nullFloat(): any;
+declare function nullBool(): any;
+declare function nullArray(): any;
+declare function nullObject(): any;
 
 declare class DynamicModel {
   constructor(shape?: { [key: string]: any });
@@ -108,9 +147,9 @@ declare namespace slonbase {
 
   interface Query {
     bind(params: { [name: string]: any }): Query;
-    all<T>(result: T[]): T[];
-    one<T>(result: T): T;
-    column(result: any[]): any[];
+    all<T = any>(result?: T[]): T[];
+    one<T = any>(result?: T): T;
+    column(result?: any[]): any[];
     execute(): { rowsAffected: number };
   }
 
@@ -141,9 +180,9 @@ declare namespace slonbase {
     bind(params: { [name: string]: any }): SelectQuery;
     andBind(params: { [name: string]: any }): SelectQuery;
     build(): Query;
-    all<T>(result: T[]): T[];
-    one<T>(result: T): T;
-    column(result: any[]): any[];
+    all<T = any>(result?: T[]): T[];
+    one<T = any>(result?: T): T;
+    column(result?: any[]): any[];
   }
 
   interface Builder {
@@ -159,6 +198,10 @@ declare namespace slonbase {
     truncateTable(table: string): Query;
     addColumn(table: string, column: string, type: string): Query;
     dropColumn(table: string, column: string): Query;
+    addPrimaryKey(table: string, name: string, ...columns: string[]): Query;
+    dropPrimaryKey(table: string, name: string): Query;
+    addForeignKey(table: string, name: string, columns: string[], refColumns: string[], refTable: string, ...options: string[]): Query;
+    dropForeignKey(table: string, name: string): Query;
     renameColumn(table: string, from: string, to: string): Query;
     alterColumn(table: string, column: string, type: string): Query;
     createIndex(table: string, name: string, ...columns: string[]): Query;
@@ -195,13 +238,18 @@ declare namespace slonbase {
     findFirstRecordByData(collection: string | Collection, field: string, value: any): RecordModel;
     findAuthRecordByEmail(collection: string | Collection, email: string): RecordModel;
     countRecords(collection: string | Collection, filter?: string, params?: { [name: string]: any }): number;
-    save(model: RecordModel | Collection): void;
+    save(model: RecordModel | Collection | Settings): void;
+    /** A select of the collection's rows, read back as records by `all()` and `one()`. */
+    recordQuery(collection: string | Collection): SelectQuery;
     delete(model: RecordModel | Collection): void;
     runInTransaction(fn: (txApp: App) => void): void;
     db(): Builder;
     settings(): Settings;
+    /** (PocketBase's signature has a context first; it is accepted and ignored.) */
     createBackup(name?: string): void;
+    createBackup(ctx: any, name?: string): void;
     restoreBackup(name: string): void;
+    restoreBackup(ctx: any, name: string): void;
     newMailClient(): { send(message: MailMessage): void };
     logger(): { log(...a: any[]): void; info(...a: any[]): void; debug(...a: any[]): void; warn(...a: any[]): void; error(...a: any[]): void };
     isBootstrapped(): boolean;
@@ -227,13 +275,15 @@ declare namespace slonbase {
     auth: RecordModel | null;
     request: {
       method: string;
-      url: { path: string; query(): { get(name: string): string } };
+      url: { path: string; rawQuery: string; query(): { get(name: string): string; has(name: string): boolean }; string(): string };
       header: { get(name: string): string };
       pathValue(name: string): string;
       [key: string]: any;
     };
     requestInfo(): RequestInfo;
     hasSuperuserAuth(): boolean;
+    isAuth(): boolean;
+    setHeader(name: string, value: string): void;
     realIP(): string;
     remoteIP(): string;
     findUploadedFiles(field: string): any[];
@@ -298,9 +348,9 @@ declare namespace slonbase {
 
   interface HttpResponse {
     statusCode: number;
-    headers: { [name: string]: string[] };
-    cookies: { [name: string]: any };
+    headers: { [name: string]: string };
     raw: string;
+    body: string;
     json: any;
   }
 }
@@ -327,7 +377,7 @@ declare const $dbx: {
 };
 
 declare const $http: {
-  send(options: { url: string; method?: string; body?: any; data?: any; headers?: { [name: string]: string }; timeout?: number }): slonbase.HttpResponse;
+  send(options: { url: string; method?: string; body?: any; headers?: { [name: string]: string }; timeout?: number }): slonbase.HttpResponse;
 };
 
 declare const $os: {
@@ -369,6 +419,10 @@ declare const $security: {
   randomStringWithAlphabet(length: number, alphabet: string): string;
   randomStringByRegex(pattern: string): string;
   pseudorandomString(length: number): string;
+  sha256(text: string): string;
+  sha512(text: string): string;
+  md5(text: string): string;
+  hs256(text: string, secret: string): string;
   equal(a: string, b: string): boolean;
   [key: string]: any;
 };
@@ -431,6 +485,7 @@ declare function migrate(up: (app: slonbase.App) => void, down?: (app: slonbase.
 
 declare function onBootstrap(handler: slonbase.Handler<slonbase.Event>): void;
 declare function onServe(handler: slonbase.Handler<slonbase.Event>): void;
+declare function onBootstrapClear(handler: slonbase.Handler<slonbase.Event & { isRestart: boolean }>): void;
 declare function onTerminate(handler: slonbase.Handler<slonbase.Event & { isRestart: boolean }>): void;
 declare function onRecordCreateRequest(handler: slonbase.Handler<slonbase.RecordRequestEvent>, ...collections: slonbase.CollectionArg[]): void;
 declare function onRecordUpdateRequest(handler: slonbase.Handler<slonbase.RecordRequestEvent>, ...collections: slonbase.CollectionArg[]): void;

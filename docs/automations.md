@@ -40,13 +40,17 @@ Every step has a name. A step called `overdue` is `steps.overdue` to the steps a
 - `steps.overdue.count > 0` as the expression of a condition.
 - `steps.overdue.rows` as the list of **Once for each item of**: the step then runs once per
   item (up to 1000), and the item is `item` in that step: `{{ item.email }}`, `{{ item.id }}`.
+  Only the steps that send, call or change something can repeat (an HTTP request, an email, a
+  template, a change to records, a script, a webhook); a query, a condition, a cleanup or an SQL
+  step runs once.
 
 Also there: `index` (the item's position, from 0), `automation.name`, `automation.id`, `now`
 and `trigger` (what started the run: `trigger.type` is `schedule`, `manual` or `record`).
 A value that isn't there is nothing, not an error. Filters work as in Jinja (`| upper`,
 `| default("…")`, `| length`, `| int`, `| tojson`), and `| date("%d %B %Y")` writes a date.
 Comparisons, `and`, `or`, `not`, `-` and `/` work; `+`, `*`, `**` and `~`, and `{% set %}`,
-`{% macro %}` and `{% filter %}` blocks don't: they can make a text far larger than what the
+`{% macro %}`, `{% call %}` and `{% filter %}` blocks don't: they can make a text far larger than
+what the
 template was given. Compute such values in a step (a query or SQL) instead.
 
 Three things are never built from data, so data can't change what they do:
@@ -163,9 +167,14 @@ A template is an email written once: a subject and an HTML body in Jinja syntax,
 give it, and can send you a test.
 
 - Values are written with `{{ item.name }}` and **escaped**: data can't bring markup into the
-  email. `{% if %}` and `{% for %}` work as in Jinja; there is no include or import.
+  email, unless the template says `{{ value | safe }}`. `{% if %}` and `{% for %}` work as in
+  Jinja; there is no include or import.
 - The subject must come to one line.
-- The body is put in the mail layout of Settings → Mail, like every other email.
+- The body is put in the mail layout of Settings → Mail, like every other email. The
+  placeholders of the other emails work in it too: `{APP_NAME}`, `{APP_URL}`, `{APP_LOGO}`,
+  `{APP_LOGO_URL}`, `{ACCENT}` and `{TOKEN}`.
+- An installation has at most 50 templates, and at most 50 automations and cron jobs of the
+  dashboard together.
 - A "Send a template" step gives the template `item`, `steps` and whatever you put in its
   **extra data**.
 - A template an automation sends can't be deleted.
@@ -236,8 +245,9 @@ A job is `{name, expression, type, enabled, config, retries?, retryDelaySeconds?
   types (`cleanup`, `http`, `mail`, `sql`) has that step's `config` as its own.
 - **`retries`** (0 to 5) tries again after a failed run, waiting `retryDelaySeconds` first (1 to
   300), then twice as long each time.
-- **`notify`** is `{emails, webhook}`: told once when a scheduled run starts failing and once when
-  it works again. The webhook is a JSON `POST` to a public URL, shown as `••••••••`. An https one
+- **`notify`** is `{emails, webhook}`: told once when a run that starts by itself (on a schedule or
+  when a record changes) starts failing and once when it works again; "Run now" doesn't tell anyone.
+  The webhook is a JSON `POST` to a public URL, shown as `••••••••`. An https one
   is signed (an http one is sent unsigned): its secret is returned once, in the answer's
   `secrets.notify`, and `notify.rotateSecret: true` replaces it. An https webhook saved before
   2.7 has no secret and is sent unsigned until the job is saved again, which gives it one.

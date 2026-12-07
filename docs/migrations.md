@@ -64,7 +64,7 @@ applied once per database, not once per server.
 
 ## Automigrate
 
-With automigrate on (`--automigrate`, `SLONBASE_AUTOMIGRATE=true` or
+With automigrate on (`--automigrate=true`, `SLONBASE_AUTOMIGRATE=true` or
 `migrations.automigrate = true`), every collection change you make in the dashboard or through
 the collections API is also written as a migration file:
 

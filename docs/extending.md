@@ -69,7 +69,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `onBatchRequest` | A batch: `e.batch` (the requests, each with `method`, `url`, `headers`, `body`). Change them, throw, or answer yourself; each request still runs its own record hooks. |
 | `onBootstrapClear` | When the server stops, with `onTerminate` |
 | `onTerminate` | When the server stops, after it stopped taking requests: `e.isRestart` (a restart after the hook files changed). Handlers get at most 5 seconds. |
-| `onBootstrap` | Once the app is ready |
+| `onBootstrap`, `onServe` | Once the app is ready (`onServe` is the same hook) |
 | `routerAdd(method, path, handler, ...middlewares)` | A custom route. Middlewares: `$apis.requireAuth(...collections)`, `requireSuperuserAuth()`, `requireSuperuserOrOwnerAuth(param)`, `requireGuestOnly()`. |
 | `routerUse(handler)` | Middleware around every request; `e.next()` continues |
 | `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). They run on one instance per minute and show in the dashboard. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
@@ -79,18 +79,18 @@ those collections.
 
 **Globals:**
 
-- `$app`: `findRecordById`, `findRecordsByFilter`, `findFirstRecordByFilter`,
-  `findAuthRecordByEmail`, `countRecords`, `findCollectionByNameOrId`, `findAllCollections`,
-  `save` and `delete` (of records, collections and, for `save`, the settings),
-  `importCollections`, `db()` and `recordQuery(collection)` (see [SQL](#sql)), `settings()`, `newMailClient().send(...)`,
-  `createBackup(name)` and `restoreBackup(name)` (an optional context argument first is
-  accepted and ignored).
+- `$app`: `findRecordById`, `findRecordsByIds`, `findRecordsByFilter`, `findFirstRecordByFilter`,
+  `findFirstRecordByData`, `findAuthRecordByEmail`, `countRecords`, `findCollectionByNameOrId`,
+  `findAllCollections`, `save` and `delete` (of records, collections and, for `save`, the
+  settings), `importCollections`, `db()` and `recordQuery(collection)` (see [SQL](#sql)),
+  `settings()`, `newMailClient().send(...)`, `createBackup(name)` and `restoreBackup(name)` (an optional context argument first is
+  accepted and ignored), `logger()` (the console) and `isBootstrapped()`.
 - `Collection`, `Field` (and `TextField`, `NumberField`, ...), `unmarshal`: collection
   definitions, as in [migrations](migrations.md#whats-available).
 - `Record`: `new Record(collection)`, `get`/`set`/`getString`/`getInt`/`getBool`/...,
   `email()`, `setPassword`, `validatePassword`, `hide`/`unhide`, and tokens:
-  `newAuthToken`, `newStaticAuthToken(duration)`, `newVerificationToken`,
-  `newPasswordResetToken`, `newEmailChangeToken(newEmail)`, `newFileToken`. As in
+  `newAuthToken`, `newStaticAuthToken(duration)` (in nanoseconds, as a Go duration: 0 uses the
+  collection's), `newVerificationToken`, `newPasswordResetToken`, `newEmailChangeToken(newEmail)`, `newFileToken`. As in
   PocketBase, `set()` takes modifiers: `tags+` / `+tags` / `tags-` on select, relation and file
   fields, `views+` / `views-` on numbers, `code:autogenerate` on text fields; `set("expand", ...)`
   and `get("expand")` are the expand, and other keys are kept as given.
@@ -105,8 +105,8 @@ those collections.
   With `hooks.files_dir` set, `fileFromPath` reads only inside it (or the hooks directory);
   without it any path can be read, as in PocketBase.
 - `$http.send({url, method, headers, body, timeout})`.
-- `$security`: `randomString`, `randomStringWithAlphabet`, `randomStringByRegex`, `sha256`, `sha512`, `hs256`,
-  `md5`, `equal`, ...
+- `$security`: `randomString`, `randomStringWithAlphabet`, `randomStringByRegex`,
+  `pseudorandomString`, `sha256`, `sha512`, `hs256`, `md5`, `equal`, ...
 - `$os.readFile(path)`, `$os.dirFS(path)`, `e.fileFS(fs, name)` and `$filepath`
   (`join`, `clean`, `base`, `dir`, `ext`, `toSlash`, `fromSlash`, `isAbs`, `walkDir`, `glob`):
   read-only access to files, **only inside the directory set with `hooks.files_dir`** (off
@@ -290,7 +290,8 @@ Put this at the top of a hook file:
 ```
 
 and an editor completes `$app.findRecordById("orders", id).get("total")` and marks a field name
-that doesn't exist. Run it again after changing collections, or let development mode do it.
+that doesn't exist. Run it again after changing collections, or let development mode do it. To
+write the types of a project's collections, add `--project <name>`.
 
 ### Development mode
 

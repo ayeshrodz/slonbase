@@ -7,8 +7,8 @@
 //! - A template only produces text from the data it is given; values are HTML-escaped in the
 //!   body and the subject is one plain line, so data can't bring markup or headers in.
 //! - The body is put in the mail layout (Settings → Mail) like every other email.
-//! - Everyone on the team can read them and preview one (`/api/templates`); admins and owners
-//!   make, change and delete them. A template in use by an automation can't be deleted.
+//! - Everyone on the team can read them (`/api/templates`); developers and up can preview one;
+//!   admins and owners make, change and delete them. A template in use by an automation can't be deleted.
 
 use std::sync::Arc;
 
