@@ -84,6 +84,25 @@ pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) ->
             serde_json::from_value(data).context("invalid stored collection")?;
         c.created = row.get(1);
         c.updated = row.get(2);
+        if c.is_superusers() {
+            // (rules an earlier version let be set: superusers only, as they were meant to be)
+            for rule in [
+                &mut c.list_rule,
+                &mut c.view_rule,
+                &mut c.create_rule,
+                &mut c.update_rule,
+                &mut c.delete_rule,
+            ] {
+                *rule = None;
+            }
+            if let Some(auth) = c.auth.as_mut() {
+                auth.manage_rule = None;
+            }
+        }
+        if c.id == super::system::EXTERNAL_AUTHS_COLLECTION_ID {
+            c.create_rule = None;
+            c.update_rule = None;
+        }
         items.push(c);
     }
     Ok(Registry::new(items))

@@ -68,6 +68,14 @@ export function RuleCard({ rule, value, onChange, fields, error, nullLabel = "Su
 export function Rules({ draft, setDraft, errors }) {
   const fields = draft.fields.map((f) => f.name).filter((n) => n !== "password" && n !== "tokenKey");
   const set = (key, value) => setDraft({ ...draft, [key]: value });
+  if (draft.name === "_superusers") {
+    return html`<div class="stack page-narrow">
+      <${Callout}>
+        The rules of <code>_superusers</code> stay <strong>superusers only</strong>: anything else would let a request
+        create or change superuser accounts. Superusers bypass every rule.
+      </${Callout}>
+    </div>`;
+  }
   return html`<div class="stack page-narrow">
     <${Callout}>
       Rules are filters like <code>status = 'published' || author = @request.auth.id</code>. They can use the record's
@@ -75,7 +83,14 @@ export function Rules({ draft, setDraft, errors }) {
       <code>@request.headers.*</code> and <code>@now</code>. Superusers bypass every rule.
     </${Callout}>
     <div class="stack tight">
-      ${RULES.filter((r) => draft.type !== "view" || r.key === "listRule" || r.key === "viewRule").map(
+      ${draft.name === "_externalAuths" &&
+      html`<${Callout}>
+        Nobody creates or changes provider links through the API, so <strong>Create</strong> and <strong>Update</strong> stay
+        superusers only here.
+      </${Callout}>`}
+      ${RULES.filter((r) => draft.type !== "view" || r.key === "listRule" || r.key === "viewRule")
+        .filter((r) => draft.name !== "_externalAuths" || (r.key !== "createRule" && r.key !== "updateRule"))
+        .map(
         (r, i) => html`<div style=${{ "--i": i }}>
           <${RuleCard} rule=${r} value=${draft[r.key]} onChange=${(v) => set(r.key, v)} fields=${fields} error=${errors[r.key]} />
         </div>`
