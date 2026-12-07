@@ -8,6 +8,15 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`security.hsts` also applies to the dashboard.** With the setting on and an `https://`
+  application URL, `Strict-Transport-Security` was added to the answers of `/api/` only, so `/`
+  and the dashboard under `/_/` had none. It is now on the dashboard and the site as well as the
+  API. The configuration guide says what the header contains
+  (`max-age=31536000; includeSubDomains`) and that it needs an `https://` application URL. A
+  project served under a path of the main host (`/p/<name>/`) doesn't send it.
+
 ### Security
 
 - **`serde_json` updated to 1.0.157**, which fixes RUSTSEC-2026-0649: deserializing a `RawValue` from
