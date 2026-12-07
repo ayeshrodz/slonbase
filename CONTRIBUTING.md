@@ -71,7 +71,7 @@ build step. See [ui/README.md](ui/README.md).
   CI also runs the compatibility suites in `compat/` against PocketBase, shellcheck on the
   shell scripts and the installer and upgrade tests; see `.github/workflows/ci.yml`. A change to
   documentation or the project page runs only the checks for those; a change to code runs the tests
-  on PostgreSQL 14 and 18, and a release runs everything on all five (MAINTAINING.md, "How much
+  on PostgreSQL 15 and 18, and a release runs everything on all four (MAINTAINING.md, "How much
   CI runs").
 
 - The API stays compatible with the PocketBase SDKs. When a change touches behavior the SDKs see,

@@ -16,7 +16,7 @@
   <a href="https://github.com/ayeshrodz/slonbase/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ayeshrodz/slonbase/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/ayeshrodz/slonbase/releases"><img alt="Release" src="https://img.shields.io/github/v/release/ayeshrodz/slonbase?display_name=tag&sort=semver&color=4f7a6c"></a>
   <a href="https://github.com/ayeshrodz/slonbase/pkgs/container/slonbase"><img alt="Docker image" src="https://img.shields.io/badge/ghcr.io-slonbase-4f7a6c?logo=docker&logoColor=white"></a>
-  <img alt="PostgreSQL 14+" src="https://img.shields.io/badge/PostgreSQL-14%2B-336791?logo=postgresql&logoColor=white">
+  <img alt="PostgreSQL 15+" src="https://img.shields.io/badge/PostgreSQL-15%2B-336791?logo=postgresql&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.89%2B-b7410e?logo=rust&logoColor=white">
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-4f7a6c"></a>
 </p>
@@ -135,7 +135,8 @@ PostgreSQL), and its API stays compatible with [PocketBase](https://pocketbase.i
 that inspired it, so you can bring an existing app along. See also
 [how the two differ](https://slonbase.com/docs/slonbase-and-pocketbase/):
 
-- the PocketBase JavaScript and Dart SDKs work against slonbase as they are;
+- the PocketBase JavaScript SDK works against slonbase as it is (tested against PocketBase 0.43 in
+  CI; the Dart SDK uses the same API and is expected to work, but isn't tested);
 - most `pb_hooks` and `pb_migrations` files run unchanged;
 - `slonbase import-pocketbase` brings over collections, records, files and settings, with users'
   password hashes, so nobody has to reset a password.
@@ -186,10 +187,10 @@ repositories are described in the [installation guide](docs/installation.md#3-in
 From 2.7.0 the releases also carry **experimental** archives for
 [macOS (Apple silicon)](docs/installation.md#macos) and [Windows (x64)](docs/installation.md#windows),
 not signed, with a checksum and a build attestation for each.
-PostgreSQL isn't bundled: slonbase connects to any 14+ server, on the same machine, elsewhere,
+PostgreSQL isn't bundled: slonbase connects to any 15+ server, on the same machine, elsewhere,
 or a managed service.
 
-Then connect from your app with any HTTP client, or with the PocketBase SDKs, which work with
+Then connect from your app with any HTTP client, or with the PocketBase JavaScript SDK, which works with
 slonbase's API:
 
 ```js

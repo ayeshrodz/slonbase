@@ -21,7 +21,7 @@ It suits teams and developers who:
 
 ## What it is not
 
-- **Not a database.** It stores your data in PostgreSQL 14 or newer, which it doesn't bundle.
+- **Not a database.** It stores your data in PostgreSQL 15 or newer, which it doesn't bundle.
 - **Not a hosted service.** You run it; there is no account to create. (Managed PostgreSQL
   services work as the database.)
 - **Not a clone or a fork of PocketBase.** See [slonbase and PocketBase](slonbase-and-pocketbase.md).
@@ -50,7 +50,7 @@ Georgiev; slonbase isn't affiliated with it.
 |---|---|
 | License | Apache 2.0 ([details](licensing.md)) |
 | Written in | Rust (the dashboard in plain JavaScript, no build step) |
-| Database | PostgreSQL 14 or newer |
+| Database | PostgreSQL 15 or newer |
 | Platforms | Linux on x86_64 and aarch64 (static binaries, `.deb` and `.rpm` packages, a Docker image); experimental archives for macOS (Apple silicon) and Windows (x64) from 2.7.0; other platforms from source |
 | Install | `curl -fsSL https://slonbase.com/install.sh \| sudo sh`, or Docker, or a binary |
 | Stability | Semantic Versioning; see [stability](stability.md) |

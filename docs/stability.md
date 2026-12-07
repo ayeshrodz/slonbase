@@ -12,7 +12,8 @@ changelog says what. Upgrading from 0.8 to 1.0 breaks nothing.
 **The HTTP API.** The endpoints in the [API guide](api.md), their parameters, the shape of their
 responses, and the error format (`status`, `message`, `data`). The filter and sort syntax, the
 API rule syntax, field types and their JSON values, tokens, and the realtime protocol. What the
-PocketBase JavaScript and Dart SDKs use keeps working with them.
+PocketBase JavaScript SDK uses keeps working with them (the Dart SDK uses the same API and is
+expected to, but isn't tested).
 
 **Configuration.** Command-line flags, `SLONBASE_*` environment variables, the config file's
 keys (see [configuration](configuration.md)), and the application settings (`GET/PATCH
@@ -63,17 +64,19 @@ until the next major version.
 Upgrade from any release straight to the latest: stop the old version, start the new one, and
 its migrations run on start (see [installation](installation.md)). Across a major version (1.x
 to 2.x, say), read the **Upgrading** section of the changelog for the releases in between first.
-CI upgrades a database from the first release (0.1.0) and from the previous one, with data and a
-project, on every change.
+CI upgrades a database from the first release (0.1.0) and from the previous one on every code
+change, with data and, where that release has projects, a project (the oldest don't).
 
 Downgrades aren't supported: a newer release can migrate the database in ways an older one
 doesn't understand. Take a backup before upgrading, and restore it to go back.
 
 ## Supported environments
 
-- **PostgreSQL:** every version the PostgreSQL project still supports, from 14 (CI tests every
-  one of them, 14 to 18). Support for a version can end once the PostgreSQL project's ends,
-  announced a release ahead.
+- **PostgreSQL:** every version the PostgreSQL project still supports, from 15. PostgreSQL 14
+  reached end of life in November 2026 and is no longer supported. CI runs the tests on 15 and
+  18 for every code change, and on every version from 15 to 18 for every release and every
+  night. Support for a version can end once the PostgreSQL project's ends, announced a release
+  ahead.
 - **Platforms:** Linux on x86-64 and ARM64, as packages, binaries and the Docker image. The macOS
   (Apple silicon) and Windows (x64) archives are experimental: they are built and smoke-tested
   for every release, but not covered by this promise yet.

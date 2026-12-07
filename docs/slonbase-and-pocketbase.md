@@ -9,20 +9,24 @@ what differs, and which to pick.
 ## What is shared
 
 - **The API's shape:** routes, filter and sort syntax, response and error formats, realtime
-  protocol. The PocketBase JavaScript and Dart SDKs work against slonbase.
+  protocol. The PocketBase JavaScript SDK works against slonbase and is tested against it in CI
+  (PocketBase 0.43); the Dart SDK uses the same API and is expected to work, but isn't tested.
 - **JavaScript hooks and migrations:** most `pb_hooks` and `pb_migrations` files run unchanged.
 - **The data model:** collections of base, auth and view types, with the same field types and rules.
 - **A migration path:** `slonbase import-pocketbase` brings over collections, records, files,
   settings and password hashes. See [migrating](migrating-from-pocketbase.md).
 
-A test suite written with the official SDK runs against both servers in CI, and a differential
-runner sends both the same requests and compares the answers.
+A test suite written with the official JavaScript SDK runs against both servers in CI (PocketBase
+0.43), and a differential runner sends both the same requests and compares the answers. The runner
+doesn't yet cover file uploads or realtime events; the SDK suite does. Data from PocketBase 0.23
+and later is expected to import, but only 0.43 is tested. The exact differences, and what the
+importer does and doesn't bring over, are in [migrating](migrating-from-pocketbase.md).
 
 ## What differs
 
 | | slonbase | PocketBase |
 |---|---|---|
-| Database | PostgreSQL 14+ (yours, or managed) | SQLite, inside the process |
+| Database | PostgreSQL 15+ (yours, or managed) | SQLite, inside the process |
 | Your data | Real tables: SQL, replicas, `pg_dump`, reporting tools | A SQLite file |
 | Instances | Any number on one database, behind any load balancer | One |
 | Projects | Many isolated projects in one installation, with a command center | One installation per process |

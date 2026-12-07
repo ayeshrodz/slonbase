@@ -500,7 +500,7 @@ if (path.basename(out) === "docs") {
 
 > ${SUMMARY}
 
-Key facts: license Apache-2.0; written in Rust; needs PostgreSQL 14 or newer; Linux x86_64 and aarch64 (static binaries, .deb and .rpm packages, a Docker image), with experimental archives for macOS (Apple silicon) and Windows (x64); install with \`curl -fsSL ${SITE}/install.sh | sudo sh\`; current version ${version}. Website: ${SITE}/ . Source: ${REPO} .
+Key facts: license Apache-2.0; written in Rust; needs PostgreSQL 15 or newer; Linux x86_64 and aarch64 (static binaries, .deb and .rpm packages, a Docker image), with experimental archives for macOS (Apple silicon) and Windows (x64); install with \`curl -fsSL ${SITE}/install.sh | sudo sh\`; current version ${version}. Website: ${SITE}/ . Source: ${REPO} .
 
 ${groups.map((g) => `## ${g.title}\n\n${g.pages.map(line).join("\n")}`).join("\n\n")}
 

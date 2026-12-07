@@ -378,7 +378,7 @@ directory, then
 `systemctl enable --now slonbase@8091 slonbase@8092`. Instances on several machines need no
 template: install the package and the same configuration on each.
 
-### Docker Compose (not run here)
+### Docker Compose (tested)
 
 ```yaml
 services:

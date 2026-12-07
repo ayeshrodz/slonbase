@@ -50,8 +50,8 @@ tests: `scripts/ci-plan.sh --test`) and picks one of three:
 | Change | Runs | About |
 |---|---|---|
 | Only documentation, the project page, benchmarks, the other workflows or the root Markdown files | `lint` (shellcheck, actionlint, the docs build, the token and figure checks) and `site` | 3 minutes |
-| Code: anything not listed above, including a file nobody classified | everything except `audit`, with the tests on PostgreSQL 14 and 18 | 5 minutes |
-| A release (a version in `Cargo.toml` with no tag yet), the nightly run, a run started by hand, or a change to CI itself, `Cargo.toml`, `Cargo.lock`, `migrations/` | everything, on PostgreSQL 14, 15, 16, 17 and 18, and `audit` | 6 minutes |
+| Code: anything not listed above, including a file nobody classified | everything except `audit`, with the tests on PostgreSQL 15 and 18 | 5 minutes |
+| A release (a version in `Cargo.toml` with no tag yet), the nightly run, a run started by hand, or a change to CI itself, `Cargo.toml`, `Cargo.lock`, `migrations/` | everything, on PostgreSQL 15, 16, 17 and 18, and `audit` | 6 minutes |
 
 The tests run with `cargo nextest` (`.config/nextest.toml`), in parallel across the test programs,
 which is about twice as fast on a CI runner as `cargo test`; documentation examples run with
