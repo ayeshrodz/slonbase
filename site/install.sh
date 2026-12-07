@@ -252,7 +252,12 @@ if [ -n "$EMAIL" ]; then
     # secrets travel in the environment, not the command line (the process list is world-readable)
     (
         export RUST_LOG=warn SLONBASE_SUPERUSER_PASSWORD="$PASSWORD" SLONBASE_SETUP_DATABASE_URL="$DATABASE_URL"
-        run_as slonbase slonbase setup --config "$CONFIG" --email "$EMAIL"
+        # the folders are the service's (packaging/slonbase.service): setup writes them into the
+        # configuration, so a command run by hand with it uses the same ones
+        run_as slonbase slonbase setup --config "$CONFIG" \
+            --storage-path /var/lib/slonbase/storage --backups-path /var/lib/slonbase/backups \
+            --hooks-dir /var/lib/slonbase/hooks --migrations-dir /var/lib/slonbase/migrations \
+            --projects-path /var/lib/slonbase/projects --email "$EMAIL"
     )
     # the password is in the configuration now
     rm -rf /var/lib/slonbase-install

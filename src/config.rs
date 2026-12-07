@@ -701,6 +701,55 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     })
 }
 
+/// Copies the folders a flag or an environment variable gave this run (`effective` differs from
+/// `file` there) into `file`, the config about to be written to `path`, as absolute paths so
+/// that the file doesn't depend on the folder a command is run from. A folder that nothing
+/// gave stays as it is (a built-in default is relative, and moves with its folder), and so
+/// does one that the file `path` already sets, as its owner wrote it.
+pub fn keep_paths(file: &mut Config, effective: &Config, path: &Path) {
+    let existing = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok());
+    let set = |section: &str, key: &str| {
+        existing
+            .as_ref()
+            .and_then(|t| t.get(section))
+            .and_then(|s| s.get(key))
+            .is_some()
+    };
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let keep = |section: &str, key: &str, kept: &mut PathBuf, given: &Path| {
+        if kept.as_path() != given && !set(section, key) {
+            *kept = absolute(given);
+        }
+    };
+    keep(
+        "storage",
+        "path",
+        &mut file.storage.path,
+        &effective.storage.path,
+    );
+    keep(
+        "backups",
+        "path",
+        &mut file.backups.path,
+        &effective.backups.path,
+    );
+    keep("hooks", "dir", &mut file.hooks.dir, &effective.hooks.dir);
+    keep(
+        "migrations",
+        "dir",
+        &mut file.migrations.dir,
+        &effective.migrations.dir,
+    );
+    keep(
+        "projects",
+        "path",
+        &mut file.projects.path,
+        &effective.projects.path,
+    );
+}
+
 /// Atomically writes the config file with owner-only permissions (it contains the
 /// database password): write a temp file in the same directory, fsync, then rename.
 pub fn save(path: &Path, config: &Config) -> Result<()> {
@@ -751,6 +800,48 @@ pub fn save(path: &Path, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_paths_are_the_given_ones_as_absolute_and_leave_what_the_file_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // a file somebody wrote: a bind address and one folder of its own
+        fs::write(
+            &path,
+            "[server]\nbind = \"127.0.0.1:1\"\n\n[storage]\npath = \"mine\"\n",
+        )
+        .unwrap();
+        let loaded = read(
+            &path,
+            Overrides {
+                storage_path: Some("from-flag".into()),
+                backups_path: Some("rel/backups".into()),
+                hooks_dir: Some(dir.path().join("hooks")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut file = loaded.file.clone();
+        keep_paths(&mut file, &loaded.effective, &path);
+        // set by the file: as it is, whatever a flag says
+        assert_eq!(file.storage.path, PathBuf::from("mine"));
+        // given and not set by it: written, as an absolute path
+        assert_eq!(
+            file.backups.path,
+            std::path::absolute("rel/backups").unwrap()
+        );
+        assert_eq!(file.hooks.dir, dir.path().join("hooks"));
+        // not given: the default stays (relative, so that it moves with its folder)
+        let defaults = Config::default();
+        assert_eq!(file.migrations.dir, defaults.migrations.dir);
+        assert_eq!(file.projects.path, defaults.projects.path);
+        assert!(!file.migrations.dir.is_absolute());
+        // (and with no file, only what was given is written)
+        let mut fresh = Config::default();
+        keep_paths(&mut fresh, &loaded.effective, &dir.path().join("none.toml"));
+        assert!(fresh.storage.path.is_absolute());
+        assert_eq!(fresh.migrations.dir, defaults.migrations.dir);
+    }
 
     #[test]
     fn missing_file_uses_defaults() {

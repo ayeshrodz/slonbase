@@ -100,7 +100,16 @@ slonbase migrate history-sync       # forget applied migrations whose files you 
 
 Use the same `--config` (or environment) as the server, and `--project <name>` for a project.
 For the packages, run them as the service user:
-`sudo -u slonbase slonbase --config /etc/slonbase/config.toml --migrations-dir /var/lib/slonbase/migrations migrate list`.
+`sudo -u slonbase slonbase --config /etc/slonbase/config.toml migrate list`. That finds the
+service's folders when `config.toml` holds them: the installer, the packages' setup in the
+browser and the `setup` command with the folder flags of the unit all write them. A
+`config.toml` written by 2.7.3 or earlier, or by `slonbase setup` without those flags, holds
+relative `slonbase_data/...` paths: add `--migrations-dir /var/lib/slonbase/migrations` (and the
+other folder flags of the unit, `--storage-path`, `--backups-path`, `--hooks-dir`,
+`--projects-path`) to the command, or edit the paths in the file.
+`slonbase setup` writes the folders given by flags or environment variables, as absolute paths
+(the ones nobody gave stay the relative defaults), and fills in only those that a `config.toml`
+that already exists doesn't set.
 
 `migrate collections` is handy to start using migrations on an existing installation: the
 snapshot describes the collections as they are, so it's marked as applied here and creates

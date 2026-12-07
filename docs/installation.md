@@ -182,7 +182,7 @@ configured yet). It installs:
 | `/usr/bin/slonbase` | the binary |
 | `/usr/lib/systemd/system/slonbase.service` | the service (user `slonbase`), enabled and started on install |
 | `/etc/default/slonbase` | the service's environment (listen address, log level), `root:slonbase` `0640` |
-| `/etc/slonbase/config.toml` | the config file, written by the setup (`0600`) |
+| `/etc/slonbase/config.toml` | the config file, written by the setup (`0600`), with the folders below |
 | `/var/lib/slonbase/` | `storage/` (files), `backups/`, `hooks/`, `migrations/` and `projects/`, each created inside it when first used |
 
 ### 4. Set it up
@@ -203,6 +203,9 @@ Or **from the command line**, with no browser:
 sudo systemctl stop slonbase
 sudo -u slonbase env SLONBASE_SUPERUSER_PASSWORD='choose-a-password' slonbase setup \
     --config /etc/slonbase/config.toml \
+    --storage-path /var/lib/slonbase/storage --backups-path /var/lib/slonbase/backups \
+    --hooks-dir /var/lib/slonbase/hooks --migrations-dir /var/lib/slonbase/migrations \
+    --projects-path /var/lib/slonbase/projects \
     --database-url "postgres://slonbase:$PW@127.0.0.1:5432/slonbase?sslmode=disable" \
     --email you@example.com
 sudo systemctl start slonbase
@@ -467,8 +470,13 @@ SLONBASE_SUPERUSER_PASSWORD='...' slonbase setup \
     --database-url 'postgres://user:pass@host:5432/db' --email you@example.com
 ```
 
-(for the packages, run it as the service user:
-`sudo -u slonbase env SLONBASE_SUPERUSER_PASSWORD=... slonbase setup --config /etc/slonbase/config.toml ...`).
+For the packages, run it as the service user, with the folder flags of [step 4](#4-set-it-up) so
+the file records the service's folders:
+
+```sh
+sudo -u slonbase env SLONBASE_SUPERUSER_PASSWORD=... slonbase setup \
+  --config /etc/slonbase/config.toml ...
+```
 
 **Lost superuser access?** On the server, `slonbase superuser upsert you@example.com 'new password'`
 creates or resets a superuser, and `slonbase superuser otp you@example.com` prints a one-time
