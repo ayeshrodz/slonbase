@@ -14,7 +14,7 @@ asking and without paying. This page says what that means in practice.
   files you changed.
 - **Sell** products and hosting built on it.
 
-## What the license adds to MIT
+## What changes from MIT
 
 - **An explicit patent license** from every contributor, which ends for anyone who sues over
   patents in slonbase.

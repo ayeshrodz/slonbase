@@ -17,8 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     if: >-
       github.event.pull_request.user.type != 'Bot' &&
-      github.event.pull_request.user.login != 'ayeshrodz' &&
-      github.event.pull_request.user.login != 'claude'
+      github.event.pull_request.user.login != 'ayeshrodz'
     steps:
       - name: Every commit is signed off
         env:
@@ -36,7 +35,7 @@ jobs:
             exit 1
           fi
           missing=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq \
-            '.[] | select(.commit.message | test("(?m)^Signed-off-by: .+ <.+>$") | not) | "\(.sha[0:7]) \(.commit.message | split("\n")[0])"')
+            '.[] | select(.commit.message | test("(?m)^Signed-off-by: .+ <.+>\\r?$") | not) | "\(.sha[0:7]) \(.commit.message | split("\n")[0])"')
           if [ -n "$missing" ]; then
             echo "These commits have no Signed-off-by line:"
             echo "$missing"

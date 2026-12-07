@@ -112,9 +112,19 @@ git push --force-with-lease
 otherwise.) A rebase doesn't keep merge commits, so an edit that only a merge commit holds is
 dropped: compare the result with `before-signoff` before you push. Any output means the rebase
 dropped an edit. (Signing off changes only commit messages, so the comparison prints nothing
-otherwise.) A check on each pull request lists any commit without a
-sign-off; it skips pull requests opened by the maintainer and by bots. See
-[license and contributing terms](docs/licensing.md).
+otherwise.)
+
+A required check, `dco`, lists any commit of your pull request that has no sign-off, and a pull
+request can't be merged until it passes. Some things to expect:
+
+- **Your first pull request:** GitHub holds the checks of a first-time contributor until a
+  maintainer approves the run, so `dco` and `CI passed` show as pending for a while. Nothing is
+  wrong; a maintainer will approve them.
+- **Merging:** pull requests are squash-merged, so the commit that lands on `main` carries the pull
+  request's title. The sign-offs are checked on your pull request's commits, which GitHub keeps.
+- **Maintainer and bot pull requests** skip the check.
+
+See [license and contributing terms](docs/licensing.md).
 
 ## Releases and maintaining
 
