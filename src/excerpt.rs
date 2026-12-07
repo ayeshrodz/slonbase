@@ -69,6 +69,11 @@ pub fn excerpt(html: &str, max: i64, with_ellipsis: bool) -> Result<String, TooD
 
 /// Parses in chunks, stopping as soon as the nesting is too deep.
 fn parse(html: &str) -> Result<Dom, TooDeep> {
+    parse_counting(html).0
+}
+
+/// [`parse`], and how many bytes of `html` it read before it was done.
+fn parse_counting(html: &str) -> (Result<Dom, TooDeep>, usize) {
     const CHUNK: usize = 16 * 1024;
     let too_deep = std::rc::Rc::new(Cell::new(false));
     let dom = Dom {
@@ -85,15 +90,15 @@ fn parse(html: &str) -> Result<Dom, TooDeep> {
         let (chunk, tail) = rest.split_at(end);
         parser.process(StrTendril::from_slice(chunk));
         if too_deep.get() {
-            return Err(TooDeep);
+            return (Err(TooDeep), html.len() - tail.len());
         }
         rest = tail;
     }
     let dom = parser.finish();
     if too_deep.get() {
-        return Err(TooDeep);
+        return (Err(TooDeep), html.len());
     }
-    Ok(dom)
+    (Ok(dom), html.len())
 }
 
 struct Walk<'a> {
@@ -458,15 +463,16 @@ mod tests {
             ),
             format!("<p>x</p><table>{}", "text<div>a</div>".repeat(60_000)),
         ] {
-            let started = std::time::Instant::now();
-            let result = excerpt(&html, 20, true);
+            // by the work done, not by the clock (a busy machine is slow, the work is the same):
+            // linear in the input, where the quadratic one was cut off by the budget
+            let dom = parse(&html).expect("flat siblings are not given up on");
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(10),
-                "took {:?}",
-                started.elapsed()
+                dom.work.get() <= html.len() as u64,
+                "{} entries looked through for {} bytes",
+                dom.work.get(),
+                html.len()
             );
-            // (either cut at the limit or given up on as too much)
-            assert!(result.is_ok() || result == Err(TooDeep));
+            assert!(excerpt(&html, 20, true).is_ok());
         }
     }
 
@@ -546,14 +552,16 @@ mod tests {
             Err(TooDeep)
         );
         assert_eq!(excerpt(&"<p>a".repeat(2000), 5, false).unwrap(), "a a a");
-        // and a hostile document is refused quickly
-        let started = std::time::Instant::now();
+        // and a hostile document is refused without reading it all: by the bytes the parser
+        // took, not by the clock (a busy machine is slow, the input read is the same)
         let huge = format!("{}x{}", "<div>".repeat(400_000), "</div>".repeat(400_000));
         assert_eq!(excerpt(&huge, 5, false), Err(TooDeep));
+        let (result, read) = parse_counting(&huge);
+        assert!(result.is_err());
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
+            read < huge.len() / 50,
+            "{read} of {} bytes read before refusing it",
+            huge.len()
         );
     }
 }
