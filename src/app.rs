@@ -238,12 +238,15 @@ impl App {
         if let Some(console_url) = config.effective.server.sql_console_url.as_deref() {
             let console = db::connect(console_url, &config.effective.database)
                 .context("server.sql_console_url is not a usable PostgreSQL URL")?;
-            if let Err(err) = console.get().await {
-                tracing::warn!(
-                    error = %format!("{err:#}"),
-                    "the SQL console's login (server.sql_console_url) cannot connect"
-                );
-            }
+            // probed in the background: a host that drops packets must not delay readiness
+            tokio::spawn(async move {
+                if let Err(err) = console.get().await {
+                    tracing::warn!(
+                        error = %format!("{err:#}"),
+                        "the SQL console's login (server.sql_console_url) cannot connect"
+                    );
+                }
+            });
         }
 
         let mut delay = Duration::from_secs(1);
