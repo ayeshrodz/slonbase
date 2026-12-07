@@ -101,14 +101,18 @@ Forgot it? Rebase your branch on slonbase's `main` with `--signoff`, which adds 
 commit, then push with `--force-with-lease`:
 
 ```sh
+git branch before-signoff
 git fetch https://github.com/ayeshrodz/slonbase main
 git rebase --signoff FETCH_HEAD
+git diff before-signoff HEAD   # must print nothing before you push
 git push --force-with-lease
 ```
 
 (Use slonbase's `main`, not your fork's: a commit already on your fork's `main` isn't replayed
-otherwise.) A rebase doesn't keep merge commits, so keep your branch free of them, or check
-`git diff FETCH_HEAD` before you push. A check on each pull request lists any commit without a
+otherwise.) A rebase doesn't keep merge commits, so an edit that only a merge commit holds is
+dropped: compare the result with `before-signoff` before you push. Any output means the rebase
+dropped an edit. (Signing off changes only commit messages, so the comparison prints nothing
+otherwise.) A check on each pull request lists any commit without a
 sign-off; it skips pull requests opened by the maintainer and by bots. See
 [license and contributing terms](docs/licensing.md).
 
