@@ -42,7 +42,7 @@ SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.([1-9]\d*))?")
 # so prose such as "releases after 2.5.1" is left alone.
 PINNED = [
     "docs/installation.md",
-    "docs/extending.md",
+    "docs/rust.md",
     "docs/deployment.md",
     "docs/platforms.md",
     "site/index.html",

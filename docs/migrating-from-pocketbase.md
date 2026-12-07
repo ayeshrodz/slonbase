@@ -87,7 +87,7 @@ everything that's available. The differences to watch for:
   default, as in PocketBase.
 - **The engine is QuickJS** rather than Goja. It's standard JavaScript (ES2023), with no Go types.
 - Go extensions (`main.go`) can't be carried over. slonbase's equivalent is its
-  [Rust library](extending.md#rust).
+  [Rust library](rust.md).
 
 ## Migrations
 

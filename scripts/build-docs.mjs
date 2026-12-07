@@ -21,10 +21,11 @@ const out = path.resolve(process.argv[2] || "site-out/docs");
 // the guides, in reading order
 const SECTIONS = [
   { title: "About slonbase", pages: ["about", "features", "demo", "licensing", "privacy"] },
-  { title: "Get started", pages: ["quickstart", "installation", "configuration", "deployment", "scaling", "platforms"] },
-  { title: "Build", pages: ["api", "extending", "automations", "migrations", "projects"] },
-  { title: "Move over", pages: ["migrating-from-pocketbase"] },
-  { title: "Compare", pages: ["slonbase-and-pocketbase", "slonbase-vs-postgrest", "benchmarks"] },
+  { title: "Get started", pages: ["quickstart", "installation", "configuration"] },
+  { title: "Build", pages: ["api", "extending", "rust", "automations", "migrations", "projects"] },
+  { title: "Operate", pages: ["deployment", "scaling", "platforms"] },
+  { title: "Coming from PocketBase", pages: ["slonbase-and-pocketbase", "migrating-from-pocketbase"] },
+  { title: "Compare", pages: ["slonbase-vs-postgrest", "benchmarks"] },
   { title: "Under the hood", pages: ["design", "security", "security-review"] },
   { title: "Releases", pages: ["stability", "changelog"] },
 ];
@@ -35,7 +36,7 @@ const SHORT = {
   licensing: "License",
   privacy: "Privacy",
   quickstart: "Quickstart",
-  "slonbase-and-pocketbase": "vs PocketBase",
+  "slonbase-and-pocketbase": "slonbase and PocketBase",
   "slonbase-vs-postgrest": "vs PostgREST",
   benchmarks: "Benchmarks",
   installation: "Installation",
@@ -44,12 +45,12 @@ const SHORT = {
   scaling: "Scaling",
   platforms: "Hosting platforms",
   api: "API",
-  extending: "Hooks and extending",
+  extending: "JavaScript hooks",
+  rust: "Rust library",
   automations: "Automations",
   migrations: "Migrations",
   projects: "Projects",
-  privacy: "Privacy",
-  "migrating-from-pocketbase": "From PocketBase",
+  "migrating-from-pocketbase": "Migrating from PocketBase",
   design: "Design",
   security: "Threat model",
   "security-review": "Security review",
@@ -72,7 +73,8 @@ const BLURB = {
   scaling: "Run several slonbase instances and projects: five tested deployment layouts with diagrams, the PostgreSQL connection budget, PgBouncer, sessions and sign-out across instances, upgrades and limits.",
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy, step by step, with a PostgreSQL database for each.",
   api: "The slonbase REST and realtime API: collections, records, sign-in, filters and rules, files, batch requests and realtime subscriptions.",
-  extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, a query builder, and a Rust library API for embedding it in your own program.",
+  extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, and a query builder, with no build step.",
+  rust: "Embed slonbase in your own Rust program: native hooks, routes and cron jobs, and the records API of the library.",
   automations: "Automations of up to 20 steps that run on a schedule or when a record changes: find records, conditions, email templates, signed webhooks and your own hook functions.",
   migrations: "Manage schema changes as code with slonbase migrations in JavaScript, each in a transaction, applied on start with automigrate.",
   projects: "Run several isolated backends from one slonbase installation, each with its own users, collections, settings and PostgreSQL database.",
@@ -102,7 +104,8 @@ const SEO_TITLE = {
   scaling: "Scale slonbase: several instances, projects and PostgreSQL servers, PgBouncer and connections",
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy",
   api: "slonbase API reference: REST, filters, auth, files and realtime",
-  extending: "Extend slonbase with JavaScript hooks, routes, cron jobs and Rust",
+  extending: "Extend slonbase with JavaScript hooks, routes and cron jobs",
+  rust: "slonbase as a Rust library: embed it with native hooks, routes and cron jobs",
   automations: "slonbase automations: scheduled and record-triggered workflows, email templates and signed webhooks",
   migrations: "slonbase migrations: schema changes as code",
   stability: "slonbase stability promise and versioning",
@@ -436,7 +439,8 @@ const home = `<div class="home">
   <h1>Build on slonbase</h1>
   <p class="lede">Everything about running slonbase and building on it: install it, define collections, call the API from any client, extend it with JavaScript hooks, and run it in production.</p>
   <div class="quick">
-    <a class="btn primary" href="installation/">Install slonbase ${ICON.arrow}</a>
+    <a class="btn primary" href="quickstart/">Quickstart ${ICON.arrow}</a>
+    <a class="btn" href="installation/">Install slonbase</a>
     <a class="btn" href="api/">Read the API</a>
   </div>
   ${whatsNew}

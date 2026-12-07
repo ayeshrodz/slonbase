@@ -28,7 +28,7 @@ release restores on any later release of its major version, encrypted ones inclu
 and [migrations](migrations.md), with their arguments and return values. Hooks and migrations
 written for 1.0 run on every later release of the same major version.
 
-**The Rust library.** The public API of the `slonbase` crate (see [extending](extending.md#rust)).
+**The Rust library.** The public API of the `slonbase` crate (see [Rust library](rust.md)).
 The minimum supported Rust version can rise in a minor release, announced in the changelog.
 
 **Metrics.** The names and labels of the Prometheus metrics. New metrics and labels can appear.

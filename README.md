@@ -224,7 +224,8 @@ anything it does, you can script too.
 ## Documentation
 
 The guides are also on the documentation site, with search:
-**[slonbase.com/docs](https://slonbase.com/docs/)**.
+**[slonbase.com/docs](https://slonbase.com/docs/)**, whose home page lists every guide in
+order. This is a selection of them.
 
 - [Quick start](docs/quickstart.md): from nothing to a running backend and a first request
 - [Features](docs/features.md): everything slonbase does, in one page
@@ -235,7 +236,7 @@ The guides are also on the documentation site, with search:
 - [Running in production](docs/deployment.md): reverse proxy, PostgreSQL, several instances,
   backups, monitoring, security
 - [API](docs/api.md): endpoints, collections, filters and rules, files, realtime
-- [Extending](docs/extending.md): JavaScript hooks and the Rust library
+- [Extending](docs/extending.md): JavaScript hooks, routes and cron jobs, and the [Rust library](docs/rust.md)
 - [Automations](docs/automations.md): steps that pass data on, run on a schedule or when a record changes, signed webhooks, and email templates
 - [Migrations](docs/migrations.md): collections and data changes in code
 - [Projects](docs/projects.md): several isolated installations, one database each, on one server
