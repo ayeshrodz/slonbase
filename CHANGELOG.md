@@ -8,6 +8,8 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.7.3] - 2026-12-07
+
 **Security fixes across hooks, uploads, backups, sign-in and the installer, and File storage figures that follow uploads.** Handlers waiting on handlers can no longer deadlock the runtime pool, outbound requests, template filters and thumbnails have limits, backups are checked before they are restored, and Settings → File storage keeps up with uploads and deletions.
 
 <!-- release-type: security -->
@@ -360,162 +362,6 @@ changes, listed in its **Upgrading** section.
 - **The dashboard lets go of what it opens (#234).** The realtime reconnect timer is cancelled
   when the page goes away, the previews of files not uploaded yet are revoked, the click-outside
   listener can't be left behind when its component unmounts first, and an icon's title is escaped.
-
-- **Settings → File storage showed out-of-date figures.** The upload size and the per-collection
-  table were measured at most every five minutes, so a new upload took that long to appear. They now
-  follow uploads and deletions within a couple of seconds, and the page refreshes them while it is
-  open. Files changed by other means (a restore, a copy by hand) show within a minute. The disk
-  figure is labelled as the server's disk, which all projects share; the upload figures are the
-  project's own, from its own storage directory.
-- **The project page's release card was empty for a release without an "Added" section**, such as
-  one of security fixes. It now lists the headlines of the release's security fixes, changes or
-  fixes (the first of them with at least three) when "Added" has fewer.
-
-## [2.7.3-rc.1] - 2026-12-05
-
-**Security fixes across hooks, uploads, backups, sign-in and the installer, and File storage figures that follow uploads.** Handlers waiting on handlers can no longer deadlock the runtime pool, outbound requests, template filters and thumbnails have limits, backups are checked before they are restored, and Settings → File storage keeps up with uploads and deletions.
-
-<!-- release-type: security -->
-
-### Security
-
-- **Hook handlers waiting on handlers could deadlock the runtime pool**
-  ([#195](https://github.com/ayeshrodz/slonbase/issues/195)). A handler waiting in `e.next()` or a
-  nested `$app.save` holds a runtime, so enough chains at once left every runtime waiting for a
-  runtime. The pool now counts how deeply handlers are nested and keeps the last runtimes for the
-  deeper ones, so some chain can always finish; a chain more than 16 levels deep fails with an
-  error instead of waiting. Nothing changes for chains that were working.
-- **Realtime had no connection limits** ([#196](https://github.com/ayeshrodz/slonbase/issues/196)).
-  New settings, off unless set: `server.realtime_max_connections`,
-  `server.realtime_max_connections_per_ip`, `server.realtime_idle_timeout_seconds` and
-  `server.realtime_max_timeout_seconds`.
-- **A project's admin could point the S3 endpoint at a private address**
-  ([#199](https://github.com/ayeshrodz/slonbase/issues/199)). **Upgrading:** an S3 endpoint on a
-  private address (MinIO on `127.0.0.1` or the internal network, say) now needs its host listed in
-  the new `storage.s3_allow_hosts` setting of the configuration file. Public endpoints need
-  nothing.
-- **`$filesystem.fileFromPath` read any file** ([#204](https://github.com/ayeshrodz/slonbase/issues/204)).
-  With `hooks.files_dir` set it stays inside that directory (or the hooks directory), like the
-  other file functions; without it nothing changes.
-- **The package scripts followed a symlink as root** ([#182](https://github.com/ayeshrodz/slonbase/issues/182)).
-  `/etc/slonbase` belongs to the service user, which could replace `config.toml` with a link and
-  have the installer change the owner and mode of its target. The post-install script now leaves a
-  link alone and never follows one.
-- **The installer put passwords in the process list** ([#202](https://github.com/ayeshrodz/slonbase/issues/202)).
-  The generated database password and the first superuser's password were command-line arguments,
-  readable by any local user while the installer ran. They now go in on standard input and in the
-  environment. `slonbase setup` reads `SLONBASE_SETUP_DATABASE_URL` for this (saved to the
-  configuration, like `--database-url`).
-- **A template filter could use gigabytes of memory** ([#200](https://github.com/ayeshrodz/slonbase/issues/200)).
-  Chaining `| tojson` on a string with backslashes doubled it at every step, and the limits
-  checked the result only at the end. `tojson` now refuses an input or a result over the output
-  limit (512 KB).
-- **`$http.send` read a response without a limit** ([#194](https://github.com/ayeshrodz/slonbase/issues/194)).
-  A response is now read as it arrives, up to 64 MB.
-- **S3 requests followed redirects and could reach a cloud metadata address**
-  ([#199](https://github.com/ayeshrodz/slonbase/issues/199)). The S3 endpoint is set by whoever may
-  change the settings, a project's admin included. Its requests no longer follow redirects
-  (they are signed for one host), the endpoint can't be a link-local or metadata-service address
-  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, Alibaba's), and a name that resolves only to
-  one is refused. Private addresses still work (MinIO and the like), and the bodies of S3
-  answers are read up to 16 MB.
-- **`$template.loadFiles` could read any file** ([#204](https://github.com/ayeshrodz/slonbase/issues/204)).
-  A path a hook built from a request (absolute, or with `..`) was read as it was. It must now
-  resolve, links included, inside the hooks directory or `hooks.files_dir`, as `require` does.
-- **A bound value ending in `$sb` could end its SQL literal early in a hook query**
-  ([#203](https://github.com/ayeshrodz/slonbase/issues/203)). The dollar-quote tag is now chosen
-  so it can't be completed by the end of the text.
-
-- **A client could grow the server's memory with made-up HTTP methods**
-  ([#188](https://github.com/ayeshrodz/slonbase/issues/188)). Every distinct method name got its
-  own request counter for the life of the process. Methods other than the standard ones are now
-  counted as `OTHER`, and the number of counters is capped.
-- **`?fields=` read stored `.json` files into memory and changed them**
-  ([#189](https://github.com/ayeshrodz/slonbase/issues/189)). Downloading a `.json` file with a
-  `fields` parameter buffered all of it without a limit and returned a cut-down copy. Files are
-  now served as stored, and the API's own answers are only read into memory up to 64 MiB.
-- **Per-collection rate limits could be skipped, and a client could fill the limiter's memory, by
-  varying the record id or file name**
-  ([#193](https://github.com/ayeshrodz/slonbase/issues/193)). A rule such as `posts:view` or
-  `*:file` counted each record id or file name apart. It now counts one endpoint of a
-  collection per client.
-- **Realtime: the same subscription sent many times was checked for every copy**
-  ([#196](https://github.com/ayeshrodz/slonbase/issues/196)). Repeated topics are now one
-  subscription.
-- **Thumbnails of files that can't have one read the whole file under a shared lock**
-  ([#197](https://github.com/ayeshrodz/slonbase/issues/197)). The type and size are now checked
-  from the first bytes before the file is read or a decoding slot taken, an image over 100 MiB
-  is served as it is, and a file that can't be resized is remembered (bounded) so asking again
-  costs nothing.
-- **Crafted HTML could make `:excerpt` take quadratic time**
-  ([#201](https://github.com/ayeshrodz/slonbase/issues/201)). Many flat siblings next to a
-  `<table>` made the parser look through its whole list for each one. The lookups now start from
-  the end, and a tree that still takes too much work to build is refused like one nested too
-  deeply.
-
-- **An admin could bind the main installation's host name to a project**
-  ([#185](https://github.com/ayeshrodz/slonbase/issues/185)). Projects are dispatched by host
-  before the main routes run, and only other projects' host names were refused, so an admin could
-  create a project and give it the host the dashboard is served on, taking over every request
-  to it. A project can no longer take the host of the installation's app URL, or the host the
-  request was made to.
-- **Filters could read hidden fields of the signed-in user** ([#190](https://github.com/ayeshrodz/slonbase/issues/190)).
-  A client's `filter`, `sort` or realtime filter on `@request.auth.<field>` could test a hidden
-  field of the caller's own record, a prefix at a time. Hidden fields now read as null there
-  (rules written by a superuser still read them), as do secret fields.
-
-- **A password could be changed without the old one through a field modifier**
-  ([#187](https://github.com/ayeshrodz/slonbase/issues/187)). Sending `password+`, `+password` or
-  `password-` instead of `password` skipped the `oldPassword` and `passwordConfirm` checks (on
-  update and on sign-up) while still setting the password and ending the account's sessions. A
-  modifier on a password field is now refused.
-- **Realtime streams outlived the session that opened them**
-  ([#186](https://github.com/ayeshrodz/slonbase/issues/186)). A stream kept receiving events
-  after its API key was deleted or expired, or its token expired, and the check for revoked
-  tokens used the first session of an account it met for all of that account's streams. Rules
-  also kept reading the account as it was when the stream opened, so a role or membership taken
-  away had no effect on it. Each event now checks each stream's own credential and reads the
-  account as it is.
-- **An API key could make a key that doesn't expire**
-  ([#198](https://github.com/ayeshrodz/slonbase/issues/198)). An expiring or address-limited
-  admin or owner key could create (or delete) keys, and so replace itself with an unlimited one.
-  API keys can no longer create or delete API keys; use a dashboard sign-in for that.
-- **Failed sign-ins from an IPv6 address were counted per address, not per network**
-  ([#191](https://github.com/ayeshrodz/slonbase/issues/191)). `loginLockout` now counts a client
-  per /64 like the rate limits do, so a client with a whole /64 can't start over after every
-  attempt.
-
-- **A crafted backup could read files from the server or run extra SQL when restored**
-  ([#183](https://github.com/ayeshrodz/slonbase/issues/183),
-  [#184](https://github.com/ayeshrodz/slonbase/issues/184)). A backup's manifest named each
-  table's data file as a path that was joined onto the extracted folder unchecked, so a path
-  like `../../etc/passwd` could load a host file into a table, and a restored view's query went
-  to PostgreSQL without the checks the API applies, so a second statement in it ran. Restoring
-  and uploading now refuse a table file that isn't inside the archive's `db/` folder or isn't a
-  regular file, and a view query that isn't a single `SELECT`, before anything is replaced.
-  Only an owner can restore a backup, so this matters if you restore backups you didn't make.
-
-- **A restricted dashboard role could make itself an owner with a percent-encoded collection
-  name** ([#181](https://github.com/ayeshrodz/slonbase/issues/181)). The request guard checked
-  roles against the path as written, while the router decodes the collection in it, so a
-  developer or admin (or their API key) could create, change or delete owners, or sign in as one,
-  through `/api/collections/%5Fsuperusers/...`, and write `_externalAuths` the same way. The guard
-  now decodes the collection and reads it by name before any check, and record writes and
-  impersonation check the role again where they happen. Upgrade, then review your superusers for
-  accounts you don't recognise.
-- **The superusers' IP allowlist, rate limits and upload caps could be skipped the same way**
-  ([#192](https://github.com/ayeshrodz/slonbase/issues/192)), by anyone: signing in to
-  `%5Fsuperusers` from outside `superuserIPs`, or getting round a collection's rate-limit rule.
-  A collection segment that isn't valid once decoded is now refused with 400.
-
-### Changed
-
-- **The project page's release card says what kind of update a release is**, with a label beside
-  its version: a security update, a feature update, a full release or a maintenance update, worked
-  out from the release's notes (a release's changelog section can name its type with
-  `<!-- release-type: ... -->`). The card's list is centred in its panel and more spaced.
-
-### Fixed
 
 - **Settings → File storage showed out-of-date figures.** The upload size and the per-collection
   table were measured at most every five minutes, so a new upload took that long to appear. They now
@@ -2771,8 +2617,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3-rc.1...HEAD
-[2.7.3-rc.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3-rc.1
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3...HEAD
+[2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
 [2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
