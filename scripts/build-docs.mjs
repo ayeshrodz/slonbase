@@ -21,7 +21,7 @@ const out = path.resolve(process.argv[2] || "site-out/docs");
 // the guides, in reading order
 const SECTIONS = [
   { title: "About slonbase", pages: ["about", "features", "demo", "licensing", "privacy"] },
-  { title: "Get started", pages: ["quickstart", "installation", "configuration"] },
+  { title: "Get started", pages: ["quickstart", "installation", "configuration", "dashboard"] },
   { title: "Build", pages: ["api", "extending", "rust", "automations", "migrations", "projects"] },
   { title: "Operate", pages: ["deployment", "scaling", "platforms", "cli"] },
   { title: "Coming from PocketBase", pages: ["slonbase-and-pocketbase", "migrating-from-pocketbase"] },
@@ -41,6 +41,7 @@ const SHORT = {
   benchmarks: "Benchmarks",
   installation: "Installation",
   configuration: "Configuration",
+  dashboard: "The dashboard",
   deployment: "Production",
   scaling: "Scaling",
   platforms: "Hosting platforms",
@@ -69,6 +70,7 @@ const BLURB = {
   "slonbase-vs-postgrest": "A whole backend platform against a lean REST layer, with measured differences.",
   benchmarks: "Throughput, latency and footprint against PocketBase and PostgREST, with the method and caveats.",
   installation: "Install slonbase on Linux with one command, or with Docker, .deb and .rpm packages, a plain binary or the experimental macOS and Windows archives, then do the first-run setup and upgrade.",
+  dashboard: "A guide to the admin dashboard: each page, the command palette, the SQL console, settings, roles and API keys.",
   configuration: "Every slonbase server option, environment variable and application setting: database, storage, backups, mail, logs, rate limits and security.",
   deployment: "Run slonbase in production: TLS and reverse proxies, several instances behind a load balancer, PostgreSQL tuning, backups and monitoring.",
   scaling: "Run several slonbase instances and projects: five tested deployment layouts with diagrams, the PostgreSQL connection budget, PgBouncer, sessions and sign-out across instances, upgrades and limits.",
@@ -102,6 +104,7 @@ const SEO_TITLE = {
   "migrating-from-pocketbase": "Migrate from PocketBase to PostgreSQL with slonbase",
   installation: "Install slonbase: Linux, Docker, packages, binaries, macOS and Windows",
   configuration: "slonbase configuration: options, environment variables and settings",
+  dashboard: "The slonbase dashboard: a guide to the admin interface",
   deployment: "Run slonbase in production: TLS, proxies, scaling and backups",
   scaling: "Scale slonbase: several instances, projects and PostgreSQL servers, PgBouncer and connections",
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy",

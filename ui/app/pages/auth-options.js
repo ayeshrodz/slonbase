@@ -86,7 +86,7 @@ function ProviderSheet({ provider, meta, onSave, onRemove, onClose }) {
       <${SheetHead} title=${meta ? meta.displayName : p.name} subtitle="OAuth2 provider" onClose=${close} />
       <div class="sheet-body stack">
         <${Field} label="Client ID"><${Input} value=${p.clientId} onInput=${(v) => set({ clientId: v })} autofocus /></${Field}>
-        <${Field} label="Client secret" help="Stored encrypted; leave empty to keep the saved one.">
+        <${Field} label="Client secret" help="Hidden once saved, and encrypted at rest when an encryption key is set. Leave empty to keep the saved one.">
           <${Input} type="password" value=${p.clientSecret} onInput=${(v) => set({ clientSecret: v })} placeholder="••••••••" />
         </${Field}>
         ${oidc &&

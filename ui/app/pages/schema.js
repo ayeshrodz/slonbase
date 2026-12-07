@@ -102,7 +102,7 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
       </div>`;
     case "file":
       return html`<div class="grid-2">
-        ${n("maxSelect", "Max files", "", { min: 1 })}${n("maxSize", "Max size per file (bytes)", "0 for 5 MB")}
+        ${n("maxSelect", "Max files", "", { min: 1 })}${n("maxSize", "Max size per file (bytes)", "0 for the default (Settings → File storage; 5 MB at first)")}
         ${l("mimeTypes", "Allowed types", "Empty allows any", "image/png, image/jpeg")}
         ${l("thumbs", "Thumbnail sizes", "e.g. 100x100, 0x300", "100x100")}
         <div class="field"><span class="label">Access</span><${Switch} checked=${field.protected} onChange=${(v) => set({ protected: v })} label="Protected (needs a file token)" /></div>
@@ -123,7 +123,7 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
     case "json":
       return html`<div class="grid-2">${n("maxSize", "Max size (bytes)", "0 for the default")}</div>`;
     case "password":
-      return html`<div class="grid-3">${n("min", "Min length")}${n("max", "Max length")}${n("cost", "bcrypt cost", "0 for 10")}</div>`;
+      return html`<div class="grid-3">${n("min", "Min length")}${n("max", "Max length")}${n("cost", "bcrypt cost", "For bcrypt hashes; 0 for 10")}</div>`;
     default:
       return null;
   }
