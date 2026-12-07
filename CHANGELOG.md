@@ -54,6 +54,18 @@ changes, listed in its **Upgrading** section.
 
 ### Security
 
+- **The `_superusers` rules stay superusers-only for every caller (#251).** The collection's API
+  rules can no longer be set to anything but null (a rule such as `createRule = ""` would let
+  guests create superuser accounts), and rules an earlier version let be set are ignored on
+  load, so installations that had them are closed on upgrade. The same goes for the collection's
+  `manageRule` (it would let a request change other superusers' email and password), and for the
+  create and update rules of `_externalAuths`, which would let a request link its own provider
+  account to any record. The sign-in rule (`authRule`) stays configurable. A collection snapshot
+  imported through the API that carries open rules for these collections now fails with a 400,
+  and a pending migration that does the same fails at startup (the app stays starting, with the
+  error as its status, and retries); either has to be edited; the stored values stay until the collection is next saved, which does not
+  matter at runtime. The rules page shows `_superusers` as superusers-only.
+
 - **The SQL console can run on a login of its own (#217).** `server.sql_console_url`
   (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`) is a connection URL for a PostgreSQL login
   with only the privileges the console should have. The console's statements and the checks of a
@@ -305,6 +317,20 @@ changes, listed in its **Upgrading** section.
   `<!-- release-type: ... -->`). The card's list is centred in its panel and more spaced.
 
 ### Fixed
+
+- **A mail subject shows a record's fields as they are (#252).** `{RECORD:field}` (and
+  `{ALERT_INFO}`) was HTML-escaped in a subject too, so a name like `Smith & Co` showed as
+  `Smith &amp; Co`. Bodies stay escaped. In a subject a value is one line of plain text: control
+  and bidi characters and line separators become spaces, runs of spaces one, at most 200
+  characters. The sign-in details of `{ALERT_INFO}` drop `{` and `}`, so they can't bring in a
+  placeholder.
+- **A relation's minimum no longer blocks a delete that another relation to the same record
+  would cascade (#253).** The relations that delete their records are handled first, so a record
+  one of them removes doesn't block the delete through the minimum of another relation to the
+  deleted record. A required relation between two records that are both removed by the cascade
+  can still depend on which is deleted first. The deletes a cascade makes (and their hooks and
+  realtime events) now come before a blocking minimum of another relation, so a block rolls them
+  back after a hook with an outside effect may have run.
 
 - **A required relation holds when the two records share an id (#231).** Deleting a record
   referenced by a required relation of another collection was allowed when the referencing record

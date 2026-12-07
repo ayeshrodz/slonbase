@@ -779,6 +779,27 @@ fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
         allow_hidden: true,
     };
     for action in RuleAction::ALL {
+        // the superusers' own rules stay null (superusers only): anything else would let a
+        // request create, list or change superuser accounts
+        if c.is_superusers() && c.rule(action).is_some() {
+            errors.invalid(
+                action.json_name(),
+                "The _superusers collection's rules must stay null (superusers only).",
+            );
+            continue;
+        }
+        // nobody creates or edits the links between accounts and providers through the API: an
+        // open rule would let a request link its own provider account to any record
+        if c.id == super::system::EXTERNAL_AUTHS_COLLECTION_ID
+            && matches!(action, RuleAction::Create | RuleAction::Update)
+            && c.rule(action).is_some()
+        {
+            errors.invalid(
+                action.json_name(),
+                "The _externalAuths collection's create and update rules must stay null.",
+            );
+            continue;
+        }
         if let Some(rule) = c.rule(action) {
             if rule.trim().is_empty() {
                 continue;
@@ -787,6 +808,13 @@ fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
                 errors.invalid(action.json_name(), format!("Invalid rule: {e}."));
             }
         }
+    }
+    // the manage rule would let a request change other superusers' email and password
+    if c.is_superusers() && c.auth.as_ref().is_some_and(|a| a.manage_rule.is_some()) {
+        errors.invalid(
+            "manageRule",
+            "The _superusers collection's manageRule must stay null (superusers only).",
+        );
     }
 }
 

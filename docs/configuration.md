@@ -373,8 +373,8 @@ Roles and API keys are kept with the settings but only `/api/team` shows and cha
 
 Emails fill `{APP_NAME}`, `{APP_URL}`, `{TOKEN}` (and `{OTP}`, `{OTP_ID}`, `{ALERT_INFO}` in their
 templates) as PocketBase does, and slonbase's `{APP_LOGO}` (the logo, or the name),
-`{APP_LOGO_URL}`, `{ACCENT}` and `{RECORD:field}` (the recipient's fields, escaped; hidden
-fields stay empty).
+`{APP_LOGO_URL}`, `{ACCENT}` and `{RECORD:field}` (the recipient's fields: escaped in the body,
+and in a subject as plain text on one line, at most 200 characters; hidden fields stay empty).
 
 **Uploads.** A request is at most `security.maxUploadMb` (128 MB; backup uploads have no limit).
 The files of a form are held in memory while the record is saved, so slonbase bounds that
