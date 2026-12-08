@@ -27,6 +27,12 @@ changes, listed in its **Upgrading** section.
   such an answer large enough to be gzipped, which the API reference says never happens to answers
   that carry a secret.
 
+### Deprecated
+
+- **PostgreSQL 14 is deprecated.** It reached end of life in November 2026. 2.7.x still starts
+  on it and logs a warning when it connects. slonbase 2.8.0 will refuse to start with it:
+  upgrade the server to PostgreSQL 15 or newer first, with `pg_upgrade` or a dump and restore.
+
 ### Changed
 
 - **A subcommand's `--help` puts the server options under their own heading.** What the command

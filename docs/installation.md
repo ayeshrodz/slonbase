@@ -4,7 +4,8 @@ slonbase is a single binary. It needs a **PostgreSQL 15 or newer** server, which
 bundle: use one on the same machine, another machine, or a managed service (Amazon RDS, Google
 Cloud SQL, Azure, Supabase, Neon, ...). Everything slonbase creates lives in two schemas,
 `_slonbase` (system tables) and `slonbase` (your collections), so the database can be shared with
-other applications.
+other applications. PostgreSQL 14 is no longer supported: 2.7.x still starts on it and logs a
+warning, and 2.8.0 refuses it.
 
 So an installation has two parts: **a database** (a PostgreSQL server, a role slonbase logs in
 as, and an empty database owned by it) and **slonbase** (the program, which creates its tables

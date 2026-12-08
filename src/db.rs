@@ -421,6 +421,28 @@ pub struct ServerInfo {
     pub has_superusers: bool,
 }
 
+/// What to tell a person whose server is PostgreSQL 14: it still starts, for now.
+pub fn deprecation_warning(version_num: i32) -> Option<String> {
+    (140_000..150_000).contains(&version_num).then(|| {
+        "PostgreSQL 14 is deprecated: it reached end of life in November 2026, and slonbase \
+         2.8.0 won't start with it. Upgrade to PostgreSQL 15 or newer."
+            .to_string()
+    })
+}
+
+/// Databases already warned about, so that a retry or a new connection doesn't repeat it.
+fn warn_deprecated_once(database: &str, version_num: i32) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let Some(message) = deprecation_warning(version_num) else {
+        return;
+    };
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if !warned.iter().any(|d| d == database) {
+        warned.push(database.to_string());
+        tracing::warn!(database, "{message}");
+    }
+}
+
 /// Connects and verifies that the server can host slonbase:
 /// a supported version and the privileges needed to create our schema.
 pub async fn check_server(pool: &Pool) -> Result<ServerInfo> {
@@ -448,6 +470,7 @@ pub async fn check_server(pool: &Pool) -> Result<ServerInfo> {
     if version_num < MIN_SERVER_VERSION_NUM {
         anyhow::bail!("PostgreSQL {server_version} is not supported (14 or newer is required)");
     }
+    warn_deprecated_once(row.get::<_, &str>(2), version_num);
     if schema_exists && !existing_install {
         anyhow::bail!(
             "the database already has a \"_slonbase\" schema that was not created by slonbase"
@@ -719,6 +742,18 @@ mod tests {
     use super::*;
     use crate::tls::KeyExchange;
     use tokio_postgres::config::SslMode;
+
+    #[test]
+    fn only_postgresql_14_is_called_deprecated() {
+        let message = deprecation_warning(140_025).expect("14 is deprecated");
+        assert!(message.contains("PostgreSQL 14 is deprecated"));
+        assert!(message.contains("2.8.0"));
+        assert!(deprecation_warning(140_000).is_some());
+        for version in [150_000, 150_014, 160_004, 180_001] {
+            assert_eq!(deprecation_warning(version), None, "{version}");
+        }
+        assert_eq!(deprecation_warning(130_020), None);
+    }
 
     #[test]
     fn the_tls_adapter_checks_the_name_only_for_tls_and_forgets_earlier_hosts() {
