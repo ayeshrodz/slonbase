@@ -99,14 +99,16 @@ are disconnected; the SDKs reconnect and resubscribe on their own.
 
 The image runs as an unprivileged user (uid 65532) and writes only to `/data`. Docker volumes
 keep that ownership. A disk or bind mount owned by root doesn't: slonbase starts, but file
-uploads fail with "Permission denied". `chown 65532:65532` the directory, or run the container as
-root, as the [platform setups](platforms.md) do. Its health check
+uploads fail (the client gets a generic `500`, and only the log says "Permission denied").
+`chown 65532:65532` the directory, or run the container as root, as the
+[platform setups](platforms.md) do. Its health check
 (`slonbase health`) fails while the server starts or can't reach the database. Pin a version tag
 (`ghcr.io/ayeshrodz/slonbase:2.7.3`) rather than `latest` in production.
 
 ## PostgreSQL
 
-- **Version:** 14 or newer. CI runs the tests on every supported version, 14 to 18, before every release and every night.
+- **Version:** 15 or newer. CI runs the tests on every supported version, 15 to 18, before every
+  release and every night.
 - **Role:** slonbase needs a role that can create schemas in its database (`CREATE` on the
   database), such as the database owner. It doesn't need to be a PostgreSQL superuser, and
   shouldn't be one: view collections' queries and the SQL console run with its privileges (see

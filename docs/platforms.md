@@ -67,7 +67,7 @@ fly launch --copy-config --no-deploy         # pick an app name and a region
 ```
 
 For the database, use [Fly Managed Postgres](https://fly.io/docs/mpg/) (`fly mpg create`) or any
-PostgreSQL 14+ server. Then pass the database's connection string and a setup token, and deploy:
+PostgreSQL 15+ server. Then pass the database's connection string and a setup token, and deploy:
 
 ```sh
 fly secrets set SLONBASE_DATABASE_URL='postgres://…' SLONBASE_SETUP_TOKEN="$(openssl rand -hex 24)"

@@ -8,7 +8,7 @@ services:
     dockerfilePath: ./deploy/render/Dockerfile
     dockerContext: ./deploy/render
     # a disk (files, backups, hooks) needs a paid instance; on the free plan, drop the disk and
-    # store files on S3 (Settings → Files storage)
+    # store files on S3 (Settings → File storage)
     plan: starter
     healthCheckPath: /api/health
     disk:

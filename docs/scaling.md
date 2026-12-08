@@ -51,7 +51,7 @@ plus two that wait for notifications).
 [Projects](projects.md) are isolated installations (their own users, collections, settings and
 database) served by one slonbase. By default each project's database is created next to the main
 one, on the same PostgreSQL server. A project can instead **connect an existing database** on any
-other PostgreSQL 14+ server with `databaseUrl`, so one slonbase can serve a main database on
+other PostgreSQL 15+ server with `databaseUrl`, so one slonbase can serve a main database on
 server A and projects on servers A, B and C. Several instances can do the same: every instance of
 the main installation serves every project, and must be able to reach every server.
 
@@ -258,8 +258,8 @@ migrations (once, behind an advisory lock) and the list of live instances.
 Per instance, and yours to keep identical:
 
 - **File storage** unless it is S3 or a shared volume;
-- **JavaScript hooks and migration files** (`pb_hooks`, `pb_migrations`): deploy the same files
-  to every instance;
+- **JavaScript hooks and migration files** (the hooks and migrations directories): deploy the
+  same files to every instance;
 - **The settings encryption key**, if you use one: the same on every instance;
 - **The configuration file and flags**: pool sizes, bind address, trusted proxy headers.
 
@@ -325,10 +325,11 @@ server {
 
 Tested with three instances behind nginx 1.24: a realtime stream opened through nginx received an
 event written through a different instance at once, a subscribe request routed to another
-instance was forwarded, and with one instance killed every request still succeeded. Set the
+instance was forwarded, and with one instance killed every request still succeeded. A later
+run with two instances behind nginx 1.31 got the same events through both. Set the
 trusted proxy headers in slonbase's settings so rate limits and logs see the client's address.
 
-### HAProxy (not run here)
+### HAProxy (tested)
 
 ```
 backend slonbase
@@ -339,6 +340,10 @@ backend slonbase
     server b 10.0.0.12:8090 check inter 2s
     server c 10.0.0.13:8090 check inter 2s
 ```
+
+Tested with HAProxy 3.4 (the lines above inside a `frontend`/`defaults` configuration) and two
+instances: the configuration check passes, a realtime stream received events written through
+either instance, and with one instance stopped every health probe still answered `200`.
 
 ### PgBouncer (tested)
 
@@ -365,8 +370,10 @@ measured.
 
 ### systemd, several instances on one machine (not run here)
 
-Copy the packaged `slonbase.service` to `slonbase@.service`, change `--bind` to
-`--bind 127.0.0.1:%i` and give each instance its own state directory, then
+Copy the packaged `slonbase.service` to `slonbase@.service`, add `--bind 127.0.0.1:%i` to its
+`ExecStart` line (the unit has no `--bind`: the address comes from `SLONBASE_BIND` in
+`/etc/default/slonbase`, which every instance would share) and give each instance its own state
+directory, then
 `systemctl enable --now slonbase@8091 slonbase@8092`. Instances on several machines need no
 template: install the package and the same configuration on each.
 
@@ -387,13 +394,35 @@ services:
   nginx:
     image: nginx:1.27
     ports: ["8090:80"]
+    volumes: ["./nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
     depends_on: [slonbase]
 volumes:
   pgdata:
 ```
 
-Compose resolves `slonbase` to every replica, but nginx resolves a name once at start: use
-nginx's `resolver 127.0.0.11` with a variable in `proxy_pass`, or list the replicas explicitly.
+Without a configuration, that nginx serves its welcome page. Compose resolves `slonbase` to every
+replica, but nginx resolves a name once at start, so `nginx.conf` asks Docker's resolver again
+for every request by putting the name in a variable:
+
+```nginx
+server {
+    listen 80;
+    resolver 127.0.0.11 valid=5s;     # Docker's DNS: one address per replica
+    client_max_body_size 100m;
+    location / {
+        set $upstream http://slonbase:8090;
+        proxy_pass $upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;          # realtime events must not wait in a buffer
+        proxy_read_timeout 1h;        # the event stream stays open
+    }
+}
+```
+
 Files then need S3 or a shared volume, as in [C](#c-several-instances-behind-a-load-balancer).
 
 ## Limits, and how to find yours

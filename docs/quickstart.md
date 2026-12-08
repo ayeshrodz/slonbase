@@ -50,12 +50,16 @@ curl -s -X POST http://127.0.0.1:8090/api/collections/posts/records \
 
 ## 4. Use an SDK and realtime
 
-The PocketBase JavaScript SDK works against slonbase's API:
+The PocketBase JavaScript SDK works against slonbase's API.
+
+Run this in a browser, or in Node 22 with `node --experimental-eventsource` (Node needs it for
+the realtime stream). Creating a record needs the token of step 3's superuser, so sign in first:
 
 ```js
 import PocketBase from "pocketbase";
 
 const pb = new PocketBase("http://127.0.0.1:8090");
+await pb.collection("_superusers").authWithPassword("you@example.com", "your password");
 
 // realtime: this runs for every change to posts, from anywhere
 pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));

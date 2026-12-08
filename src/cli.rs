@@ -114,7 +114,8 @@ struct Cli {
     backups_recipient: Option<String>,
 
     /// Encrypt the settings and the token signing secret in the database with this key
-    /// (32 characters, e.g. from `openssl rand -hex 16`); every instance needs the same one.
+    /// (32 characters, e.g. from `openssl rand -hex 16`, or longer: up to 1024); every instance
+    /// needs the same one.
     /// Prefer the env var, which stays out of the process list.
     #[arg(
         long,
@@ -193,7 +194,8 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_PROJECTS_PATH")]
     projects_path: Option<PathBuf>,
 
-    /// Run `superuser`, `import-pocketbase` or `migrate` on this project instead of the main installation.
+    /// Run `superuser`, `import-pocketbase`, `migrate` or `types` on this project instead of the main
+    /// installation.
     #[arg(long, global = true, env = "SLONBASE_PROJECT")]
     project: Option<String>,
 
@@ -207,7 +209,7 @@ enum SuperuserAction {
     Upsert { email: String, password: String },
     /// Set the password of an existing superuser (signs out its sessions).
     Update { email: String, password: String },
-    /// Delete a superuser (the last one can't be deleted).
+    /// Delete a superuser (the last owner can't be deleted).
     Delete { email: String },
     /// Print a one-time password for a superuser, to sign in when emails can't be sent
     /// (for example to pass multi-factor auth). OTPs must be on for _superusers.
@@ -243,7 +245,8 @@ enum ProjectAction {
     List,
     /// Create a project: a new database on the same server, with its first superuser.
     Create {
-        /// The project's name (lowercase letters, digits and dashes); it's served at /p/{name}/.
+        /// The project's name (2 to 32 lowercase letters, digits and dashes, starting with a letter);
+        /// it's served at /p/{name}/.
         name: String,
         /// Email of the project's first superuser.
         #[arg(long, env = "SLONBASE_SUPERUSER_EMAIL")]
@@ -342,7 +345,7 @@ enum Command {
     /// every project, from the current encryption key (or none) to another one (or none, to
     /// store them unencrypted). Stop every instance first, and start them with the new key.
     Rekey {
-        /// The new key (32 characters); leave it out to remove the encryption.
+        /// The new key (32 characters, or longer: up to 1024); leave it out to remove the encryption.
         #[arg(long, env = "SLONBASE_NEW_ENCRYPTION_KEY", hide_env_values = true)]
         to: Option<String>,
     },
@@ -381,7 +384,7 @@ enum BackupAction {
 /// Makes the logs include the SQL that runs (development mode), unless `RUST_LOG` is set.
 static LOG_SQL: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
-/// Runs the command line (`serve`, `setup`, `health`) with the given extensions. Logs go
+/// Runs the command line with the given extensions. Logs go
 /// to stderr (filtered with `RUST_LOG`) unless a tracing subscriber is already set.
 pub async fn run(extensions: Extensions) -> ExitCode {
     use tracing_subscriber::layer::SubscriberExt;

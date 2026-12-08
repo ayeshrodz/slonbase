@@ -1,6 +1,6 @@
 # Installation
 
-slonbase is a single binary. It needs a **PostgreSQL 14 or newer** server, which it doesn't
+slonbase is a single binary. It needs a **PostgreSQL 15 or newer** server, which it doesn't
 bundle: use one on the same machine, another machine, or a managed service (Amazon RDS, Google
 Cloud SQL, Azure, Supabase, Neon, ...). Everything slonbase creates lives in two schemas,
 `_slonbase` (system tables) and `slonbase` (your collections), so the database can be shared with
@@ -35,7 +35,7 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 ```
 
 (Prefer to read it first? `curl -fsSLO https://slonbase.com/install.sh`, look at it, then
-`sudo sh install.sh`. It is about 250 lines of shell.)
+`sudo sh install.sh`. It is about 300 lines of shell.)
 
 If it stops partway (a network failure, a typo in the email), run it again. The role it created
 and its generated password are kept in `/var/lib/slonbase-install/install.env` (readable by root only)
@@ -49,7 +49,7 @@ It asks for the email of the first superuser, then:
 1. adds the signed apt or dnf repository and installs the `slonbase` package, so that
    `apt upgrade` and `dnf upgrade` keep it current (first, so that a failed download changes
    nothing in PostgreSQL);
-2. installs PostgreSQL from your distribution, if the machine has none, and checks it is 14 or
+2. installs PostgreSQL from your distribution, if the machine has none, and checks it is 15 or
    newer (on RHEL 8 and 9 it enables the `postgresql:16` module);
 3. creates a PostgreSQL role `slonbase` and an empty database `slonbase` owned by it, with a
    generated password (it never changes an existing role's password or touches an existing
@@ -109,7 +109,7 @@ sudo postgresql-setup --initdb
 sudo systemctl enable --now postgresql
 ```
 
-Check that it runs and is new enough (the number is 140000 or more):
+Check that it runs and is new enough (the number is 150000 or more):
 
 ```sh
 sudo -u postgres psql -tAc 'SHOW server_version_num'
@@ -161,6 +161,12 @@ sudo curl -fsSL -o /etc/yum.repos.d/slonbase.repo https://slonbase.com/slonbase.
 sudo dnf install slonbase            # accept the signing key when asked
 ```
 
+The `.rpm` recommends `postgresql-server`, and `dnf` installs recommended packages by default, so
+the command above installs a PostgreSQL server on the machine. To use a database elsewhere
+instead, add `--setopt=install_weak_deps=False` to `dnf install`. (The `.deb` recommends
+`postgresql`, which `apt install slonbase` also installs; add `--no-install-recommends` to skip
+it.)
+
 The repositories carry the newest three versions of every [supported release line](https://github.com/ayeshrodz/slonbase/blob/main/SECURITY.md#supported-versions)
 (today 2.7.x, 2.6.x, 2.5.x and 2.4.x). To install an older one, or a package file
 instead of the repository, download the `.deb` or `.rpm` for your architecture from the
@@ -177,7 +183,7 @@ configured yet). It installs:
 | `/usr/lib/systemd/system/slonbase.service` | the service (user `slonbase`), enabled and started on install |
 | `/etc/default/slonbase` | the service's environment (listen address, log level), `root:slonbase` `0640` |
 | `/etc/slonbase/config.toml` | the config file, written by the setup (`0600`) |
-| `/var/lib/slonbase/` | `storage/` (files), `backups/`, `hooks/`, `migrations/`, `projects/` |
+| `/var/lib/slonbase/` | `storage/` (files), `backups/`, `hooks/`, `migrations/` and `projects/`, each created inside it when first used |
 
 ### 4. Set it up
 
@@ -225,6 +231,11 @@ docker compose up -d
 docker compose logs slonbase | grep "setup?token"
 ```
 
+Compose publishes port 8090 on every network interface of the host. On a server that is open to
+the internet, publish it on the loopback address only (`"127.0.0.1:8090:8090"` under `ports:` in
+`compose.yaml`) and put a reverse proxy in front, or close the port in the firewall. Until the
+first superuser exists, the token in the setup link is all that protects the setup wizard.
+
 Open the printed link (the token in it is required) to create the first superuser. Data lives in
 two volumes: `pgdata` (the database) and `slonbase_data` (`/data`: files, backups, hooks and the
 config file).
@@ -268,7 +279,7 @@ notarized** (that needs a paid Apple developer account), so you check it yoursel
 Intel Mac, use [Docker](#docker) or [build from source](#from-source). Releases from 2.7.0 carry
 the archive when its build succeeds: check the release's assets before you download.
 
-You need a PostgreSQL 14 or newer first. With [Homebrew](https://brew.sh/):
+You need a PostgreSQL 15 or newer first. With [Homebrew](https://brew.sh/):
 
 ```sh
 brew install postgresql@16 && brew services start postgresql@16
@@ -343,7 +354,7 @@ on Arm runs it through its emulation) and is **not signed**, so Windows may ask 
 and you check the download yourself, as below. Releases from 2.7.0 carry the archive when
 its build succeeds: check the release's assets before you download.
 
-You need a PostgreSQL 14 or newer first, for example from
+You need a PostgreSQL 15 or newer first, for example from
 [postgresql.org](https://www.postgresql.org/download/windows/) or
 `winget install PostgreSQL.PostgreSQL.16`. In its `psql` shell, make a role and an empty database
 for slonbase:
@@ -464,6 +475,9 @@ creates or resets a superuser, and `slonbase superuser otp you@example.com` prin
 password for signing in when MFA is on and emails can't be sent. Pass the same `--config` (or
 environment) the server uses; for the packages:
 `sudo -u slonbase slonbase superuser upsert you@example.com 'new password' --config /etc/slonbase/config.toml`.
+For a project (`--project <name>`), also pass `--projects-path /var/lib/slonbase/projects`: the
+packaged service gets its folders from flags, which the configuration file written by setup doesn't
+repeat, so a command without them looks for the project's files in the wrong place.
 
 ## Check that it works
 
@@ -513,7 +527,7 @@ The apt and dnf repositories are signed with the key published at
 |---|---|
 | The wizard says it can't connect | The URL is wrong, or PostgreSQL isn't running (`sudo systemctl status postgresql`), or on a Red Hat system the localhost logins still use `ident` (step 1). Test the URL with `psql 'postgres://...'` first. |
 | `password authentication failed for user "slonbase"` | The password in the URL is not the role's. Reset it with `sudo -u postgres psql -c "ALTER ROLE slonbase PASSWORD 'new'"` and enter the new URL. |
-| `permission denied for database` or `for schema` | The role doesn't own the database: `sudo -u postgres psql -c 'ALTER DATABASE slonbase OWNER TO slonbase'`. |
+| `the database user lacks the CREATE privilege on this database` (or `permission denied for database` or `for schema`) | The role doesn't own the database: `sudo -u postgres psql -c 'ALTER DATABASE slonbase OWNER TO slonbase'`. |
 | `database "slonbase" does not exist` | Step 2 wasn't done, or the name in the URL differs. |
 | `address already in use` | Another program uses port 8090: change `SLONBASE_BIND` in `/etc/default/slonbase`. |
 | The setup link is lost | `sudo journalctl -u slonbase \| grep "setup?token"`, or restart the service for a new token, or use the headless setup. |

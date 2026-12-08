@@ -7,7 +7,7 @@
 //! plain on its disk while it is being made and encrypted, and so is a restore's while it is
 //! decrypted and applied.
 //!
-//! Format 2 (written since 2.8): a header (`MAGIC`, the format byte, a mode byte, the mode's
+//! Format 2 (written since 2.7.3): a header (`MAGIC`, the format byte, a mode byte, the mode's
 //! fields, then a 7-byte nonce prefix), then the archive in 64 KiB chunks, each sealed with
 //! AES-256-GCM. A chunk's nonce is the prefix, its number and a last-chunk flag, and the header
 //! is authenticated with every chunk, so reordered, dropped, truncated or altered chunks (and a
@@ -18,7 +18,7 @@
 //!   ML-KEM-768 ciphertext; the key is HKDF-SHA256 of both shared secrets, bound to the
 //!   recipient and the ephemeral key (a hybrid like X-Wing: it holds while either holds).
 //!
-//! Format 1 (before 2.8, still read): the PBKDF2-HMAC-SHA256 iterations and a 16-byte salt.
+//! Format 1 (before 2.7.3, still read): the PBKDF2-HMAC-SHA256 iterations and a 16-byte salt.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU32;
@@ -1292,7 +1292,7 @@ mod tests {
         assert!(Identity::parse("# nothing here\n").is_err());
     }
 
-    /// Backups written before 2.8 (format 1, PBKDF2) still decrypt.
+    /// Backups written before 2.7.3 (format 1, PBKDF2) still decrypt.
     #[test]
     fn reads_format_1() {
         let dir = tempfile::tempdir().unwrap();
