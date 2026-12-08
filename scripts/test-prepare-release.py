@@ -19,7 +19,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parent.parent
 FILES = [
     "Cargo.toml", "CHANGELOG.md", "SECURITY.md", "packaging/supported-lines.txt",
-    "docs/installation.md", "docs/extending.md", "docs/deployment.md", "docs/platforms.md",
+    "docs/installation.md", "docs/rust.md", "docs/deployment.md", "docs/platforms.md",
     "site/index.html", "scripts/prepare-release.py",
 ]
 failures = []
@@ -93,7 +93,7 @@ def main():
     check(section(log, "Unreleased") == unreleased, "the notes stay under Unreleased")
     check(f"[{nxt}-rc.1]: " in log and f"v{base}...v{nxt}-rc.1" in log, f"rc.1's compare link: {out}")
     check(read(tmp, "packaging/supported-lines.txt") == lines_before, "a candidate adds no supported line")
-    pinned = ["docs/installation.md", "docs/extending.md", "docs/deployment.md", "docs/platforms.md", "site/index.html"]
+    pinned = ["docs/installation.md", "docs/rust.md", "docs/deployment.md", "docs/platforms.md", "site/index.html"]
     check(all(read(tmp, name) == read(fresh, name) for name in pinned),
           "a candidate leaves the pins and the home page alone")
     run(tmp, f"{nxt}-rc.1", ok=False)  # the same one twice
