@@ -8,6 +8,9 @@ PostgreSQL database (see [PostgREST](#postgrest) below for what that means for f
 
 ## Results
 
+The table below is the 2.2.0 run, kept for its history. The current figures (slonbase 2.7.1, on
+another machine and PostgreSQL 18) are in [benchmarks](../docs/benchmarks.md).
+
 slonbase **2.2.0** and 1.9.0 (the static musl release binaries as published), PostgreSQL 16 with
 default settings, PocketBase **0.40.6** (the official release binary, default settings) and
 PostgREST **16.5** (the official static binary, `db-pool` 16, otherwise default), on a 4-vCPU cloud VM (Intel Xeon @ 2.10GHz, 15 GB, Ubuntu 24.04): the

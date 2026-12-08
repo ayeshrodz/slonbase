@@ -1,7 +1,17 @@
 # Migrating from PocketBase
 
-slonbase implements PocketBase's API (0.23 and later), so most apps move over by pointing the SDK
-at the new URL. `slonbase import-pocketbase` brings over the data.
+slonbase implements PocketBase's API, so most apps move over by pointing the SDK at the new URL.
+`slonbase import-pocketbase` brings over the data.
+
+## What is tested
+
+The compatibility is tested, not just intended. In CI, the official PocketBase JavaScript SDK
+runs the same tests against PocketBase 0.43 and against slonbase, a differential runner sends
+both servers the same requests and compares the answers, and an import check imports a real
+PocketBase 0.43 backup and reads it back through the SDK (see [compat/](../compat/)). Data from
+PocketBase 0.23 and later, and the Dart SDK (which calls the same API), are expected to work but
+are not tested in CI. If you find something that behaves differently from PocketBase and isn't
+listed on this page, [open an issue](https://github.com/ayeshrodz/slonbase/issues).
 
 ## Importing the data
 
@@ -11,19 +21,31 @@ slonbase import-pocketbase /path/to/pb_data      # or a PocketBase backup .zip
 slonbase serve
 ```
 
-The importer reads PocketBase 0.23+ data (`data.db` and `storage/`) without changing it, and
+Add `--no-settings` to leave PocketBase's settings out. The importer reads PocketBase 0.23+
+data (`data.db` and `storage/`) without changing it, and
 brings over:
 - collections with their ids, fields, rules, indexes and auth options (OAuth2 providers,
   templates, MFA/OTP settings);
 - records with their ids and timestamps, including password hashes, so users sign in with their
-  passwords as before (both use bcrypt);
+  passwords as before (both use bcrypt; with `security.password_hash = "argon2id"` or the hardened
+  profile, an imported hash still verifies and is hashed again with Argon2id at the user's next
+  sign-in, in the background: a password longer than 71 bytes stays bcrypt, and so does a hash
+  whose rewrite fails, which is logged);
 - superusers (except emails slonbase already has), OAuth2 account links, files (thumbnails are
-  made again on request) and settings (SMTP, S3, backups, rate limits, ...).
+  made again on request) and settings: the `meta`, `smtp`, `s3`, `backups`, `batch`,
+  `rateLimits`, `trustedProxy` and `logs` sections.
+
+It does not bring over PocketBase's request logs or its own state (the multi-factor, one-time
+password and known-device records of `_mfas`, `_otps` and `_authOrigins`): of PocketBase's system
+collections, only the superusers and the OAuth2 account links are imported.
 
 Stop PocketBase first, and import into an installation that doesn't have those collections yet.
 Things it can't carry over are reported instead of failing the import:
 - view collections whose queries use SQLite-only SQL (`strftime`, ...): recreate them with a
   PostgreSQL query;
+- the superuser address allowlist (`superuserIPs`), which the import doesn't copy: set it again
+  after the import, because while it is empty slonbase accepts superusers from any address
+  ([configuration](configuration.md#trusted-proxy-and-superuser-ips));
 - settings encrypted with `PB_ENCRYPTION`, unless slonbase runs with the same value as its
   encryption key (`SLONBASE_ENCRYPTION_KEY`), in which case the import brings them along
   ([encrypting the settings](configuration.md#encrypting-the-settings)); otherwise set them again
@@ -44,9 +66,9 @@ the reason.
 const pb = new PocketBase("https://new.example.com");   // the only change for most apps
 ```
 
-The official JavaScript SDK is tested against slonbase in CI, and the Dart SDK uses the same
-API. Tokens issued by PocketBase aren't valid
-on slonbase, so users sign in again. Their passwords keep working.
+The official JavaScript SDK is tested against slonbase in CI; the Dart SDK uses the same API but
+isn't tested. Tokens issued by PocketBase aren't valid on slonbase, so users sign in again.
+Their passwords keep working.
 
 ## JavaScript hooks
 
@@ -69,8 +91,10 @@ everything that's available. The differences to watch for:
 - **`onRealtimeConnectRequest`'s `e.next()` returns once the connection is open**, where
   PocketBase's returns when it closes. Code after it runs at connect time.
 - **Realtime connections have no idle or maximum timeout** unless a connect handler sets
-  `e.idleTimeout` or `e.maxTimeout` (PocketBase closes them after 5 minutes idle and 30 minutes
-  in all; the SDKs reconnect either way).
+  `e.idleTimeout` or `e.maxTimeout`, or the server sets `server.realtime_idle_timeout_seconds`
+  and `server.realtime_max_timeout_seconds` for all of them (PocketBase closes them after 5
+  minutes idle and 30 minutes in all; the SDKs reconnect either way). See
+  [the server configuration](configuration.md#server-configuration).
 - **`$template` escapes everything the same way**, where Go escapes by context (inside
   `<script>`, URLs, ...). Use `js` and `urlquery` there.
 - **File reads are off until you choose a directory.** `$os.readFile`, `$os.dirFS` and
@@ -99,7 +123,7 @@ marks PocketBase's applied migrations as applied, so they don't run again.
 
 | | PocketBase | slonbase |
 |---|---|---|
-| Database | Embedded SQLite | Your PostgreSQL 14+ server (not bundled) |
+| Database | Embedded SQLite | Your PostgreSQL 15+ server (not bundled) |
 | Instances | One | Any number on one database, behind any load balancer ([several instances](deployment.md#several-instances)) |
 | Your data | SQLite file | PostgreSQL tables you can query, replicate and back up with the usual tools |
 | Write durability | `synchronous = NORMAL` | `synchronous_commit = on` by default ([details](deployment.md#postgresql)) |
@@ -111,6 +135,15 @@ marks PocketBase's applied migrations as applied, so they don't run again.
 
 A few answers differ on purpose:
 
+- **Emails are unique without regard to case** in auth collections (`Ann@example.com` and
+  `ann@example.com` are the same address); PocketBase compares them as written.
+- **Settings have more sections.** `GET /api/settings` also returns `login`, `security`,
+  `mailLayout`, `files` and `schedule`, which PocketBase doesn't have.
+- **OAuth2 sign-in verifies a record only when its email is the provider's** (compared without
+  regard to case). An unverified record that matches is marked verified and, unless you are
+  signed in as that record, its password is replaced with a random one and its sessions end. A
+  record with another email isn't marked verified; the [design notes](design.md#phase-3-oauth2-otp-and-mfa)
+  say PocketBase does mark it.
 - **A number field given something that isn't a number** (`"x"`): PocketBase stores 0, slonbase
   refuses it with a validation error on that field.
 - **Computed view columns** (`count(*)`, `a + b`, `CASE ...`) get a field of their PostgreSQL
@@ -119,3 +152,11 @@ A few answers differ on purpose:
 
 Error messages and validation codes follow PocketBase (e.g. `validation_required`,
 `validation_min_text_constraint`), so form errors in your UI keep working.
+
+## Questions
+
+- **Which PocketBase version?** CI tests 0.43. The importer is meant for 0.23 and later data;
+  if it can't read the collections of an older `data.db`, it stops with an error that says so.
+- **Something differs from PocketBase.** If it isn't on this page, it is a bug in slonbase or
+  a gap in these notes: [open an issue](https://github.com/ayeshrodz/slonbase/issues).
+- **Which to choose?** See [slonbase and PocketBase](slonbase-and-pocketbase.md).

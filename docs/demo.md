@@ -2,6 +2,11 @@
 
 Try the dashboard without installing anything: <https://demo.slonbase.com/_/>
 
+This page describes the hosted demo. It runs on a separate deployment, with a separately
+maintained build that adds the restrictions below. Released slonbase, the code in this repository,
+doesn't have them, apart from two defaults that you can change in its settings: batch requests are
+off and rate limits are on (see [configuration](configuration.md#batch-requests)).
+
 | | |
 |---|---|
 | **Address** | <https://demo.slonbase.com/_/> |
@@ -12,7 +17,7 @@ The sign-in form is filled in with these when you open the demo, so choose **Sig
 
 ## What it is
 
-The demo is a real slonbase installation on PostgreSQL, with a few demo-only restrictions added
+The demo is a slonbase installation on PostgreSQL, with a few demo-only restrictions added
 around it (below), and a small bookshop as its data: authors, books, categories, customers, orders
 and order items, so the **Diagram** has relations to show.
 
@@ -36,7 +41,8 @@ The demo is shared and open to anyone, so it is small:
 - up to **10 collections** of your own, with at most **100 records** in each, **16 fields** and **3
   indexes** per collection;
 - requests are small (JSON up to 64 KB, uploads up to 1 MB), and a page of records is at most 200;
-- requests are rate limited: heavy use is answered with `429` and can lead to a temporary block.
+- requests are rate limited, as on a new installation: heavy use is answered with `429` and can lead to a
+  temporary block.
 
 ## What is switched off
 
@@ -50,7 +56,7 @@ The demo is shared and open to anyone, so it is small:
 | **Projects** | You can't create or connect a project. |
 | **Automations and email templates** | You can look at the pages, but not create or change a job, an automation or a template. |
 | **Hooks and extensions** | The extensions page is not available. |
-| **Importing collections** | Not available, and neither are batch requests (`/api/batch`) or emptying a collection. |
+| **Importing collections** | Not available, and neither is emptying a collection. Batch requests (`/api/batch`) are off, as they are by default. |
 | **View collections** | You can't create or change a view or try a view query. |
 | **SQL console** | One `SELECT` (or `WITH`) statement of up to 2,000 characters, with a 3-second limit and a restricted PostgreSQL role. Statements that could tie up the shared server are refused. This is a guard for a public demo, not a security boundary, so treat everything in the demo as public. See [the SQL console's role](configuration.md#sql-console). |
 
