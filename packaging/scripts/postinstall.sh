@@ -56,6 +56,9 @@ Or set it up from the command line:
 
     sudo -u slonbase env SLONBASE_SUPERUSER_PASSWORD=... slonbase setup \
         --config /etc/slonbase/config.toml \
+        --storage-path /var/lib/slonbase/storage --backups-path /var/lib/slonbase/backups \
+        --hooks-dir /var/lib/slonbase/hooks --migrations-dir /var/lib/slonbase/migrations \
+        --projects-path /var/lib/slonbase/projects \
         --database-url 'postgres://user:pass@host:5432/db' --email you@example.com
 
 MSG

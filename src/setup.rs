@@ -159,6 +159,10 @@ pub async fn perform(
                     updated.effective.hooks.memory_limit_mb = 128;
                 }
             }
+            // the file keeps the folders this run uses (the packaged service passes them as
+            // flags), so a command run by hand with `--config` finds the same ones; the ones an
+            // existing file sets stay as they are
+            config::keep_paths(&mut updated.file, &updated.effective, &updated.path);
             updated.file.database.url = Some(url.clone());
             updated.effective.database.url = Some(url);
             config::save(&updated.path, &updated.file).map_err(SetupError::Internal)?;

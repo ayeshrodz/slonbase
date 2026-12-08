@@ -8,15 +8,6 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
-### Fixed
-
-- **`security.hsts` also applies to the dashboard.** With the setting on and an `https://`
-  application URL, `Strict-Transport-Security` was added to the answers of `/api/` only, so `/`
-  and the dashboard under `/_/` had none. It is now on the dashboard and the site as well as the
-  API. The configuration guide says what the header contains
-  (`max-age=31536000; includeSubDomains`) and that it needs an `https://` application URL. A
-  project served under a path of the main host (`/p/<name>/`) doesn't send it.
-
 ### Security
 
 - **`serde_json` updated to 1.0.157**, which fixes RUSTSEC-2026-0649: deserializing a `RawValue` from
@@ -67,6 +58,20 @@ changes, listed in its **Upgrading** section.
 - The site checks also cover `/docs/` and `/docs/api/`. That found three problems on those pages,
   fixed here: docs buttons 42 px high (44 px now), low contrast of the "New in" label, and long
   code in table cells that couldn't wrap on a phone.
+- **`security.hsts` also applies to the dashboard.** With the setting on and an `https://`
+  application URL, `Strict-Transport-Security` was added to the answers of `/api/` only, so `/`
+  and the dashboard under `/_/` had none. It is now on the dashboard and the site as well as the
+  API. The configuration guide says what the header contains
+  (`max-age=31536000; includeSubDomains`) and that it needs an `https://` application URL. A
+  project served under a path of the main host (`/p/<name>/`) doesn't send it.
+- **A new `config.toml` keeps the folders the setup ran with.** The packaged service passes
+  its folders (`/var/lib/slonbase/...`) as flags, but the file the setup wrote held relative
+  `slonbase_data/...` paths, so `slonbase --config /etc/slonbase/config.toml migrate` or
+  `project delete`, run by hand, acted on other folders than the service. The setup now writes
+  the storage, backups, hooks, migrations and projects folders a flag or an environment variable
+  gave it, as absolute paths (a folder nobody gave stays the relative default), and fills in the
+  ones a `config.toml` that exists already doesn't set (what it sets stays). A file written by an
+  earlier version is not changed: pass the flags, or edit it.
 
 ## [2.7.3] - 2026-12-07
 

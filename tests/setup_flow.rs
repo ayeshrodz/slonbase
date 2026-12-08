@@ -21,7 +21,15 @@ async fn wizard_flow_without_configured_database() {
     };
     let (_dir, config_path) = temp_config();
 
-    let app = new_app(&config_path, None);
+    // folders set by flags, as the packaged service does
+    let folders = config_path.parent().unwrap().join("service");
+    let app = new_app_configured(&config_path, None, slonbase::Extensions::default(), |o| {
+        o.storage_path = Some(folders.join("storage"));
+        o.backups_path = Some(folders.join("backups"));
+        o.hooks_dir = Some(folders.join("hooks"));
+        o.migrations_dir = Some(folders.join("migrations"));
+        o.projects_path = Some(folders.join("projects"));
+    });
     app.bootstrap().await.unwrap();
     assert!(matches!(app.mode(), Mode::Setup(ref s) if s.pool.is_none()));
     let token = app.setup_token().to_string();
@@ -93,6 +101,12 @@ async fn wizard_flow_without_configured_database() {
     // the database URL was saved
     let saved = config::load(&config_path, Overrides::default()).unwrap();
     assert_eq!(saved.file.database.url.as_deref(), Some(tdb.url.as_str()));
+    // and the folders the run used, so a command run by hand with this file finds them
+    assert_eq!(saved.file.storage.path, folders.join("storage"));
+    assert_eq!(saved.file.backups.path, folders.join("backups"));
+    assert_eq!(saved.file.hooks.dir, folders.join("hooks"));
+    assert_eq!(saved.file.migrations.dir, folders.join("migrations"));
+    assert_eq!(saved.file.projects.path, folders.join("projects"));
     // a new installation starts with limits on hook code
     assert_eq!(saved.file.hooks.timeout_seconds, 60);
     assert_eq!(saved.file.hooks.memory_limit_mb, 128);
