@@ -18,6 +18,12 @@ changes, listed in its **Upgrading** section.
   versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
   15+ now.
 
+### Fixed
+
+- **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
+  answered "Something went wrong" (a server error); it now answers that the URL's server, with
+  its version, is not supported (15 or newer is required), before anything is started for it.
+
 ## [2.7.4] - 2026-12-08
 
 **Security fixes, and PostgreSQL 14 deprecated.** Answers that carry a new secret are never compressed, long Argon2id passwords are brought up to the configured cost, and HSTS covers the dashboard as well as the API. PostgreSQL 14 is deprecated: this release still runs on it and logs a warning, and 2.8.0 will refuse it. The installer leaves PostgreSQL out on Fedora and RHEL when given a database, and a new `config.toml` keeps the folders the setup ran with.

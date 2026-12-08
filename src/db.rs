@@ -435,6 +435,28 @@ fn check_server_version(version_num: i32, server_version: &str) -> Result<()> {
     Ok(())
 }
 
+/// Tests name databases whose server is taken for PostgreSQL 14, to show how the refusal is
+/// reported where no server that old is at hand.
+#[doc(hidden)]
+pub static TOO_OLD_FOR_TESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// [`check_server_version`] for the server that `database` is on.
+pub(crate) fn check_version_of(
+    database: &str,
+    version_num: i32,
+    server_version: &str,
+) -> Result<()> {
+    let too_old = TOO_OLD_FOR_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|d| d == database);
+    if too_old {
+        return check_server_version(140_000, "14.0");
+    }
+    check_server_version(version_num, server_version)
+}
+
 /// Connects and verifies that the server can host slonbase:
 /// a supported version and the privileges needed to create our schema.
 pub async fn check_server(pool: &Pool) -> Result<ServerInfo> {
@@ -459,7 +481,7 @@ pub async fn check_server(pool: &Pool) -> Result<ServerInfo> {
     let existing_install: bool = row.get(5);
     let schema_exists: bool = row.get(6);
 
-    check_server_version(version_num, &server_version)?;
+    check_version_of(row.get::<_, &str>(2), version_num, &server_version)?;
     if schema_exists && !existing_install {
         anyhow::bail!(
             "the database already has a \"_slonbase\" schema that was not created by slonbase"

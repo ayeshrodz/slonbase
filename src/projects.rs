@@ -803,6 +803,17 @@ impl Projects {
             .query_one(identity, &[])
             .await
             .map_err(|e| url_error(format!("Couldn't query the database: {e}")))?;
+        // a server slonbase doesn't support is refused here, with its version, before anything
+        // is started for it
+        let version = client
+            .query_one(
+                "SELECT current_setting('server_version_num')::int, current_setting('server_version')",
+                &[],
+            )
+            .await
+            .map_err(|e| url_error(format!("Couldn't query the database: {e}")))?;
+        crate::db::check_version_of(&target.get::<_, String>(0), version.get(0), version.get(1))
+            .map_err(|e| url_error(format!("{e:#}")))?;
         let here = main
             .query_one(identity, &[])
             .await
