@@ -123,7 +123,7 @@ function TimeZoneField({ s }) {
   const names = timeZones();
   if (!names.includes(zone)) names.push(zone);
   return html`<div class="span-all">
-    <${Field} label="Time zone" error=${s.errors["schedule.timezone"]} help="The schedule above, and the cron jobs of your hooks, are read on this zone's clocks. UTC is the default; pick a zone, or use your device's, if the schedule should follow local clocks. Daylight saving is handled for you.">
+    <${Field} label="Time zone" error=${s.errors["schedule.timezone"]} help="The schedule above, your automations, and the cron jobs of your hooks, are read on this zone's clocks. UTC is the default; pick a zone, or use your device's, if the schedule should follow local clocks. Daylight saving is handled for you.">
       <div class="row wrap tight">
         <${Select} class="tz-select" aria-label="Time zone" value=${zone} onChange=${(v) => s.set("schedule.timezone", v)} options=${names} />
         ${zone !== mine && html`<button type="button" class="chip selectable outline" onClick=${() => s.set("schedule.timezone", mine)}>Use this device's: ${mine}</button>`}
