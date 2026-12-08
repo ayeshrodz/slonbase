@@ -259,11 +259,12 @@ order. This is a selection of them.
 | `slonbase import-pocketbase <pb_data or backup.zip>` | Import a PocketBase installation. |
 | `slonbase migrate up\|down\|create\|collections\|history-sync\|list ...` | Apply, revert or write [migrations](docs/migrations.md); `history-sync` forgets applied migrations whose files were deleted. |
 | `slonbase types` | Write `types.d.ts`: the hook API and each collection's records, [for your editor](docs/extending.md#types-for-your-editor). |
-| `slonbase project list\|create\|hosts\|delete ...` | Manage [projects](docs/projects.md); `hosts` shows or sets the host names a project is served on. `--project <name>` runs `superuser`, `import-pocketbase` and `migrate` on one. |
+| `slonbase project list\|create\|hosts\|delete ...` | Manage [projects](docs/projects.md); `hosts` shows or sets the host names a project is served on. `--project <name>` runs `superuser`, `import-pocketbase`, `migrate` and `types` on one. |
 | `slonbase rekey [--to <key>]` | Re-encrypt the settings of every installation with another [encryption key](docs/configuration.md#encrypting-the-settings), or remove the encryption. Stop every instance first. |
-| `slonbase decrypt-backup <backup> <archive.zip>` | Turn an encrypted [backup](docs/configuration.md#backups) back into its zip. |
+| `slonbase backup keygen` | Make an offline key for [backups](docs/configuration.md#backups): writes the identity file and prints the recipient to encrypt for. |
+| `slonbase decrypt-backup [--identity <file>] <backup> <archive.zip>` | Turn an encrypted [backup](docs/configuration.md#backups) back into its zip; `--identity` is for a backup encrypted for an offline key. |
 
-`slonbase --help` lists every option.
+[Every command and option](docs/cli.md) is on the command line page; `slonbase --help` lists them too.
 
 ## Performance
 
