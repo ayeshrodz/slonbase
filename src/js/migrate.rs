@@ -51,8 +51,6 @@ pub(super) struct TxContext {
     nested: bool,
     /// `hooks.db_wait_seconds`: the longest a call may take (a hook's transaction only).
     db_wait: Option<std::time::Duration>,
-    /// Ends the transaction's task, where a call took longer than that.
-    abort: Option<tokio::task::AbortHandle>,
 }
 
 struct TxState {
@@ -70,6 +68,10 @@ struct TxState {
     /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
     /// are dropped once the transaction commits.
     truncated: bool,
+    /// The registry's generation the staged registry started from.
+    base_generation: u64,
+    /// `backups.cron_max_keep` as the first settings save of the transaction read it (stored).
+    keep_before: Option<u32>,
 }
 
 /// What a savepoint's rollback brings back of [`TxState`].
@@ -80,6 +82,7 @@ struct StateMark {
     deleted: usize,
     removed_files: usize,
     truncated: bool,
+    keep_before: Option<u32>,
 }
 
 impl TxState {
@@ -91,6 +94,7 @@ impl TxState {
             deleted: self.deleted.len(),
             removed_files: self.removed_files.len(),
             truncated: self.truncated,
+            keep_before: self.keep_before,
         }
     }
 
@@ -103,6 +107,7 @@ impl TxState {
         self.deleted.truncate(mark.deleted);
         self.removed_files.truncate(mark.removed_files);
         self.truncated = mark.truncated;
+        self.keep_before = mark.keep_before;
     }
 }
 
@@ -162,9 +167,9 @@ impl TxContext {
     fn new(
         core: &Arc<Core>,
         tx: TxHandle,
+        generation: u64,
         registry: Arc<Registry>,
         db_wait: Option<std::time::Duration>,
-        abort: Option<tokio::task::AbortHandle>,
     ) -> Self {
         TxContext {
             core: core.clone(),
@@ -177,11 +182,12 @@ impl TxContext {
                 removed_files: Vec::new(),
                 failed: None,
                 truncated: false,
+                base_generation: generation,
+                keep_before: None,
             })),
             kept: Arc::default(),
             nested: false,
             db_wait,
-            abort,
         }
     }
 
@@ -189,7 +195,7 @@ impl TxContext {
         self.state.lock().expect("state lock").registry.clone()
     }
 
-    fn collection(&self, id_or_name: &str) -> Result<Arc<Collection>, ApiError> {
+    pub(super) fn collection(&self, id_or_name: &str) -> Result<Arc<Collection>, ApiError> {
         self.registry().get(id_or_name).cloned().ok_or_else(|| {
             ApiError::new(
                 axum::http::StatusCode::NOT_FOUND,
@@ -310,9 +316,8 @@ impl TxContext {
             limit.as_secs()
         ));
         self.state.lock().expect("state lock").failed = Some(err.clone());
-        if let Some(abort) = &self.abort {
-            abort.abort();
-        }
+        // (a hook's transaction only: the statement may still be running)
+        self.tx.kill();
         err
     }
 
@@ -434,9 +439,13 @@ pub(super) fn call_in_tx(
         "saveSettings" => (|| {
             let body = a.object(0);
             let core = ctx.core.clone();
-            let settings = ctx.run(handle, move |tx, _| {
+            let (settings, before) = ctx.run(handle, move |tx, _| {
                 Box::pin(async move { crate::settings::patch_in(&core, tx, body).await })
             })?;
+            {
+                let mut state = ctx.state.lock().expect("state lock");
+                state.keep_before.get_or_insert(before);
+            }
             let value = serde_json::to_value(&settings).map_err(internal)?;
             ctx.state.lock().expect("state lock").settings = Some(settings);
             Ok(value)
@@ -619,6 +628,8 @@ async fn run_one(
     source: &str,
     direction: Direction,
 ) -> Result<bool> {
+    // (before the collections are read: a registry installed meanwhile is a newer one)
+    let generation = core.registry_generation();
     let (tx, effects, worker) = TxHandle::start(core);
     let file = name.to_string();
     let key = core.secrets_key_owned();
@@ -657,7 +668,7 @@ async fn run_one(
         return Ok(false);
     }
 
-    let ctx = TxContext::new(core, tx.clone(), Arc::new(registry), None, None);
+    let ctx = TxContext::new(core, tx.clone(), generation, Arc::new(registry), None);
     let outcome = match runtime.run(name, source, direction, ctx.clone()).await {
         Ok(()) => {
             let file = name.to_string();
@@ -701,7 +712,12 @@ async fn conclude(
     outcome: Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     if outcome.is_err() {
-        worker.abort();
+        if ctx.state.lock().expect("state lock").failed.is_some() {
+            // (ended by a timeout: a statement may be running, the connection goes with it)
+            ctx.tx.kill();
+        } else {
+            worker.abort();
+        }
     }
     let _ = worker.await;
     let mut effects = std::mem::take(&mut *effects.lock().await);
@@ -710,21 +726,29 @@ async fn conclude(
     let committed = outcome.is_ok();
     effects.settle(core, outcome).await?;
 
-    let (registry, settings, deleted, removed_files, truncated) = {
+    let (registry, settings, deleted, removed_files, truncated, keep_before) = {
         let mut state = ctx.state.lock().expect("state lock");
         (
-            state.collections_changed.then(|| state.registry.clone()),
+            state
+                .collections_changed
+                .then(|| (state.base_generation, state.registry.clone())),
             state.settings.take(),
             std::mem::take(&mut state.deleted),
             std::mem::take(&mut state.removed_files),
             std::mem::take(&mut state.truncated),
+            state.keep_before.take(),
         )
     };
-    if let Some(registry) = registry {
-        core.set_registry(registry.as_ref().clone());
+    if let Some((generation, registry)) = registry {
+        // (the registry the transaction started from, with its changes: unless another one was
+        // installed since, which the committed collections are read again for)
+        if !core.set_registry_if(generation, registry.as_ref().clone()) {
+            reload_registry(core).await;
+        }
     }
     if let Some(settings) = settings {
-        let prune = core.settings().backups.cron_max_keep != settings.backups.cron_max_keep;
+        // (against what the transaction read, not the cache, which a reload may have updated)
+        let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
         // (as after a change made through the API)
         if !core.publish_settings(settings) {
             crate::realtime::keep_reloading_settings(core);
@@ -761,6 +785,24 @@ async fn conclude(
     }
     crate::records::files::remove_field_files(core, &removed_files).await;
     Ok(())
+}
+
+/// Installs the collections as they are stored, once, unless another change gets there first
+/// (a few tries).
+async fn reload_registry(core: &Arc<Core>) {
+    for _ in 0..3 {
+        let generation = core.registry_generation();
+        let loaded = async {
+            let client = core.db().get().await.ok()?;
+            store::load_with(&client, core.secrets_key()).await.ok()
+        }
+        .await;
+        let Some(registry) = loaded else { break };
+        if core.set_registry_if(generation, registry) {
+            return;
+        }
+    }
+    tracing::warn!("the collections changed by a transaction couldn't be read again");
 }
 
 /// The transaction of a `$app.runInTransaction` call in a hook, until it ends.
@@ -810,15 +852,11 @@ pub(super) fn begin_hook_tx(shared: &Shared, core: &Arc<Core>) -> Result<bool, A
                 shared.tx_wait.as_secs()
             ))
         })?;
+    let generation = core.registry_generation();
+    let registry = core.registry();
     // (inside the runtime, which the transaction's task is spawned on)
-    let (tx, effects, worker) = handle.block_on(async { TxHandle::start(core) });
-    let ctx = TxContext::new(
-        core,
-        tx,
-        core.registry(),
-        shared.db_wait,
-        Some(worker.abort_handle()),
-    );
+    let (tx, effects, worker) = handle.block_on(async { TxHandle::start_killable(core) });
+    let ctx = TxContext::new(core, tx, generation, registry, shared.db_wait);
     CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     HOOK_TX.with(|h| {
         *h.borrow_mut() = Some(HookTx {

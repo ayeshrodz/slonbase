@@ -23,7 +23,11 @@ enum TxMessage {
 /// A transaction owned by its own task, so that writes can run from code that can't hold
 /// a borrow of the connection (request hooks of batches, JavaScript migrations).
 #[derive(Clone)]
-pub(crate) struct TxHandle(mpsc::Sender<TxMessage>);
+pub(crate) struct TxHandle {
+    sender: mpsc::Sender<TxMessage>,
+    /// Ends the transaction at once, and its connection with it (see [`TxHandle::kill`]).
+    kill: Arc<tokio::sync::Notify>,
+}
 
 fn transaction_gone() -> ApiError {
     ApiError::internal(anyhow::anyhow!("the transaction ended early"))
@@ -42,6 +46,18 @@ impl TxHandle {
         Self::start_holding(core, None)
     }
 
+    /// [`TxHandle::start`] for a transaction that may have to be [killed](TxHandle::kill) while a
+    /// statement is running: its connection's process is known, to be ended on the server.
+    pub(crate) fn start_killable(
+        core: &Arc<Core>,
+    ) -> (
+        TxHandle,
+        Arc<tokio::sync::Mutex<FileEffects>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        Self::start_inner(core, None, true)
+    }
+
     /// [`TxHandle::start`], keeping `held` (a lock, say) until the transaction's task ends:
     /// it is released after the commit or the rollback, even when the caller is gone by then.
     pub(crate) fn start_holding(
@@ -52,10 +68,29 @@ impl TxHandle {
         Arc<tokio::sync::Mutex<FileEffects>>,
         tokio::task::JoinHandle<()>,
     ) {
+        Self::start_inner(core, held, false)
+    }
+
+    fn start_inner(
+        core: &Arc<Core>,
+        held: Option<Box<dyn std::any::Any + Send>>,
+        killable: bool,
+    ) -> (
+        TxHandle,
+        Arc<tokio::sync::Mutex<FileEffects>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let effects = Arc::new(tokio::sync::Mutex::new(FileEffects::default()));
         let (sender, receiver) = mpsc::channel(1);
         // (the transaction's task is the caller's work: it writes under the same chain)
-        let work = run_transaction(core.clone(), receiver, effects.clone());
+        let kill = Arc::new(tokio::sync::Notify::new());
+        let work = run_transaction(
+            core.clone(),
+            receiver,
+            effects.clone(),
+            kill.clone(),
+            killable,
+        );
         let work = async move {
             work.await;
             drop(held);
@@ -66,7 +101,7 @@ impl TxHandle {
             Some(chain) => tokio::spawn(crate::origin::scope(chain, work)),
             None => tokio::spawn(work),
         };
-        (TxHandle(sender), effects, worker)
+        (TxHandle { sender, kill }, effects, worker)
     }
 
     /// Runs `f` in the transaction and returns its result.
@@ -86,7 +121,7 @@ impl TxHandle {
                 let _ = reply.send(f(tx, effects).await);
             })
         });
-        self.0
+        self.sender
             .send(TxMessage::Job(job))
             .await
             .map_err(|_| transaction_gone())?;
@@ -95,11 +130,18 @@ impl TxHandle {
 
     pub(crate) async fn commit(&self) -> Result<(), ApiError> {
         let (reply, result) = oneshot::channel();
-        self.0
+        self.sender
             .send(TxMessage::Commit(reply))
             .await
             .map_err(|_| transaction_gone())?;
         result.await.map_err(|_| transaction_gone())?
+    }
+
+    /// Ends the transaction now, without waiting for the statement it runs: the task drops it
+    /// (a rollback), has the server end the connection's process, and doesn't give the
+    /// connection back to the pool. The task has ended when its join handle does.
+    pub(crate) fn kill(&self) {
+        self.kill.notify_one();
     }
 }
 
@@ -109,33 +151,80 @@ async fn run_transaction(
     core: Arc<Core>,
     mut jobs: mpsc::Receiver<TxMessage>,
     effects: Arc<tokio::sync::Mutex<FileEffects>>,
+    kill: Arc<tokio::sync::Notify>,
+    killable: bool,
 ) {
     let mut client = match core.db().get().await {
         Ok(client) => client,
         Err(e) => return fail_all(jobs, ApiError::internal(describe_pool_error(e))).await,
     };
-    let tx = match client.transaction().await {
-        Ok(tx) => tx,
-        Err(e) => return fail_all(jobs, ApiError::internal(e.into())).await,
-    };
-    if let Err(e) = crate::origin::mark(&tx).await {
-        return fail_all(jobs, ApiError::internal(e.into())).await;
-    }
-    while let Some(message) = jobs.recv().await {
-        match message {
-            TxMessage::Job(job) => {
-                let mut effects = effects.lock().await;
-                if let Some(reply) = run_job(&tx, job, &mut effects, &mut jobs).await {
+    let killed = {
+        let tx = match client.transaction().await {
+            Ok(tx) => tx,
+            Err(e) => return fail_all(jobs, ApiError::internal(e.into())).await,
+        };
+        if let Err(e) = crate::origin::mark(&tx).await {
+            return fail_all(jobs, ApiError::internal(e.into())).await;
+        }
+        let pid: Option<i32> = if killable {
+            tx.query_one("SELECT pg_backend_pid()", &[])
+                .await
+                .ok()
+                .map(|row| row.get(0))
+        } else {
+            None
+        };
+        let killed = loop {
+            let message = tokio::select! {
+                biased;
+                _ = kill.notified() => break true,
+                message = jobs.recv() => message,
+            };
+            match message {
+                Some(TxMessage::Job(job)) => {
+                    let mut effects = effects.lock().await;
+                    let ran = tokio::select! {
+                        biased;
+                        _ = kill.notified() => break true,
+                        ran = run_job(&tx, job, &mut effects, &mut jobs) => ran,
+                    };
+                    if let Some(reply) = ran {
+                        let _ =
+                            reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
+                        return;
+                    }
+                }
+                Some(TxMessage::Commit(reply)) => {
                     let _ = reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
                     return;
                 }
+                None => break false,
             }
-            TxMessage::Commit(reply) => {
-                let _ = reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
-                return;
-            }
+        };
+        if killed {
+            end_process(&core, pid).await;
         }
+        killed
+    };
+    if killed {
+        // (a connection whose statement may still be running isn't for the next request)
+        let _ = deadpool_postgres::Object::take(client);
     }
+}
+
+/// Has the server end the process of a connection whose transaction was killed, from another
+/// connection (best effort: a pool with none free for a moment leaves it to the server, which
+/// ends the session when the statement is done).
+async fn end_process(core: &Core, pid: Option<i32>) {
+    let Some(pid) = pid else { return };
+    let ended = async {
+        let client = core.db().get().await.ok()?;
+        client
+            .execute("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .ok()
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), ended).await;
 }
 
 /// Runs `job`. While it runs, jobs that arrive are run too, on the same transaction, each with

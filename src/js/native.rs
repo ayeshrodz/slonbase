@@ -782,7 +782,11 @@ fn auth_record(
     collection: &str,
     id: &str,
 ) -> Result<AuthRecord, ApiError> {
-    let c = core.collection(collection)?;
+    // (the collection as the transaction has it, with what it changed)
+    let c = match super::migrate::current() {
+        Some(ctx) => ctx.collection(collection)?,
+        None => core.collection(collection)?,
+    };
     if !c.is_auth() {
         return Err(bad("The record isn't from an auth collection."));
     }

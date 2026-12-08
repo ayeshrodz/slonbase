@@ -275,6 +275,23 @@ routerAdd("POST", "/api/js/keep-one-then-throw", (e) => {
   e.json(200, { ok: true });
 });
 
+// a token's duration is the one the transaction just set on the collection
+routerAdd("POST", "/api/js/token-duration", (e) => {
+  let seconds = 0;
+  $app.runInTransaction((txApp) => {
+    const c = txApp.findCollectionByNameOrId("people");
+    c.verificationToken.duration = 123;
+    txApp.save(c);
+    const u = new Record(c);
+    u.set("email", "d@example.com");
+    u.setPassword("secret-pass-1");
+    txApp.save(u);
+    const payload = JSON.parse(atob(u.newVerificationToken().split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    seconds = payload.exp - Math.floor(Date.now() / 1000);
+  });
+  e.json(200, { seconds });
+});
+
 routerAdd("POST", "/api/js/truncate", (e) => {
   $app.runInTransaction((txApp) => {
     txApp.db().newQuery("TRUNCATE notes").execute();
@@ -327,6 +344,32 @@ async fn app_with(
     tempfile::TempDir,
     tempfile::TempDir,
 ) {
+    app_with_pool(
+        tdb,
+        source,
+        pool_size,
+        timeout_seconds,
+        memory_limit_mb,
+        db_wait_seconds,
+        None,
+    )
+    .await
+}
+
+async fn app_with_pool(
+    tdb: &TestDb,
+    source: &str,
+    pool_size: usize,
+    timeout_seconds: u64,
+    memory_limit_mb: usize,
+    db_wait_seconds: u64,
+    max_connections: Option<usize>,
+) -> (
+    std::sync::Arc<slonbase::app::App>,
+    String,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
     let hooks_dir = tempfile::tempdir().unwrap();
     std::fs::write(hooks_dir.path().join("main.pb.js"), source).unwrap();
     let mut ext = slonbase::Extensions::default();
@@ -344,7 +387,8 @@ async fn app_with(
     )
     .await
     .unwrap();
-    let (app, token, dir) = ready_app_with(tdb, ext).await;
+    let (app, token, dir) =
+        ready_app_configured(tdb, ext, |o| o.max_connections = max_connections).await;
     let bearer = format!("Bearer {token}");
     let (status, res) = request(
         &app,
@@ -485,19 +529,10 @@ async fn transactions_of_hooks_never_take_the_whole_pool() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let (app, token, _dir, _hooks) = app_with_hooks(&tdb, 32, 1, 0).await;
-    let bearer = format!("Bearer {token}");
-    let (_, status) = request(
-        &app,
-        "GET",
-        "/api/system/status",
-        &[("authorization", bearer.as_str())],
-        None,
-    )
-    .await;
-    let max = status["database"]["pool"]["max"].as_u64().unwrap() as usize;
-    // (the API's pool is a connection or so smaller than the one reported)
-    let most = (max / 2).max(1);
+    // 10 connections, 2 of them for jobs: an API pool of 8, so 4 transactions at once
+    let (app, token, _dir, _hooks) = app_with_pool(&tdb, HOOKS, 32, 1, 0, 0, Some(10)).await;
+    let most = 4;
+    let max = 10;
 
     let holders: Vec<_> = (0..most + 4)
         .map(|_| {
@@ -539,9 +574,9 @@ async fn transactions_of_hooks_never_take_the_whole_pool() {
             other => panic!("{other}: {res}"),
         }
     }
-    let cap = cap.expect("a call was refused");
-    assert!((1..=most).contains(&cap), "{cap} of a pool of {max}");
-    assert_eq!(served, cap, "pool max {max}");
+    // (the count is the one the message names too)
+    assert_eq!(cap, Some(most), "pool max {max}");
+    assert_eq!(served, most, "pool max {max}");
     assert_eq!(served + refused, most + 4);
 
     // the slots are free again
@@ -951,4 +986,108 @@ async fn lowering_the_backups_to_keep_in_a_transaction_prunes_them() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(left, vec!["auto_backup_20260103000000.zip".to_string()]);
+}
+
+/// A transaction ended by a timeout doesn't leave its statement running on a connection that the
+/// pool hands out again: the session is ended, and the next request doesn't wait behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timeout_ends_the_connection_of_the_transaction() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let started = std::time::Instant::now();
+    let (status, res) = request(&app, "POST", "/api/js/slow-hook", &[], None).await;
+    assert_ne!(status, StatusCode::OK, "{res}");
+    // (the statement sleeps for 10 s)
+    let busy = || async {
+        client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()
+                   AND (state = 'active' OR state LIKE 'idle in transaction%')
+                   AND query NOT LIKE 'LISTEN%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let mut now = busy().await;
+    for _ in 0..40 {
+        if now == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        now = busy().await;
+    }
+    assert_eq!(now, 0, "a statement is still running");
+    assert_eq!(doc_titles(&app, &token).await, Vec::<String>::new());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A token is made with the collection as the transaction has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_follows_the_collection_changed_in_the_transaction() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/token-duration", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let seconds = res["seconds"].as_i64().unwrap_or_default();
+    assert!((120..=124).contains(&seconds), "{res}");
+}
+
+/// Whether to prune is decided against the settings the transaction read, not the cache of this
+/// instance (which may have been updated, or not, by then).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_backups_to_keep_are_compared_with_the_stored_settings() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    // another instance raised the number to 5; this one still has 3
+    let changed = client
+        .execute(
+            "UPDATE _slonbase.params SET value = jsonb_set(value, '{cronMaxKeep}', '5')
+             WHERE key = 'settings:backups'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    for n in 1..=5 {
+        std::fs::write(
+            backups.join(format!("auto_backup_2026010{n}000000.zip")),
+            b"x",
+        )
+        .unwrap();
+    }
+    // saves the cached settings (3): the stored 5 becomes 3, which keeps three
+    let (status, res) = request(&app, "POST", "/api/js/settings-same", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let mut left = 5;
+    for _ in 0..100 {
+        left = std::fs::read_dir(&backups).unwrap().count();
+        if left == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(left, 3);
 }

@@ -612,9 +612,9 @@ pub fn apply(
     plan
 }
 
-/// Writes new files, each added to `written` as soon as it is stored (so that a write that is
-/// stopped midway, by a timeout, leaves the ones before it tracked); on failure, the ones this
-/// call wrote are removed again.
+/// Writes new files, each added to `written` before it is stored (so that a write that is
+/// stopped midway, by a timeout, leaves every file it may have stored tracked); on failure, the
+/// ones this call wrote are removed again.
 pub async fn write(
     storage: &Storage,
     plan: &mut FilePlan,
@@ -622,11 +622,13 @@ pub async fn write(
 ) -> Result<(), ApiError> {
     let start = written.len();
     for file in std::mem::take(&mut plan.new) {
+        // (tracked before it is written: a write that is stopped may still have stored it)
+        written.push(file);
+        let file = &written[written.len() - 1];
         if let Err(err) = storage.put(&file.key, file.data.clone()).await {
             discard_from(storage, written, start).await;
             return Err(ApiError::internal(err));
         }
-        written.push(file);
     }
     Ok(())
 }
@@ -1846,10 +1848,17 @@ mod tests {
                 let stored = on_disk(&dir.path().join("c").join(&folder));
                 let tracked = names_of(&written);
                 let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
-                assert!(
-                    lost <= 1,
+                assert_eq!(
+                    lost, 0,
                     "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
                 );
+                let temporary = std::fs::read_dir(dir.path().join("c").join(&folder))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+                    .count();
+                assert_eq!(temporary, 0, "stopped after {polls} polls");
                 partial |= (1..3).contains(&tracked.len());
                 if done {
                     break;

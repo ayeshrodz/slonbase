@@ -169,7 +169,7 @@ pub(crate) async fn patch_in(
     core: &Core,
     tx: &deadpool_postgres::Transaction<'_>,
     body: Map<String, Value>,
-) -> Result<Settings, ApiError> {
+) -> Result<(Settings, u32), ApiError> {
     lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
     let current = Settings::load(tx, core.secrets_key())
         .await
@@ -188,7 +188,8 @@ pub(crate) async fn patch_in(
     crate::realtime::notify(tx, "settings")
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
-    Ok(next)
+    // (and how many automatic backups were kept before: a lower number prunes at commit)
+    Ok((next, current.backups.cron_max_keep))
 }
 
 /// Merges `body` (sections of settings) into the current settings, validates and saves them

@@ -98,7 +98,7 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
-                let result = local.put(key, &data).await;
+                let result = local.put(key, data).await;
                 local.changed();
                 result
             }
@@ -345,25 +345,13 @@ impl Local {
         path
     }
 
-    async fn put(&self, key: &str, data: &[u8]) -> Result<()> {
+    async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         let path = self.path(key);
-        let dir = path.parent().context("key has no directory")?;
-        tokio::fs::create_dir_all(dir)
+        // (a task of its own: a write that the caller stops, by a timeout, still ends, with the
+        // file stored or none left, and no temporary file behind)
+        tokio::spawn(write_file(path, data))
             .await
-            .with_context(|| format!("failed to create {}", dir.display()))?;
-        let tmp = dir.join(format!(".tmp-{}", crate::ids::random_id(12)));
-        let result = async {
-            let mut file = tokio::fs::File::create(&tmp).await?;
-            file.write_all(data).await?;
-            file.sync_all().await?;
-            tokio::fs::rename(&tmp, &path).await?;
-            anyhow::Ok(())
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&tmp).await;
-        }
-        result.with_context(|| format!("failed to write {}", path.display()))
+            .context("the write was interrupted")?
     }
 
     pub fn root(&self) -> &Path {
@@ -401,6 +389,27 @@ pub(crate) fn file_chunks<R: tokio::io::AsyncRead + Unpin + Send>(
             Err(e) => Some((Err(e), file)),
         }
     })
+}
+
+/// Writes `data` to `path` through a temporary file in its directory, renamed once it is synced.
+async fn write_file(path: PathBuf, data: Bytes) -> Result<()> {
+    let dir = path.parent().context("key has no directory")?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("failed to create {}", dir.display()))?;
+    let tmp = dir.join(format!(".tmp-{}", crate::ids::random_id(12)));
+    let result = async {
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        file.write_all(&data).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&tmp, &path).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    result.with_context(|| format!("failed to write {}", path.display()))
 }
 
 #[cfg(test)]
