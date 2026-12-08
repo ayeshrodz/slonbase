@@ -368,6 +368,10 @@ fn carries_secrets(path: &str) -> bool {
         || path.starts_with("/api/files/token")
         || path.starts_with("/api/setup")
         || path.starts_with("/api/settings/apple/")
+        || path.starts_with("/api/team/keys")
+        // a saved job or automation answers once with the signing secret of its webhook
+        || path.starts_with("/api/crons")
+        || path.starts_with("/api/automations")
 }
 
 /// JSON answers below this size go out as they are.
@@ -839,6 +843,11 @@ mod tests {
             "/api/files/token",
             "/api/setup/finish",
             "/api/settings/apple/generate-client-secret",
+            "/api/team/keys",
+            "/api/crons",
+            "/api/crons/user:abc",
+            "/api/automations",
+            "/api/automations/user:abc",
         ] {
             assert!(carries_secrets(path), "{path}");
         }
