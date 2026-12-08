@@ -6,9 +6,10 @@
 //! retries, notices, history, roles and storage are the job's, and this module is what its
 //! type does. So everything that holds for a job holds for an automation.
 //!
-//! - **Steps** are the building blocks jobs already had (`http`, `sql`, `mail`, `cleanup`) and
-//!   four more: `query` (records of a collection), `condition` (stop unless something holds),
-//!   `email` (a template of the library) and `write` (create, update or delete a record). Each
+//! - **Steps** are the building blocks jobs already had (`http`, `sql`, `mail`, `cleanup`) and six
+//!   more: `query` (records of a collection), `condition` (stop unless something holds),
+//!   `email` (a template of the library), `write` (create, update or delete a record), `script`
+//!   (a function a hook file registered) and `webhook` (a signed JSON `POST`). Each
 //!   goes through the same service as everything else that does that work, with its rules:
 //!   public addresses only, the SQL console's policy, the limit on recipients, the record
 //!   service.

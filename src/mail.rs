@@ -298,7 +298,6 @@ pub fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Whether an SMTP host is this machine (`localhost` or a loopback address).
 /// How an SMTP connection uses TLS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SmtpTls {
@@ -338,6 +337,7 @@ fn smtp_tls(
     })
 }
 
+/// Whether an SMTP host is this machine (`localhost` or a loopback address).
 fn local_host(host: &str) -> bool {
     host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
         || host

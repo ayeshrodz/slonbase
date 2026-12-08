@@ -12,9 +12,6 @@ Their databases are created on the main installation's PostgreSQL server, or [co
 from any other PostgreSQL server. The main installation's **command center** shows and controls
 them all.
 
-> [!NOTE]
-> Projects are new in 0.2.
-
 ## How it works
 
 - **Databases.** Each project lives in a PostgreSQL database of its own, on the server the main
@@ -94,7 +91,8 @@ Measured with the scripts in [`bench/`](../bench/) (`footprint.mjs`; a release b
 - **Database connections** are 4 or 5 for each project (up to 5 once it serves requests), and
   about 5 for the main installation. Keep `max_connections` of PostgreSQL above 5 per project plus
   the main installation's, plus the connections of the other instances and of anything else that uses
-  the server (the table's 50 projects needed 255 at most, so 600 was set for the runs).
+  the server (the table's 50 projects needed 255 at most, so 600 was set for the runs). The
+  [scaling guide](scaling.md#the-connection-budget) has the budget for several instances.
 - Creating a project takes about 0.5 seconds, and 1.4 seconds with hooks (a project restarts when its
   hook files are written).
 
@@ -239,7 +237,7 @@ Without `--projects-path`, a command looks for the projects' files in the workin
 reports paths there, not the ones the service uses. Running servers start
 and stop projects created or deleted from the command line within moments.
 
-`--project <name>` runs the other offline commands on a project instead of the main
+`--project <name>` runs the other offline commands (`types` too) on a project instead of the main
 installation:
 
 ```sh
@@ -249,18 +247,21 @@ slonbase import-pocketbase /path/to/pb_data --project blog    # move a PocketBas
 
 ## API
 
-All endpoints need a superuser of the main installation.
+All endpoints need a superuser of the main installation. Any role can read; creating, changing
+and restarting a project is for admins and owners, and deleting one is for owners only (developers
+and viewers can't write). A viewer's overview leaves out where a project's database is
+(`server`, `database`, `role`), the mail host, and the detail of a failing status.
 
 | Endpoint | |
 |---|---|
-| `GET /api/projects` | The projects: `name`, `database`, `path`, `status`, `created`, `external`, `server` |
-| `GET /api/projects/overview` | Every installation (the main one first) with its status, database, pool, records, traffic (`requests`, `errors`, `avgMs`, `p95Ms`, `perMinute` for the last 60 minutes, `perHour` for the last 24 hours) and a configuration summary |
+| `GET /api/projects` | The projects: `name`, `database`, `hosts`, `path`, `role`, `status`, `statusDetail`, `created`, `external`, `server` |
+| `GET /api/projects/overview` | Every installation (the main one first) with its status (`degraded` when its numbers couldn't be read, or took more than 4 seconds), database, pool, records, traffic (`requests`, `errors`, `avgMs`, `p95Ms`, `perMinute` for the last 60 minutes, `perHour` for the last 24 hours) and a configuration summary |
 | `GET /api/projects/{name}` | One project |
 | `POST /api/projects` | Create a project: `{"name", "superuserEmail", "superuserPassword", "ownRole"}`, or connect a database with `"databaseUrl"` |
 | `PATCH /api/projects/{name}` | Set its host names: `{"hosts": [...]}` |
 | `GET /api/projects/{name}/settings` | A project's settings (passwords and secrets left out) |
 | `PATCH /api/projects/{name}/settings` | Change a project's settings, as its own `PATCH /api/settings` |
-| `POST /api/projects/{name}/restart` | Restart a project (its hooks are loaded again, its connections opened afresh) |
+| `POST /api/projects/{name}/restart` | Restart a project on the instance that answers (its hooks are loaded again, its connections opened afresh); with several instances, other instances aren't restarted |
 | `DELETE /api/projects/{name}?confirm={name}` | Delete a project (`&backup=false` skips the backup); answers `{"backup", "files", "databaseKept"}` |
 
 ```sh
@@ -281,7 +282,8 @@ A project's `status` is one of:
 - `ready`;
 - `starting`, with the reason in `statusDetail` (for example, its database is unreachable or its
   hooks failed to load);
-- `setup`.
+- `setup`;
+- `degraded`, only in the overview: its numbers couldn't be read in time.
 
 **Deleting a project drops its database**, so the name must be repeated (`confirm`). Before
 that, slonbase backs the project up (`pre-delete-<time>.zip`). If the backup fails, nothing is

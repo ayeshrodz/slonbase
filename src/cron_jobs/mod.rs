@@ -123,7 +123,7 @@ pub struct JobDef {
     pub name: String,
     pub enabled: bool,
     pub expression: String,
-    /// The type of job (`cleanup`).
+    /// The type of job (`cleanup`, `http`, `mail`, `sql` or `steps`).
     #[serde(rename = "type")]
     pub kind: String,
     pub config: Value,
