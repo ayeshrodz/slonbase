@@ -1777,6 +1777,31 @@ async fn client_auth(
 mod tests {
     use super::*;
 
+    /// Waits, a few seconds at most, until the folder has no temporary file and its files stay the
+    /// same for a moment: a write or removal that was stopped runs on in its own task, and on a busy
+    /// machine it can still be under way when the test looks.
+    async fn settled(dir: &std::path::Path) {
+        let all = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        };
+        let mut last = all(dir);
+        for _ in 0..150 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let now = all(dir);
+            if now == last && !now.iter().any(|n| n.starts_with(".tmp-")) {
+                return;
+            }
+            last = now;
+        }
+    }
+
     /// The names of the stored files under `dir` (without the temporary ones).
     fn on_disk(dir: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -1831,8 +1856,8 @@ mod tests {
         let storage = Storage::local(dir.path());
         let mut partial = false;
         // (a busy machine can run past every stopping point between two files in one sweep:
-        // sweep again, a few times, before saying none was stopped there)
-        for round in 0..5 {
+        // sweep again, up to 20 times, before saying none was stopped there)
+        for round in 0..20 {
             if partial {
                 break;
             }
@@ -1844,7 +1869,7 @@ mod tests {
                 };
                 let mut written = Vec::new();
                 let done = stopped_after(write(&storage, &mut plan, &mut written), polls).await;
-                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                settled(&dir.path().join("c").join(&folder)).await;
                 let stored = on_disk(&dir.path().join("c").join(&folder));
                 let tracked = names_of(&written);
                 let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
@@ -1875,8 +1900,8 @@ mod tests {
         let storage = Storage::local(dir.path());
         let mut partial = false;
         // (a busy machine can run past every stopping point between two files in one sweep:
-        // sweep again, a few times, before saying none was stopped there)
-        for round in 0..5 {
+        // sweep again, up to 20 times, before saying none was stopped there)
+        for round in 0..20 {
             if partial {
                 break;
             }
@@ -1889,7 +1914,7 @@ mod tests {
                 let mut written = Vec::new();
                 write(&storage, &mut plan, &mut written).await.unwrap();
                 let done = stopped_after(discard_from(&storage, &mut written, 0), polls).await;
-                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                settled(&dir.path().join("c").join(&folder)).await;
                 let stored = on_disk(&dir.path().join("c").join(&folder));
                 let tracked = names_of(&written);
                 let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
