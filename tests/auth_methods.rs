@@ -94,11 +94,12 @@ impl Env {
         .await
     }
 
-    /// Waits for an email to `to` sent after the first `skip` emails.
+    /// Waits for an email to `to` sent after the first `skip` emails. The mail is sent in the
+    /// background, so on a busy machine it can take a while: it is waited for by the clock, long
+    /// enough that only an email that is never sent fails.
     async fn mail_after(&self, skip: usize, to: &str) -> slonbase::mail::Message {
-        for _ in 0..100 {
-            if let Some(m) = self
-                .mailer
+        let find = || {
+            self.mailer
                 .sent
                 .lock()
                 .unwrap()
@@ -106,12 +107,17 @@ impl Env {
                 .skip(skip)
                 .rev()
                 .find(|m| m.to == to)
-            {
-                return m.clone();
+                .cloned()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            if let Some(m) = find() {
+                return m;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("no email sent to {to}");
+        // (once more: the mail may have come in during the last sleep)
+        find().unwrap_or_else(|| panic!("no email sent to {to}"))
     }
 
     fn mail_count(&self) -> usize {
