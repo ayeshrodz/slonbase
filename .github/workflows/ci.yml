@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # every major version the docs promise, 14 (the oldest) up to the newest, when everything
+        # every major version the docs promise, 15 (the oldest) up to the newest, when everything
         # runs; otherwise the two ends, which is where versions differ
         postgres: ${{ fromJSON(needs.plan.outputs.postgres) }}
     services:

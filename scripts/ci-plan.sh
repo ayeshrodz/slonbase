@@ -73,10 +73,10 @@ plan() {
   esac
   if [ "$release" = 1 ]; then full=true; reason="a release: the version in Cargo.toml has no tag yet"; fi
 
-  local postgres='["14","18"]'
+  local postgres='["15","18"]'
   if [ "$full" = true ]; then
     code=true; web=true
-    postgres='["14","15","16","17","18"]'
+    postgres='["15","16","17","18"]'
   fi
   if [ -z "$reason" ]; then
     if [ "$code" = true ]; then reason="code changed: the oldest and the newest PostgreSQL"
@@ -92,7 +92,7 @@ if [ "${1:-}" = --test ]; then
     got="$(printf '%s\n' "$@" | CI_EVENT="$event" CI_RELEASE="$release" "$0" | sed -n 's/^\(full\|code\|web\|postgres\)=//p' | tr '\n' ' ' | sed 's/ $//')"
     if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: wanted [$want], got [$got]"; failed=1; fi
   }
-  two='["14","18"]'; all='["14","15","16","17","18"]'
+  two='["15","18"]'; all='["15","16","17","18"]'
   check "a documentation page" pull_request 0 "false false true $two" docs/api.md
   check "the page and its tests" pull_request 0 "false false true $two" site/index.html site/test/check.mjs
   check "a benchmark result" pull_request 0 "false false false $two" bench/published/2.7.1/slonbase.json README.md
