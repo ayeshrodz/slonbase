@@ -55,8 +55,10 @@ fn bcrypt_cost(c: &Collection) -> u32 {
 fn rehash_in_background(core: &Arc<Core>, c: &Collection, id: &str, plain: &str, old: String) {
     // bcrypt looks only at a password's first 72 bytes (71 and a terminator), so a longer one
     // can match a stored hash of another password with the same start: storing it under
-    // Argon2id, which reads all of it, would replace the real password.
-    if plain.len() > 71 || !crate::passwords::needs_rehash(&old) {
+    // Argon2id, which reads all of it, would replace the real password. An Argon2id hash has no
+    // such limit, and its cost can be raised whatever the length.
+    let bcrypt = !old.starts_with("$argon2");
+    if (bcrypt && plain.len() > 71) || !crate::passwords::needs_rehash(&old) {
         return;
     }
     crate::passwords::REHASHES_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

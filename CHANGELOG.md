@@ -16,6 +16,11 @@ changes, listed in its **Upgrading** section.
   provider without `extra.jwksURL`, or with a plain `http://` URL, was reported for every auth
   collection except the superusers, which were skipped altogether. Their rules stay fixed, so the
   open-rule checks still skip them.
+- **Argon2id hashes of long passwords are brought up to the configured cost.** After a correct
+  sign-in a hash is rewritten when it is bcrypt, or Argon2id with less memory or fewer passes than
+  the setting, but a password over 71 bytes was skipped in both cases. The cut-off is only needed
+  for bcrypt, which reads 72 bytes, so it now applies to bcrypt hashes alone. The docs say that
+  bcrypt hashes of such passwords stay bcrypt until the password is changed.
 
 ### Fixed
 

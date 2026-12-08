@@ -151,6 +151,31 @@ async fn bcrypt_hashes_become_argon2id_on_login() {
     assert_eq!(started(), 1, "no rewrite for a long password");
     assert_eq!(stored(&tdb).await, legacy);
 
+    // An Argon2id hash has no such limit: a long password's hash is brought up to a higher cost
+    // like any other (1 MiB now, 2 MiB asked for).
+    let long = "y".repeat(100);
+    let weak = slonbase::passwords::hash(long.clone(), 4).await.unwrap();
+    assert!(weak.starts_with("$argon2id$v=19$m=1024,"), "{weak}");
+    client
+        .execute(
+            "UPDATE slonbase.users SET password = $1 WHERE email = 'a@example.com'",
+            &[&weak],
+        )
+        .await
+        .unwrap();
+    slonbase::passwords::configure(&SecurityConfig {
+        password_hash: Some(PasswordHash::Argon2id),
+        argon2_memory_mib: Some(2),
+        ..SecurityConfig::default()
+    });
+    assert_eq!(login(&app, &long).await.0, StatusCode::OK);
+    wait_for_rewrites().await;
+    assert_eq!(started(), 2, "one more rewrite, for the long password");
+    let raised = stored(&tdb).await;
+    assert!(raised.starts_with("$argon2id$v=19$m=2048,"), "{raised}");
+    assert_eq!(login(&app, &long).await.0, StatusCode::OK);
+    assert_eq!(login(&app, "y").await.0, StatusCode::BAD_REQUEST);
+
     slonbase::passwords::configure(&SecurityConfig::default());
     tdb.drop_db().await;
 }
