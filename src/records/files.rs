@@ -1828,25 +1828,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::local(dir.path());
         let mut partial = false;
-        for polls in 0..200 {
-            let folder = format!("r{polls}");
-            let mut plan = FilePlan {
-                new: new_files(&folder, 3),
-                removed: Vec::new(),
-            };
-            let mut written = Vec::new();
-            let done = stopped_after(write(&storage, &mut plan, &mut written), polls).await;
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            let stored = on_disk(&dir.path().join("c").join(&folder));
-            let tracked = names_of(&written);
-            let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
-            assert!(
-                lost <= 1,
-                "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
-            );
-            partial |= (1..3).contains(&tracked.len());
-            if done {
+        // (a busy machine can run past every stopping point between two files in one sweep:
+        // sweep again, a few times, before saying none was stopped there)
+        for round in 0..5 {
+            if partial {
                 break;
+            }
+            for polls in 0..200 {
+                let folder = format!("r{round}-{polls}");
+                let mut plan = FilePlan {
+                    new: new_files(&folder, 3),
+                    removed: Vec::new(),
+                };
+                let mut written = Vec::new();
+                let done = stopped_after(write(&storage, &mut plan, &mut written), polls).await;
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                let stored = on_disk(&dir.path().join("c").join(&folder));
+                let tracked = names_of(&written);
+                let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
+                assert!(
+                    lost <= 1,
+                    "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
+                );
+                partial |= (1..3).contains(&tracked.len());
+                if done {
+                    break;
+                }
             }
         }
         assert!(partial, "no run was stopped between two files");
@@ -1858,26 +1865,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::local(dir.path());
         let mut partial = false;
-        for polls in 0..200 {
-            let folder = format!("r{polls}");
-            let mut plan = FilePlan {
-                new: new_files(&folder, 3),
-                removed: Vec::new(),
-            };
-            let mut written = Vec::new();
-            write(&storage, &mut plan, &mut written).await.unwrap();
-            let done = stopped_after(discard_from(&storage, &mut written, 0), polls).await;
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            let stored = on_disk(&dir.path().join("c").join(&folder));
-            let tracked = names_of(&written);
-            let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
-            assert_eq!(
-                lost, 0,
-                "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
-            );
-            partial |= (1..3).contains(&tracked.len());
-            if done {
+        // (a busy machine can run past every stopping point between two files in one sweep:
+        // sweep again, a few times, before saying none was stopped there)
+        for round in 0..5 {
+            if partial {
                 break;
+            }
+            for polls in 0..200 {
+                let folder = format!("r{round}-{polls}");
+                let mut plan = FilePlan {
+                    new: new_files(&folder, 3),
+                    removed: Vec::new(),
+                };
+                let mut written = Vec::new();
+                write(&storage, &mut plan, &mut written).await.unwrap();
+                let done = stopped_after(discard_from(&storage, &mut written, 0), polls).await;
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                let stored = on_disk(&dir.path().join("c").join(&folder));
+                let tracked = names_of(&written);
+                let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
+                assert_eq!(
+                    lost, 0,
+                    "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
+                );
+                partial |= (1..3).contains(&tracked.len());
+                if done {
+                    break;
+                }
             }
         }
         assert!(partial, "no run was stopped between two files");
