@@ -8,6 +8,10 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.7.4] - 2026-12-08
+
+**Security fixes, and PostgreSQL 14 deprecated.** Answers that carry a new secret are never compressed, long Argon2id passwords are brought up to the configured cost, and HSTS covers the dashboard as well as the API. PostgreSQL 14 is deprecated: this release still runs on it and logs a warning, and 2.8.0 will refuse it. The installer leaves PostgreSQL out on Fedora and RHEL when given a database, and a new `config.toml` keeps the folders the setup ran with.
+
 ### Security
 
 - **`serde_json` updated to 1.0.157**, which fixes RUSTSEC-2026-0649: deserializing a `RawValue` from
@@ -2710,7 +2714,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...HEAD
+[2.7.4]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3...v2.7.4
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
