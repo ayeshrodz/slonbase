@@ -3,6 +3,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -58,6 +59,7 @@ impl Storage {
             // when the settings replaced it, is never taken for current)
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             changes: Default::default(),
+            writes: Default::default(),
         })
     }
 
@@ -200,6 +202,8 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
+                // (a write that is still under way ends first, or it would store the file after)
+                local.finish_write(key).await;
                 let result = tokio::fs::remove_file(local.path(key)).await;
                 local.changed();
                 match result {
@@ -330,6 +334,10 @@ pub struct Local {
     /// usage figures know when they are out of date (see `storage_info`).
     changes: std::sync::atomic::AtomicU64,
     id: u64,
+    /// The writes under way, by key: a task that was started goes on when its caller is stopped,
+    /// so a delete of the key waits for it (see [`Local::put`]).
+    writes:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Receiver<()>>>>,
 }
 
 impl Local {
@@ -348,10 +356,30 @@ impl Local {
     async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         let path = self.path(key);
         // (a task of its own: a write that the caller stops, by a timeout, still ends, with the
-        // file stored or none left, and no temporary file behind)
-        tokio::spawn(write_file(path, data))
-            .await
-            .context("the write was interrupted")?
+        // file stored or none left, and no temporary file behind; a delete of the key waits for it)
+        let (ended_by, ended) = tokio::sync::watch::channel(());
+        self.writes
+            .lock()
+            .expect("writes lock")
+            .insert(key.to_string(), ended);
+        let (writes, key) = (self.writes.clone(), key.to_string());
+        tokio::spawn(async move {
+            let result = write_file(path, data).await;
+            writes.lock().expect("writes lock").remove(&key);
+            drop(ended_by);
+            result
+        })
+        .await
+        .context("the write was interrupted")?
+    }
+
+    /// Waits (a few seconds at most) for a write of `key` that is under way.
+    async fn finish_write(&self, key: &str) {
+        let ended = self.writes.lock().expect("writes lock").get(key).cloned();
+        if let Some(mut ended) = ended {
+            // (the sender is dropped when the write ends, which is an error here)
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ended.changed()).await;
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -402,6 +430,8 @@ async fn write_file(path: PathBuf, data: Bytes) -> Result<()> {
         let mut file = tokio::fs::File::create(&tmp).await?;
         file.write_all(&data).await?;
         file.sync_all().await?;
+        #[cfg(test)]
+        pause_for_tests(&path).await;
         tokio::fs::rename(&tmp, &path).await?;
         anyhow::Ok(())
     }
@@ -410,6 +440,24 @@ async fn write_file(path: PathBuf, data: Bytes) -> Result<()> {
         let _ = tokio::fs::remove_file(&tmp).await;
     }
     result.with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Tests hold a write whose path contains the name, before its rename, until a permit is added.
+#[cfg(test)]
+pub(crate) static PAUSES: std::sync::Mutex<Vec<(String, Arc<tokio::sync::Semaphore>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+async fn pause_for_tests(path: &Path) {
+    let gate = PAUSES
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(name, _)| path.to_string_lossy().contains(name.as_str()))
+        .map(|(_, gate)| gate.clone());
+    if let Some(gate) = gate {
+        gate.acquire().await.unwrap().forget();
+    }
 }
 
 #[cfg(test)]

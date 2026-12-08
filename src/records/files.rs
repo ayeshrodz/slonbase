@@ -1922,6 +1922,60 @@ mod tests {
         Multipart::from_request(request, &()).await.unwrap()
     }
 
+    /// A write that was stopped and is still under way when the files are removed is waited for:
+    /// it doesn't store its file after they were deleted, nor leave a temporary one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_waits_for_a_stopped_write_that_is_still_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        crate::storage::PAUSES
+            .lock()
+            .unwrap()
+            .push(("paused-write".to_string(), gate.clone()));
+        let folder = dir.path().join("c").join("paused-write");
+        let mut plan = FilePlan {
+            new: new_files("paused-write", 1),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        {
+            let mut future = Box::pin(write(&storage, &mut plan, &mut written));
+            // (until the file is written to its temporary name: the write is held before the rename)
+            loop {
+                let _ = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                let held = std::fs::read_dir(&folder)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with(".tmp-"));
+                if held {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            }
+        }
+        // (stopped; the write goes on, and is let through while the removal waits for it)
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            gate.add_permits(1);
+        };
+        tokio::join!(discard_from(&storage, &mut written, 0), release);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        crate::storage::PAUSES.lock().unwrap().clear();
+        let left: Vec<String> = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+        assert!(written.is_empty());
+    }
+
     #[tokio::test]
     async fn a_file_past_its_cap_is_cut_as_it_is_read() {
         let data: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();

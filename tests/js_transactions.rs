@@ -292,6 +292,21 @@ routerAdd("POST", "/api/js/token-duration", (e) => {
   e.json(200, { seconds });
 });
 
+// catches the timeout of a statement inside the transaction, and says when
+routerAdd("POST", "/api/js/catch-timeout", (e) => {
+  let caughtAt = 0;
+  try {
+    $app.runInTransaction((txApp) => {
+      try {
+        txApp.db().newQuery("SELECT pg_sleep(10)").execute();
+      } catch (_) {
+        caughtAt = Date.now();
+      }
+    });
+  } catch (_) {}
+  e.json(200, { caughtAt });
+});
+
 routerAdd("POST", "/api/js/truncate", (e) => {
   $app.runInTransaction((txApp) => {
     txApp.db().newQuery("TRUNCATE notes").execute();
@@ -1009,7 +1024,7 @@ async fn a_timeout_ends_the_connection_of_the_transaction() {
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity
                  WHERE datname = current_database() AND pid <> pg_backend_pid()
-                   AND (state = 'active' OR state LIKE 'idle in transaction%')
+                   AND ((state = 'active' AND query LIKE '%pg_sleep%') OR state LIKE 'idle in transaction%')
                    AND query NOT LIKE 'LISTEN%'",
                 &[],
             )
@@ -1090,4 +1105,70 @@ async fn the_backups_to_keep_are_compared_with_the_stored_settings() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(left, 3);
+}
+
+/// The error of a timed out call isn't given to the callback before the statement is gone from
+/// the server: what runs after it is caught finds no session of the database busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    // (the server is told a moment late, as on a busy one)
+    slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(400, std::sync::atomic::Ordering::Relaxed);
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let poller = {
+        let watching = watching.clone();
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while watching.load(std::sync::atomic::Ordering::Relaxed) {
+                let started = now_ms();
+                let busy: i64 = client
+                    .query_one(
+                        "SELECT count(*) FROM pg_stat_activity
+                         WHERE datname = current_database() AND pid <> pg_backend_pid()
+                           AND ((state = 'active' AND query LIKE '%pg_sleep%') OR state LIKE 'idle in transaction%')
+                           AND query NOT LIKE 'LISTEN%'",
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                seen.push((started, busy));
+            }
+            seen
+        })
+    };
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // (a moment for the last samples)
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    watching.store(false, std::sync::atomic::Ordering::Relaxed);
+    let seen = poller.await.unwrap();
+    let caught_at = res["caughtAt"].as_i64().unwrap();
+    assert!(caught_at > 0, "{res}");
+    assert!(
+        seen.iter().any(|(_, busy)| *busy > 0),
+        "the statement was never seen running"
+    );
+    let late: Vec<_> = seen
+        .iter()
+        .filter(|(started, busy)| *started >= caught_at && *busy > 0)
+        .collect();
+    assert!(
+        late.is_empty(),
+        "still busy after the error was caught at {caught_at}: {late:?}"
+    );
 }

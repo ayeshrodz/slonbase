@@ -12,6 +12,12 @@ use serde::Serialize;
 
 use crate::config::DatabaseConfig;
 
+/// Tests make ending the session of a killed transaction slow (milliseconds), to show that what
+/// waits for it does.
+#[doc(hidden)]
+pub static SLOW_KILL_MS_FOR_TESTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// Oldest supported PostgreSQL major version (15; 14 reached its end of life in November 2026).
 pub const MIN_SERVER_VERSION_NUM: i32 = 150_000;
 

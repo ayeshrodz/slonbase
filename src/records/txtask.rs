@@ -27,6 +27,8 @@ pub(crate) struct TxHandle {
     sender: mpsc::Sender<TxMessage>,
     /// Ends the transaction at once, and its connection with it (see [`TxHandle::kill`]).
     kill: Arc<tokio::sync::Notify>,
+    /// Resolves when the task has ended, its connection settled (its sender is dropped then).
+    ended: tokio::sync::watch::Receiver<()>,
 }
 
 fn transaction_gone() -> ApiError {
@@ -84,12 +86,14 @@ impl TxHandle {
         let (sender, receiver) = mpsc::channel(1);
         // (the transaction's task is the caller's work: it writes under the same chain)
         let kill = Arc::new(tokio::sync::Notify::new());
+        let (ended_by, ended) = tokio::sync::watch::channel(());
         let work = run_transaction(
             core.clone(),
             receiver,
             effects.clone(),
             kill.clone(),
             killable,
+            ended_by,
         );
         let work = async move {
             work.await;
@@ -101,7 +105,15 @@ impl TxHandle {
             Some(chain) => tokio::spawn(crate::origin::scope(chain, work)),
             None => tokio::spawn(work),
         };
-        (TxHandle { sender, kill }, effects, worker)
+        (
+            TxHandle {
+                sender,
+                kill,
+                ended,
+            },
+            effects,
+            worker,
+        )
     }
 
     /// Runs `f` in the transaction and returns its result.
@@ -143,6 +155,14 @@ impl TxHandle {
     pub(crate) fn kill(&self) {
         self.kill.notify_one();
     }
+
+    /// Waits, for `limit` at most, until the task has ended (after a [kill](TxHandle::kill): the
+    /// server has been told to end the session and the connection is out of the pool).
+    pub(crate) async fn ended(&self, limit: std::time::Duration) {
+        let mut ended = self.ended.clone();
+        // (the sender is dropped when the task ends, which is an error here)
+        let _ = tokio::time::timeout(limit, ended.changed()).await;
+    }
 }
 
 /// Owns the connection and transaction and runs the jobs sent to it, in order.
@@ -153,6 +173,7 @@ async fn run_transaction(
     effects: Arc<tokio::sync::Mutex<FileEffects>>,
     kill: Arc<tokio::sync::Notify>,
     killable: bool,
+    _ended_by: tokio::sync::watch::Sender<()>,
 ) {
     let mut client = match core.db().get().await {
         Ok(client) => client,
@@ -217,6 +238,10 @@ async fn run_transaction(
 /// ends the session when the statement is done).
 async fn end_process(core: &Core, pid: Option<i32>) {
     let Some(pid) = pid else { return };
+    let slow = crate::db::SLOW_KILL_MS_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed);
+    if slow > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
+    }
     let ended = async {
         let client = core.db().get().await.ok()?;
         client

@@ -302,14 +302,14 @@ impl TxContext {
             None => handle.block_on(call),
             Some(limit) => handle
                 .block_on(async { tokio::time::timeout(limit, call).await })
-                .unwrap_or_else(|_| Err(self.timed_out(limit))),
+                .unwrap_or_else(|_| Err(self.timed_out(handle, limit))),
         }
     }
 
     /// A call took longer than `hooks.db_wait_seconds`: the transaction ends here, rolled back
     /// (a write that is dropped may still go through, which the rollback undoes), and every
     /// call after it fails.
-    fn timed_out(&self, limit: std::time::Duration) -> ApiError {
+    fn timed_out(&self, handle: &tokio::runtime::Handle, limit: std::time::Duration) -> ApiError {
         let err = bad(format!(
             "The database didn't answer within hooks.db_wait_seconds ({} s): the transaction \
              was rolled back.",
@@ -318,6 +318,9 @@ impl TxContext {
         self.state.lock().expect("state lock").failed = Some(err.clone());
         // (a hook's transaction only: the statement may still be running)
         self.tx.kill();
+        // (not before the server was told to end the session and the connection is out of the
+        // pool: a callback that catches the error can't go on while the statement still runs)
+        handle.block_on(self.tx.ended(std::time::Duration::from_secs(3)));
         err
     }
 
