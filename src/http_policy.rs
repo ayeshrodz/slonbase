@@ -71,9 +71,34 @@ fn open_in_maintenance(method: &axum::http::Method, path: &str) -> bool {
             && path.starts_with("/api/branding/assets/"))
 }
 
+/// `Strict-Transport-Security` for a year, for every subdomain too.
+const HSTS: &str = "max-age=31536000; includeSubDomains";
+
+/// Whether answers carry [`HSTS`]: the setting is on and the application URL is `https://`.
+/// A project served under a path of the main host (`/p/{name}/`) never sends it: the header
+/// is about the whole host, which the main installation's own answers speak for.
+fn hsts_on(settings: &crate::settings::Settings, request: &Request) -> bool {
+    let under_a_path = request
+        .extensions()
+        .get::<crate::projects::Routed>()
+        .is_some_and(|routed| !routed.base.is_empty());
+    !under_a_path && settings.security.hsts && settings.meta.app_url.starts_with("https://")
+}
+
 pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     if !request.uri().path().starts_with("/api/") {
-        return next.run(request).await;
+        // the dashboard and its assets get the header as well (the rest is for the API)
+        let hsts = app
+            .core()
+            .is_ok_and(|core| hsts_on(&core.settings(), &request));
+        let mut response = next.run(request).await;
+        if hsts {
+            response.headers_mut().insert(
+                header::STRICT_TRANSPORT_SECURITY,
+                HeaderValue::from_static(HSTS),
+            );
+        }
+        return response;
     }
     let Ok(core) = app.core() else {
         return next.run(request).await;
@@ -180,8 +205,7 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         }
     }
 
-    let https = settings.meta.app_url.starts_with("https://");
-    let hsts = security.hsts && https;
+    let hsts = hsts_on(&settings, &request);
     let mut response = next.run(request).await;
     let h = response.headers_mut();
     if let Some(origin) = allowed {
@@ -199,7 +223,7 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
     if hsts {
         h.insert(
             header::STRICT_TRANSPORT_SECURITY,
-            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+            HeaderValue::from_static(HSTS),
         );
     }
     response

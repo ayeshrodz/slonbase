@@ -364,21 +364,27 @@ async fn security_settings() {
 
     // HTTPS only, when the application URL is https
     settings(&app, &token, json!({ "security": { "hsts": true } })).await;
-    let (_, headers, _) = get("/api/health", &[]).await;
-    assert!(headers.get("strict-transport-security").is_none(), "http");
+    for uri in ["/api/health", "/", "/_/"] {
+        let (_, headers, _) = get(uri, &[]).await;
+        assert!(
+            headers.get("strict-transport-security").is_none(),
+            "http {uri}"
+        );
+    }
     settings(
         &app,
         &token,
         json!({ "meta": { "appURL": "https://api.example.com" } }),
     )
     .await;
-    let (_, headers, _) = get("/api/health", &[]).await;
-    assert!(
-        headers["strict-transport-security"]
-            .to_str()
-            .unwrap()
-            .starts_with("max-age=31536000")
-    );
+    // the API, the redirect to the dashboard, and the dashboard itself (page and assets)
+    for uri in ["/api/health", "/", "/_/", "/_/app.css"] {
+        let (_, headers, _) = get(uri, &[]).await;
+        assert_eq!(
+            headers["strict-transport-security"], "max-age=31536000; includeSubDomains",
+            "{uri}"
+        );
+    }
 
     // maintenance: superusers only
     settings(

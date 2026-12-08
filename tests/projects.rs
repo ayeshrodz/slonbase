@@ -1544,3 +1544,71 @@ async fn project_console_ignores_the_main_console_login() {
     )
     .await;
 }
+
+/// HSTS covers a whole host: a project served under a path of the main host doesn't send it
+/// (only the main installation's own answers and a project on a host of its own do).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_under_a_path_sends_no_hsts() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "shop", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+            "hosts": ["shop.example.com"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, project_token) = sign_in(&app, "/p/shop", PROJECT_EMAIL, PROJECT_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    let patch = |token: String, uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let bearer = format!("Bearer {token}");
+            let (status, res) = request(
+                &app,
+                "PATCH",
+                uri,
+                &[("authorization", bearer.as_str())],
+                Some(json!({
+                    "meta": { "appURL": "https://app.example.com" },
+                    "security": { "hsts": true },
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+        }
+    };
+    patch(token.clone(), "/api/settings").await;
+    patch(project_token, "/p/shop/api/settings").await;
+
+    let hsts = async |uri: &str, host: &str| {
+        let (status, headers, _) =
+            raw_request(&app, "GET", uri, &[("host", host)], Vec::new()).await;
+        assert!(
+            status.is_success() || status.is_redirection(),
+            "{uri}: {status}"
+        );
+        headers
+            .get("strict-transport-security")
+            .map(|v| v.to_str().unwrap().to_string())
+    };
+    let full = Some("max-age=31536000; includeSubDomains".to_string());
+    // the main installation
+    assert_eq!(hsts("/api/health", "app.example.com").await, full);
+    assert_eq!(hsts("/_/", "app.example.com").await, full);
+    // the project under a path of that host: none, for its API and its dashboard
+    assert_eq!(hsts("/p/shop/api/health", "app.example.com").await, None);
+    assert_eq!(hsts("/p/shop/_/", "app.example.com").await, None);
+    // the project on a host of its own
+    assert_eq!(hsts("/api/health", "shop.example.com").await, full);
+    assert_eq!(hsts("/_/", "shop.example.com").await, full);
+}
