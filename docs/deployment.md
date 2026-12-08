@@ -130,28 +130,15 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 
 ## Several instances
 
-Any number of slonbase instances can share one database behind a load balancer, with no sticky
-sessions: a token issued by one instance is accepted by all, and realtime events, collection
-changes, settings, rate limits and backup restores reach every instance through PostgreSQL. Cron
-jobs (including automatic backups) run on one instance per scheduled minute, and migrations run
-once. Nothing connects them but the database: instances that use the same `database.url` find each
-other and appear on **Health → Instances** within 20 seconds, each with its host name, version,
-uptime, memory and pool use ([how it works](scaling.md#how-instances-find-each-other)). Three
-things to plan for:
+Any number of slonbase instances can share one PostgreSQL database behind a load balancer, with no
+sticky sessions. Realtime, schema changes, settings, rate limits, cron jobs and migrations are all
+coordinated through the database. Instances that use the same `database.url` find each other and
+appear on **Health → Instances** within 20 seconds. Files (use S3 or a shared volume), JavaScript
+hooks, migrations and the settings encryption key must match on every instance.
 
-- **Files** are local to an instance by default: use S3 storage, or one directory shared by every
-  instance. Health warns when instances share a database but not their files.
-- **Connections:** N instances and P projects use up to N × (18 + 5 × P) PostgreSQL connections,
-  against the server's `max_connections` (100 by default). Lower the pools, raise the limit, or use
-  PgBouncer.
-- **Upgrades:** stop all instances, start the new version, as for any upgrade with a migration.
-  Rolling upgrades are not supported.
-
-The [scaling guide](scaling.md) has the five tested layouts with diagrams (one instance, projects
-on several servers, a load balancer, PgBouncer, managed failover), the connection table, balancer
-recipes for nginx, HAProxy and PgBouncer, how sign-in and sign-out behave across instances, and the
-limits. Also per instance: JavaScript hooks and migrations (deploy the same files everywhere) and
-the settings encryption key (the same on every instance).
+See the [scaling guide](scaling.md) for the tested layouts (load balancer, PgBouncer, projects on
+other servers, managed failover), the [connection budget](scaling.md#the-connection-budget),
+balancer recipes and [upgrades](scaling.md#upgrades) (rolling upgrades are not supported).
 
 ## Backups
 

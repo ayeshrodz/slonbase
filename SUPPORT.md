@@ -4,7 +4,7 @@
   first (the [installation guide](docs/installation.md) and the [deployment guide](docs/deployment.md)
   cover most of it), then open an issue and pick the template that fits.
 - **A bug:** open an issue with the version (`slonbase --version`), how you run it, and the steps
-  to reproduce. The Health page in the dashboard (Settings, Health) lists what looks wrong.
+  to reproduce. The Health page in the dashboard (**Health** in the sidebar) lists what looks wrong.
 - **A security problem:** don't open an issue. Follow the [security policy](SECURITY.md).
 - **A feature idea:** open an issue describing the problem it would solve.
 

@@ -246,7 +246,8 @@ The levers, in the order to reach for them:
 3. **Use a pooler** ([D](#d-several-instances-behind-pgbouncer)).
 
 slonbase warns before you run out: Health shows the connections in use against the server's
-limit, a warning from 80% and an error from 95%.
+limit, a warning from 80% and an error from 95%. For measured memory, thread and connection
+numbers as projects add up, see [what a project costs](projects.md#what-a-project-costs).
 
 ## What is shared and what is per instance
 

@@ -76,8 +76,9 @@ can query, replicate, back up and scale with the tools you already trust.
   designer and a sign-in page you lay out yourself, with your name, colours and logo.
 - 🚀 **Fast where it matters.** Written in Rust with tokio and axum; filters compile to
   parameterized SQL that uses your indexes ([benchmarks](bench/README.md)).
-- 📦 **One static binary.** A 10 MB download (22 MB on disk) with the dashboard built in. Install it with
-  Docker, `.deb`/`.rpm` packages or a plain binary, and finish with a setup wizard.
+- 📦 **One static binary.** Everything, dashboard included, in one executable (see
+  [footprint](docs/benchmarks.md#footprint)). Install it with Docker, `.deb`/`.rpm` packages or a
+  plain binary, and finish with a setup wizard.
 
 ## Features
 
