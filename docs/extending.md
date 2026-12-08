@@ -181,11 +181,14 @@ transaction is rolled back if a handler ends (or is stopped) without finishing i
 another `runInTransaction` joins it (a throw of the inner call that the outer function catches
 keeps what the inner call wrote), and migrations always run in one transaction already. A
 transaction holds a database connection until `fn` returns, so keep `fn` short: no `sleep`, no
-HTTP calls. At most half of the database pool (`database.max_connections`, or
-`projects.max_connections` in a project, 4 by default: two transactions; at least one) runs
-transactions of hooks at once, so the rest of the API always finds a free connection; a call that
-finds none free waits for one for as long as the hook's time limit (`hooks.timeout_seconds`, 30
-seconds without one) and then throws "Too many `$app.runInTransaction` calls are running".
+HTTP calls. At most half of the API's connections to the database (`database.max_connections`
+less the few kept for background jobs, or `projects.max_connections` in a project, 4 by default:
+3 for the API, so one transaction) run transactions of hooks at once, so they can't take the whole
+pool; other requests and the job connections share the rest, and when they are busy a request can
+still wait for a connection. With a single API connection there is no room for one, and the call
+throws. A call that finds no place free waits for one for as long as the hook's time limit
+(`hooks.timeout_seconds`, 30 seconds without one) and then throws "Too many
+`$app.runInTransaction` calls are running".
 
 A save in the transaction runs the database calls of its model hooks (`onRecordCreate`,
 `onRecordUpdate`, `onRecordValidate` and the like) in the same transaction,
@@ -197,6 +200,12 @@ call that waits for a lock another request holds keeps its connection while it w
 included. Past it the call throws, the transaction is rolled back, and the calls after it throw
 too. A call that fails and is caught leaves nothing behind: its writes are undone, and so are the
 files it stored.
+
+Only what goes through the transaction's connection is undone on a rollback: records, collections,
+settings and `$app.db()` queries, and the files that saves stored. `$app.createBackup()` and the
+like use connections of their own, so a backup made in `fn` stays when `fn` throws and doesn't
+hold the writes `fn` hasn't committed; emails, HTTP calls and anything else outside the database
+aren't taken back either.
 
 ### Templates
 

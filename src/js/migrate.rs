@@ -67,6 +67,62 @@ struct TxState {
     removed_files: Vec<crate::collections::store::RemovedFile>,
     /// Why the transaction was ended before its function was done (a call took too long).
     failed: Option<ApiError>,
+    /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
+    /// are dropped once the transaction commits.
+    truncated: bool,
+}
+
+/// What a savepoint's rollback brings back of [`TxState`].
+struct StateMark {
+    registry: Arc<Registry>,
+    collections_changed: bool,
+    settings: Option<Settings>,
+    deleted: usize,
+    removed_files: usize,
+    truncated: bool,
+}
+
+impl TxState {
+    fn mark(&self) -> StateMark {
+        StateMark {
+            registry: self.registry.clone(),
+            collections_changed: self.collections_changed,
+            settings: self.settings.clone(),
+            deleted: self.deleted.len(),
+            removed_files: self.removed_files.len(),
+            truncated: self.truncated,
+        }
+    }
+
+    /// Forgets what a call that was rolled back staged: collections and settings it changed,
+    /// the files that would have gone with them.
+    fn rewind(&mut self, mark: StateMark) {
+        self.registry = mark.registry;
+        self.collections_changed = mark.collections_changed;
+        self.settings = mark.settings;
+        self.deleted.truncate(mark.deleted);
+        self.removed_files.truncate(mark.removed_files);
+        self.truncated = mark.truncated;
+    }
+}
+
+/// Moves what a nested call recorded to `kept` when its future is dropped before it is done (the
+/// transaction was ended by a timeout), so that the files it stored are still settled.
+struct KeepOnDrop<'a> {
+    effects: &'a mut FileEffects,
+    kept: Arc<tokio::sync::Mutex<FileEffects>>,
+    nested: bool,
+    done: bool,
+}
+
+impl Drop for KeepOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.nested && !self.done {
+            if let Ok(mut kept) = self.kept.try_lock() {
+                kept.append(std::mem::take(self.effects));
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -120,6 +176,7 @@ impl TxContext {
                 deleted: Vec::new(),
                 removed_files: Vec::new(),
                 failed: None,
+                truncated: false,
             })),
             kept: Arc::default(),
             nested: false,
@@ -138,6 +195,25 @@ impl TxContext {
                 axum::http::StatusCode::NOT_FOUND,
                 "Missing collection context.",
             )
+        })
+    }
+
+    /// All values of a record as the transaction sees it, secrets included.
+    pub(super) fn stored_values(
+        &self,
+        handle: &tokio::runtime::Handle,
+        collection: &str,
+        id: &str,
+    ) -> Result<serde_json::Map<String, Value>, ApiError> {
+        let c = self.collection(collection)?;
+        let id = id.to_string();
+        self.run(handle, move |tx, _| {
+            Box::pin(async move {
+                crate::records::store::find_by_id(tx, &c, &id)
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(ApiError::not_found)
+            })
         })
     }
 
@@ -167,6 +243,7 @@ impl TxContext {
         }
         let core = self.core.clone();
         let kept = self.kept.clone();
+        let state = self.state.clone();
         let nested = self.nested;
         let for_handlers = TxContext {
             nested: true,
@@ -174,28 +251,44 @@ impl TxContext {
         };
         let call = self.tx.run(move |tx, effects| {
             Box::pin(IN_CALL.scope(for_handlers, async move {
-                let (mark, kept_mark) = (effects.mark(), kept.lock().await.mark());
-                tx.batch_execute("SAVEPOINT slonbase_call")
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                // (a name of its own: a nested call that failed must not leave its savepoint
+                // for the rollback of the call that ran it to find)
+                let savepoint = format!(
+                    "slonbase_call_{}",
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
+                let mut own = KeepOnDrop {
+                    effects,
+                    kept: kept.clone(),
+                    nested,
+                    done: false,
+                };
+                let (mark, kept_mark) = (own.effects.mark(), kept.lock().await.mark());
+                let staged = state.lock().expect("state lock").mark();
+                tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
                     .await
                     .map_err(db_error)?;
-                let result = f(tx, effects).await;
+                let result = f(tx, &mut *own.effects).await;
                 let end = if result.is_ok() {
-                    "RELEASE SAVEPOINT slonbase_call"
+                    format!("RELEASE SAVEPOINT {savepoint}")
                 } else {
-                    "ROLLBACK TO SAVEPOINT slonbase_call"
+                    format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
                 };
-                tx.batch_execute(end).await.map_err(db_error)?;
+                tx.batch_execute(&end).await.map_err(db_error)?;
                 let mut kept = kept.lock().await;
                 if result.is_err() {
                     // (what the handlers of the call kept was rolled back with it)
                     kept.rewind(&core, &kept_mark).await;
-                    effects.rewind(&core, &mark).await;
+                    own.effects.rewind(&core, &mark).await;
+                    state.lock().expect("state lock").rewind(staged);
                 } else if nested {
                     // (this call's own effects wait for the call that started the handler)
-                    kept.append(std::mem::take(effects));
+                    kept.append(std::mem::take(own.effects));
                 } else {
-                    effects.append(std::mem::take(&mut *kept));
+                    own.effects.append(std::mem::take(&mut *kept));
                 }
+                own.done = true;
                 result
             }))
         });
@@ -326,28 +419,23 @@ pub(super) fn call_in_tx(
                 name if name.is_empty() => None,
                 name => Some(ctx.collection(&name)?),
             };
-            ctx.run(handle, move |tx, _| {
+            let truncates = sql.to_ascii_lowercase().contains("truncate");
+            let result = ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
                     super::native::db_query_in(tx, &sql, &params, &mode, records.as_deref()).await
                 })
-            })
+            })?;
+            if truncates {
+                ctx.state.lock().expect("state lock").truncated = true;
+            }
+            Ok(result)
         })(),
         "settings" => serde_json::to_value(ctx.settings()).map_err(internal),
         "saveSettings" => (|| {
-            let mut settings = crate::settings::prepare_patch(&ctx.settings(), a.object(0))?;
-            let saved = settings.clone();
+            let body = a.object(0);
             let core = ctx.core.clone();
-            settings.revision = ctx.run(handle, move |tx, _| {
-                Box::pin(async move {
-                    let revision = saved
-                        .save(tx, core.secrets_key(), None)
-                        .await
-                        .map_err(ApiError::internal)?;
-                    crate::realtime::notify(tx, "settings")
-                        .await
-                        .map_err(db_error)?;
-                    Ok(revision)
-                })
+            let settings = ctx.run(handle, move |tx, _| {
+                Box::pin(async move { crate::settings::patch_in(&core, tx, body).await })
             })?;
             let value = serde_json::to_value(&settings).map_err(internal)?;
             ctx.state.lock().expect("state lock").settings = Some(settings);
@@ -616,23 +704,38 @@ async fn conclude(
         worker.abort();
     }
     let _ = worker.await;
-    let effects = std::mem::take(&mut *effects.lock().await);
+    let mut effects = std::mem::take(&mut *effects.lock().await);
+    // (what the model hooks of a call kept, when the call didn't get to hand it over)
+    effects.append(std::mem::take(&mut *ctx.kept.lock().await));
+    let committed = outcome.is_ok();
     effects.settle(core, outcome).await?;
 
-    let (registry, settings, deleted, removed_files) = {
+    let (registry, settings, deleted, removed_files, truncated) = {
         let mut state = ctx.state.lock().expect("state lock");
         (
             state.collections_changed.then(|| state.registry.clone()),
             state.settings.take(),
             std::mem::take(&mut state.deleted),
             std::mem::take(&mut state.removed_files),
+            std::mem::take(&mut state.truncated),
         )
     };
     if let Some(registry) = registry {
         core.set_registry(registry.as_ref().clone());
     }
     if let Some(settings) = settings {
-        core.publish_settings(settings);
+        // (as after a change made through the API)
+        if !core.publish_settings(settings) {
+            crate::realtime::keep_reloading_settings(core);
+        }
+        core.realtime.dispatch.notify_one();
+        crate::settings::reloaded(core);
+    }
+    // row changes reach the realtime triggers, a TRUNCATE doesn't
+    if truncated && committed {
+        if let Ok(client) = core.db().get().await {
+            core.data_changed_everywhere(&client).await;
+        }
     }
     for c in deleted {
         if let Err(err) = core.storage().delete_prefix(&c.id).await {
@@ -664,8 +767,14 @@ pub(super) fn begin_hook_tx(shared: &Shared, core: &Arc<Core>) -> Result<bool, A
     if current().is_some() {
         return Ok(true);
     }
+    if core.hook_transaction_slots == 0 {
+        return Err(bad(
+            "$app.runInTransaction needs a database pool of at least two connections for the \
+             API (database.max_connections, or projects.max_connections in a project).",
+        ));
+    }
     // a transaction holds a connection until its function returns: only so many at once, so
-    // that the rest of the API always finds one (the wait is bounded like the handler is)
+    // that they don't take the whole pool (the wait is bounded like the handler is)
     let permit = handle
         .block_on(async {
             tokio::time::timeout(

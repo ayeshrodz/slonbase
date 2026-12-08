@@ -162,6 +162,35 @@ where
     Ok(next)
 }
 
+/// [`apply_patch`] in a transaction that someone else commits (a hook's): the settings are read
+/// under the lock, as stored, only the sections that changed are written, and who watches for
+/// record changes follows. The caller publishes the result once the transaction commits.
+pub(crate) async fn patch_in(
+    core: &Core,
+    tx: &deadpool_postgres::Transaction<'_>,
+    body: Map<String, Value>,
+) -> Result<Settings, ApiError> {
+    lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
+    let current = Settings::load(tx, core.secrets_key())
+        .await
+        .map_err(ApiError::internal)?;
+    let mut next = prepare_patch(&current, body)?;
+    crate::assets::check_uses(tx, &next).await?;
+    next.revision = next
+        .save(tx, core.secrets_key(), Some(&current))
+        .await
+        .map_err(ApiError::internal)?;
+    if crate::events::state(&current) != crate::events::state(&next) {
+        crate::events::reconcile(tx, &next)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    crate::realtime::notify(tx, "settings")
+        .await
+        .map_err(|e| ApiError::internal(e.into()))?;
+    Ok(next)
+}
+
 /// Merges `body` (sections of settings) into the current settings, validates and saves them
 /// and tells the other instances.
 pub(crate) async fn apply_patch(

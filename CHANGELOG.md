@@ -24,9 +24,12 @@ changes, listed in its **Upgrading** section.
   each save committed on its own and an error after the first left it saved. Now the writes
   commit together, or roll back when `fn` throws. The model hooks of a save in it run their
   database calls in the same transaction, so a hook that saves a row the transaction holds no
-  longer waits for it forever. Only half of the database pool runs such transactions at once,
-  `hooks.db_wait_seconds` bounds each call in one (the transaction is rolled back past it), and a
-  save that fails and is caught leaves no file behind. It is documented in the extending guide.
+  longer waits for it forever. Only half of the API's database connections run such
+  transactions at once, `hooks.db_wait_seconds` bounds each call in one (the transaction is
+  rolled back past it), and a save that fails and is caught leaves no row, file, collection or
+  settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
+  cached list totals at commit, and a password or token is read from the record as the
+  transaction has it. It is documented in the extending guide.
 
 ## [2.7.4] - 2026-12-08
 

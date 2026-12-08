@@ -163,6 +163,99 @@ routerAdd("POST", "/api/js/caught-upload", (e) => {
 });
 "#;
 
+/// Hooks for the second round of tests: what a rolled back or ended call leaves behind.
+const ROUND2_HOOKS: &str = r#"
+const doc = (title, file) => {
+  const r = new Record($app.findCollectionByNameOrId("docs"));
+  r.set("title", title);
+  if (file) r.set("doc", $filesystem.fileFromBytes(file, file + ".txt"));
+  return r;
+};
+
+onRecordCreate((e) => {
+  const note = e.record.get("note");
+  if (note === "nest") {
+    // a file that is kept, then a save that fails and is caught
+    $app.save(doc("h1", "hookfile"));
+    try { $app.save(doc("h1", "dup")); } catch (_) {}
+  }
+  if (note === "drop") {
+    $app.delete($app.findCollectionByNameOrId("other"));
+    throw new Error("no");
+  }
+  if (note === "slow") {
+    $app.save(doc("h2", "slowfile"));
+    $app.db().newQuery("SELECT pg_sleep(10)").execute();
+  }
+  e.next();
+}, "docs");
+
+// the outer save fails on the unique index after a hook's caught failure
+routerAdd("POST", "/api/js/nested-failure", (e) => {
+  let caught = "";
+  $app.runInTransaction((txApp) => {
+    txApp.save(doc("v", "first"));
+    const again = doc("v");
+    again.set("note", "nest");
+    try { txApp.save(again); } catch (err) { caught = String(err); }
+  });
+  e.json(200, { caught });
+});
+
+// a hook deletes a collection and throws; the call is caught and the transaction commits
+routerAdd("POST", "/api/js/rolled-back-delete", (e) => {
+  $app.runInTransaction((txApp) => {
+    const r = doc("d");
+    r.set("note", "drop");
+    try { txApp.save(r); } catch (_) {}
+    txApp.save(doc("after-drop"));
+  });
+  e.json(200, { ok: true });
+});
+
+// a hook stores a file, then its next call takes longer than hooks.db_wait_seconds
+routerAdd("POST", "/api/js/slow-hook", (e) => {
+  $app.runInTransaction((txApp) => {
+    const r = doc("s");
+    r.set("note", "slow");
+    txApp.save(r);
+  });
+  e.json(200, { ok: true });
+});
+
+// saves the settings as they are
+routerAdd("POST", "/api/js/settings-same", (e) => {
+  $app.runInTransaction((txApp) => {
+    txApp.save(txApp.settings());
+  });
+  e.json(200, { ok: true });
+});
+
+routerAdd("POST", "/api/js/truncate", (e) => {
+  $app.runInTransaction((txApp) => {
+    txApp.db().newQuery("TRUNCATE notes").execute();
+  });
+  e.json(200, { ok: true });
+});
+
+// a record saved in the transaction: its password and tokens are read there
+routerAdd("POST", "/api/js/new-user", (e) => {
+  let result = {};
+  $app.runInTransaction((txApp) => {
+    const u = new Record(txApp.findCollectionByNameOrId("people"));
+    u.set("email", "a@example.com");
+    u.setPassword("secret-pass-1");
+    txApp.save(u);
+    result = {
+      right: u.validatePassword("secret-pass-1"),
+      wrong: u.validatePassword("other-pass-1"),
+      token: u.newVerificationToken().length > 0,
+    };
+  });
+  e.json(200, result);
+});
+"#;
+
 async fn app_with_hooks(
     tdb: &TestDb,
     pool_size: usize,
@@ -548,4 +641,217 @@ fn stored_files(dir: &tempfile::TempDir) -> Vec<String> {
         }
     }
     stored
+}
+
+async fn collection(
+    app: &std::sync::Arc<slonbase::app::App>,
+    token: &str,
+    body: serde_json::Value,
+) {
+    let bearer = format!("Bearer {token}");
+    let (status, res) = request(
+        app,
+        "POST",
+        "/api/collections",
+        &[("authorization", bearer.as_str())],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+/// `app_with` for the second round: `docs` (unique titles), `other` and `people`.
+async fn round2_app(
+    tdb: &TestDb,
+    db_wait_seconds: u64,
+) -> (
+    std::sync::Arc<slonbase::app::App>,
+    String,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, token, dir, hooks) = app_with(tdb, &source, 4, 0, 0, db_wait_seconds).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "name": "docs",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "doc", "type": "file", "maxSelect": 1 },
+                { "name": "note", "type": "text" },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX idx_docs_title ON docs (title)"],
+        }),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        json!({ "name": "other", "fields": [{ "name": "title", "type": "text" }] }),
+    )
+    .await;
+    collection(&app, &token, json!({ "name": "people", "type": "auth" })).await;
+    (app, token, dir, hooks)
+}
+
+async fn doc_titles(app: &std::sync::Arc<slonbase::app::App>, token: &str) -> Vec<String> {
+    let bearer = format!("Bearer {token}");
+    let (_, res) = request(
+        app,
+        "GET",
+        "/api/collections/docs/records?sort=title",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A failed call that a hook caught must not leave its savepoint for the rollback of the call
+/// that ran the hook to find: what the hook saved goes with the call, row and file alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_nested_failure_does_not_make_the_rollback_of_its_parent_incomplete() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/nested-failure", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!res["caught"].as_str().unwrap().is_empty(), "{res}");
+    assert_eq!(doc_titles(&app, &token).await, vec!["v".to_string()]);
+    let stored = stored_files(&dir);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].contains("first"), "{stored:?}");
+}
+
+/// A collection that a rolled back call deleted is still there once the transaction commits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_collection_deleted_in_a_rolled_back_call_stays() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/rolled-back-delete", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let bearer = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "GET",
+        "/api/collections/other",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = request(
+        &app,
+        "GET",
+        "/api/collections/other/records",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        doc_titles(&app, &token).await,
+        vec!["after-drop".to_string()]
+    );
+}
+
+/// The files a model hook stored are removed when a later call ends the transaction by taking
+/// too long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timeout_removes_the_files_a_model_hook_stored() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 1).await;
+    let (status, res) = request(&app, "POST", "/api/js/slow-hook", &[], None).await;
+    assert_ne!(status, StatusCode::OK, "{res}");
+    assert_eq!(doc_titles(&app, &token).await, Vec::<String>::new());
+    let stored = stored_files(&dir);
+    assert!(stored.is_empty(), "{stored:?}");
+}
+
+/// Saving the settings in a transaction writes only what changed (so nothing, here), as the
+/// settings API does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_unchanged_settings_in_a_transaction_changes_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let revision = || async {
+        client
+            .query_opt(
+                "SELECT value::text FROM _slonbase.params WHERE key = 'settingsRevision'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .map(|row| row.get::<_, String>(0))
+    };
+    let before = revision().await;
+    let (status, res) = request(&app, "POST", "/api/js/settings-same", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(revision().await, before);
+}
+
+/// A TRUNCATE in a transaction drops the cached list totals once it commits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_truncate_in_a_transaction_drops_the_cached_totals() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let bearer = format!("Bearer {token}");
+    for title in ["one", "two"] {
+        let (status, res) = request(
+            &app,
+            "POST",
+            "/api/collections/notes/records",
+            &[("authorization", bearer.as_str())],
+            Some(json!({ "title": title })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let total = || async {
+        let (_, res) = request(
+            &app,
+            "GET",
+            "/api/collections/notes/records",
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        res["totalItems"].as_i64().unwrap()
+    };
+    assert_eq!(total().await, 2);
+    let (status, res) = request(&app, "POST", "/api/js/truncate", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(total().await, 0);
+}
+
+/// A password and tokens are read from the record as the transaction has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_password_and_tokens_of_a_record_saved_in_the_transaction_are_read_there() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/new-user", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res, json!({ "right": true, "wrong": false, "token": true }));
 }
