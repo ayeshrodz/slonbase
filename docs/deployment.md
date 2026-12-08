@@ -103,7 +103,7 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 `chown 65532:65532` the directory, or run the container as root, as the
 [platform setups](platforms.md) do. Its health check
 (`slonbase health`) fails while the server starts or can't reach the database. Pin a version tag
-(`ghcr.io/ayeshrodz/slonbase:2.7.3`) rather than `latest` in production.
+(`ghcr.io/ayeshrodz/slonbase:2.7.4`) rather than `latest` in production.
 
 ## PostgreSQL
 
