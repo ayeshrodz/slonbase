@@ -306,25 +306,37 @@ impl TxContext {
         }
     }
 
-    /// A call took longer than `hooks.db_wait_seconds`: the transaction ends here, rolled back
-    /// (a write that is dropped may still go through, which the rollback undoes), and every
-    /// call after it fails.
+    /// A call took longer than `hooks.db_wait_seconds`: the transaction ends here, and every call
+    /// after it fails. The error says rolled back only when the server was shown to have ended
+    /// the session (a write that is dropped may still go through, which the rollback undoes).
     fn timed_out(&self, handle: &tokio::runtime::Handle, limit: std::time::Duration) -> ApiError {
-        let err = bad(format!(
-            "The database didn't answer within hooks.db_wait_seconds ({} s): the transaction \
-             was rolled back.",
-            limit.as_secs()
-        ));
-        self.state.lock().expect("state lock").failed = Some(err.clone());
+        let error = |confirmed: bool| {
+            let after = if confirmed {
+                "the transaction was rolled back."
+            } else {
+                "the transaction's rollback is not confirmed yet: the server ends it when the \
+                 running statement returns."
+            };
+            bad(format!(
+                "The database didn't answer within hooks.db_wait_seconds ({} s): {after}",
+                limit.as_secs()
+            ))
+        };
+        // (every call after this one fails, whatever the wait below finds)
+        self.state.lock().expect("state lock").failed = Some(error(false));
         // (a hook's transaction only: the statement may still be running)
         self.tx.kill();
         // (not before the server was told to end the session and the connection is out of the
         // pool: a callback that catches the error can't go on while the statement still runs)
-        // (every step of the task answers to the kill, and the longest, ending the session, stops
-        // at 2 s, so 5 s is above what it can take; past it the task is left to end)
-        if !handle.block_on(self.tx.ended(std::time::Duration::from_secs(5))) {
+        // (every step of the task answers to the kill, and the longest, ending the session and
+        // seeing it gone, stops at 2 s, so 5 s is above what it can take; past it the task is
+        // left to end)
+        let ended = handle.block_on(self.tx.ended(std::time::Duration::from_secs(5)));
+        if !ended {
             tracing::warn!("a transaction ended by a timeout hasn't released its connection yet");
         }
+        let err = error(ended && self.tx.rollback_confirmed());
+        self.state.lock().expect("state lock").failed = Some(err.clone());
         err
     }
 

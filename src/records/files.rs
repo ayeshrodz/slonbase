@@ -1778,8 +1778,8 @@ mod tests {
     use super::*;
 
     /// Waits, a few seconds at most, until the folder has no temporary file and its files stay the
-    /// same for a moment: a write or removal that was stopped runs on in its own task, and on a busy
-    /// machine it can still be under way when the test looks.
+    /// same for a moment. For a removal that was stopped: its unlink runs on a thread of its own and
+    /// gives no signal (a write does: see `Storage::writes_ended`).
     async fn settled(dir: &std::path::Path) {
         let all = |dir: &std::path::Path| -> Vec<String> {
             let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -1869,7 +1869,12 @@ mod tests {
                 };
                 let mut written = Vec::new();
                 let done = stopped_after(write(&storage, &mut plan, &mut written), polls).await;
-                settled(&dir.path().join("c").join(&folder)).await;
+                assert!(
+                    storage
+                        .writes_ended(std::time::Duration::from_secs(10))
+                        .await,
+                    "a write didn't end (stopped after {polls} polls)"
+                );
                 let stored = on_disk(&dir.path().join("c").join(&folder));
                 let tracked = names_of(&written);
                 let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
@@ -1947,58 +1952,16 @@ mod tests {
         Multipart::from_request(request, &()).await.unwrap()
     }
 
-    /// A write that was stopped and is still under way when the files are removed is waited for:
-    /// it doesn't store its file after they were deleted, nor leave a temporary one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_removal_waits_for_a_stopped_write_that_is_still_under_way() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::local(dir.path());
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        crate::storage::PAUSES
-            .lock()
-            .unwrap()
-            .push(("paused-write".to_string(), gate.clone()));
-        let folder = dir.path().join("c").join("paused-write");
-        let mut plan = FilePlan {
-            new: new_files("paused-write", 1),
-            removed: Vec::new(),
-        };
-        let mut written = Vec::new();
-        {
-            let mut future = Box::pin(write(&storage, &mut plan, &mut written));
-            // (until the file is written to its temporary name: the write is held before the rename)
-            loop {
-                let _ = std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
-                })
-                .await;
-                let held = std::fs::read_dir(&folder)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .any(|e| e.file_name().to_string_lossy().starts_with(".tmp-"));
-                if held {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    /// Polls `condition` for a few seconds at most; a test that waits for something that never
+    /// happens fails here instead of hanging.
+    async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        // (stopped; the write goes on, and is let through while the removal waits for it)
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            gate.add_permits(1);
-        };
-        tokio::join!(discard_from(&storage, &mut written, 0), release);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        crate::storage::PAUSES.lock().unwrap().clear();
-        let left: Vec<String> = std::fs::read_dir(&folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        assert!(left.is_empty(), "left behind: {left:?}");
-        assert!(written.is_empty());
+        panic!("timed out waiting until {what}");
     }
 
     fn files_in(folder: &std::path::Path) -> Vec<String> {
@@ -2010,47 +1973,88 @@ mod tests {
             .collect()
     }
 
-    /// A write that outlives the removal's wait removes its file itself when it is done.
+    fn temporary_in(folder: &std::path::Path) -> usize {
+        files_in(folder)
+            .iter()
+            .filter(|n| n.starts_with(".tmp-"))
+            .count()
+    }
+
+    /// Polls a `write` until its file is held, written to its temporary name, then drops it (a
+    /// timeout stopped it); the write goes on in its own task.
+    async fn stop_a_held_write(
+        storage: &Storage,
+        plan: &mut FilePlan,
+        written: &mut Vec<NewFile>,
+        folder: &std::path::Path,
+    ) {
+        let mut future = Box::pin(write(storage, plan, written));
+        for _ in 0..1000 {
+            let _ = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
+            })
+            .await;
+            if temporary_in(folder) > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("the write was never held before its rename");
+    }
+
+    /// A write that was stopped and is still under way when the files are removed is waited for:
+    /// it doesn't store its file after they were deleted, nor leave a temporary one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_write_that_outlives_the_wait_of_a_removal_removes_its_own_file() {
+    async fn a_removal_waits_for_a_stopped_write_that_is_still_under_way() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::local(dir.path());
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        crate::storage::PAUSES
-            .lock()
-            .unwrap()
-            .push(("paused-late".to_string(), gate.clone()));
+        let pause = crate::storage::Pause::new("paused-write");
+        let folder = dir.path().join("c").join("paused-write");
+        let mut plan = FilePlan {
+            new: new_files("paused-write", 1),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        stop_a_held_write(&storage, &mut plan, &mut written, &folder).await;
+        // (the write goes on, and is let through while the removal waits for it)
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            pause.gate.add_permits(1);
+        };
+        tokio::join!(discard_from(&storage, &mut written, 0), release);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        let left = files_in(&folder);
+        assert!(left.is_empty(), "left behind: {left:?}");
+        assert!(written.is_empty());
+    }
+
+    /// A write that outlives the removal's wait doesn't publish: it removes its temporary file and
+    /// never renames, so the file never appears (not even for a moment) after the removal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_that_outlives_the_wait_of_a_removal_never_publishes_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let pause = crate::storage::Pause::new("paused-late");
         let folder = dir.path().join("c").join("paused-late");
         let mut plan = FilePlan {
             new: new_files("paused-late", 1),
             removed: Vec::new(),
         };
         let mut written = Vec::new();
-        {
-            let mut future = Box::pin(write(&storage, &mut plan, &mut written));
-            loop {
-                let _ = std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
-                })
-                .await;
-                if files_in(&folder).iter().any(|n| n.starts_with(".tmp-")) {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-            }
-        }
+        stop_a_held_write(&storage, &mut plan, &mut written, &folder).await;
         // the removal gives up waiting (a short wait in tests), and the write ends after it
         discard_from(&storage, &mut written, 0).await;
-        gate.add_permits(1);
-        let mut left = files_in(&folder);
-        for _ in 0..100 {
-            if left.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            left = files_in(&folder);
-        }
-        crate::storage::PAUSES.lock().unwrap().clear();
+        pause.gate.add_permits(1);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        let left = files_in(&folder);
         assert!(left.is_empty(), "left behind: {left:?}");
     }
 
@@ -2060,48 +2064,80 @@ mod tests {
     async fn a_removal_waits_for_every_write_of_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(Storage::local(dir.path()));
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        crate::storage::PAUSES
-            .lock()
-            .unwrap()
-            .push(("paused-twice".to_string(), gate.clone()));
+        // (the writes of the key are numbered from 1, in the order they are started)
+        let first = crate::storage::Pause::new("paused-twice/f.bin#1");
+        let second = crate::storage::Pause::new("paused-twice/f.bin#2");
         let folder = dir.path().join("c").join("paused-twice");
         let key = "c/paused-twice/f.bin";
-        let writes: Vec<_> = (0..2)
+        let mut writes = Vec::new();
+        for held in 1..=2 {
+            let storage = storage.clone();
+            writes.push(tokio::spawn(async move {
+                storage.put(key, Bytes::from_static(b"x")).await
+            }));
+            until("a write is held", || temporary_in(&folder) == held).await;
+        }
+        // the removal starts while both are held: its first poll takes its snapshot of the writes
+        let mut removal = Box::pin(storage.delete(key));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut removal)
+                .await
+                .is_err(),
+            "the removal ended with two writes held"
+        );
+        // the first one ends: the removal still waits for the second
+        first.gate.add_permits(1);
+        until("one write has ended", || temporary_in(&folder) == 1).await;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut removal)
+                .await
+                .is_err(),
+            "the removal didn't wait for the second write"
+        );
+        second.gate.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(10), removal)
+            .await
+            .expect("the removal never ended")
+            .unwrap();
+        for write in writes {
+            write.await.unwrap().unwrap();
+        }
+        assert_eq!(files_in(&folder), Vec::<String>::new());
+    }
+
+    /// A removal has one wait for all the writes of its key, not one for each: with writes that
+    /// never end it is over after one wait, and each of them removes its own file when it ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_has_one_deadline_for_all_its_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let pause = crate::storage::Pause::new("paused-deadline");
+        let folder = dir.path().join("c").join("paused-deadline");
+        let key = "c/paused-deadline/f.bin";
+        let writes: Vec<_> = (0..3)
             .map(|_| {
                 let storage = storage.clone();
                 tokio::spawn(async move { storage.put(key, Bytes::from_static(b"x")).await })
             })
             .collect();
-        let temporary = || {
-            files_in(&folder)
-                .iter()
-                .filter(|n| n.starts_with(".tmp-"))
-                .count()
-        };
-        while temporary() < 2 {
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-        }
-        // one of them ends
-        gate.add_permits(1);
-        while temporary() > 1 {
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-        }
-        let removal = {
-            let storage = storage.clone();
-            tokio::spawn(async move { storage.delete(key).await })
-        };
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        until("all writes are held", || temporary_in(&folder) == 3).await;
+        let started = std::time::Instant::now();
+        storage.delete(key).await.unwrap();
+        // (a wait of 600 ms in tests: one for each of the three would be 1.8 s)
         assert!(
-            !removal.is_finished(),
-            "the removal didn't wait for the second write"
+            started.elapsed() < std::time::Duration::from_millis(1400),
+            "the removal waited {:?}",
+            started.elapsed()
         );
-        gate.add_permits(1);
-        removal.await.unwrap().unwrap();
+        pause.gate.add_permits(3);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
         for write in writes {
             write.await.unwrap().unwrap();
         }
-        crate::storage::PAUSES.lock().unwrap().clear();
         assert_eq!(files_in(&folder), Vec::<String>::new());
     }
 

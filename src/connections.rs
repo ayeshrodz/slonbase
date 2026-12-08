@@ -180,6 +180,14 @@ impl Connections {
         }
     }
 
+    /// Forgets the prepared statements of both pools' connections (a table or a type changed).
+    pub(crate) fn clear_statements(&self) {
+        self.api.manager().statement_caches.clear();
+        if let Some(reserve) = self.reserve.get() {
+            reserve.manager().statement_caches.clear();
+        }
+    }
+
     /// Closes both pools (a project that is stopped).
     pub(crate) fn close(&self) {
         self.api.close();

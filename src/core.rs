@@ -354,7 +354,7 @@ impl Core {
         // a changed collection (a dropped field, a new rule) can change any count
         self.counts.changed();
         // and the prepared statements' tables may have changed
-        self.pool.manager().statement_caches.clear();
+        self.connections.clear_statements();
         let mut current = self.registry.write().expect("registry lock");
         *current = (current.0 + 1, Arc::new(registry));
     }
@@ -373,7 +373,7 @@ impl Core {
         }
         // (as in `set_registry`: the prepared statements may name columns and types that changed)
         self.counts.changed();
-        self.pool.manager().statement_caches.clear();
+        self.connections.clear_statements();
         *current = (generation + 1, Arc::new(registry));
         true
     }

@@ -295,16 +295,18 @@ routerAdd("POST", "/api/js/token-duration", (e) => {
 // catches the timeout of a statement inside the transaction, and says when
 routerAdd("POST", "/api/js/catch-timeout", (e) => {
   let caughtAt = 0;
+  let message = "";
   try {
     $app.runInTransaction((txApp) => {
       try {
         txApp.db().newQuery("SELECT pg_sleep(10)").execute();
-      } catch (_) {
+      } catch (err) {
         caughtAt = Date.now();
+        message = String(err);
       }
     });
   } catch (_) {}
-  e.json(200, { caughtAt });
+  e.json(200, { caughtAt, message });
 });
 
 // holds a connection for a while, outside a transaction
@@ -1227,6 +1229,9 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
     let seen = poller.await.unwrap();
     let caught_at = res["caughtAt"].as_i64().unwrap();
     assert!(caught_at > 0, "{res}");
+    // (the session was shown gone, so the error says rolled back)
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
     assert!(
         seen.iter().any(|(_, busy)| *busy > 0),
         "the statement was never seen running"
@@ -1239,6 +1244,24 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
         late.is_empty(),
         "still busy after the error was caught at {caught_at}: {late:?}"
     );
+}
+
+/// When the server isn't shown to have ended the session within the bound, the error says the
+/// rollback is not confirmed, rather than that it happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timeout_whose_session_isnt_shown_gone_says_the_rollback_is_unconfirmed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    // (the session is ended too late for the 5 s the callback waits)
+    let _slow = SlowKill::start(6_000);
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("rollback is not confirmed"), "{message}");
+    assert!(!message.contains("was rolled back"), "{message}");
+    assert!(message.contains("hooks.db_wait_seconds"), "{message}");
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {
@@ -1312,11 +1335,37 @@ async fn a_transaction_that_cannot_get_a_connection_ends_with_the_timeout() {
             )
         })
         .collect();
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // (until PostgreSQL shows all three sleeping, so the transaction finds no connection free)
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let mut sleeping = 0i64;
+    for _ in 0..400 {
+        sleeping = client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND state = 'active'
+                   AND query LIKE '%pg_sleep(4)%' AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if sleeping == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(sleeping, 3, "the sleeps never all ran");
     let started = std::time::Instant::now();
     let (status, res) = request(&app, "POST", "/api/js/tx/blocked", &[], None).await;
     let took = started.elapsed();
     assert_ne!(status, StatusCode::OK, "{res} after {took:?}");
+    assert!(
+        res.to_string().contains("hooks.db_wait_seconds"),
+        "{res} after {took:?}"
+    );
     assert!(
         took < std::time::Duration::from_millis(3200),
         "took {took:?}"
