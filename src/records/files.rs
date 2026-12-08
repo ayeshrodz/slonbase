@@ -34,6 +34,7 @@ use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo};
 use crate::hooks::DataEvent;
+use crate::storage::Storage;
 use crate::validation::Errors;
 
 /// Default max size per file (same as PocketBase).
@@ -611,15 +612,36 @@ pub fn apply(
     plan
 }
 
-/// Writes new files; on failure, already written ones are removed.
-pub async fn write(core: &Core, plan: &FilePlan) -> Result<(), ApiError> {
-    for (i, file) in plan.new.iter().enumerate() {
-        if let Err(err) = core.storage().put(&file.key, file.data.clone()).await {
-            discard(core, &plan.new[..i]).await;
+/// Writes new files, each added to `written` as soon as it is stored (so that a write that is
+/// stopped midway, by a timeout, leaves the ones before it tracked); on failure, the ones this
+/// call wrote are removed again.
+pub async fn write(
+    storage: &Storage,
+    plan: &mut FilePlan,
+    written: &mut Vec<NewFile>,
+) -> Result<(), ApiError> {
+    let start = written.len();
+    for file in std::mem::take(&mut plan.new) {
+        if let Err(err) = storage.put(&file.key, file.data.clone()).await {
+            discard_from(storage, written, start).await;
             return Err(ApiError::internal(err));
         }
+        written.push(file);
     }
     Ok(())
+}
+
+/// Removes the files of `written` from index `len` on, each one dropped from the list only
+/// once it is deleted: a call that is stopped midway leaves the rest in it.
+pub async fn discard_from(storage: &Storage, written: &mut Vec<NewFile>, len: usize) {
+    while written.len() > len {
+        if let Some(file) = written.last() {
+            if let Err(err) = storage.delete(&file.key).await {
+                tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
+            }
+        }
+        written.pop();
+    }
 }
 
 /// Removes written files after a failed save.
@@ -1752,6 +1774,114 @@ async fn client_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of the stored files under `dir` (without the temporary ones).
+    fn on_disk(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| !n.starts_with(".tmp-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn new_files(folder: &str, count: usize) -> Vec<NewFile> {
+        (0..count)
+            .map(|i| NewFile {
+                key: format!("c/{folder}/f{i}.bin"),
+                data: Bytes::from(vec![b'x'; 20_000]),
+            })
+            .collect()
+    }
+
+    /// Polls `future` `polls` times, a moment apart (so that what it waits for is done each time),
+    /// then drops it: true if it was done by then.
+    async fn stopped_after<F: std::future::Future>(future: F, polls: usize) -> bool {
+        let mut future = Box::pin(future);
+        for _ in 0..polls {
+            let ready = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
+            })
+            .await;
+            if ready {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        false
+    }
+
+    fn names_of(written: &[NewFile]) -> Vec<String> {
+        written
+            .iter()
+            .map(|f| f.key.rsplit('/').next().unwrap().to_string())
+            .collect()
+    }
+
+    /// A save that is stopped while it stores its files (a timeout drops it) leaves every file
+    /// it finished tracked, wherever it is stopped: only the one being written can be missing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_that_is_stopped_keeps_the_files_it_stored_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let mut partial = false;
+        for polls in 0..200 {
+            let folder = format!("r{polls}");
+            let mut plan = FilePlan {
+                new: new_files(&folder, 3),
+                removed: Vec::new(),
+            };
+            let mut written = Vec::new();
+            let done = stopped_after(write(&storage, &mut plan, &mut written), polls).await;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let stored = on_disk(&dir.path().join("c").join(&folder));
+            let tracked = names_of(&written);
+            let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
+            assert!(
+                lost <= 1,
+                "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
+            );
+            partial |= (1..3).contains(&tracked.len());
+            if done {
+                break;
+            }
+        }
+        assert!(partial, "no run was stopped between two files");
+    }
+
+    /// Removing files, stopped midway, leaves the ones it didn't delete tracked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_that_is_stopped_keeps_the_files_it_did_not_delete_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let mut partial = false;
+        for polls in 0..200 {
+            let folder = format!("r{polls}");
+            let mut plan = FilePlan {
+                new: new_files(&folder, 3),
+                removed: Vec::new(),
+            };
+            let mut written = Vec::new();
+            write(&storage, &mut plan, &mut written).await.unwrap();
+            let done = stopped_after(discard_from(&storage, &mut written, 0), polls).await;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let stored = on_disk(&dir.path().join("c").join(&folder));
+            let tracked = names_of(&written);
+            let lost = stored.iter().filter(|n| !tracked.contains(n)).count();
+            assert_eq!(
+                lost, 0,
+                "stopped after {polls} polls: stored {stored:?}, tracked {tracked:?}"
+            );
+            partial |= (1..3).contains(&tracked.len());
+            if done {
+                break;
+            }
+        }
+        assert!(partial, "no run was stopped between two files");
+    }
 
     /// The first file of a multipart body made of `data`.
     async fn multipart_of(data: &[u8]) -> Multipart {

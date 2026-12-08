@@ -263,6 +263,18 @@ routerAdd("POST", "/api/js/keep-one", (e) => {
   e.json(200, { ok: true });
 });
 
+routerAdd("POST", "/api/js/keep-one-then-throw", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      const s = txApp.settings();
+      s.backups.cronMaxKeep = 1;
+      txApp.save(s);
+      throw new Error("stop");
+    });
+  } catch (_) {}
+  e.json(200, { ok: true });
+});
+
 routerAdd("POST", "/api/js/truncate", (e) => {
   $app.runInTransaction((txApp) => {
     txApp.db().newQuery("TRUNCATE notes").execute();
@@ -902,7 +914,7 @@ async fn the_password_and_tokens_of_a_record_saved_in_the_transaction_are_read_t
 }
 
 /// Lowering `backups.cronMaxKeep` in a transaction deletes the automatic backups beyond it once
-/// the transaction commits, as the settings API does.
+/// the transaction commits (and not when it rolls back), as the settings API does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lowering_the_backups_to_keep_in_a_transaction_prunes_them() {
     let Some(tdb) = TestDb::create().await else {
@@ -918,6 +930,12 @@ async fn lowering_the_backups_to_keep_in_a_transaction_prunes_them() {
         )
         .unwrap();
     }
+    // rolled back: nothing is pruned
+    let (status, res) = request(&app, "POST", "/api/js/keep-one-then-throw", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 3);
+    // committed: pruned
     let (status, res) = request(&app, "POST", "/api/js/keep-one", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let mut left = Vec::new();

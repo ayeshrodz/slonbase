@@ -97,8 +97,7 @@ impl FileEffects {
     /// files it stored. (The writes that failed stay: they are reported to the after-error
     /// hooks, as for any write that failed in a transaction that went on.)
     pub(crate) async fn rewind(&mut self, core: &Core, mark: &EffectsMark) {
-        let written = self.written.split_off(mark.written.min(self.written.len()));
-        files::discard(core, &written).await;
+        files::discard_from(&core.storage(), &mut self.written, mark.written).await;
         self.replaced.truncate(mark.replaced);
         self.deleted_records.truncate(mark.deleted_records);
         self.changes.truncate(mark.changes);
@@ -308,7 +307,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     let mut errors = Errors::new();
     let changes = values::apply_body(c, &mut values, &body, true, &mut errors);
     values::finalize(c, &mut values, true, &request.now, &mut errors);
-    let file_plan = files::apply(
+    let mut file_plan = files::apply(
         c,
         &mut values,
         &Values::new(),
@@ -326,8 +325,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     }
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, false).await?;
-    files::write(core, &file_plan).await?;
-    effects.written.extend(file_plan.new);
+    files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
 
     let given = hook_view(c, &values);
     let hook = &core.hooks.on_record_create_execute;
@@ -584,7 +582,7 @@ pub(super) async fn update_checked(
 
     let changes = values::apply_body(c, &mut values, &body, false, &mut errors);
     values::finalize(c, &mut values, false, &request.now, &mut errors);
-    let file_plan = files::apply(
+    let mut file_plan = files::apply(
         c,
         &mut values,
         &original,
@@ -602,8 +600,7 @@ pub(super) async fn update_checked(
     }
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, email_changed).await?;
-    files::write(core, &file_plan).await?;
-    effects.written.extend(file_plan.new);
+    files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
     effects
         .replaced
         .push((c.id.clone(), id.to_string(), file_plan.removed));

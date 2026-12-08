@@ -743,8 +743,15 @@ async fn conclude(
     }
     // row changes reach the realtime triggers, a TRUNCATE doesn't
     if truncated && committed {
-        if let Ok(client) = core.db().get().await {
-            core.data_changed_everywhere(&client).await;
+        // (the cached totals go whatever the pool does; the other instances are told if it
+        // gives a connection)
+        crate::realtime::written(core);
+        match core.db().get().await {
+            Ok(client) => core.data_changed_everywhere(&client).await,
+            Err(err) => tracing::warn!(
+                error = %err,
+                "failed to tell the other instances that a TRUNCATE changed data"
+            ),
         }
     }
     for c in deleted {
