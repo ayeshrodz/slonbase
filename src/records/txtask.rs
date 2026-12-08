@@ -158,10 +158,10 @@ impl TxHandle {
 
     /// Waits, for `limit` at most, until the task has ended (after a [kill](TxHandle::kill): the
     /// server has been told to end the session and the connection is out of the pool).
-    pub(crate) async fn ended(&self, limit: std::time::Duration) {
+    pub(crate) async fn ended(&self, limit: std::time::Duration) -> bool {
         let mut ended = self.ended.clone();
         // (the sender is dropped when the task ends, which is an error here)
-        let _ = tokio::time::timeout(limit, ended.changed()).await;
+        tokio::time::timeout(limit, ended.changed()).await.is_ok()
     }
 }
 
@@ -175,25 +175,40 @@ async fn run_transaction(
     killable: bool,
     _ended_by: tokio::sync::watch::Sender<()>,
 ) {
-    let mut client = match core.db().get().await {
-        Ok(client) => client,
-        Err(e) => return fail_all(jobs, ApiError::internal(describe_pool_error(e))).await,
+    // (every step answers to a kill, from the first: the connection may not come at all)
+    let mut client = tokio::select! {
+        biased;
+        _ = kill.notified() => return,
+        client = core.db().get() => match client {
+            Ok(client) => client,
+            Err(e) => {
+                return fail_all(jobs, ApiError::internal(describe_pool_error(e)), &kill).await;
+            }
+        },
     };
-    let killed = {
-        let tx = match client.transaction().await {
-            Ok(tx) => tx,
-            Err(e) => return fail_all(jobs, ApiError::internal(e.into())).await,
+    let killed = 'run: {
+        let started = tokio::select! {
+            biased;
+            _ = kill.notified() => None,
+            started = async {
+                let tx = client.transaction().await.map_err(|e| ApiError::internal(e.into()))?;
+                crate::origin::mark(&tx).await.map_err(|e| ApiError::internal(e.into()))?;
+                let pid: Option<i32> = if killable {
+                    tx.query_one("SELECT pg_backend_pid()", &[])
+                        .await
+                        .ok()
+                        .map(|row| row.get(0))
+                } else {
+                    None
+                };
+                Ok::<_, ApiError>((tx, pid))
+            } => Some(started),
         };
-        if let Err(e) = crate::origin::mark(&tx).await {
-            return fail_all(jobs, ApiError::internal(e.into())).await;
-        }
-        let pid: Option<i32> = if killable {
-            tx.query_one("SELECT pg_backend_pid()", &[])
-                .await
-                .ok()
-                .map(|row| row.get(0))
-        } else {
-            None
+        let (tx, pid) = match started {
+            Some(Ok(started)) => started,
+            Some(Err(error)) => return fail_all(jobs, error, &kill).await,
+            // (killed while starting: the connection goes, with whatever it was doing)
+            None => break 'run true,
         };
         let killed = loop {
             let message = tokio::select! {
@@ -283,9 +298,20 @@ async fn run_job(
 }
 
 /// Answers every message with `error` (the transaction couldn't start).
-async fn fail_all(mut jobs: mpsc::Receiver<TxMessage>, error: ApiError) {
+async fn fail_all(
+    mut jobs: mpsc::Receiver<TxMessage>,
+    error: ApiError,
+    kill: &tokio::sync::Notify,
+) {
     tracing::warn!("transaction: {}", error.message);
-    while let Some(message) = jobs.recv().await {
+    loop {
+        // (a kill ends it: whoever waits for the task isn't kept by senders that stay open)
+        let message = tokio::select! {
+            biased;
+            _ = kill.notified() => return,
+            message = jobs.recv() => message,
+        };
+        let Some(message) = message else { return };
         // a job's reply sender is dropped with it, which reports the failure
         if let TxMessage::Commit(reply) = message {
             let _ = reply.send(Err(ApiError::internal(anyhow::anyhow!(

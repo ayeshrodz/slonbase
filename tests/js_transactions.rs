@@ -307,6 +307,59 @@ routerAdd("POST", "/api/js/catch-timeout", (e) => {
   e.json(200, { caughtAt });
 });
 
+// holds a connection for a while, outside a transaction
+routerAdd("POST", "/api/js/sleep-plain", (e) => {
+  $app.db().newQuery("SELECT pg_sleep(4)").execute();
+  e.json(200, { ok: true });
+});
+
+// a hook saves the settings, then fails
+onRecordCreate((e) => {
+  if (e.record.get("note") === "keep-five-then-fail") {
+    const s = $app.settings();
+    s.backups.cronMaxKeep = 5;
+    $app.save(s);
+    throw new Error("no");
+  }
+  e.next();
+}, "docs");
+
+// the first call that saves settings is rolled back; the stored number changes; the next one
+// saves the settings as the cache has them (3)
+routerAdd("POST", "/api/js/keep-rewind", (e) => {
+  $app.runInTransaction((txApp) => {
+    const r = doc("k");
+    r.set("note", "keep-five-then-fail");
+    try { txApp.save(r); } catch (_) {}
+    txApp.db().newQuery("UPDATE _slonbase.params SET value = jsonb_set(value, '{cronMaxKeep}', '2') WHERE key = 'settings:backups'").execute();
+    txApp.save(txApp.settings());
+  });
+  e.json(200, { ok: true });
+});
+
+// two saves: the first lowers the number, the second puts it back
+routerAdd("POST", "/api/js/keep-first-wins", (e) => {
+  $app.runInTransaction((txApp) => {
+    const s = txApp.settings();
+    s.backups.cronMaxKeep = 1;
+    txApp.save(s);
+    const back = txApp.settings();
+    back.backups.cronMaxKeep = 3;
+    txApp.save(back);
+  });
+  e.json(200, { ok: true });
+});
+
+// a select field becomes a multiple one
+routerAdd("POST", "/api/js/widen", (e) => {
+  $app.runInTransaction((txApp) => {
+    const c = txApp.findCollectionByNameOrId("picks");
+    c.fields.getByName("kind").maxSelect = 3;
+    txApp.save(c);
+  });
+  e.json(200, { ok: true });
+});
+
 routerAdd("POST", "/api/js/truncate", (e) => {
   $app.runInTransaction((txApp) => {
     txApp.db().newQuery("TRUNCATE notes").execute();
@@ -737,6 +790,22 @@ fn stored_files(dir: &tempfile::TempDir) -> Vec<String> {
     stored
 }
 
+/// Makes ending the session of a killed transaction slow, until it is dropped.
+struct SlowKill;
+
+impl SlowKill {
+    fn start(ms: u64) -> Self {
+        slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(ms, std::sync::atomic::Ordering::Relaxed);
+        SlowKill
+    }
+}
+
+impl Drop for SlowKill {
+    fn drop(&mut self) {
+        slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn collection(
     app: &std::sync::Arc<slonbase::app::App>,
     token: &str,
@@ -1116,7 +1185,7 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
     };
     let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
     // (the server is told a moment late, as on a busy one)
-    slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(400, std::sync::atomic::Ordering::Relaxed);
+    let _slow = SlowKill::start(400);
     let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -1151,7 +1220,6 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
         })
     };
     let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
-    slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(0, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(status, StatusCode::OK, "{res}");
     // (a moment for the last samples)
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1171,4 +1239,182 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
         late.is_empty(),
         "still busy after the error was caught at {caught_at}: {late:?}"
     );
+}
+
+async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    for n in 1..=count {
+        std::fs::write(
+            backups.join(format!("auto_backup_2026010{n}000000.zip")),
+            b"x",
+        )
+        .unwrap();
+    }
+    backups
+}
+
+async fn files_left(backups: &std::path::Path, expected: usize) -> usize {
+    let mut left = 0;
+    for _ in 0..60 {
+        left = std::fs::read_dir(backups).unwrap().count();
+        if left == expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    left
+}
+
+/// The number to keep that a rolled back call read is forgotten with the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stored_number_of_a_rolled_back_call_is_forgotten() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let backups = keep_files(&dir, 5).await;
+    let (status, res) = request(&app, "POST", "/api/js/keep-rewind", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // (the second save read 2 and wrote 3: that is more to keep than before, pruned to 3)
+    assert_eq!(files_left(&backups, 3).await, 3);
+}
+
+/// Two saves in one transaction: the number the first one read is the one compared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_settings_save_of_a_transaction_sets_what_pruning_compares() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let backups = keep_files(&dir, 5).await;
+    let (status, res) = request(&app, "POST", "/api/js/keep-first-wins", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    // (3 before, 3 after: nothing to prune)
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 5);
+}
+
+/// A transaction that can't get a connection ends with the call's timeout, and frees its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transaction_that_cannot_get_a_connection_ends_with_the_timeout() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // 3 connections, all held by the sleeps below
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, Some(3)).await;
+    let sleeps: Vec<_> = (0..3)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(
+                async move { request(&app, "POST", "/api/js/sleep-plain", &[], None).await },
+            )
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let (status, res) = request(&app, "POST", "/api/js/tx/blocked", &[], None).await;
+    let took = started.elapsed();
+    assert_ne!(status, StatusCode::OK, "{res} after {took:?}");
+    assert!(
+        took < std::time::Duration::from_millis(3200),
+        "took {took:?}"
+    );
+    for sleep in sleeps {
+        let (status, res) = sleep.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    // (the place is free again)
+    let (status, res) = request(&app, "POST", "/api/js/tx/after", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+/// Statements prepared on the pooled connections for a select field of one value aren't used for
+/// the field once it takes several.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_field_changed_in_a_transaction_doesnt_leave_stale_prepared_statements() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "name": "picks",
+            "fields": [{ "name": "kind", "type": "select", "maxSelect": 1, "values": ["a", "b", "c"] }],
+        }),
+    )
+    .await;
+    let bearer = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/picks/records",
+        &[("authorization", bearer.as_str())],
+        Some(json!({ "kind": "a" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let id = res["id"].as_str().unwrap().to_string();
+    // (every pooled connection prepares the statements)
+    let reads = |app: std::sync::Arc<slonbase::app::App>| {
+        let (bearer, id) = (bearer.clone(), id.clone());
+        async move {
+            let tasks: Vec<_> = (0..12)
+                .map(|_| {
+                    let (app, bearer, id) = (app.clone(), bearer.clone(), id.clone());
+                    tokio::spawn(async move {
+                        let (list, _) = (
+                            request(
+                                &app,
+                                "GET",
+                                "/api/collections/picks/records",
+                                &[("authorization", bearer.as_str())],
+                                None,
+                            )
+                            .await,
+                            (),
+                        );
+                        let one = request(
+                            &app,
+                            "GET",
+                            &format!("/api/collections/picks/records/{id}"),
+                            &[("authorization", bearer.as_str())],
+                            None,
+                        )
+                        .await;
+                        (list, one)
+                    })
+                })
+                .collect();
+            for task in tasks {
+                let (list, one) = task.await.unwrap();
+                assert_eq!(list.0, StatusCode::OK, "{}", list.1);
+                assert_eq!(one.0, StatusCode::OK, "{}", one.1);
+            }
+        }
+    };
+    reads(app.clone()).await;
+    // (the statements the connections hold, all of them)
+    let pool = app.core().unwrap().pool.clone();
+    let cached = || async {
+        let mut held = Vec::new();
+        for _ in 0..pool.status().size {
+            held.push(pool.get().await.unwrap());
+        }
+        held.iter()
+            .map(|c| c.statement_cache.size())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        cached().await.iter().any(|n| *n > 0),
+        "no statement was prepared"
+    );
+    let (status, res) = request(&app, "POST", "/api/js/widen", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let after = cached().await;
+    assert!(after.iter().all(|n| *n == 0), "statements kept: {after:?}");
+    reads(app.clone()).await;
 }

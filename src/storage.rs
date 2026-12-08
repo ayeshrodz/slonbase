@@ -336,9 +336,28 @@ pub struct Local {
     id: u64,
     /// The writes under way, by key: a task that was started goes on when its caller is stopped,
     /// so a delete of the key waits for it (see [`Local::put`]).
-    writes:
-        Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Receiver<()>>>>,
+    writes: Arc<std::sync::Mutex<Writes>>,
 }
+
+/// The writes under way: by key, each with an id (several of a key can overlap).
+#[derive(Default)]
+struct Writes {
+    next: u64,
+    by_key: std::collections::HashMap<String, Vec<InFlight>>,
+}
+
+struct InFlight {
+    id: u64,
+    ended: tokio::sync::watch::Receiver<()>,
+    /// Set by a delete that gave up waiting: the write removes its file when it is done.
+    delete_when_done: bool,
+}
+
+/// How long a delete waits for a write of its key.
+#[cfg(not(test))]
+const WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const WRITE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl Local {
     fn path(&self, key: &str) -> PathBuf {
@@ -358,14 +377,41 @@ impl Local {
         // (a task of its own: a write that the caller stops, by a timeout, still ends, with the
         // file stored or none left, and no temporary file behind; a delete of the key waits for it)
         let (ended_by, ended) = tokio::sync::watch::channel(());
-        self.writes
-            .lock()
-            .expect("writes lock")
-            .insert(key.to_string(), ended);
+        let id = {
+            let mut writes = self.writes.lock().expect("writes lock");
+            writes.next += 1;
+            let id = writes.next;
+            writes
+                .by_key
+                .entry(key.to_string())
+                .or_default()
+                .push(InFlight {
+                    id,
+                    ended,
+                    delete_when_done: false,
+                });
+            id
+        };
         let (writes, key) = (self.writes.clone(), key.to_string());
         tokio::spawn(async move {
-            let result = write_file(path, data).await;
-            writes.lock().expect("writes lock").remove(&key);
+            let result = write_file(path.clone(), data).await;
+            let delete = {
+                let mut writes = writes.lock().expect("writes lock");
+                let mut delete = false;
+                if let Some(list) = writes.by_key.get_mut(&key) {
+                    if let Some(at) = list.iter().position(|w| w.id == id) {
+                        delete = list.remove(at).delete_when_done;
+                    }
+                    if list.is_empty() {
+                        writes.by_key.remove(&key);
+                    }
+                }
+                delete
+            };
+            // (a delete that stopped waiting for this write wanted the file gone)
+            if delete && result.is_ok() {
+                let _ = tokio::fs::remove_file(&path).await;
+            }
             drop(ended_by);
             result
         })
@@ -373,12 +419,32 @@ impl Local {
         .context("the write was interrupted")?
     }
 
-    /// Waits (a few seconds at most) for a write of `key` that is under way.
+    /// Waits (a few seconds at most) for the writes of `key` that are under way; one that is
+    /// still going then removes its file when it is done.
     async fn finish_write(&self, key: &str) {
-        let ended = self.writes.lock().expect("writes lock").get(key).cloned();
-        if let Some(mut ended) = ended {
+        let waiting: Vec<(u64, tokio::sync::watch::Receiver<()>)> = self
+            .writes
+            .lock()
+            .expect("writes lock")
+            .by_key
+            .get(key)
+            .map(|list| list.iter().map(|w| (w.id, w.ended.clone())).collect())
+            .unwrap_or_default();
+        for (id, mut ended) in waiting {
             // (the sender is dropped when the write ends, which is an error here)
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ended.changed()).await;
+            if tokio::time::timeout(WRITE_WAIT, ended.changed())
+                .await
+                .is_err()
+            {
+                let mut writes = self.writes.lock().expect("writes lock");
+                if let Some(write) = writes
+                    .by_key
+                    .get_mut(key)
+                    .and_then(|list| list.iter_mut().find(|w| w.id == id))
+                {
+                    write.delete_when_done = true;
+                }
+            }
         }
     }
 

@@ -371,6 +371,9 @@ impl Core {
         if current.0 != generation {
             return false;
         }
+        // (as in `set_registry`: the prepared statements may name columns and types that changed)
+        self.counts.changed();
+        self.pool.manager().statement_caches.clear();
         *current = (generation + 1, Arc::new(registry));
         true
     }

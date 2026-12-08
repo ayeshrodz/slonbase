@@ -320,7 +320,11 @@ impl TxContext {
         self.tx.kill();
         // (not before the server was told to end the session and the connection is out of the
         // pool: a callback that catches the error can't go on while the statement still runs)
-        handle.block_on(self.tx.ended(std::time::Duration::from_secs(3)));
+        // (every step of the task answers to the kill, and the longest, ending the session, stops
+        // at 2 s, so 5 s is above what it can take; past it the task is left to end)
+        if !handle.block_on(self.tx.ended(std::time::Duration::from_secs(5))) {
+            tracing::warn!("a transaction ended by a timeout hasn't released its connection yet");
+        }
         err
     }
 

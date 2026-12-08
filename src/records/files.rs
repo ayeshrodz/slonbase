@@ -2001,6 +2001,110 @@ mod tests {
         assert!(written.is_empty());
     }
 
+    fn files_in(folder: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect()
+    }
+
+    /// A write that outlives the removal's wait removes its file itself when it is done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_that_outlives_the_wait_of_a_removal_removes_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        crate::storage::PAUSES
+            .lock()
+            .unwrap()
+            .push(("paused-late".to_string(), gate.clone()));
+        let folder = dir.path().join("c").join("paused-late");
+        let mut plan = FilePlan {
+            new: new_files("paused-late", 1),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        {
+            let mut future = Box::pin(write(&storage, &mut plan, &mut written));
+            loop {
+                let _ = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                if files_in(&folder).iter().any(|n| n.starts_with(".tmp-")) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            }
+        }
+        // the removal gives up waiting (a short wait in tests), and the write ends after it
+        discard_from(&storage, &mut written, 0).await;
+        gate.add_permits(1);
+        let mut left = files_in(&folder);
+        for _ in 0..100 {
+            if left.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            left = files_in(&folder);
+        }
+        crate::storage::PAUSES.lock().unwrap().clear();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// Two writes of one key under way: the first to end doesn't make a removal stop waiting
+    /// for the other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_waits_for_every_write_of_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        crate::storage::PAUSES
+            .lock()
+            .unwrap()
+            .push(("paused-twice".to_string(), gate.clone()));
+        let folder = dir.path().join("c").join("paused-twice");
+        let key = "c/paused-twice/f.bin";
+        let writes: Vec<_> = (0..2)
+            .map(|_| {
+                let storage = storage.clone();
+                tokio::spawn(async move { storage.put(key, Bytes::from_static(b"x")).await })
+            })
+            .collect();
+        let temporary = || {
+            files_in(&folder)
+                .iter()
+                .filter(|n| n.starts_with(".tmp-"))
+                .count()
+        };
+        while temporary() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        // one of them ends
+        gate.add_permits(1);
+        while temporary() > 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        let removal = {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.delete(key).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !removal.is_finished(),
+            "the removal didn't wait for the second write"
+        );
+        gate.add_permits(1);
+        removal.await.unwrap().unwrap();
+        for write in writes {
+            write.await.unwrap().unwrap();
+        }
+        crate::storage::PAUSES.lock().unwrap().clear();
+        assert_eq!(files_in(&folder), Vec::<String>::new());
+    }
+
     #[tokio::test]
     async fn a_file_past_its_cap_is_cut_as_it_is_read() {
         let data: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
