@@ -28,7 +28,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-host_port="$(psql "$admin" -qtAc "select inet_server_port()")"
+# the port the databases are reached on from here (inet_server_port() would be the server's own, not the
+# one Docker maps it to)
+host_port="$(printf '%s' "$admin" | sed -n 's#^[a-z]*://\([^/@]*@\)\{0,1\}\(\[[^]]*\]\|[^/@:]*\):\([0-9][0-9]*\)\([/?].*\)\{0,1\}$#\3#p')"
+host_port="${host_port:-5432}"
+echo "using the database port ${host_port} (the one in FLEET_ADMIN_URL, 5432 if it has none)"
 psql "$admin" -qc "DROP ROLE IF EXISTS fleet" >/dev/null 2>&1 || true
 psql "$admin" -qc "CREATE ROLE fleet LOGIN PASSWORD 'fleet' CREATEDB CREATEROLE" >/dev/null
 psql "$admin" -qc "DROP DATABASE IF EXISTS fleet_main WITH (FORCE)" -c "CREATE DATABASE fleet_main OWNER fleet" >/dev/null 2>&1

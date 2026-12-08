@@ -235,6 +235,13 @@ pub fn is_sealed(stored: &Value) -> bool {
         .is_some_and(|o| o.len() == 1 && o.get("sealed").is_some_and(Value::is_string))
 }
 
+/// The error for a stored value that is encrypted when there is no key (`what` is a noun, plural
+/// or not: "settings", "token signing secret").
+fn needs_key(what: &str) -> anyhow::Error {
+    let verb = if what.ends_with('s') { "are" } else { "is" };
+    KeyError(format!("the {what} {verb} encrypted: {KEY_HINT}")).into()
+}
+
 /// The value of the param `param` from its stored form; `what` names it in errors.
 pub fn from_stored(
     stored: Value,
@@ -246,7 +253,7 @@ pub fn from_stored(
         return Ok(stored);
     }
     let Some(key) = key else {
-        return Err(KeyError(format!("the {what} are encrypted: {KEY_HINT}")).into());
+        return Err(needs_key(what));
     };
     let sealed = stored["sealed"].as_str().expect("checked");
     let plain = key.open(sealed, &param_context(param)).ok_or_else(|| {
@@ -348,7 +355,7 @@ pub fn open_text(
         return Ok(stored.to_string());
     };
     let Some(key) = key else {
-        return Err(KeyError(format!("the {what} are encrypted: {KEY_HINT}")).into());
+        return Err(needs_key(what));
     };
     let plain = key.open(sealed, context).ok_or_else(|| {
         KeyError(format!(
@@ -749,6 +756,20 @@ mod tests {
         let mut layout = nonce.to_vec();
         layout.extend_from_slice(&data);
         assert_eq!(key.open(&B64.encode(layout), "").unwrap(), br#"{"a":1}"#);
+    }
+
+    #[test]
+    fn the_missing_key_error_agrees_in_number() {
+        assert!(
+            needs_key("settings")
+                .to_string()
+                .starts_with("the settings are encrypted")
+        );
+        assert!(
+            needs_key("token signing secret")
+                .to_string()
+                .starts_with("the token signing secret is encrypted")
+        );
     }
 
     #[test]

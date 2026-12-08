@@ -54,7 +54,9 @@ const { pick } = await import(path.join(here, "../../site/release.js"));
 const PAGES = [
   { name: "home", path: "/" },
   { name: "home-with-preview", path: "/preview.html" },
+  { name: "docs-home", path: "/docs/" },
   { name: "docs-installation", path: "/docs/installation/" },
+  { name: "docs-api", path: "/docs/api/" },
   { name: "not-found", path: "/404.html" },
 ];
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".webm": "video/webm", ".mp4": "video/mp4", ".woff2": "font/woff2", ".txt": "text/plain", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json" };
@@ -187,9 +189,16 @@ for (const size of SIZES) {
         for (const el of document.querySelectorAll("button, a[href]")) {
           if (!el.getClientRects().length || el.closest("[hidden]") || getComputedStyle(el).visibility === "hidden") continue;
           el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-          const r = el.getBoundingClientRect();
-          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-          if (hit && !el.contains(hit) && !hit.contains(el)) out.push(`${el.tagName.toLowerCase()} "${(el.getAttribute("aria-label") || el.textContent).trim().slice(0, 30)}" under ${hit.tagName.toLowerCase()}${hit.className && typeof hit.className === "string" ? "." + hit.className.trim().split(/\s+/).join(".") : ""}`);
+          // each line box of it: a link that wraps has a bounding box whose middle is other text, and
+          // a cover over one of its lines must not go unseen
+          for (const r of el.getClientRects()) {
+            if (!r.width || !r.height) continue;
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (hit && !el.contains(hit) && !hit.contains(el)) {
+              out.push(`${el.tagName.toLowerCase()} "${(el.getAttribute("aria-label") || el.textContent).trim().slice(0, 30)}" under ${hit.tagName.toLowerCase()}${hit.className && typeof hit.className === "string" ? "." + hit.className.trim().split(/\s+/).join(".") : ""}`);
+              break;
+            }
+          }
         }
         scrollTo({ top: 0, behavior: "instant" });
         return out;

@@ -110,7 +110,8 @@ sudo apt update &amp;&amp; sudo apt install slonbase</code></pre>
 <pre><code>sudo curl -fsSL -o /etc/yum.repos.d/slonbase.repo $url/slonbase.repo
 sudo dnf install slonbase</code></pre>
 
-<p>Updates then arrive with <code>apt upgrade</code> or <code>dnf upgrade</code>.</p>
+<p>Updates then arrive with <code>apt upgrade</code> or <code>dnf upgrade</code>. The
+<a href="$url/docs/installation/">installation guide</a> covers setting slonbase up after the install.</p>
 <p class="muted">Signing key fingerprint: <code>$fingerprint</code></p>
 <p><a href="../">← slonbase</a></p>
 </body>

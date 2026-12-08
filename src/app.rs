@@ -41,6 +41,9 @@ pub struct App {
     setup_token: Arc<str>,
     /// Serializes setup completion requests.
     pub(crate) setup_lock: tokio::sync::Mutex<()>,
+    /// Signalled once the first attempt to start has passed what no retry fixes (the encryption
+    /// key), so that "listening" isn't logged for a server that exits with that error.
+    started_ok: tokio::sync::watch::Sender<bool>,
     pub(crate) hooks: Arc<crate::hooks::Hooks>,
     /// Extra routes, merged into the router.
     routes: axum::Router<Arc<App>>,
@@ -154,6 +157,7 @@ impl App {
             config: Mutex::new(config),
             setup_token: token.into(),
             setup_lock: tokio::sync::Mutex::new(()),
+            started_ok: tokio::sync::watch::channel(false).0,
             hooks: Arc::new(extensions.hooks),
             routes: extensions.routes,
             project: project.clone(),
@@ -217,6 +221,21 @@ impl App {
         &self.hooks
     }
 
+    /// Resolves once startup has got past the checks no retry fixes, such as the encryption key
+    /// (it never does when startup ends with one of those errors). Can be awaited any number of
+    /// times, before or after. Public for the integration tests.
+    #[doc(hidden)]
+    pub async fn started_ok(&self) {
+        let _ = self.started_signal().wait_for(|started| *started).await;
+    }
+
+    /// The signal behind [`App::started_ok`], for a task that must not keep the `App` alive: its
+    /// `wait_for` fails when the `App` is dropped without the signal having been given.
+    #[doc(hidden)]
+    pub fn started_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.started_ok.subscribe()
+    }
+
     pub fn setup_token(&self) -> &str {
         &self.setup_token
     }
@@ -228,6 +247,7 @@ impl App {
         let config = self.config();
         let Some(url) = config.effective.database.url.clone() else {
             self.enter_setup(None);
+            self.started_ok.send_replace(true);
             return Ok(());
         };
 
@@ -269,7 +289,13 @@ impl App {
                     anyhow::Ok(None)
                 }
             };
-            match attempt.await {
+            let result = attempt.await;
+            // (a missing or wrong key is the one error that ends startup)
+            if !matches!(&result, Err(err) if err.chain().any(|e| e.is::<crate::secrets::KeyError>()))
+            {
+                self.started_ok.send_replace(true);
+            }
+            match result {
                 Ok(Some(core)) => {
                     clear_waiting_status(self.project.is_none(), failures);
                     self.migrate_and_ready(core).await;
