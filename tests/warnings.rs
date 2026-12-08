@@ -217,6 +217,43 @@ async fn open_rules_on_accounts_and_unverified_openid_tokens_are_warnings() {
     tdb.drop_db().await;
 }
 
+/// OAuth2 can be on for the superusers too, and its providers are checked like any other's.
+#[tokio::test]
+async fn superusers_oauth2_providers_are_checked() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    assert!(warnings(&app, &token).await.is_empty());
+    let (status, res) = call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/_superusers",
+        Some(json!({ "oauth2": {
+            "enabled": true,
+            "providers": [{
+                "name": "oidc", "clientId": "c", "clientSecret": "s",
+                "authURL": "http://id.example.com/authorize",
+                "tokenURL": "https://id.example.com/token",
+                "userInfoURL": "https://id.example.com/userinfo",
+            }],
+        } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let found = warnings(&app, &token).await;
+    for code in ["oidcSignature", "oauth2PlainHttp"] {
+        assert!(
+            found.contains(&(code.to_string(), "_superusers: oidc".to_string())),
+            "{code}: {found:?}"
+        );
+    }
+    // their rules are fixed, so only the provider is reported
+    assert_eq!(found.len(), 2, "{found:?}");
+    tdb.drop_db().await;
+}
+
 /// A stored template or automation that would not be saved under today's rules is listed (not
 /// changed, not switched off); valid ones are not.
 #[tokio::test]

@@ -100,7 +100,7 @@ pub fn collect(core: &Core) -> Vec<Warning> {
     }
 
     for collection in registry.all() {
-        let Some(auth) = collection.auth_options().filter(|_| !collection.system) else {
+        let Some(auth) = collection.auth_options() else {
             continue;
         };
         let name = &collection.name;
@@ -177,6 +177,11 @@ pub fn collect(core: &Core) -> Vec<Warning> {
                     });
                 }
             }
+        }
+
+        // the rules of the superusers stay null (superusers only), so there is nothing to check
+        if collection.system {
+            continue;
         }
 
         // an empty rule is open to everyone, guests included
