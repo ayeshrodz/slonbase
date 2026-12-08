@@ -183,8 +183,21 @@ onRecordCreate((e) => {
     $app.delete($app.findCollectionByNameOrId("other"));
     throw new Error("no");
   }
+  if (note === "outer-nest") {
+    const n = doc("h3", "nestfile");
+    n.set("note", "slow-execute");
+    $app.save(n);
+  }
   if (note === "slow") {
     $app.save(doc("h2", "slowfile"));
+    $app.db().newQuery("SELECT pg_sleep(10)").execute();
+  }
+  e.next();
+}, "docs");
+
+// the file of this save is stored by now; its execute step takes longer than db_wait_seconds
+onRecordCreateExecute((e) => {
+  if (e.record.get("note") === "slow-execute") {
     $app.db().newQuery("SELECT pg_sleep(10)").execute();
   }
   e.next();
@@ -223,10 +236,29 @@ routerAdd("POST", "/api/js/slow-hook", (e) => {
   e.json(200, { ok: true });
 });
 
+routerAdd("POST", "/api/js/slow-nested", (e) => {
+  $app.runInTransaction((txApp) => {
+    const r = doc("t");
+    r.set("note", "outer-nest");
+    txApp.save(r);
+  });
+  e.json(200, { ok: true });
+});
+
 // saves the settings as they are
 routerAdd("POST", "/api/js/settings-same", (e) => {
   $app.runInTransaction((txApp) => {
     txApp.save(txApp.settings());
+  });
+  e.json(200, { ok: true });
+});
+
+// lowers the number of automatic backups to keep
+routerAdd("POST", "/api/js/keep-one", (e) => {
+  $app.runInTransaction((txApp) => {
+    const s = txApp.settings();
+    s.backups.cronMaxKeep = 1;
+    txApp.save(s);
   });
   e.json(200, { ok: true });
 });
@@ -780,6 +812,19 @@ async fn a_timeout_removes_the_files_a_model_hook_stored() {
     assert!(stored.is_empty(), "{stored:?}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timeout_removes_the_files_of_a_nested_call_that_was_dropped() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 1).await;
+    let (status, res) = request(&app, "POST", "/api/js/slow-nested", &[], None).await;
+    assert_ne!(status, StatusCode::OK, "{res}");
+    assert_eq!(doc_titles(&app, &token).await, Vec::<String>::new());
+    let stored = stored_files(&dir);
+    assert!(stored.is_empty(), "{stored:?}");
+}
+
 /// Saving the settings in a transaction writes only what changed (so nothing, here), as the
 /// settings API does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -854,4 +899,38 @@ async fn the_password_and_tokens_of_a_record_saved_in_the_transaction_are_read_t
     let (status, res) = request(&app, "POST", "/api/js/new-user", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res, json!({ "right": true, "wrong": false, "token": true }));
+}
+
+/// Lowering `backups.cronMaxKeep` in a transaction deletes the automatic backups beyond it once
+/// the transaction commits, as the settings API does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lowering_the_backups_to_keep_in_a_transaction_prunes_them() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    for n in 1..=3 {
+        std::fs::write(
+            backups.join(format!("auto_backup_2026010{n}000000.zip")),
+            b"x",
+        )
+        .unwrap();
+    }
+    let (status, res) = request(&app, "POST", "/api/js/keep-one", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let mut left = Vec::new();
+    for _ in 0..100 {
+        left = std::fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        if left.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(left, vec!["auto_backup_20260103000000.zip".to_string()]);
 }

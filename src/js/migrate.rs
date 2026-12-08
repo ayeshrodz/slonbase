@@ -724,9 +724,19 @@ async fn conclude(
         core.set_registry(registry.as_ref().clone());
     }
     if let Some(settings) = settings {
+        let prune = core.settings().backups.cron_max_keep != settings.backups.cron_max_keep;
         // (as after a change made through the API)
         if !core.publish_settings(settings) {
             crate::realtime::keep_reloading_settings(core);
+        }
+        if prune {
+            // a lower limit of automatic backups applies at once, not at the next backup
+            let core = core.clone();
+            tokio::spawn(async move {
+                if let Err(err) = crate::backups::prune_automatic(&core).await {
+                    tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
+                }
+            });
         }
         core.realtime.dispatch.notify_one();
         crate::settings::reloaded(core);
