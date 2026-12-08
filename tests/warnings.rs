@@ -82,6 +82,19 @@ async fn proxy_headers_without_peers_are_a_warning() {
         .find(|c| c["id"] == "config-proxyPeers-trustedProxy")
         .unwrap_or_else(|| panic!("no check in {res}"));
     assert_eq!(check["status"], "warn");
+    // and once: the health page and the warnings say the same thing
+    let about_proxies = res["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| {
+            c["title"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Proxy headers")
+        })
+        .count();
+    assert_eq!(about_proxies, 1, "{res}");
     // the proxies named: no warning
     let (status, res) = call(
         &app,
