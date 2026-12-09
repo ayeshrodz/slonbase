@@ -941,6 +941,88 @@ async fn project_hooks_reload() {
     tdb.drop_db().await;
 }
 
+/// Takes a database's server for PostgreSQL 14 until it is dropped (only that database: the
+/// tests run side by side). The switch exists in debug builds only.
+#[cfg(debug_assertions)]
+struct TooOld(String);
+
+#[cfg(debug_assertions)]
+impl TooOld {
+    fn start(database: &str) -> Self {
+        slonbase::db::TOO_OLD_FOR_TESTS
+            .lock()
+            .unwrap()
+            .push(database.to_string());
+        TooOld(database.to_string())
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for TooOld {
+    fn drop(&mut self) {
+        let mut list = slonbase::db::TOO_OLD_FOR_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        list.retain(|d| d != &self.0);
+    }
+}
+
+// A database on a server slonbase doesn't support is refused with the version, as a problem
+// with the URL, and nothing is started or written for it.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connecting_a_database_on_a_server_too_old_names_the_version() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let external = format!("{}_old", tdb.name);
+    admin_exec(&tdb.admin_url, &format!("CREATE DATABASE {external}")).await;
+    let external_url = with_database(&tdb.admin_url, &external);
+    let too_old = TooOld::start(&external);
+
+    let body = json!({
+        "name": "old", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+        "databaseUrl": external_url, "ownRole": false,
+    });
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["databaseUrl"]["message"],
+        "PostgreSQL 14.0 is not supported (15 or newer is required)",
+        "{res}"
+    );
+    let (status, list) = request(&app, "GET", "/api/projects", &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["items"], json!([]), "{list}");
+    let schema = tokio_postgres::connect(&external_url, tokio_postgres::NoTls)
+        .await
+        .map(|(client, conn)| {
+            tokio::spawn(conn);
+            client
+        })
+        .unwrap()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '_slonbase')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0);
+    assert!(!schema, "nothing is written to a refused database");
+
+    drop(too_old);
+    drop(app);
+    admin_exec(
+        &tdb.admin_url,
+        &format!("DROP DATABASE {external} WITH (FORCE)"),
+    )
+    .await;
+    tdb.drop_db().await;
+}
+
 // The main installation's command center: every installation's numbers, a project's settings
 // and restart; and projects on databases slonbase didn't create (here on the same server, as
 // one on another server would be, by URL).
