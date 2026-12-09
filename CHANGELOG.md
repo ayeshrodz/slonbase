@@ -42,6 +42,9 @@ changes, listed in its **Upgrading** section.
   **Upgrading:** a migration that sets one of them to a missing asset id now fails, where it was
   stored before; correct the id (or upload the asset first) before the migration runs.
   It is documented in the extending guide, with what it guarantees.
+- **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
+  answered "Something went wrong" (a server error); it now answers that the URL's server, with
+  its version, is not supported (15 or newer is required), before anything is started for it.
 
 ## [2.7.4] - 2026-12-08
 
