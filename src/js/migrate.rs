@@ -94,6 +94,59 @@ struct StateMark {
     schema_checked: bool,
 }
 
+/// The first word of a statement that begins, ends or splits a transaction (`BEGIN`, `COMMIT`,
+/// `SAVEPOINT`, `PREPARE TRANSACTION`, ...), after leading space and SQL comments.
+fn transaction_control(sql: &str) -> Option<String> {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            // (comments nest in PostgreSQL)
+            let (mut depth, mut chars) = (1, after.char_indices().peekable());
+            let mut end = after.len();
+            while let Some((i, c)) = chars.next() {
+                match (c, chars.peek().map(|(_, n)| *n)) {
+                    ('/', Some('*')) => {
+                        depth += 1;
+                        chars.next();
+                    }
+                    ('*', Some('/')) => {
+                        depth -= 1;
+                        chars.next();
+                        if depth == 0 {
+                            end = i + 2;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            rest = &after[end.min(after.len())..];
+        } else {
+            break;
+        }
+    }
+    let mut words = rest
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty());
+    let first = words.next()?.to_ascii_uppercase();
+    match first.as_str() {
+        "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "ABORT" | "SAVEPOINT" | "RELEASE" => {
+            Some(first)
+        }
+        "PREPARE"
+            if words
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("transaction")) =>
+        {
+            Some("PREPARE TRANSACTION".into())
+        }
+        _ => None,
+    }
+}
+
 impl TxState {
     fn mark(&self) -> StateMark {
         StateMark {
@@ -345,8 +398,16 @@ impl TxContext {
                 };
                 let (mark, kept_mark) = (own.effects.mark(), kept_files(&kept).mark());
                 let staged = state.lock().expect("state lock").mark();
+                // (no transaction in progress: something ended it, and what it did is not known)
+                let lost = |e: &tokio_postgres::Error| {
+                    if e.code() == Some(&tokio_postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
+                    {
+                        state.lock().expect("state lock").commit_unknown = true;
+                    }
+                };
                 tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
                     .await
+                    .inspect_err(lost)
                     .map_err(db_error)?;
                 let result = f(tx, &mut *own.effects).await;
                 let end = if result.is_ok() {
@@ -354,7 +415,10 @@ impl TxContext {
                 } else {
                     format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
                 };
-                tx.batch_execute(&end).await.map_err(db_error)?;
+                tx.batch_execute(&end)
+                    .await
+                    .inspect_err(lost)
+                    .map_err(db_error)?;
                 if result.is_err() {
                     // (what the handlers of the call kept was rolled back with it: forgotten
                     // under the lock, its files removed once it is let go)
@@ -537,6 +601,14 @@ pub(super) fn call_in_tx(
                 name if name.is_empty() => None,
                 name => Some(ctx.collection(&name)?),
             };
+            // (statements that end or split the transaction the call runs in would leave the
+            // wrapper rolling back what is committed)
+            if let Some(word) = transaction_control(&sql) {
+                return Err(bad(format!(
+                    "{word} can't be run inside $app.runInTransaction or a migration: the \
+                     transaction is the call's own, and ends with it."
+                )));
+            }
             let truncates = sql.to_ascii_lowercase().contains("truncate");
             let result = ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
@@ -1425,6 +1497,32 @@ pub async fn automigrate(core: &Core, changes: Vec<Change<'_>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_that_end_the_transaction_are_found_past_space_and_comments() {
+        for (sql, word) in [
+            ("COMMIT", "COMMIT"),
+            ("  commit;", "COMMIT"),
+            ("/* a /* nested */ b */ End", "END"),
+            ("-- x\n\n  Begin", "BEGIN"),
+            ("start transaction", "START"),
+            ("abort", "ABORT"),
+            ("RELEASE SAVEPOINT a", "RELEASE"),
+            ("prepare  transaction 'x'", "PREPARE TRANSACTION"),
+        ] {
+            assert_eq!(transaction_control(sql).as_deref(), Some(word), "{sql}");
+        }
+        for sql in [
+            "SELECT 1",
+            "-- commit\nSELECT 1",
+            "/* commit */ SELECT 'commit'",
+            "PREPARE stmt AS SELECT 1",
+            "UPDATE t SET committed = 1",
+            "",
+        ] {
+            assert_eq!(transaction_control(sql), None, "{sql}");
+        }
+    }
 
     /// What a nested call recorded is handed over when its future is dropped, also while another
     /// call holds what was kept (the lock is never held across an await, so it is let go soon).

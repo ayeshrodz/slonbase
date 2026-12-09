@@ -178,8 +178,8 @@ Everything `fn` does through `$app` or `txApp` (saves, deletes, finds, `$app.db(
 in one transaction. It commits when `fn` returns and rolls back, with the error thrown again, when
 `fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous: an `async`
 function is refused with a `TypeError` before it runs, and a plain function that returns a
-promise is refused after it ran, and rolled back (what the promise does later runs outside the
-transaction). A
+promise is refused after it ran, and, in the call that owns the transaction, rolled back (what the
+promise does later runs outside the transaction; in a nested call it only throws). A
 transaction is rolled back if a handler ends (or is stopped) without finishing it. A call inside
 another `runInTransaction` joins it (a throw of the inner call that the outer function catches
 keeps what the inner call wrote), and migrations always run in one transaction already. Saving, importing or deleting a
@@ -221,18 +221,21 @@ aren't taken back either.
 - **Writes are all or nothing.** What `fn` writes through `$app` or `txApp` (records, collections,
   settings, `$app.db()` queries) is kept together when `fn` returns and the commit is confirmed,
   and undone together when `fn` throws or the transaction ends early.
-- **A file a committed row may refer to is never deleted.** The files a call stored are removed
-  when it is rolled back, also when the rollback of a transaction that timed out is not
-  confirmed yet and COMMIT was never sent. They are kept when COMMIT may have taken effect (it
-  was sent and no answer came, or the transaction was ended while it waited): a file may be left
-  without a row, never a row without its file. This is about the writes of the call itself: a
+- **A file this call stored is never deleted when a committed row may refer to it.** The files a
+  call stored are removed when it is rolled back, also when the rollback of a transaction that
+  timed out is not confirmed yet and COMMIT was never sent. They are kept when COMMIT may have
+  taken effect (it was sent and no answer came, or the transaction was ended while it waited):
+  a file may be left without a row, never a row without its file. This is about the writes of
+  the call itself: a
   different request that makes a record with the same id again while the call removes the
   files of the one it deleted can lose its files, as it can after a plain delete (which commits
   and then removes the record's files).
 - **Time is bound where you bound it.** With `hooks.db_wait_seconds` set, no database call of the
   transaction waits longer than that, its COMMIT included (a deferred trigger that waits for a
-  lock, say): past it the call starts ending the transaction, the server is told to end the
-  session, and the call throws; the error says whether the transaction was rolled back, is not
+  lock, say): past it the call starts ending the transaction, and throws. Before COMMIT was sent
+  the server is told to end the session; once it was, the connection is only dropped (a session
+  that may have finished the commit, and may have been handed to someone else by a pooler, is
+  not ended), and the outcome is "not known"; the error says whether the transaction was rolled back, is not
   confirmed yet, or may have been committed ("not known"). The setting is where ending starts,
   not the longest the call can take: it can wait up to 5 seconds more for the session to end,
   and the transaction's task up to 10. Without it, and without `database.statement_timeout`, a
@@ -245,6 +248,8 @@ aren't taken back either.
   under the lock that serializes collection changes.
 - **What is outside it.** Collection saves, imports and deletes in `fn` don't run the
   collection hooks (`onCollection*`) or the SQL console's policy checks, as in a migration.
+  SQL that begins, ends or splits the transaction (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`,
+  `RELEASE`, `PREPARE TRANSACTION`) is refused in `$app.db()`: the transaction is the call's own.
   `fn` can't be `async`; a plain function that returns a promise is rolled back only in the
   call that owns the transaction. In a call nested in another, that throws the `TypeError`
   and, if the outer function catches it, what the inner call wrote is committed with the rest

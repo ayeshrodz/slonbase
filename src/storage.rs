@@ -62,7 +62,17 @@ impl Storage {
             writes: Default::default(),
             #[cfg(test)]
             running: Arc::new(tokio::sync::watch::channel(0).0),
+            #[cfg(test)]
+            write_wait: Default::default(),
         })
+    }
+
+    /// For tests: how long a delete waits for a write under way (the usual wait is short).
+    #[cfg(test)]
+    pub(crate) fn set_write_wait(&self, wait: std::time::Duration) {
+        if let Self::Local(local) = self {
+            *local.write_wait.lock().expect("wait lock") = Some(wait);
+        }
     }
 
     /// For tests: waits, `bound` at most, until every write started so far has ended (its file
@@ -398,6 +408,10 @@ pub struct Local {
     /// How many write tasks are going (tests wait for none, see [`Storage::writes_ended`]).
     #[cfg(test)]
     running: Arc<tokio::sync::watch::Sender<usize>>,
+    /// How long a delete of this storage waits for a write, when a test sets one (a test that
+    /// checks a removal that is still waiting must not race the usual wait).
+    #[cfg(test)]
+    write_wait: std::sync::Mutex<Option<std::time::Duration>>,
 }
 
 /// The writes under way: by key, each with an id (several of a key can overlap).
@@ -540,7 +554,15 @@ impl Local {
             .map(|list| list.iter().map(|w| (w.id, w.ended.clone())).collect())
             .unwrap_or_default();
         // (one deadline for all of them: a delete waits `WRITE_WAIT` at most, not once per write)
-        let deadline = tokio::time::Instant::now() + WRITE_WAIT;
+        #[cfg(test)]
+        let wait = self
+            .write_wait
+            .lock()
+            .expect("wait lock")
+            .unwrap_or(WRITE_WAIT);
+        #[cfg(not(test))]
+        let wait = WRITE_WAIT;
+        let deadline = tokio::time::Instant::now() + wait;
         for (id, mut ended) in waiting {
             // (the sender is dropped when the write ends, which is an error here)
             if tokio::time::timeout_at(deadline, ended.changed())

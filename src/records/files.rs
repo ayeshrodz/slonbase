@@ -2129,6 +2129,9 @@ mod tests {
     async fn a_removal_waits_for_every_write_of_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(Storage::local(dir.path()));
+        // (a wait far past what the checks below take, however slow the machine: "still
+        // pending" is looked at well before it ends)
+        storage.set_write_wait(std::time::Duration::from_secs(60));
         // (the writes of the key are numbered from 1, in the order they are started)
         let first = crate::storage::Pause::new("paused-twice/f.bin#1");
         let second = crate::storage::Pause::new("paused-twice/f.bin#2");

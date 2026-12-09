@@ -316,6 +316,18 @@ routerAdd("POST", "/api/js/doc-reinsert/{name}", (e) => {
   e.json(200, { ok: true });
 });
 
+// SQL that ends the call's own transaction is refused, and the call goes on and commits
+routerAdd("POST", "/api/js/sql-commit", (e) => {
+  let caught = [];
+  $app.runInTransaction((txApp) => {
+    txApp.save(doc("kept", "keptfile"));
+    for (const sql of ["/* c */ COMMIT", "-- c\n rollback", "Savepoint x", "PREPARE TRANSACTION 'x'"]) {
+      try { txApp.db().newQuery(sql).execute(); } catch (err) { caught.push(String(err)); }
+    }
+  });
+  e.json(200, { caught });
+});
+
 // a record with a file, committed at the end of the call
 routerAdd("POST", "/api/js/doc-commit", (e) => {
   try {
@@ -2011,8 +2023,9 @@ async fn a_commit_cut_short_is_reported_as_not_known() {
     assert!(!message.contains("was rolled back"), "{message}");
 }
 
-/// A commit that waits (for a lock, in a deferred trigger) ends with the call's time limit, with
-/// its session, instead of holding the call until the lock is released.
+/// A commit that waits (for a lock, in a deferred trigger) ends the call at its time limit,
+/// instead of holding the call until the lock is released: the outcome is not known, and the
+/// session is not ended (COMMIT was sent: the connection is only dropped).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_commit_waiting_for_a_lock_ends_with_the_time_limit() {
     let Some(tdb) = TestDb::create().await else {
@@ -2047,6 +2060,16 @@ async fn a_commit_waiting_for_a_lock_ends_with_the_time_limit() {
     let answered = tokio::time::timeout(std::time::Duration::from_secs(8), request).await;
     let took = started.elapsed();
     // (the lock is held until here: an answer before it is not the lock's release)
+    let waiting: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND wait_event = 'advisory' AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
     client
         .batch_execute("SELECT pg_advisory_unlock(424242)")
         .await
@@ -2059,6 +2082,37 @@ async fn a_commit_waiting_for_a_lock_ends_with_the_time_limit() {
         took < std::time::Duration::from_secs(5),
         "took {took:?}: {message}"
     );
+    // (the session that sent COMMIT was left alone: it still waited for the lock)
+    assert_eq!(waiting, 1, "{message}");
+}
+
+/// `url` with the host and port of its authority (after any credentials, before the path and
+/// the options) replaced by `address`; nothing else in it is touched. A port left out is the
+/// default one.
+fn url_through(url: &str, address: std::net::SocketAddr) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a url with a scheme");
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let credentials = authority.rfind('@').map_or("", |at| &authority[..=at]);
+    format!("{scheme}://{credentials}{address}{tail}")
+}
+
+#[test]
+fn the_relay_url_replaces_only_the_host_and_port() {
+    let address: std::net::SocketAddr = "127.0.0.1:6000".parse().unwrap();
+    for (url, expected) in [
+        (
+            "postgres://postgres:127.0.0.1@127.0.0.1:55432/db",
+            "postgres://postgres:127.0.0.1@127.0.0.1:6000/db",
+        ),
+        (
+            "postgres://u:p@localhost/db?host=localhost:5432&sslmode=disable",
+            "postgres://u:p@127.0.0.1:6000/db?host=localhost:5432&sslmode=disable",
+        ),
+        ("postgres://localhost", "postgres://127.0.0.1:6000"),
+    ] {
+        assert_eq!(url_through(url, address), expected);
+    }
 }
 
 /// A TCP relay to the database that can drop every connection it holds, as a network failure
@@ -2117,11 +2171,7 @@ async fn a_commit_whose_answer_is_lost_keeps_the_files() {
         .next()
         .unwrap();
     let relay = CutRelay::start(target).await;
-    let through = tdb.through(tdb.url.replacen(
-        &format!("{host}:{port}"),
-        &relay.address.to_string(),
-        1,
-    ));
+    let through = tdb.through(url_through(&tdb.url, relay.address));
     assert_ne!(through.url, tdb.url);
     let (app, _token, dir, _hooks) = round2_app(&through, 0).await;
     let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
@@ -2399,6 +2449,33 @@ async fn a_file_the_committed_record_names_is_kept_without_an_upload() {
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(stored_files(&dir), [name]);
+}
+
+/// SQL that ends or splits the call's own transaction is refused with a clear error; the call
+/// goes on, commits, and its row and file stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sql_that_ends_the_transaction_is_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/sql-commit", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let caught = res["caught"].as_array().unwrap();
+    assert_eq!(caught.len(), 4, "{res}");
+    for (message, word) in
+        caught
+            .iter()
+            .zip(["COMMIT", "ROLLBACK", "SAVEPOINT", "PREPARE TRANSACTION"])
+    {
+        let message = message.as_str().unwrap();
+        assert!(
+            message.contains(&format!("{word} can't be run inside")),
+            "{message}"
+        );
+    }
+    assert_eq!(doc_titles(&app, &token).await, vec!["kept".to_string()]);
+    assert_eq!(stored_files(&dir).len(), 1);
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {

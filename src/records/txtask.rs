@@ -316,16 +316,21 @@ async fn run_transaction(
         // (a connection whose statement may still be running isn't for the next request: it is
         // out of the pool before the server is asked to end it, which takes a while)
         let detached = deadpool_postgres::Object::take(client);
-        progress
-            .confirmed
-            .store(end_process(&core, pid).await, SeqCst);
+        // (never once COMMIT was sent: it may be finished by now, and a pooler may have given the
+        // process to someone else between looking at it and ending it. The connection is just
+        // dropped, the outcome is not known, and the server finishes or rolls back on its own)
+        if !progress.committing.load(SeqCst) {
+            progress
+                .confirmed
+                .store(end_process(&core, pid).await, SeqCst);
+        }
         drop(detached);
     }
 }
 
 /// COMMIT, which answers to a kill like every other step: `None` when the transaction was
 /// killed while it waited (a deferred trigger waiting for a lock, say), whose connection is then
-/// ended with its session, and whose outcome is not known.
+/// dropped (its session is not ended), and whose outcome is not known.
 async fn commit(
     tx: Transaction<'_>,
     kill: &tokio::sync::Notify,
