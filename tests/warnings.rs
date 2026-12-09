@@ -416,3 +416,41 @@ async fn hook_files_without_a_time_or_memory_limit_are_a_warning() {
     tdb.drop_db().await;
     tdb2.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_console_role_with_scripts_and_no_login_of_its_own_is_a_warning() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
+        o.sql_console = Some(true);
+        o.sql_console_writes = Some(true);
+        o.sql_console_role = Some("slonbase_console".into());
+    })
+    .await;
+    let found = warnings(&app, &token).await;
+    assert!(
+        found
+            .iter()
+            .any(|(code, subject)| code == "consoleRole" && subject == "server.sql_console_role"),
+        "{found:?}"
+    );
+
+    // the console only reads: nothing to switch back for
+    let Some(tdb2) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir2) = ready_app_configured(&tdb2, slonbase::Extensions::default(), |o| {
+        o.sql_console = Some(true);
+        o.sql_console_role = Some("slonbase_console".into());
+    })
+    .await;
+    assert!(
+        !warnings(&app, &token)
+            .await
+            .iter()
+            .any(|(code, _)| code == "consoleRole")
+    );
+    tdb.drop_db().await;
+    tdb2.drop_db().await;
+}
