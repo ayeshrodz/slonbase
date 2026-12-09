@@ -246,7 +246,9 @@ routerAdd("POST", "/api/js/made-here-files/{mode}", (e) => {
         c.fields.push({ name: "doc", type: "file", maxSelect: 1 });
         txApp.save(c);
       }
+      // (the name of the file says the mode: each mode's files are told apart in storage)
       const make = (file) => {
+        file = mode + file;
         const r = new Record(txApp.findCollectionByNameOrId(name));
         r.set("id", "recreatedrec001");
         r.set("doc", $filesystem.fileFromBytes(file, file + ".txt"));
@@ -1219,6 +1221,33 @@ async fn a_collection_deleted_in_a_rolled_back_call_stays() {
     );
 }
 
+/// Calls `route` (a call whose hook stores a file and then blocks past `hooks.db_wait_seconds`),
+/// sees the file in storage while the hook is blocked, and returns what the call answered.
+async fn blocked_hook_call(
+    app: &std::sync::Arc<slonbase::app::App>,
+    dir: &tempfile::TempDir,
+    route: &str,
+) -> (StatusCode, serde_json::Value) {
+    let call = tokio::spawn({
+        let app = app.clone();
+        let route = route.to_string();
+        async move { request(&app, "POST", &route, &[], None).await }
+    });
+    let mut seen = false;
+    while !call.is_finished() {
+        if !stored_files(dir).is_empty() {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        seen,
+        "the upload was never in storage while the hook was blocked"
+    );
+    call.await.unwrap()
+}
+
 /// The files a model hook stored are removed when a later call ends the transaction by taking
 /// too long.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1227,8 +1256,15 @@ async fn a_timeout_removes_the_files_a_model_hook_stored() {
         return;
     };
     let (app, token, dir, _hooks) = round2_app(&tdb, 1).await;
-    let (status, res) = request(&app, "POST", "/api/js/slow-hook", &[], None).await;
+    let (status, res) = blocked_hook_call(&app, &dir, "/api/js/slow-hook").await;
     assert_ne!(status, StatusCode::OK, "{res}");
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hooks.db_wait_seconds"),
+        "{res}"
+    );
     assert_eq!(doc_titles(&app, &token).await, Vec::<String>::new());
     let stored = stored_files(&dir);
     assert!(stored.is_empty(), "{stored:?}");
@@ -1240,8 +1276,15 @@ async fn a_timeout_removes_the_files_of_a_nested_call_that_was_dropped() {
         return;
     };
     let (app, token, dir, _hooks) = round2_app(&tdb, 1).await;
-    let (status, res) = request(&app, "POST", "/api/js/slow-nested", &[], None).await;
+    let (status, res) = blocked_hook_call(&app, &dir, "/api/js/slow-nested").await;
     assert_ne!(status, StatusCode::OK, "{res}");
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hooks.db_wait_seconds"),
+        "{res}"
+    );
     assert_eq!(doc_titles(&app, &token).await, Vec::<String>::new());
     let stored = stored_files(&dir);
     assert!(stored.is_empty(), "{stored:?}");
@@ -2233,11 +2276,11 @@ async fn files_are_settled_against_the_collections_the_call_committed() {
         assert_eq!(status, StatusCode::OK, "{mode}: {res}");
         let stored = stored_files(&dir);
         assert!(
-            stored.iter().any(|f| f.starts_with("v2")),
+            stored.iter().any(|f| f.starts_with(&format!("{mode}v2"))),
             "{mode}: {stored:?}"
         );
         assert!(
-            !stored.iter().any(|f| f.starts_with("v1")),
+            !stored.iter().any(|f| f.starts_with(&format!("{mode}v1"))),
             "{mode}: {stored:?}"
         );
     }
