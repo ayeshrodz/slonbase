@@ -451,6 +451,26 @@ async fn a_console_role_with_scripts_and_no_login_of_its_own_is_a_warning() {
             .iter()
             .any(|(code, _)| code == "consoleRole")
     );
+
+    // a login of its own: the console can't leave it, so no warning
+    let Some(tdb3) = TestDb::create().await else {
+        return;
+    };
+    let console_url = tdb3.url.clone();
+    let (app, token, _dir3) = ready_app_configured(&tdb3, slonbase::Extensions::default(), |o| {
+        o.sql_console = Some(true);
+        o.sql_console_writes = Some(true);
+        o.sql_console_role = Some("slonbase_console".into());
+        o.sql_console_url = Some(console_url);
+    })
+    .await;
+    assert!(
+        !warnings(&app, &token)
+            .await
+            .iter()
+            .any(|(code, _)| code == "consoleRole")
+    );
     tdb.drop_db().await;
     tdb2.drop_db().await;
+    tdb3.drop_db().await;
 }
