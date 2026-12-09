@@ -536,3 +536,150 @@ async fn two_records_that_need_each_other_can_be_deleted_through_the_cascade() {
     assert_eq!(total(&app, &token, "qs").await, 0);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_record_moved_away_during_the_delete_is_not_left_with_its_required_relation_cleared() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    collection(&app, &token, plain("pbc_racx0000001", "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_racb0000001",
+            "bs",
+            vec![relation(
+                "x",
+                "pbc_racx0000001",
+                json!({ "cascadeDelete": true }),
+            )],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_racc0000001",
+            "cs",
+            vec![
+                relation("x", "pbc_racx0000001", json!({ "cascadeDelete": true })),
+                relation("b", "pbc_racb0000001", json!({ "required": true })),
+            ],
+        ),
+    )
+    .await;
+    let x1 = record(&app, &token, "xs", json!({})).await;
+    let x2 = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x1 })).await;
+    let c = record(&app, &token, "cs", json!({ "x": x1, "b": b })).await;
+
+    // another request holds the c (a plain read doesn't wait for it, a lock does), the delete of
+    // x1 gets to it, and the other request moves the c to x2 and commits
+    let mut other = tdb.pool().get().await.unwrap();
+    let held = other.transaction().await.unwrap();
+    held.query("SELECT 1 FROM slonbase.cs WHERE id = $1 FOR UPDATE", &[&c])
+        .await
+        .unwrap();
+    let deleting = {
+        let (app, token, x1) = (app.clone(), token.clone(), x1.clone());
+        tokio::spawn(async move {
+            call(
+                &app,
+                &token,
+                "DELETE",
+                &format!("/api/collections/xs/records/{x1}"),
+                None,
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(
+        !deleting.is_finished(),
+        "the delete didn't wait for the held record"
+    );
+    held.execute("UPDATE slonbase.cs SET x = $2 WHERE id = $1", &[&c, &x2])
+        .await
+        .unwrap();
+    held.commit().await.unwrap();
+    let (status, res) = deleting.await.unwrap();
+
+    // the c is no longer part of the delete, and it still needs its b: the delete is refused
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, c) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/collections/cs/records/{c}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["b"], b.as_str(), "{c}");
+    assert_eq!(total(&app, &token, "xs").await, 2);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_big_truncate_with_hooks_checks_its_minimums_without_resending_the_closure() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    // a delete hook on ys: they are removed one at a time, with their minimums checked each
+    ext.hooks
+        .on_record_delete
+        .add(&["ys"], |e, next| async move { next.run(e).await });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(&app, &token, plain("pbc_bigx0000001", "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_bigy0000001",
+            "ys",
+            vec![
+                relation("x", "pbc_bigx0000001", json!({ "cascadeDelete": true })),
+                // each y needs another y (a ring), so every one is checked against the others
+                relation("peer", "pbc_bigy0000001", json!({ "required": true })),
+            ],
+        ),
+    )
+    .await;
+    let x = record(&app, &token, "xs", json!({})).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO slonbase.ys (id, x, peer) \
+             SELECT 'y' || g, $1, 'y' || (g % 1500 + 1) FROM generate_series(1, 1500) g",
+            &[&x],
+        )
+        .await
+        .unwrap();
+    // a y outside the delete that needs one of them: nothing is deleted
+    client
+        .execute(
+            "INSERT INTO slonbase.ys (id, x, peer) VALUES ('outsider', '', 'y1')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (status, res) = call(&app, &token, "DELETE", "/api/collections/xs/truncate", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(total(&app, &token, "ys").await, 1501);
+    assert_eq!(total(&app, &token, "xs").await, 1);
+    client
+        .execute("DELETE FROM slonbase.ys WHERE id = 'outsider'", &[])
+        .await
+        .unwrap();
+
+    // with nothing outside, the ring goes with the x
+    let (status, res) = call(&app, &token, "DELETE", "/api/collections/xs/truncate", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(total(&app, &token, "ys").await, 0);
+    assert_eq!(total(&app, &token, "xs").await, 0);
+    tdb.drop_db().await;
+}

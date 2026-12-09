@@ -6,13 +6,32 @@ use super::*;
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// What a delete removes with its cascades: the ids by collection id.
-pub(super) type Closure = HashMap<String, Vec<String>>;
+pub(super) struct Closure {
+    ids: HashMap<String, Vec<String>>,
+    /// Past [`SPILL`] ids they are also in the temporary table [`GONE_TABLE`], so that the checks
+    /// of a big delete (a truncate) don't send them all again with every record.
+    spilled: bool,
+}
+
+impl Closure {
+    fn ids(&self, collection_id: &str) -> &[String] {
+        self.ids
+            .get(collection_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
+const SPILL: usize = 1000;
+const GONE_TABLE: &str = "_cascade_gone";
 
 /// Everything deleting the record `id` of `collection_id` (or, for a truncate, all of `ids`)
 /// removes by following the cascade relations alone, the records themselves included. The
 /// minimums of the other relations are judged against what is left after that, not against rows
 /// the walk below just hasn't reached yet. Stops at the cascade depth limit: the walk is the one
-/// that reports it.
+/// that reports it. The records it finds are locked (in a fixed order, so that two deletes lock
+/// alike): one that another request moves away meanwhile waits for this delete, and one that was
+/// moved away first isn't found, so the closure is still true when the walk gets to it.
 pub(super) async fn cascade_closure(
     tx: &Transaction<'_>,
     registry: &Registry,
@@ -23,10 +42,10 @@ pub(super) async fn cascade_closure(
     seen.entry(collection_id.to_string())
         .or_default()
         .extend(ids.iter().cloned());
-    let mut frontier: HashMap<String, Vec<String>> =
-        HashMap::from([(collection_id.to_string(), ids.to_vec())]);
+    let mut frontier: BTreeMap<String, Vec<String>> =
+        BTreeMap::from([(collection_id.to_string(), ids.to_vec())]);
     for _ in 0..=MAX_CASCADE_DEPTH {
-        let mut next: HashMap<String, Vec<String>> = HashMap::new();
+        let mut next: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (from, from_ids) in &frontier {
             for (other, field_name) in registry.references_to(from) {
                 let Some(field) = other.field(&field_name) else {
@@ -46,7 +65,10 @@ pub(super) async fn cascade_closure(
                 };
                 let rows = tx
                     .query(
-                        &format!("SELECT id FROM {} WHERE {matches}", table_ref(&other.name)),
+                        &format!(
+                            "SELECT id FROM {} WHERE {matches} ORDER BY id FOR UPDATE",
+                            table_ref(&other.name)
+                        ),
                         &[from_ids],
                     )
                     .await
@@ -65,10 +87,31 @@ pub(super) async fn cascade_closure(
         }
         frontier = next;
     }
-    Ok(seen
+    let ids: HashMap<String, Vec<String>> = seen
         .into_iter()
         .map(|(collection, ids)| (collection, ids.into_iter().collect()))
-        .collect())
+        .collect();
+    let spilled = ids.values().map(Vec::len).sum::<usize>() > SPILL;
+    if spilled {
+        tx.batch_execute(&format!(
+            "CREATE TEMP TABLE IF NOT EXISTS {GONE_TABLE} (collection_id text NOT NULL, \
+             id text NOT NULL, PRIMARY KEY (collection_id, id)) ON COMMIT DROP; \
+             TRUNCATE {GONE_TABLE}"
+        ))
+        .await
+        .map_err(db_error)?;
+        for (collection, ids) in &ids {
+            for batch in ids.chunks(SPILL) {
+                tx.execute(
+                    &format!("INSERT INTO {GONE_TABLE} SELECT $1::text, unnest($2::text[])"),
+                    &[collection, &batch],
+                )
+                .await
+                .map_err(db_error)?;
+            }
+        }
+    }
+    Ok(Closure { ids, spilled })
 }
 
 /// Deletes a record after handling the relation fields pointing to it:
@@ -221,14 +264,26 @@ pub(super) fn delete_with_references<'b>(
                 } else {
                     ""
                 };
-                let leaving = gone.get(&other.id).map(Vec::as_slice).unwrap_or(&[]);
+                let leaving = gone.ids(&other.id);
+                let (leaves, extra): (String, Option<&(dyn ToSql + Sync)>) = if leaving.is_empty() {
+                    (String::new(), None)
+                } else if gone.spilled {
+                    (
+                        format!(
+                            " AND NOT EXISTS (SELECT 1 FROM {GONE_TABLE} g \
+                             WHERE g.collection_id = $2::text AND g.id = {table}.id)"
+                        ),
+                        Some(&other.id),
+                    )
+                } else {
+                    (" AND id <> ALL($2::text[])".to_string(), Some(&leaving))
+                };
+                let mut params: Vec<&(dyn ToSql + Sync)> = vec![&id];
+                params.extend(extra);
                 let blocked_rows = tx
                     .query_opt(
-                        &format!(
-                            "SELECT 1 FROM {table} WHERE {single_left}{own} \
-                             AND id <> ALL($2::text[]) LIMIT 1"
-                        ),
-                        &[&id, &leaving],
+                        &format!("SELECT 1 FROM {table} WHERE {single_left}{own}{leaves} LIMIT 1"),
+                        &params,
                     )
                     .await
                     .map_err(db_error)?;

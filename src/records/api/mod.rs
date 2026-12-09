@@ -5,7 +5,7 @@
 //! filter; view/update/delete answer 404 for records the rule hides; create checks the rule
 //! against the inserted row inside the transaction and rolls back on failure.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value, json};
+use tokio_postgres::types::ToSql;
 
 use super::access::{email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql};
 use super::expand;
