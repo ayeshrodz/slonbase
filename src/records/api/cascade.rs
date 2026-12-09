@@ -5,6 +5,72 @@ use super::*;
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// What a delete removes with its cascades: the ids by collection id.
+pub(super) type Closure = HashMap<String, Vec<String>>;
+
+/// Everything deleting the record `id` of `collection_id` (or, for a truncate, all of `ids`)
+/// removes by following the cascade relations alone, the records themselves included. The
+/// minimums of the other relations are judged against what is left after that, not against rows
+/// the walk below just hasn't reached yet. Stops at the cascade depth limit: the walk is the one
+/// that reports it.
+pub(super) async fn cascade_closure(
+    tx: &Transaction<'_>,
+    registry: &Registry,
+    collection_id: &str,
+    ids: &[String],
+) -> Result<Closure, ApiError> {
+    let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
+    seen.entry(collection_id.to_string())
+        .or_default()
+        .extend(ids.iter().cloned());
+    let mut frontier: HashMap<String, Vec<String>> =
+        HashMap::from([(collection_id.to_string(), ids.to_vec())]);
+    for _ in 0..=MAX_CASCADE_DEPTH {
+        let mut next: HashMap<String, Vec<String>> = HashMap::new();
+        for (from, from_ids) in &frontier {
+            for (other, field_name) in registry.references_to(from) {
+                let Some(field) = other.field(&field_name) else {
+                    continue;
+                };
+                let FieldKind::Relation(options) = &field.kind else {
+                    continue;
+                };
+                if !options.cascade_delete {
+                    continue;
+                }
+                let column = quote_ident(&field.name);
+                let matches = if field.is_multi() {
+                    format!("{column} ?| $1::text[]")
+                } else {
+                    format!("{column} = ANY($1::text[])")
+                };
+                let rows = tx
+                    .query(
+                        &format!("SELECT id FROM {} WHERE {matches}", table_ref(&other.name)),
+                        &[from_ids],
+                    )
+                    .await
+                    .map_err(db_error)?;
+                let known = seen.entry(other.id.clone()).or_default();
+                for row in rows {
+                    let found: String = row.get(0);
+                    if known.insert(found.clone()) {
+                        next.entry(other.id.clone()).or_default().push(found);
+                    }
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(collection, ids)| (collection, ids.into_iter().collect()))
+        .collect())
+}
+
 /// Deletes a record after handling the relation fields pointing to it:
 /// cascade-delete fields delete the referencing records, other fields drop the id,
 /// and required fields that would become empty block the delete.
@@ -16,6 +82,7 @@ pub(super) fn delete_with_references<'b>(
     c: Arc<Collection>,
     id: String,
     depth: usize,
+    gone: &'b Closure,
     visited: &'b mut HashSet<(String, String)>,
     changes: &'b mut Vec<Change>,
 ) -> BoxFuture<'b, Result<(), ApiError>> {
@@ -134,6 +201,7 @@ pub(super) fn delete_with_references<'b>(
                             cascade,
                             ref_id,
                             depth + 1,
+                            gone,
                             visited,
                             changes,
                         )
@@ -146,16 +214,21 @@ pub(super) fn delete_with_references<'b>(
             }
 
             if needed > 0 {
-                // (a record that refers to itself goes with it)
+                // (a record that refers to itself goes with it, and so does any record that
+                // the cascades remove, whichever of them the walk reaches first)
                 let own = if other.id == c.id {
                     " AND id <> $1::text"
                 } else {
                     ""
                 };
+                let leaving = gone.get(&other.id).map(Vec::as_slice).unwrap_or(&[]);
                 let blocked_rows = tx
                     .query_opt(
-                        &format!("SELECT 1 FROM {table} WHERE {single_left}{own} LIMIT 1"),
-                        &[&id],
+                        &format!(
+                            "SELECT 1 FROM {table} WHERE {single_left}{own} \
+                             AND id <> ALL($2::text[]) LIMIT 1"
+                        ),
+                        &[&id, &leaving],
                     )
                     .await
                     .map_err(db_error)?;

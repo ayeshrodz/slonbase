@@ -718,6 +718,7 @@ pub(super) async fn delete_checked(
     let hook = &hooks.on_record_delete_execute;
     execute_hook(ctx.core, hook, c, current.clone(), |_| async move {
         let mut visited = HashSet::new();
+        let gone = cascade_closure(tx, ctx.registry, &c.id, &[id.to_string()]).await?;
         delete_with_references(
             ctx.core,
             tx,
@@ -725,6 +726,7 @@ pub(super) async fn delete_checked(
             c.clone(),
             id.to_string(),
             0,
+            &gone,
             &mut visited,
             &mut effects.changes,
         )

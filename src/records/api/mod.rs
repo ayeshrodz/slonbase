@@ -575,6 +575,7 @@ pub async fn truncate(
         .collect();
     let mut visited = HashSet::new();
     let mut changes = Vec::new();
+    let gone = cascade_closure(&tx, &registry, &c.id, &ids).await?;
     for id in ids {
         delete_with_references(
             &core,
@@ -583,6 +584,7 @@ pub async fn truncate(
             c.clone(),
             id,
             0,
+            &gone,
             &mut visited,
             &mut changes,
         )

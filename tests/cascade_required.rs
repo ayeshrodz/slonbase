@@ -276,3 +276,263 @@ async fn a_block_by_a_minimum_undoes_what_a_cascade_deleted() {
     assert_eq!(cards["totalItems"], 1, "{cards}");
     tdb.drop_db().await;
 }
+
+// The minimums are judged against what is left once the cascades have removed their records, not
+// against rows the delete hasn't reached yet.
+
+async fn collection(app: &Arc<App>, token: &str, body: Value) {
+    let (status, res) = call(app, token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+async fn record(app: &Arc<App>, token: &str, collection: &str, body: Value) -> String {
+    let uri = format!("/api/collections/{collection}/records");
+    let (status, res) = call(app, token, "POST", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    res["id"].as_str().unwrap().to_string()
+}
+
+async fn total(app: &Arc<App>, token: &str, collection: &str) -> i64 {
+    let uri = format!("/api/collections/{collection}/records");
+    let (_, res) = call(app, token, "GET", &uri, None).await;
+    res["totalItems"].as_i64().unwrap()
+}
+
+fn relation(name: &str, to: &str, extra: Value) -> Value {
+    let mut field = json!({ "name": name, "type": "relation", "collectionId": to, "maxSelect": 1 });
+    for (key, value) in extra.as_object().unwrap() {
+        field[key] = value.clone();
+    }
+    field
+}
+
+fn plain(id: &str, name: &str, fields: Vec<Value>) -> Value {
+    json!({ "id": id, "name": name, "listRule": "", "viewRule": "", "fields": fields })
+}
+
+#[tokio::test]
+async fn sibling_cascades_do_not_block_each_other_on_a_required_relation() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // deleting an x deletes its bs and its cs; a c requires a b (declared first: it is reached first)
+    collection(&app, &token, plain("pbc_sibx0000001", "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_sibb0000001",
+            "bs",
+            vec![relation(
+                "x",
+                "pbc_sibx0000001",
+                json!({ "cascadeDelete": true }),
+            )],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_sibc0000001",
+            "cs",
+            vec![
+                relation("x", "pbc_sibx0000001", json!({ "cascadeDelete": true })),
+                relation("b", "pbc_sibb0000001", json!({ "required": true })),
+            ],
+        ),
+    )
+    .await;
+    let x = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x })).await;
+    record(&app, &token, "cs", json!({ "x": x, "b": b })).await;
+
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/xs/records/{x}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(total(&app, &token, "bs").await, 0);
+    assert_eq!(total(&app, &token, "cs").await, 0);
+
+    // a c that the delete does not remove still needs its b: the delete is refused, and nothing goes
+    let x = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x })).await;
+    record(&app, &token, "cs", json!({ "x": x, "b": b })).await;
+    let other_x = record(&app, &token, "xs", json!({})).await;
+    record(&app, &token, "cs", json!({ "x": other_x, "b": b })).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/xs/records/{x}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(total(&app, &token, "xs").await, 2);
+    assert_eq!(total(&app, &token, "bs").await, 1);
+    assert_eq!(total(&app, &token, "cs").await, 2);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn an_ancestor_of_the_cascade_does_not_block_a_descendant() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // x <- y <- z by cascades; the x requires a z, which would block z's delete while x exists
+    collection(&app, &token, plain("pbc_ancz0000001", "zs", vec![])).await;
+    collection(&app, &token, plain("pbc_ancy0000001", "ys", vec![])).await;
+    collection(&app, &token, plain("pbc_ancx0000001", "xs", vec![])).await;
+    let y_from_x = json!({ "name": "x", "type": "relation", "collectionId": "pbc_ancx0000001", "maxSelect": 1, "cascadeDelete": true });
+    let z_from_y = json!({ "name": "y", "type": "relation", "collectionId": "pbc_ancy0000001", "maxSelect": 1, "cascadeDelete": true });
+    let x_needs_z = json!({ "name": "z", "type": "relation", "collectionId": "pbc_ancz0000001", "maxSelect": 1 });
+    for (collection_name, field) in [("ys", y_from_x), ("zs", z_from_y), ("xs", x_needs_z)] {
+        let (status, res) = call(
+            &app,
+            &token,
+            "GET",
+            &format!("/api/collections/{collection_name}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let mut fields = res["fields"].as_array().unwrap().clone();
+        fields.push(field);
+        let (status, res) = call(
+            &app,
+            &token,
+            "PATCH",
+            &format!("/api/collections/{collection_name}"),
+            Some(json!({ "fields": fields })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    // (required afterwards, once the records can be made in an order)
+    let z = record(&app, &token, "zs", json!({})).await;
+    let x = record(&app, &token, "xs", json!({ "z": z })).await;
+    let y = record(&app, &token, "ys", json!({ "x": x })).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/collections/zs/records/{z}"),
+        Some(json!({ "y": y })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, xs) = call(&app, &token, "GET", "/api/collections/xs", None).await;
+    let mut fields = xs["fields"].as_array().unwrap().clone();
+    for field in &mut fields {
+        if field["name"] == "z" {
+            field["required"] = json!(true);
+        }
+    }
+    let (status, res) = call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/xs",
+        Some(json!({ "fields": fields })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/xs/records/{x}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    for name in ["xs", "ys", "zs"] {
+        assert_eq!(total(&app, &token, name).await, 0, "{name}");
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn two_records_that_need_each_other_can_be_deleted_through_the_cascade() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // a q goes with its p (cascade); a p requires its q
+    collection(&app, &token, plain("pbc_cycp0000001", "ps", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_cycq0000001",
+            "qs",
+            vec![relation(
+                "p",
+                "pbc_cycp0000001",
+                json!({ "cascadeDelete": true }),
+            )],
+        ),
+    )
+    .await;
+    let q = record(&app, &token, "qs", json!({})).await;
+    let (_, ps) = call(&app, &token, "GET", "/api/collections/ps", None).await;
+    let mut fields = ps["fields"].as_array().unwrap().clone();
+    fields.push(relation(
+        "q",
+        "pbc_cycq0000001",
+        json!({ "required": true }),
+    ));
+    let (status, res) = call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/ps",
+        Some(json!({ "fields": fields })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let p = record(&app, &token, "ps", json!({ "q": q })).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/collections/qs/records/{q}"),
+        Some(json!({ "p": p })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // deleting the q: the p needs it, and nothing it takes with it is that p
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/qs/records/{q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(total(&app, &token, "ps").await, 1);
+    // deleting the p takes the q with it, and the q's removal doesn't need the p to be gone yet
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/collections/ps/records/{p}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(total(&app, &token, "qs").await, 0);
+    tdb.drop_db().await;
+}
