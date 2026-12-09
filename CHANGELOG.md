@@ -53,6 +53,8 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.0-rc.1] - 2026-12-09
 
+**PostgreSQL 15 or newer, and `runInTransaction` that keeps its promise.** The first candidate of 2.8.0: slonbase no longer starts against PostgreSQL 14, `$app.runInTransaction` in a hook commits its writes together or rolls them all back, and a project on a PostgreSQL 14 database is refused with the reason.
+
 ### Changed
 
 - **PostgreSQL 15 or newer is required.** PostgreSQL 14, deprecated in 2.7.4, is now refused at
