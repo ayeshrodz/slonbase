@@ -99,7 +99,8 @@ struct StateMark {
 fn skip_space_and_comments(sql: &str) -> &str {
     let mut rest = sql;
     loop {
-        rest = rest.trim_start();
+        // (empty statements too: `;COMMIT` is one statement to the server)
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
         if let Some(after) = rest.strip_prefix("--") {
             rest = after.find(['\n', '\r']).map_or("", |at| &after[at..]);
         } else if let Some(after) = rest.strip_prefix("/*") {
@@ -1517,6 +1518,8 @@ mod tests {
             ("PREPARE /*x*/ TRANSACTION 'x'", "PREPARE TRANSACTION"),
             ("PREPARE -- c\nTRANSACTION 'x'", "PREPARE TRANSACTION"),
             ("-- c\rCOMMIT", "COMMIT"),
+            (";COMMIT", "COMMIT"),
+            ("; /* x */ ; commit", "COMMIT"),
         ] {
             assert_eq!(transaction_control(sql).as_deref(), Some(word), "{sql}");
         }
