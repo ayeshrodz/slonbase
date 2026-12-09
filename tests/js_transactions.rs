@@ -328,6 +328,18 @@ routerAdd("POST", "/api/js/sql-commit", (e) => {
   e.json(200, { caught });
 });
 
+// a statement that waits for a lock the test holds
+routerAdd("POST", "/api/js/lock-wait", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      txApp.db().newQuery("SELECT pg_advisory_xact_lock(424247)").execute();
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
 // a record with a file, committed at the end of the call
 routerAdd("POST", "/api/js/doc-commit", (e) => {
   try {
@@ -2484,6 +2496,71 @@ async fn sql_that_ends_the_transaction_is_refused() {
     }
     assert_eq!(doc_titles(&app, &token).await, vec!["kept".to_string()]);
     assert_eq!(stored_files(&dir).len(), 1);
+}
+
+/// The transaction of a killed call is not dropped (a ROLLBACK queued behind its statement)
+/// before its process is ended: when its statement returns, the backend is still in the
+/// transaction, not idle, so a pooler's reuse of it between looking and ending can't be told
+/// from a rollback that happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_killed_transaction_is_not_rolled_back_before_its_process_is_ended() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    // (ending the process takes long, and ends nothing: the process looks like another's)
+    let _slow = SlowKill::start(&app, 8000);
+    let _foreign = ForeignBackend::start(&app);
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute("SELECT pg_advisory_lock(424247)")
+        .await
+        .unwrap();
+    let call = tokio::spawn({
+        let app = app.clone();
+        async move { request(&app, "POST", "/api/js/lock-wait", &[], None).await }
+    });
+    until_active(&tdb.url, "%pg_advisory_xact_lock(424247)%", 1).await;
+    let pid: i32 = client
+        .query_one(
+            "SELECT pid FROM pg_stat_activity
+             WHERE datname = current_database() AND query LIKE '%pg_advisory_xact_lock(424247)%'
+               AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // (the call is killed 1 s into its statement; ending the process then takes 8 s more, so
+    // 3 s in the transaction is dropped, or it is not, with the process not yet ended)
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    client
+        .batch_execute("SELECT pg_advisory_unlock(424247)")
+        .await
+        .unwrap();
+    // the statement returns now; what the backend is left in is what the task did with its
+    // transaction
+    let mut state = String::new();
+    for _ in 0..100 {
+        state = client
+            .query_one("SELECT state FROM pg_stat_activity WHERE pid = $1", &[&pid])
+            .await
+            .map(|row| row.get(0))
+            .unwrap_or_default();
+        if state != "active" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        state.starts_with("idle in transaction"),
+        "the backend is '{state}' after its statement returned: the transaction was dropped"
+    );
+    let (status, res) = call.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {

@@ -94,16 +94,15 @@ struct StateMark {
     schema_checked: bool,
 }
 
-/// The first word of a statement that begins, ends or splits a transaction (`BEGIN`, `COMMIT`,
-/// `SAVEPOINT`, `PREPARE TRANSACTION`, ...), after leading space and SQL comments.
-fn transaction_control(sql: &str) -> Option<String> {
+/// `sql` without the space and the comments (`--` to the end of the line, `\n` or `\r`, and
+/// `/* */`, which nest in PostgreSQL) it starts with.
+fn skip_space_and_comments(sql: &str) -> &str {
     let mut rest = sql;
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("--") {
-            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+            rest = after.find(['\n', '\r']).map_or("", |at| &after[at..]);
         } else if let Some(after) = rest.strip_prefix("/*") {
-            // (comments nest in PostgreSQL)
             let (mut depth, mut chars) = (1, after.char_indices().peekable());
             let mut end = after.len();
             while let Some((i, c)) = chars.next() {
@@ -125,23 +124,29 @@ fn transaction_control(sql: &str) -> Option<String> {
             }
             rest = &after[end.min(after.len())..];
         } else {
-            break;
+            return rest;
         }
     }
-    let mut words = rest
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|w| !w.is_empty());
-    let first = words.next()?.to_ascii_uppercase();
+}
+
+/// The first word of a statement that begins, ends or splits a transaction (`BEGIN`, `COMMIT`,
+/// `SAVEPOINT`, `PREPARE TRANSACTION`, ...), after leading space and SQL comments.
+fn transaction_control(sql: &str) -> Option<String> {
+    let word = |text: &str| {
+        let end = text
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(text.len());
+        (!text[..end].is_empty()).then(|| text[..end].to_ascii_uppercase())
+    };
+    let rest = skip_space_and_comments(sql);
+    let first = word(rest)?;
     match first.as_str() {
         "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "ABORT" | "SAVEPOINT" | "RELEASE" => {
             Some(first)
         }
-        "PREPARE"
-            if words
-                .next()
-                .is_some_and(|w| w.eq_ignore_ascii_case("transaction")) =>
-        {
-            Some("PREPARE TRANSACTION".into())
+        "PREPARE" => {
+            let after = skip_space_and_comments(&rest[first.len()..]);
+            (word(after).as_deref() == Some("TRANSACTION")).then(|| "PREPARE TRANSACTION".into())
         }
         _ => None,
     }
@@ -1509,6 +1514,9 @@ mod tests {
             ("abort", "ABORT"),
             ("RELEASE SAVEPOINT a", "RELEASE"),
             ("prepare  transaction 'x'", "PREPARE TRANSACTION"),
+            ("PREPARE /*x*/ TRANSACTION 'x'", "PREPARE TRANSACTION"),
+            ("PREPARE -- c\nTRANSACTION 'x'", "PREPARE TRANSACTION"),
+            ("-- c\rCOMMIT", "COMMIT"),
         ] {
             assert_eq!(transaction_control(sql).as_deref(), Some(word), "{sql}");
         }
