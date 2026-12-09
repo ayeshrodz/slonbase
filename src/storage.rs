@@ -412,6 +412,9 @@ struct InFlight {
     ended: tokio::sync::watch::Receiver<()>,
     /// Set by a delete that gave up waiting: the write removes its file when it is done.
     delete_when_done: bool,
+    /// Set by the write when it has decided to publish its file (and is renaming it): a delete
+    /// can't mark it any more, and waits for it to end.
+    renaming: bool,
 }
 
 /// Counts a write task down when it ends, wherever it ends.
@@ -438,6 +441,29 @@ fn leave(writes: &mut Writes, key: &str, id: u64) -> bool {
         }
     }
     marked
+}
+
+/// The write `id` of `key` decides, under the lock of the writes: true when a delete that gave
+/// up waiting marked it (it is taken out of the table, and the caller removes its temporary file);
+/// false when it is to publish its file, and is noted as renaming, which a delete can no longer
+/// mark but waits for. The lock is let go before the rename: it is only held for these lines.
+fn begin_publish(writes: &mut Writes, key: &str, id: u64) -> bool {
+    let marked = writes
+        .by_key
+        .get(key)
+        .and_then(|list| list.iter().find(|w| w.id == id))
+        .is_some_and(|w| w.delete_when_done);
+    if marked {
+        return leave(writes, key, id);
+    }
+    if let Some(write) = writes
+        .by_key
+        .get_mut(key)
+        .and_then(|list| list.iter_mut().find(|w| w.id == id))
+    {
+        write.renaming = true;
+    }
+    false
 }
 
 /// How long a delete waits for a write of its key.
@@ -476,6 +502,7 @@ impl Local {
                     id,
                     ended,
                     delete_when_done: false,
+                    renaming: false,
                 });
             id
         };
@@ -520,13 +547,25 @@ impl Local {
                 .await
                 .is_err()
             {
-                let mut writes = self.writes.lock().expect("writes lock");
-                if let Some(write) = writes
-                    .by_key
-                    .get_mut(key)
-                    .and_then(|list| list.iter_mut().find(|w| w.id == id))
-                {
-                    write.delete_when_done = true;
+                let renaming = {
+                    let mut writes = self.writes.lock().expect("writes lock");
+                    match writes
+                        .by_key
+                        .get_mut(key)
+                        .and_then(|list| list.iter_mut().find(|w| w.id == id))
+                    {
+                        Some(write) if write.renaming => true,
+                        Some(write) => {
+                            write.delete_when_done = true;
+                            false
+                        }
+                        None => false,
+                    }
+                };
+                if renaming {
+                    // (publishing its file, which a mark would come too late for: the rename is
+                    // all that is left, and the file is removed once it is done)
+                    let _ = ended.changed().await;
                 }
             }
         }
@@ -571,10 +610,12 @@ pub(crate) fn file_chunks<R: tokio::io::AsyncRead + Unpin + Send>(
 
 /// Writes `data` to `path` through a temporary file in its directory, renamed once it is synced.
 ///
-/// The rename is decided under the lock of the writes under way: a write that a delete marked (it
-/// stopped waiting) removes its temporary file and doesn't publish, so the file never appears; a
-/// write that isn't marked renames, and a delete that comes after finds it done and removes the
-/// file itself.
+/// Whether to rename is decided under the lock of the writes under way, which is let go before
+/// any I/O (a slow filesystem must not hold up the writes and deletes of other keys, or the
+/// runtime's workers): a write that a delete marked (it stopped waiting) removes its temporary
+/// file and doesn't publish, so the file never appears; a write that isn't marked notes that it
+/// is renaming, so a delete that comes meanwhile waits for it instead of marking it too late,
+/// and then removes the file itself.
 async fn write_file(
     path: PathBuf,
     data: Bytes,
@@ -593,17 +634,15 @@ async fn write_file(
         file.sync_all().await?;
         #[cfg(test)]
         pause_for_tests(&path, id).await;
-        let marked = {
-            let mut writes = writes.lock().expect("writes lock");
-            let marked = leave(&mut writes, key, id);
-            if !marked {
-                // (a rename takes no time worth an `await`, and a mark can't come between)
-                std::fs::rename(&tmp, &path)?;
-            }
-            marked
-        };
+        // (decided under the lock, which is let go before the I/O: from here a delete can't mark
+        // this write, it waits for it)
+        let marked = begin_publish(&mut writes.lock().expect("writes lock"), key, id);
         if marked {
             tokio::fs::remove_file(&tmp).await?;
+        } else {
+            #[cfg(test)]
+            pause_matching(&format!("rename:{}", path.display())).await;
+            tokio::fs::rename(&tmp, &path).await?;
         }
         anyhow::Ok(())
     }
@@ -676,14 +715,18 @@ async fn pause_for_tests(path: &Path, id: u64) {
 async fn pause_matching(text: &str) {
     // (the separators of the platform and of the name a test gives are the same)
     let slashes = |text: &str| text.replace('\\', "/");
-    let deletes = text.starts_with("delete:");
+    // (a hold named `delete:` or `rename:` is for those operations, the others for writes)
+    let kind = |text: &str| {
+        ["delete:", "rename:"]
+            .into_iter()
+            .find(|k| text.starts_with(k))
+    };
+    let deletes = kind(text);
     let held = PAUSES
         .lock()
         .unwrap()
         .iter()
-        .find(|(name, _, _)| {
-            name.starts_with("delete:") == deletes && slashes(text).contains(&slashes(name))
-        })
+        .find(|(name, _, _)| kind(name) == deletes && slashes(text).contains(&slashes(name)))
         .map(|(_, gate, arrived)| (gate.clone(), arrived.clone()));
     if let Some((gate, arrived)) = held {
         arrived.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -712,6 +755,38 @@ mod tests {
         assert!(!held("c\\pause-separators\\f2.bin", 2).await);
         assert!(!held("c\\pause-separators\\f1.bin", 3).await);
         drop(pause);
+    }
+
+    /// A delete that comes while a write is renaming its file waits for it, and removes the file
+    /// once it is there: it doesn't give up and mark a write that has decided to publish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delete_waits_for_a_write_that_is_renaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let path = dir.path().join("c").join("renaming").join("f.bin");
+        let pause = Pause::new(&format!("rename:{}", path.display()));
+        let put = {
+            let storage = storage.clone();
+            tokio::spawn(async move {
+                storage
+                    .put("c/renaming/f.bin", Bytes::from_static(b"x"))
+                    .await
+            })
+        };
+        while pause.reached() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let delete = {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.delete("c/renaming/f.bin").await })
+        };
+        // (past what a delete waits for a write: it goes on waiting, as the write has decided)
+        tokio::time::sleep(WRITE_WAIT * 2).await;
+        assert!(!delete.is_finished());
+        pause.gate.add_permits(1);
+        put.await.unwrap().unwrap();
+        delete.await.unwrap().unwrap();
+        assert!(!path.exists(), "the file was published after the delete");
     }
 
     /// A write whose caller was stopped still moves the revision of the usage figures, once it

@@ -37,6 +37,10 @@ changes, listed in its **Upgrading** section.
   call, or a collection made again with the same id, keeps the files of its last version.
   Saving a collection in it runs no collection hooks, and fails if the collections were changed
   elsewhere since it started (checked under the lock that serializes collection changes).
+  Settings saved in a migration or in such a transaction are checked as the settings API checks
+  them: the logo, favicon and background must name assets that exist.
+  **Upgrading:** a migration that sets one of them to a missing asset id now fails, where it was
+  stored before; correct the id (or upload the asset first) before the migration runs.
   It is documented in the extending guide, with what it guarantees.
 
 ## [2.7.4] - 2026-12-08

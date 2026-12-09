@@ -46,7 +46,7 @@ pub(super) struct TxContext {
     state: Arc<Mutex<TxState>>,
     /// What the calls made by handlers of this transaction's own calls (the model hooks of a
     /// record it saves) keep, until the call that ran them is done.
-    kept: Arc<tokio::sync::Mutex<FileEffects>>,
+    kept: Arc<std::sync::Mutex<FileEffects>>,
     /// This is the context of such a handler.
     nested: bool,
     /// `hooks.db_wait_seconds`: the longest a call may take (a hook's transaction only).
@@ -121,7 +121,7 @@ impl TxState {
 /// transaction was ended by a timeout), so that the files it stored are still settled.
 struct KeepOnDrop<'a> {
     effects: &'a mut FileEffects,
-    kept: Arc<tokio::sync::Mutex<FileEffects>>,
+    kept: Arc<std::sync::Mutex<FileEffects>>,
     nested: bool,
     done: bool,
 }
@@ -129,9 +129,30 @@ struct KeepOnDrop<'a> {
 impl Drop for KeepOnDrop<'_> {
     fn drop(&mut self) {
         if self.nested && !self.done {
-            if let Ok(mut kept) = self.kept.try_lock() {
-                kept.append(std::mem::take(self.effects));
-            }
+            // (never held across an await, so this waits for another call's brief hold at most,
+            // and can't fail: nothing a stopped call stored is left out of the settlement)
+            kept_files(&self.kept).append(std::mem::take(self.effects));
+        }
+    }
+}
+
+/// What the handlers of a call kept. The lock is only ever held for a few lines, never across an
+/// await (the files are taken out first, and removed after it is released).
+fn kept_files(kept: &std::sync::Mutex<FileEffects>) -> std::sync::MutexGuard<'_, FileEffects> {
+    kept.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Files taken out of what a call kept, to be removed: the ones not yet removed go back when it
+/// is stopped midway, so that the transaction's end settles them.
+struct Doomed {
+    files: Vec<crate::records::files::NewFile>,
+    kept: Arc<std::sync::Mutex<FileEffects>>,
+}
+
+impl Drop for Doomed {
+    fn drop(&mut self) {
+        if !self.files.is_empty() {
+            kept_files(&self.kept).keep_files(std::mem::take(&mut self.files));
         }
     }
 }
@@ -317,7 +338,7 @@ impl TxContext {
                     nested,
                     done: false,
                 };
-                let (mark, kept_mark) = (own.effects.mark(), kept.lock().await.mark());
+                let (mark, kept_mark) = (own.effects.mark(), kept_files(&kept).mark());
                 let staged = state.lock().expect("state lock").mark();
                 tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
                     .await
@@ -329,17 +350,22 @@ impl TxContext {
                     format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
                 };
                 tx.batch_execute(&end).await.map_err(db_error)?;
-                let mut kept = kept.lock().await;
                 if result.is_err() {
-                    // (what the handlers of the call kept was rolled back with it)
-                    kept.rewind(&core, &kept_mark).await;
+                    // (what the handlers of the call kept was rolled back with it: forgotten
+                    // under the lock, its files removed once it is let go)
+                    let mut doomed = Doomed {
+                        files: kept_files(&kept).rewind_forgetting_files(&kept_mark),
+                        kept: kept.clone(),
+                    };
+                    crate::records::files::discard_from(&core.storage(), &mut doomed.files, 0)
+                        .await;
                     own.effects.rewind(&core, &mark).await;
                     state.lock().expect("state lock").rewind(staged);
                 } else if nested {
                     // (this call's own effects wait for the call that started the handler)
-                    kept.append(std::mem::take(own.effects));
+                    kept_files(&kept).append(std::mem::take(own.effects));
                 } else {
-                    own.effects.append(std::mem::take(&mut *kept));
+                    own.effects.append(std::mem::take(&mut *kept_files(&kept)));
                 }
                 own.done = true;
                 result
@@ -846,7 +872,7 @@ async fn conclude(
     }
     let mut effects = std::mem::take(&mut *effects.lock().await);
     // (what the model hooks of a call kept, when the call didn't get to hand it over)
-    effects.append(std::mem::take(&mut *ctx.kept.lock().await));
+    effects.append(std::mem::take(&mut *kept_files(&ctx.kept)));
     let committed = outcome.is_ok();
     effects.settle(core, outcome).await?;
 
@@ -1383,5 +1409,39 @@ pub async fn automigrate(core: &Core, changes: Vec<Change<'_>>) {
     };
     if let Err(err) = recorded.await {
         tracing::error!(error = %format!("{err:#}"), "failed to mark the written migrations applied");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a nested call recorded is handed over when its future is dropped, also while another
+    /// call holds what was kept (the lock is never held across an await, so it is let go soon).
+    #[test]
+    fn a_stopped_call_hands_over_what_it_recorded_while_the_kept_effects_are_held() {
+        let kept = Arc::new(std::sync::Mutex::new(FileEffects::default()));
+        let mut own = FileEffects::default();
+        own.delete_record_for_tests("c", "r");
+        let holder = {
+            let kept = kept.clone();
+            let (held, ready) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let _guard = kept.lock().unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            });
+            ready.recv().unwrap();
+            thread
+        };
+        drop(KeepOnDrop {
+            effects: &mut own,
+            kept: kept.clone(),
+            nested: true,
+            done: false,
+        });
+        holder.join().unwrap();
+        assert_eq!(kept.lock().unwrap().deleted_records_for_tests(), 1);
+        assert_eq!(own.deleted_records_for_tests(), 0);
     }
 }

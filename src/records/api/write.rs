@@ -103,6 +103,34 @@ impl FileEffects {
         self.changes.truncate(mark.changes);
     }
 
+    /// [`FileEffects::rewind`] without the removal of the files: forgets what a call added since
+    /// `mark` and hands back the files it stored, to be removed by the caller (so that nothing
+    /// shared has to be held while the storage is waited for).
+    pub(crate) fn rewind_forgetting_files(&mut self, mark: &EffectsMark) -> Vec<files::NewFile> {
+        self.replaced.truncate(mark.replaced);
+        self.deleted_records.truncate(mark.deleted_records);
+        self.changes.truncate(mark.changes);
+        self.written.split_off(mark.written.min(self.written.len()))
+    }
+
+    /// What this holds of record deletions (for tests).
+    #[cfg(test)]
+    pub(crate) fn deleted_records_for_tests(&self) -> usize {
+        self.deleted_records.len()
+    }
+
+    /// Notes a record deletion (for tests).
+    #[cfg(test)]
+    pub(crate) fn delete_record_for_tests(&mut self, collection_id: &str, record_id: &str) {
+        self.deleted_records
+            .push((collection_id.into(), record_id.into()));
+    }
+
+    /// Puts files back among those held (a removal that was stopped before it finished).
+    pub(crate) fn keep_files(&mut self, files: Vec<files::NewFile>) {
+        self.written.extend(files);
+    }
+
     /// Adds what `other` holds (a call whose writes were kept).
     pub(crate) fn append(&mut self, other: FileEffects) {
         self.written.extend(other.written);

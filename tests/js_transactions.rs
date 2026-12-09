@@ -213,6 +213,20 @@ routerAdd("POST", "/api/js/recreate-collection", (e) => {
   e.json(200, { ok: true });
 });
 
+// settings that name an asset that doesn't exist
+routerAdd("POST", "/api/js/settings-missing-asset", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      const s = txApp.settings();
+      s.meta.logo = "noSuchAsset00001";
+      txApp.save(s);
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err), data: JSON.stringify(err.data || {}) });
+  }
+  e.json(200, { ok: true });
+});
+
 // a record with a file, committed at the end of the call
 routerAdd("POST", "/api/js/doc-commit", (e) => {
   try {
@@ -2059,6 +2073,21 @@ async fn a_collection_made_again_with_the_same_id_keeps_its_files() {
         stored.iter().any(|f| f.contains("replacement")),
         "{stored:?}"
     );
+}
+
+/// Settings saved in a transaction are checked as the settings API checks them: a logo that
+/// names an asset that doesn't exist is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_naming_a_missing_asset_are_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/settings-missing-asset", &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    // (the field that names the missing asset is the one reported)
+    let data = res["data"].as_str().unwrap();
+    assert!(data.contains("logo"), "{res}");
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {
