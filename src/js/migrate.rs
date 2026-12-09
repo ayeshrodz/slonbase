@@ -874,7 +874,6 @@ async fn conclude(
     // (what the model hooks of a call kept, when the call didn't get to hand it over)
     effects.append(std::mem::take(&mut *kept_files(&ctx.kept)));
     let committed = outcome.is_ok();
-    effects.settle(core, outcome).await?;
 
     let (registry, settings, deleted, removed_files, truncated, keep_before, current) = {
         let mut state = ctx.state.lock().expect("state lock");
@@ -890,13 +889,19 @@ async fn conclude(
             state.registry.clone(),
         )
     };
-    if let Some((generation, registry)) = registry {
-        // (the registry the transaction started from, with its changes: unless another one was
-        // installed since, which the committed collections are read again for)
-        if !core.set_registry_if(generation, registry.as_ref().clone()) {
-            reload_registry(core).await;
+    // The committed collections are installed before the files are settled: what is settled
+    // reads them (which files a record that was deleted and made again names, in a collection
+    // or a file field the transaction made). A transaction that didn't commit installs nothing.
+    if committed {
+        if let Some((generation, registry)) = registry {
+            // (the registry the transaction started from, with its changes: unless another one
+            // was installed since, which the committed collections are read again for)
+            if !core.set_registry_if(generation, registry.as_ref().clone()) {
+                reload_registry(core).await;
+            }
         }
     }
+    effects.settle(core, outcome).await?;
     if let Some(settings) = settings {
         // (against what the transaction read, not the cache, which a reload may have updated)
         let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);

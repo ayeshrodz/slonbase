@@ -227,6 +227,41 @@ routerAdd("POST", "/api/js/settings-missing-asset", (e) => {
   e.json(200, { ok: true });
 });
 
+// a record made, deleted and made again with a file, in a collection (or a file field) that the
+// same call makes
+routerAdd("POST", "/api/js/made-here-files/{mode}", (e) => {
+  const mode = e.request.pathValue("mode");
+  try {
+    $app.runInTransaction((txApp) => {
+      let name = "freshfiles";
+      if (mode === "collection") {
+        txApp.save(new Collection({
+          name,
+          type: "base",
+          fields: [{ name: "doc", type: "file", maxSelect: 1 }],
+        }));
+      } else {
+        name = "nofilefield";
+        const c = txApp.findCollectionByNameOrId(name);
+        c.fields.push({ name: "doc", type: "file", maxSelect: 1 });
+        txApp.save(c);
+      }
+      const make = (file) => {
+        const r = new Record(txApp.findCollectionByNameOrId(name));
+        r.set("id", "recreatedrec001");
+        r.set("doc", $filesystem.fileFromBytes(file, file + ".txt"));
+        txApp.save(r);
+        return r;
+      };
+      txApp.delete(make("v1"));
+      make("v2");
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
 // a record with a file, committed at the end of the call
 routerAdd("POST", "/api/js/doc-commit", (e) => {
   try {
@@ -2088,6 +2123,42 @@ async fn settings_naming_a_missing_asset_are_refused() {
     // (the field that names the missing asset is the one reported)
     let data = res["data"].as_str().unwrap();
     assert!(data.contains("logo"), "{res}");
+}
+
+/// A record that was deleted and made again with a file, in a collection or a file field that the
+/// same call made, keeps its file: what settles the files sees the committed collections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_are_settled_against_the_collections_the_call_committed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({ "name": "nofilefield", "fields": [{ "name": "note", "type": "text" }] }),
+    )
+    .await;
+    for mode in ["collection", "field"] {
+        let (status, res) = request(
+            &app,
+            "POST",
+            &format!("/api/js/made-here-files/{mode}"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{mode}: {res}");
+        let stored = stored_files(&dir);
+        assert!(
+            stored.iter().any(|f| f.contains("v2")),
+            "{mode}: {stored:?}"
+        );
+        assert!(
+            !stored.iter().any(|f| f.contains("v1")),
+            "{mode}: {stored:?}"
+        );
+    }
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {
