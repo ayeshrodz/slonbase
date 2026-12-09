@@ -50,8 +50,10 @@ It asks for the email of the first superuser, then:
 1. adds the signed apt or dnf repository and installs the `slonbase` package, so that
    `apt upgrade` and `dnf upgrade` keep it current (first, so that a failed download changes
    nothing in PostgreSQL);
-2. installs PostgreSQL from your distribution, if the machine has none, and checks it is 15 or
-   newer (on RHEL 8 and 9 it enables the `postgresql:16` module);
+2. installs PostgreSQL from your distribution, if the machine has none. Before it installs
+   anything it looks up which version the distribution would give you, and stops if that is older
+   than 15 (Ubuntu 22.04's is 14: see [PostgreSQL](#1-postgresql)). On RHEL 8 and 9 it enables the
+   `postgresql:16` module first. It checks the running server again afterwards;
 3. creates a PostgreSQL role `slonbase` and an empty database `slonbase` owned by it, with a
    generated password (it never changes an existing role's password or touches an existing
    database; if the names are taken it stops and tells you how to choose others). On Red Hat's
@@ -100,6 +102,13 @@ database's connection URL).
 sudo apt update
 sudo apt install postgresql
 ```
+
+Check the version it would install first: `apt-cache policy postgresql` (Debian 12 and Ubuntu
+24.04 give 15 and 16). **Ubuntu 22.04 gives 14, which slonbase refuses.** There, add PostgreSQL's
+own repository from [postgresql.org](https://www.postgresql.org/download/linux/ubuntu/) and
+install `postgresql-17` (or another 15 or newer) from it, or use a database elsewhere. The
+one-command installer doesn't add other repositories: on such a system it stops before
+installing anything.
 
 **Fedora, RHEL, Rocky, Alma:**
 
@@ -162,11 +171,11 @@ sudo curl -fsSL -o /etc/yum.repos.d/slonbase.repo https://slonbase.com/slonbase.
 sudo dnf install slonbase            # accept the signing key when asked
 ```
 
-The `.rpm` recommends `postgresql-server`, and `dnf` installs recommended packages by default, so
-the command above installs a PostgreSQL server on the machine. To use a database elsewhere
-instead, add `--setopt=install_weak_deps=False` to `dnf install`. (The `.deb` recommends
-`postgresql`, which `apt install slonbase` also installs; add `--no-install-recommends` to skip
-it.)
+The `.rpm` recommends `postgresql-server` 15 or newer, and `dnf` installs recommended packages by
+default, so the command above installs a PostgreSQL server on the machine. To use a database
+elsewhere instead, add `--setopt=install_weak_deps=False` to `dnf install`. (The `.deb` recommends
+`postgresql` 15 or newer, which `apt install slonbase` also installs where the distribution has
+one, and not on Ubuntu 22.04; add `--no-install-recommends` to skip it.)
 
 The repositories carry the newest three versions of every [supported release line](https://github.com/ayeshrodz/slonbase/blob/main/SECURITY.md#supported-versions)
 (today 2.7.x, 2.6.x, 2.5.x and 2.4.x). To install an older one, or a package file
@@ -558,6 +567,11 @@ and rolling upgrades aren't supported (the notes for 2.7.1 and 2.7 below say why
   can add them at any time), or install the new `.deb`/`.rpm` file. The service restarts with
   the new version, and `/etc/default/slonbase` and `/etc/slonbase/config.toml` are kept.
 - **Binary:** replace the file and restart.
+
+**Before upgrading from 2.7.x to 2.8.0**, make sure the PostgreSQL server is 15 or newer
+(`SHOW server_version_num` is 150000 or more): 2.8.0 doesn't start against 14. Upgrade the server
+first (`pg_upgrade`, or a dump and restore into a new server); 2.7.x keeps running on 14 until
+then.
 
 A new version applies its system migrations on start, in one transaction under an advisory lock,
 so several instances starting at once apply them once, and a failed migration changes nothing.

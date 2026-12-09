@@ -19,11 +19,13 @@ license: Apache-2.0
 
 overrides:
   deb:
+    # 15 or newer: Ubuntu 22.04's postgresql is 14, which slonbase refuses, so there the
+    # recommendation isn't followed (the installer says why when it is asked to install one)
     recommends:
-      - postgresql
+      - postgresql (>= 15)
   rpm:
     recommends:
-      - postgresql-server
+      - postgresql-server >= 15
 
 contents:
   - src: dist/slonbase

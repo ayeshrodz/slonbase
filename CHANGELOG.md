@@ -18,6 +18,16 @@ changes, listed in its **Upgrading** section.
   versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
   15+ now.
 
+### Fixed
+
+- **The installer no longer leaves PostgreSQL 14 installed.** On a system whose PostgreSQL package
+  is older than 15 (Ubuntu 22.04 gives 14), `install.sh` installed it and then stopped at its
+  version check. It now looks up the version first, and stops before installing anything, with
+  the same advice (PostgreSQL's own repository, or `SLONBASE_DATABASE_URL`). The `.deb` and
+  `.rpm` now recommend PostgreSQL 15 or newer, so `apt install slonbase` on Ubuntu 22.04 no longer
+  pulls in 14, and a local package file given to the installer no longer installs recommended
+  packages on Debian and Ubuntu.
+
 ## [2.7.4] - 2026-12-08
 
 **Security fixes, and PostgreSQL 14 deprecated.** Answers that carry a new secret are never compressed, long Argon2id passwords are brought up to the configured cost, and HSTS covers the dashboard as well as the API. PostgreSQL 14 is deprecated: this release still runs on it and logs a warning, and 2.8.0 will refuse it. The installer leaves PostgreSQL out on Fedora and RHEL when given a database, and a new `config.toml` keeps the folders the setup ran with.

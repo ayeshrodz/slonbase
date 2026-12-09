@@ -81,19 +81,60 @@ start_service() { # start_service <name>
     fi
 }
 
+# ------------------------------------------------------------------ PostgreSQL to install
+DATABASE_URL=${SLONBASE_DATABASE_URL:-}
+DB_PASSWORD=
+CONFIGURED=no
+[ -s "$CONFIG" ] && grep -q '^url' "$CONFIG" 2>/dev/null && CONFIGURED=yes
+
+have_server() {
+    ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 \
+        || ls /usr/pgsql-*/bin/postgres >/dev/null 2>&1 \
+        || command -v postgres >/dev/null 2>&1 \
+        || [ -x /usr/bin/postgresql-setup ]
+}
+
+# The major version of the PostgreSQL server this system would install (nothing when it can't be
+# told: the install then fails on its own, with the package manager's message).
+pg_candidate() {
+    if [ "$PM" = apt ]; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
+        _v=$(apt-cache policy postgresql | sed -n 's/^ *Candidate: *//p')
+        _v=${_v#*:}
+        printf '%s\n' "${_v%%[!0-9]*}"
+    else
+        # RHEL 8 and 9 ship PostgreSQL as module streams, and 9's default (13) is too old
+        dnf module enable -y postgresql:16 >/dev/null 2>&1 || true
+        _v=$(dnf -q repoquery --latest-limit=1 --queryformat '%{version}\n' postgresql-server 2>/dev/null | head -n 1)
+        printf '%s\n' "${_v%%.*}"
+    fi
+}
+
+# before anything is installed: a system whose PostgreSQL is older than 15 would end up with it
+# installed and the install dead at the version check
+if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
+    say "Checking the PostgreSQL this system would install"
+    candidate=$(pg_candidate)
+    case $candidate in
+        '' | *[!0-9]*) note "Could not tell which version it is; it is checked again once it runs." ;;
+        *)
+            [ "$candidate" -ge 15 ] \
+                || die "this system installs PostgreSQL $candidate, which is older than 15, which slonbase needs. Nothing was installed. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
+            note "PostgreSQL $candidate."
+            ;;
+    esac
+fi
+
 # ------------------------------------------------------------------ slonbase
 # first, so that a failed download changes nothing in PostgreSQL
 say "Installing slonbase"
-# with a database of its own given, the package's recommended PostgreSQL server isn't wanted
+# with a database of its own given, the package's recommended PostgreSQL server isn't wanted (apt
+# is always told so: PostgreSQL is installed below when it is wanted)
 WEAK_DEPS=
-NO_RECOMMENDS=
-if [ -n "${SLONBASE_DATABASE_URL:-}" ]; then
-    WEAK_DEPS=--setopt=install_weak_deps=False
-    NO_RECOMMENDS=--no-install-recommends
-fi
+[ -n "${SLONBASE_DATABASE_URL:-}" ] && WEAK_DEPS=--setopt=install_weak_deps=False
 if [ -n "${SLONBASE_PACKAGE:-}" ]; then
     case $PM in
-        apt) apt-get install -y ${NO_RECOMMENDS:+"$NO_RECOMMENDS"} "$SLONBASE_PACKAGE" ;;
+        apt) apt-get install -y --no-install-recommends "$SLONBASE_PACKAGE" ;;
         dnf) dnf install -y ${WEAK_DEPS:+"$WEAK_DEPS"} "$SLONBASE_PACKAGE" ;;
     esac
 elif [ "$PM" = apt ]; then
@@ -112,10 +153,6 @@ command -v slonbase >/dev/null 2>&1 || die "the slonbase package did not install
 note "$(slonbase --version)"
 
 # ------------------------------------------------------------------ PostgreSQL
-DATABASE_URL=${SLONBASE_DATABASE_URL:-}
-DB_PASSWORD=
-CONFIGURED=no
-[ -s "$CONFIG" ] && grep -q '^url' "$CONFIG" 2>/dev/null && CONFIGURED=yes
 
 if [ "$CONFIGURED" = yes ]; then
     say "slonbase is already set up here ($CONFIG): only installing the newest package"
@@ -123,13 +160,6 @@ elif [ -n "$DATABASE_URL" ]; then
     say "Using the PostgreSQL database from SLONBASE_DATABASE_URL"
     note "No PostgreSQL is installed on this machine."
 else
-    have_server() {
-        ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 \
-            || ls /usr/pgsql-*/bin/postgres >/dev/null 2>&1 \
-            || command -v postgres >/dev/null 2>&1 \
-            || [ -x /usr/bin/postgresql-setup ]
-    }
-
     if have_server; then
         say "PostgreSQL is already installed"
     else
@@ -139,8 +169,7 @@ else
             apt-get update -q
             apt-get install -y postgresql
         else
-            # RHEL 8 and 9 ship PostgreSQL as module streams, and 9's default (13) is too old
-            dnf module enable -y postgresql:16 >/dev/null 2>&1 || true
+            # (the module stream was enabled above)
             dnf install -y postgresql-server
             if [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
                 postgresql-setup --initdb
