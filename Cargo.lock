@@ -2335,6 +2335,7 @@ dependencies = [
  "chrono-tz",
  "clap",
  "crc32fast",
+ "deadpool",
  "deadpool-postgres",
  "flate2",
  "form_urlencoded",
