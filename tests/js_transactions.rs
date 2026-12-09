@@ -2165,11 +2165,19 @@ async fn a_commit_whose_answer_is_lost_keeps_the_files() {
         tokio_postgres::config::Host::Tcp(host) => host.clone(),
         other => panic!("a TCP host is needed: {other:?}"),
     };
-    let target = tokio::net::lookup_host((host.as_str(), port))
+    // (the first address the server answers on: a name may resolve to several, such as ::1 and
+    // 127.0.0.1, and the server listen on one of them only)
+    let mut target = None;
+    for address in tokio::net::lookup_host((host.as_str(), port))
         .await
         .unwrap()
-        .next()
-        .unwrap();
+    {
+        if tokio::net::TcpStream::connect(address).await.is_ok() {
+            target = Some(address);
+            break;
+        }
+    }
+    let target = target.expect("no address of the database host answers");
     let relay = CutRelay::start(target).await;
     let through = tdb.through(url_through(&tdb.url, relay.address));
     assert_ne!(through.url, tdb.url);

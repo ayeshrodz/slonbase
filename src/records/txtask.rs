@@ -276,6 +276,11 @@ async fn run_transaction(
             // (killed while starting: the connection goes, with whatever it was doing)
             None => break 'run (true, None),
         };
+        // (held, not dropped, when the transaction is killed: dropping it would queue a ROLLBACK,
+        // which could end the transaction before the process is ended, and a pooler in
+        // transaction mode could then give the process to another client. Kept open, the process
+        // stays this transaction's until it is ended or the connection is closed)
+        let mut tx = Some(tx);
         let killed = loop {
             let message = tokio::select! {
                 biased;
@@ -288,10 +293,10 @@ async fn run_transaction(
                     let ran = tokio::select! {
                         biased;
                         _ = kill.notified() => break true,
-                        ran = run_job(&tx, job, &mut effects, &mut jobs) => ran,
+                        ran = run_job(tx.as_ref().expect("transaction"), job, &mut effects, &mut jobs) => ran,
                     };
                     if let Some(reply) = ran {
-                        match commit(tx, &kill, &progress).await {
+                        match commit(tx.take().expect("transaction"), &kill, &progress).await {
                             Some(done) => {
                                 let _ = reply.send(done);
                                 return;
@@ -300,16 +305,22 @@ async fn run_transaction(
                         }
                     }
                 }
-                Some(TxMessage::Commit(reply)) => match commit(tx, &kill, &progress).await {
-                    Some(done) => {
-                        let _ = reply.send(done);
-                        return;
+                Some(TxMessage::Commit(reply)) => {
+                    match commit(tx.take().expect("transaction"), &kill, &progress).await {
+                        Some(done) => {
+                            let _ = reply.send(done);
+                            return;
+                        }
+                        None => break true,
                     }
-                    None => break true,
-                },
+                }
                 None => break false,
             }
         };
+        if killed {
+            // (no ROLLBACK is sent for it: the process is ended, or the connection closed)
+            std::mem::forget(tx);
+        }
         (killed, pid)
     };
     if killed {
