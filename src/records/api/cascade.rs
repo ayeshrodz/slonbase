@@ -24,6 +24,9 @@ impl Closure {
 
 const SPILL: usize = 1000;
 const GONE_TABLE: &str = "_cascade_gone";
+/// The temporary table by its schema, so that a table of that name elsewhere on the search path
+/// is never the one used.
+const GONE_REF: &str = "pg_temp._cascade_gone";
 
 /// Everything deleting the record `id` of `collection_id` (or, for a truncate, all of `ids`)
 /// removes by following the cascade relations alone, the records themselves included. The
@@ -96,14 +99,14 @@ pub(super) async fn cascade_closure(
         tx.batch_execute(&format!(
             "CREATE TEMP TABLE IF NOT EXISTS {GONE_TABLE} (collection_id text NOT NULL, \
              id text NOT NULL, PRIMARY KEY (collection_id, id)) ON COMMIT DROP; \
-             TRUNCATE {GONE_TABLE}"
+             TRUNCATE {GONE_REF}"
         ))
         .await
         .map_err(db_error)?;
         for (collection, ids) in &ids {
             for batch in ids.chunks(SPILL) {
                 tx.execute(
-                    &format!("INSERT INTO {GONE_TABLE} SELECT $1::text, unnest($2::text[])"),
+                    &format!("INSERT INTO {GONE_REF} SELECT $1::text, unnest($2::text[])"),
                     &[collection, &batch],
                 )
                 .await
@@ -270,7 +273,7 @@ pub(super) fn delete_with_references<'b>(
                 } else if gone.spilled {
                     (
                         format!(
-                            " AND NOT EXISTS (SELECT 1 FROM {GONE_TABLE} g \
+                            " AND NOT EXISTS (SELECT 1 FROM {GONE_REF} g \
                              WHERE g.collection_id = $2::text AND g.id = {table}.id)"
                         ),
                         Some(&other.id),
