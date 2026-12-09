@@ -217,6 +217,8 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
+                #[cfg(test)]
+                pause_matching(&format!("delete:{key}")).await;
                 // (a write that is still under way ends first, or it would store the file after)
                 local.finish_write(key).await;
                 let result = tokio::fs::remove_file(local.path(key)).await;
@@ -614,25 +616,41 @@ async fn write_file(
 
 /// Tests hold a write whose path contains the name, before its rename, until a permit is added.
 #[cfg(test)]
-pub(crate) static PAUSES: std::sync::Mutex<Vec<(String, Arc<tokio::sync::Semaphore>)>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static PAUSES: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+
+/// A name a test holds operations by, the gate they wait at, and how many have arrived at it.
+#[cfg(test)]
+pub(crate) type Held = (
+    String,
+    Arc<tokio::sync::Semaphore>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
 
 /// Holds writes whose path, followed by `#` and the write's id, contains `name` before their rename until permits are added; the hold
-/// is lifted, and only this one, when the guard is dropped, also when a test fails.
+/// is lifted, and only this one, when the guard is dropped, also when a test fails. A name that
+/// starts with `delete:` holds the deletes of a key (`delete:` and the key) at their start
+/// instead. [`Pause::reached`] counts the operations that arrived and are held (or went through).
 #[cfg(test)]
 pub(crate) struct Pause {
     pub(crate) gate: Arc<tokio::sync::Semaphore>,
+    arrived: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[cfg(test)]
 impl Pause {
     pub(crate) fn new(name: &str) -> Self {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         PAUSES
             .lock()
             .unwrap()
-            .push((name.to_string(), gate.clone()));
-        Self { gate }
+            .push((name.to_string(), gate.clone(), arrived.clone()));
+        Self { gate, arrived }
+    }
+
+    /// How many operations have arrived at the hold.
+    pub(crate) fn reached(&self) -> usize {
+        self.arrived.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -641,7 +659,7 @@ impl Drop for Pause {
     fn drop(&mut self) {
         // (a lock that a failed test poisoned is still usable here)
         let mut pauses = PAUSES.lock().unwrap_or_else(|e| e.into_inner());
-        pauses.retain(|(_, gate)| !Arc::ptr_eq(gate, &self.gate));
+        pauses.retain(|(_, gate, _)| !Arc::ptr_eq(gate, &self.gate));
         // (and a write still held is let go, so its task ends)
         self.gate.add_permits(1 << 16);
     }
@@ -649,13 +667,26 @@ impl Drop for Pause {
 
 #[cfg(test)]
 async fn pause_for_tests(path: &Path, id: u64) {
-    let gate = PAUSES
+    pause_matching(&format!("{}#{id}", path.display())).await;
+}
+
+/// Holds the operation described by `text` (a write's path and id, or `delete:` and a key) at
+/// the gate of the first test hold whose name it contains.
+#[cfg(test)]
+async fn pause_matching(text: &str) {
+    // (the separators of the platform and of the name a test gives are the same)
+    let slashes = |text: &str| text.replace('\\', "/");
+    let deletes = text.starts_with("delete:");
+    let held = PAUSES
         .lock()
         .unwrap()
         .iter()
-        .find(|(name, _)| format!("{}#{id}", path.display()).contains(name.as_str()))
-        .map(|(_, gate)| gate.clone());
-    if let Some(gate) = gate {
+        .find(|(name, _, _)| {
+            name.starts_with("delete:") == deletes && slashes(text).contains(&slashes(name))
+        })
+        .map(|(_, gate, arrived)| (gate.clone(), arrived.clone()));
+    if let Some((gate, arrived)) = held {
+        arrived.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         gate.acquire().await.unwrap().forget();
     }
 }
@@ -663,6 +694,25 @@ async fn pause_for_tests(path: &Path, id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pause named with `/` holds a path written with `\` (Windows), and not another one.
+    #[tokio::test]
+    async fn a_pause_matches_a_path_whatever_its_separators() {
+        let pause = Pause::new("pause-separators/f1.bin#2");
+        let held = |path: &'static str, id: u64| async move {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                pause_for_tests(Path::new(path), id),
+            )
+            .await
+            .is_err()
+        };
+        assert!(held("c\\pause-separators\\f1.bin", 2).await);
+        assert!(held("c/pause-separators/f1.bin", 2).await);
+        assert!(!held("c\\pause-separators\\f2.bin", 2).await);
+        assert!(!held("c\\pause-separators\\f1.bin", 3).await);
+        drop(pause);
+    }
 
     /// A write whose caller was stopped still moves the revision of the usage figures, once it
     /// has stored its file (the dashboard counts what is on disk).

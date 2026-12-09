@@ -165,6 +165,69 @@ routerAdd("POST", "/api/js/caught-upload", (e) => {
 
 /// Hooks for the second round of tests: what a rolled back or ended call leaves behind.
 const ROUND2_HOOKS: &str = r#"
+// a record made with a file and deleted in one call ("gone"), or made, deleted and made again
+// with another file, twice ("again")
+routerAdd("POST", "/api/js/doc-versions/{mode}", (e) => {
+  const mode = e.request.pathValue("mode");
+  try {
+    $app.runInTransaction((txApp) => {
+      const make = (file) => {
+        const r = new Record($app.findCollectionByNameOrId("docs"));
+        r.set("id", "versionedrec001");
+        r.set("title", "versioned");
+        r.set("doc", $filesystem.fileFromBytes(file, file + ".txt"));
+        txApp.save(r);
+        return r;
+      };
+      txApp.delete(make("v1"));
+      if (mode === "again") {
+        txApp.delete(make("v2"));
+        make("v3");
+      }
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
+// a collection deleted and made again with the same id, and a record with a file in the new one
+routerAdd("POST", "/api/js/recreate-collection", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      const old = txApp.findCollectionByNameOrId("recreated");
+      txApp.delete(old);
+      txApp.save(new Collection({
+        id: old.id,
+        name: "recreated",
+        type: "base",
+        fields: [{ name: "doc", type: "file", maxSelect: 1 }],
+      }));
+      const r = new Record(txApp.findCollectionByNameOrId("recreated"));
+      r.set("doc", $filesystem.fileFromBytes("replacement", "replacement.txt"));
+      txApp.save(r);
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
+// a record with a file, committed at the end of the call
+routerAdd("POST", "/api/js/doc-commit", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      const r = new Record($app.findCollectionByNameOrId("docs"));
+      r.set("title", "lost");
+      r.set("doc", $filesystem.fileFromBytes("lostfile", "lostfile.txt"));
+      txApp.save(r);
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
 const doc = (title, file) => {
   const r = new Record($app.findCollectionByNameOrId("docs"));
   r.set("title", title);
@@ -303,6 +366,8 @@ routerAdd("POST", "/api/js/catch-timeout", (e) => {
       } catch (err) {
         caughtAt = Date.now();
         message = String(err);
+        // (the callback goes on for a while, so the pool is looked at after the catch)
+        while (Date.now() < caughtAt + 400) {}
       }
     });
   } catch (_) {}
@@ -329,7 +394,8 @@ routerAdd("POST", "/api/js/schema-after-pause", (e) => {
   try {
     $app.runInTransaction((txApp) => {
       if (e.request.url.query().get("pause")) {
-        txApp.db().newQuery("SELECT pg_sleep(2)").execute();
+        // (held until the test lets go of the lock, after the other change was made)
+        txApp.db().newQuery("SELECT pg_advisory_xact_lock(424244)").execute();
       }
       txApp.save(new Collection({ name: "staged_first" }));
       txApp.save(new Collection({ name: "staged_second" }));
@@ -348,6 +414,19 @@ routerAdd("POST", "/api/js/async-tx", (e) => {
       await Promise.resolve();
       add(txApp, "async-2");
       throw new Error("late");
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
+// a plain function that returns a promise: found out after it ran
+routerAdd("POST", "/api/js/promise-tx", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      add(txApp, "promise-1");
+      return Promise.resolve();
     });
   } catch (err) {
     return e.json(400, { message: String(err) });
@@ -666,8 +745,9 @@ async fn transactions_of_hooks_never_take_the_whole_pool() {
             tokio::spawn(async move { request(&app, "POST", "/api/js/hold", &[], None).await })
         })
         .collect();
-    // (all of them are in `sleep` or waiting for a slot by now)
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    // (until PostgreSQL shows the transactions that fit holding their connections; the rest wait
+    // for a slot)
+    until_idle_in_transaction(&tdb.url, most as i64).await;
     let started = std::time::Instant::now();
     for _ in 0..5 {
         assert_eq!(titles(&app, &token).await.len(), 0);
@@ -1395,6 +1475,14 @@ async fn a_collection_written_after_the_schema_changed_elsewhere_is_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // (the transaction waits for this lock until the other change has been made and installed)
+    let (gate, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    gate.batch_execute("SELECT pg_advisory_lock(424244)")
+        .await
+        .unwrap();
     let running = {
         let app = app.clone();
         tokio::spawn(async move {
@@ -1408,8 +1496,11 @@ async fn a_collection_written_after_the_schema_changed_elsewhere_is_refused() {
             .await
         })
     };
-    until_active(&tdb.url, "%pg_sleep(2)", 1).await;
+    until_active(&tdb.url, "%pg_advisory_xact_lock(424244)%", 1).await;
     collection(&app, &token, json!({ "name": "elsewhere" })).await;
+    gate.batch_execute("SELECT pg_advisory_unlock(424244)")
+        .await
+        .unwrap();
     let (status, res) = running.await.unwrap();
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     let message = res["message"].as_str().unwrap();
@@ -1432,6 +1523,70 @@ async fn a_collection_written_after_the_schema_changed_elsewhere_is_refused() {
     }
 }
 
+/// A writer on the schema that holds its lock and has not committed yet (another instance, whose
+/// commit this one has not been told of) is waited for, and what it commits is seen: the
+/// collection of the transaction isn't written over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collection_write_waits_for_the_schema_lock_and_sees_what_was_committed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let bearer = format!("Bearer {token}");
+    collection(&app, &token, json!({ "name": "elsewhere" })).await;
+
+    // another writer: it holds the schema lock, and changes a collection without this instance
+    // being told
+    let (mut other, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let writer = other.transaction().await.unwrap();
+    writer
+        .execute(
+            "SELECT pg_advisory_xact_lock($1)",
+            &[&slonbase::migrations::SCHEMA_LOCK_KEY],
+        )
+        .await
+        .unwrap();
+    let changed = writer
+        .execute(
+            "UPDATE _slonbase.collections
+             SET data = jsonb_set(data, '{listRule}', '\"@request.auth.id != \'\'\"')
+             WHERE data->>'name' = 'elsewhere'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    let running = {
+        let app = app.clone();
+        tokio::spawn(
+            async move { request(&app, "POST", "/api/js/schema-after-pause", &[], None).await },
+        )
+    };
+    // (it waits for the lock: nothing it has seen of the collections tells it of the change)
+    until_active(&tdb.url, "%pg_advisory_xact_lock%", 1).await;
+    writer.commit().await.unwrap();
+    let (status, res) = running.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("collections were changed"), "{message}");
+    for name in ["staged_first", "staged_second"] {
+        let (status, res) = request(
+            &app,
+            "GET",
+            &format!("/api/collections/{name}"),
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {res}");
+    }
+    tdb.drop_db().await;
+}
+
 /// An async function is refused: it would commit at its first await, and run the rest outside.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_async_function_in_run_in_transaction_is_refused_and_rolled_back() {
@@ -1446,11 +1601,48 @@ async fn an_async_function_in_run_in_transaction_is_refused_and_rolled_back() {
         message.contains("expects a synchronous function"),
         "{message}"
     );
-    // (the save before the first await was rolled back; what follows the await still runs, later,
-    // as the promise's own: it can't be stopped from here, and the caller got the error)
+    // (refused before it ran: neither the save before the first await nor the one after it, which
+    // would run later as the promise's own, was made)
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let titles = titles(&app, &token).await;
-    assert!(!titles.contains(&"async-1".to_string()), "{titles:?}");
+    let kept = titles(&app, &token).await;
+    assert!(!kept.iter().any(|t| t.starts_with("async-")), "{kept:?}");
+
+    // a plain function that returns a promise has run by the time that is seen: rolled back
+    let (status, res) = request(&app, "POST", "/api/js/promise-tx", &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(
+        message.contains("expects a synchronous function"),
+        "{message}"
+    );
+    let kept = titles(&app, &token).await;
+    assert!(!kept.contains(&"promise-1".to_string()), "{kept:?}");
+}
+
+/// Waits until PostgreSQL shows `count` sessions idle in a transaction (a bound of a few seconds).
+async fn until_idle_in_transaction(url: &str, count: i64) {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let mut seen = 0i64;
+    for _ in 0..400 {
+        seen = client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND state = 'idle in transaction'
+                   AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if seen == count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{seen} of {count} sessions became idle in a transaction");
 }
 
 /// Waits until PostgreSQL shows `count` statements with `text` active (a bound of a few seconds).
@@ -1521,6 +1713,12 @@ async fn a_timed_out_connection_is_out_of_the_pool_before_the_callback_goes_on()
     // connection is used briefly after the catch (the request is logged, say); the one of the
     // transaction, still held, would show in use in every sample until the session is ended.
     let after: Vec<_> = seen.iter().filter(|(at, _)| *at > caught_at).collect();
+    // (the callback held on for 400 ms after the catch: samples every 5 ms were taken meanwhile)
+    assert!(
+        after.len() >= 10,
+        "only {} samples after the error was caught at {caught_at}",
+        after.len()
+    );
     let busy = after.iter().filter(|(_, in_use)| *in_use > 0).count();
     assert!(
         busy * 2 <= after.len(),
@@ -1647,6 +1845,220 @@ async fn a_commit_cut_short_is_reported_as_not_known() {
     assert!(message.contains("hooks.db_wait_seconds"), "{message}");
     assert!(message.contains("not known"), "{message}");
     assert!(!message.contains("was rolled back"), "{message}");
+}
+
+/// A commit that waits (for a lock, in a deferred trigger) ends with the call's time limit, with
+/// its session, instead of holding the call until the lock is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_waiting_for_a_lock_ends_with_the_time_limit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let table: String = client
+        .query_one(
+            "SELECT quote_ident(table_schema) || '.' || quote_ident(table_name)
+             FROM information_schema.tables WHERE table_name = 'notes' AND table_type = 'BASE TABLE'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION stuck_commit() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN PERFORM pg_advisory_xact_lock(424242); RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER stuck_commit AFTER INSERT ON {table}
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stuck_commit();
+             SELECT pg_advisory_lock(424242);"
+        ))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let request = request(&app, "POST", "/api/js/tx/commits", &[], None);
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(8), request).await;
+    let took = started.elapsed();
+    // (the lock is held until here: an answer before it is not the lock's release)
+    client
+        .batch_execute("SELECT pg_advisory_unlock(424242)")
+        .await
+        .unwrap();
+    let (status, res) = answered.unwrap_or_else(|_| panic!("no answer in {took:?}"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res} after {took:?}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("not known"), "{message}");
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "took {took:?}: {message}"
+    );
+}
+
+/// A TCP relay to the database that can drop every connection it holds, as a network failure
+/// would: no answer reaches the server's client, which doesn't know what the server did.
+struct CutRelay {
+    address: std::net::SocketAddr,
+    cut: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl CutRelay {
+    async fn start(to: std::net::SocketAddr) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let cut = std::sync::Arc::new(tokio::sync::Notify::new());
+        let signal = cut.clone();
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let cut = signal.clone();
+                tokio::spawn(async move {
+                    let Ok(mut onward) = tokio::net::TcpStream::connect(to).await else {
+                        return;
+                    };
+                    let cut = cut.notified();
+                    tokio::select! {
+                        _ = cut => {}
+                        _ = tokio::io::copy_bidirectional(&mut from, &mut onward) => {}
+                    }
+                });
+            }
+        });
+        CutRelay { address, cut }
+    }
+
+    fn cut(&self) {
+        self.cut.notify_waiters();
+    }
+}
+
+/// A commit whose answer never arrives (the connection fails after COMMIT was sent) is not
+/// known to have failed: the files of the records it may have committed stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_whose_answer_is_lost_keeps_the_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let config: tokio_postgres::Config = tdb.url.parse().unwrap();
+    let port = config.get_ports()[0];
+    let relay = CutRelay::start(([127, 0, 0, 1], port).into()).await;
+    let through = tdb.through(tdb.url.replacen(
+        &format!("127.0.0.1:{port}"),
+        &relay.address.to_string(),
+        1,
+    ));
+    assert_ne!(through.url, tdb.url);
+    let (app, _token, dir, _hooks) = round2_app(&through, 0).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(
+            "CREATE FUNCTION stuck_commit() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN PERFORM pg_advisory_xact_lock(424243); RETURN NULL; END $$;
+             SELECT pg_advisory_lock(424243);",
+        )
+        .await
+        .unwrap();
+    let table: String = client
+        .query_one(
+            "SELECT quote_ident(table_schema) || '.' || quote_ident(table_name)
+             FROM information_schema.tables WHERE table_name = 'docs' AND table_type = 'BASE TABLE'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .batch_execute(&format!(
+            "CREATE CONSTRAINT TRIGGER stuck_commit AFTER INSERT ON {table}
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stuck_commit();"
+        ))
+        .await
+        .unwrap();
+    let running = {
+        let app = app.clone();
+        tokio::spawn(async move { request(&app, "POST", "/api/js/doc-commit", &[], None).await })
+    };
+    // (COMMIT is sent, and waits in the trigger; then the network fails)
+    until_active(&tdb.url, "COMMIT", 1).await;
+    relay.cut();
+    let (status, res) = running.await.unwrap();
+    // (the callback caught the error and answered with it)
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("not known"), "{message}");
+    let stored = stored_files(&dir);
+    assert!(stored.iter().any(|f| f.contains("lostfile")), "{stored:?}");
+    // (the server goes on: the row is committed once the lock is let go, and its file is there)
+    client
+        .batch_execute("SELECT pg_advisory_unlock(424243)")
+        .await
+        .unwrap();
+    let mut rows = 0i64;
+    for _ in 0..80 {
+        rows = client
+            .query_one(
+                &format!("SELECT count(*) FROM {table} WHERE title = 'lost'"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if rows == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(rows, 1);
+}
+
+/// The files of a record that was made and deleted in one call go with it, and a record made
+/// again keeps only the file its last version names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_files_a_deleted_record_was_given_in_the_call_are_removed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/doc-versions/gone", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let stored = stored_files(&dir);
+    assert!(stored.is_empty(), "{stored:?}");
+
+    let (status, res) = request(&app, "POST", "/api/js/doc-versions/again", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let stored = stored_files(&dir);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].contains("v3"), "{stored:?}");
+}
+
+/// A collection deleted and made again with the same id keeps the files of its replacement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collection_made_again_with_the_same_id_keeps_its_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "id": "recreatedcol01",
+            "name": "recreated",
+            "fields": [{ "name": "doc", "type": "file", "maxSelect": 1 }],
+        }),
+    )
+    .await;
+    let (status, res) = request(&app, "POST", "/api/js/recreate-collection", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let stored = stored_files(&dir);
+    assert!(
+        stored.iter().any(|f| f.contains("replacement")),
+        "{stored:?}"
+    );
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {

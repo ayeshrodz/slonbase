@@ -29,11 +29,15 @@ changes, listed in its **Upgrading** section.
   rolled back past it), and a save that fails and is caught leaves no row, file, collection or
   settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
   cached list totals at commit, and a password or token is read from the record as the
-  transaction has it. An `async` function is refused with a `TypeError`, and the commit is
-  bound by `hooks.db_wait_seconds` too (reported as not known if it was cut short once sent).
+  transaction has it. An `async` function is refused with a `TypeError` before it runs (a plain function that
+  returns a promise is rolled back after it ran). The commit is bound by `hooks.db_wait_seconds`
+  too, and ended with the call when it waits for a lock; a commit that was cut short once sent,
+  or whose connection failed, is reported as not known, and no file is removed then. A file is
+  only removed when no committed row may refer to it: a record deleted and made again in the
+  call, or a collection made again with the same id, keeps the files of its last version.
   Saving a collection in it runs no collection hooks, and fails if the collections were changed
-  elsewhere since it started.
-  It is documented in the extending guide.
+  elsewhere since it started (checked under the lock that serializes collection changes).
+  It is documented in the extending guide, with what it guarantees.
 
 ## [2.7.4] - 2026-12-08
 

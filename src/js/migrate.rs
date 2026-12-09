@@ -71,9 +71,11 @@ struct TxState {
     /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
     /// are dropped once the transaction commits.
     truncated: bool,
-    /// The registry's generation the staged registry started from, and that registry.
+    /// The registry generation the staged registry started from.
     base_generation: u64,
-    base_registry: Arc<Registry>,
+    /// The collections were compared with the stored ones under the schema lock (see
+    /// `schema_unchanged`).
+    schema_checked: bool,
     /// `backups.cron_max_keep` as the first settings save of the transaction read it (stored).
     keep_before: Option<u32>,
 }
@@ -179,7 +181,6 @@ impl TxContext {
             core: core.clone(),
             tx,
             state: Arc::new(Mutex::new(TxState {
-                base_registry: registry.clone(),
                 registry,
                 collections_changed: false,
                 settings: None,
@@ -189,6 +190,7 @@ impl TxContext {
                 commit_unknown: false,
                 truncated: false,
                 base_generation: generation,
+                schema_checked: false,
                 keep_before: None,
             })),
             kept: Arc::default(),
@@ -203,26 +205,41 @@ impl TxContext {
 
     /// Fails when the collections were changed elsewhere since the transaction started: what it
     /// holds of them is out of date, and a collection written from it could undo that change.
-    /// What the transaction itself staged before is kept (it has not been installed). A registry
-    /// installed again with the same collections (a reload after an earlier commit) is no change.
-    fn schema_unchanged(&self) -> Result<(), ApiError> {
-        let current_generation = self.core.registry_generation();
+    /// Checked against the database, under the schema lock the write takes anyway: a writer
+    /// that holds the lock is waited for, so what it commits is seen (the collections in memory
+    /// may not have caught up with a commit from another instance). What the transaction itself
+    /// staged is part of what it sees; collections installed again with the same content are no
+    /// change. Once checked, nobody else can change the collections until the transaction ends.
+    fn schema_unchanged(&self, handle: &tokio::runtime::Handle) -> Result<(), ApiError> {
+        if self.state.lock().expect("state lock").schema_checked {
+            return Ok(());
+        }
+        let key = self.core.secrets_key_owned();
+        let stored = self.run(handle, move |tx, _| {
+            Box::pin(async move {
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock($1)",
+                    &[&crate::migrations::SCHEMA_LOCK_KEY],
+                )
+                .await
+                .map_err(internal)?;
+                crate::collections::store::load_with(tx, key.as_deref())
+                    .await
+                    .map_err(internal)
+            })
+        })?;
         let mut state = self.state.lock().expect("state lock");
-        if current_generation == state.base_generation {
-            return Ok(());
+        let staged = &state.registry;
+        let same = stored.all().len() == staged.all().len()
+            && stored.all().iter().all(|c| staged.by_id(&c.id) == Some(c));
+        if !same {
+            return Err(bad(
+                "The collections were changed while the transaction was running; the \
+                 collection wasn't written. Run it again.",
+            ));
         }
-        let current = self.core.registry();
-        let base = &state.base_registry;
-        let same = current.all().len() == base.all().len()
-            && current.all().iter().all(|c| base.by_id(&c.id) == Some(c));
-        if same {
-            state.base_generation = current_generation;
-            return Ok(());
-        }
-        Err(bad(
-            "The collections were changed while the transaction was running; the collection \
-             wasn't written. Run it again.",
-        ))
+        state.schema_checked = true;
+        Ok(())
     }
 
     pub(super) fn collection(&self, id_or_name: &str) -> Result<Arc<Collection>, ApiError> {
@@ -524,7 +541,7 @@ pub(super) fn call_in_tx(
                     _ => return Err(bad("importCollections expects a list of collections.")),
                 }
             };
-            ctx.schema_unchanged()?;
+            ctx.schema_unchanged(handle)?;
             let registry = ctx.registry();
             let single = name == "saveCollection";
             let key = ctx.core.secrets_key_owned();
@@ -547,7 +564,7 @@ pub(super) fn call_in_tx(
             Ok(saved.unwrap_or(Value::Null))
         })(),
         "deleteCollection" => (|| {
-            ctx.schema_unchanged()?;
+            ctx.schema_unchanged(handle)?;
             let registry = ctx.registry();
             let id = a.str(0);
             let key = ctx.core.secrets_key_owned();
@@ -769,6 +786,9 @@ async fn run_one(
     Ok(true)
 }
 
+/// How long [`conclude`] waits for the task of a transaction that was killed to end.
+const KILLED_TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Ends a transaction whose handles are gone: waits for its task, settles the files and, when
 /// `outcome` is a success, publishes the collections and settings it changed.
 async fn conclude(
@@ -778,15 +798,37 @@ async fn conclude(
     worker: tokio::task::JoinHandle<()>,
     outcome: Result<(), ApiError>,
 ) -> Result<(), ApiError> {
+    let mut worker = worker;
+    let mut killed = false;
     if outcome.is_err() {
         if ctx.state.lock().expect("state lock").failed.is_some() {
-            // (ended by a timeout: a statement may be running, the connection goes with it)
+            // (ended by a timeout: a statement, or the commit, may be running, and the connection
+            // goes with it)
             ctx.tx.kill();
+            killed = true;
         } else {
             worker.abort();
         }
     }
-    let _ = worker.await;
+    if killed {
+        // (the task answers to the kill at every step, and ending the session takes 2 s at
+        // most: a wait past that is not for the database to end)
+        if tokio::time::timeout(KILLED_TASK_WAIT, &mut worker)
+            .await
+            .is_err()
+        {
+            tracing::warn!("a transaction ended by a timeout didn't end; its connection is closed");
+            worker.abort();
+            let _ = worker.await;
+        }
+    } else {
+        let _ = worker.await;
+    }
+    // (COMMIT was sent and the connection failed, or the transaction was killed while it waited:
+    // the rows may be committed)
+    if ctx.tx.commit_watch().lost() {
+        ctx.state.lock().expect("state lock").commit_unknown = true;
+    }
     if ctx.state.lock().expect("state lock").commit_unknown {
         // (the commit may have taken effect: no file is removed, new or old, and what the
         // transaction changed in the collections and settings is read from the database)
@@ -808,7 +850,7 @@ async fn conclude(
     let committed = outcome.is_ok();
     effects.settle(core, outcome).await?;
 
-    let (registry, settings, deleted, removed_files, truncated, keep_before) = {
+    let (registry, settings, deleted, removed_files, truncated, keep_before, current) = {
         let mut state = ctx.state.lock().expect("state lock");
         (
             state
@@ -819,6 +861,7 @@ async fn conclude(
             std::mem::take(&mut state.removed_files),
             std::mem::take(&mut state.truncated),
             state.keep_before.take(),
+            state.registry.clone(),
         )
     };
     if let Some((generation, registry)) = registry {
@@ -861,6 +904,12 @@ async fn conclude(
         }
     }
     for c in deleted {
+        // (a collection deleted and made again with the same id in the transaction: its files
+        // are the replacement's too, and the ones of the old records stay as orphans rather
+        // than a file a committed row names being removed)
+        if current.by_id(&c.id).is_some() {
+            continue;
+        }
         if let Err(err) = core.storage().delete_prefix(&c.id).await {
             tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
         }

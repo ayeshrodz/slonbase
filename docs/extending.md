@@ -176,12 +176,14 @@ $app.runInTransaction((txApp) => {
 
 Everything `fn` does through `$app` or `txApp` (saves, deletes, finds, `$app.db()` queries) runs
 in one transaction. It commits when `fn` returns and rolls back, with the error thrown again, when
-`fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous (an `async`
-function is refused with a `TypeError`, and the transaction is rolled back): a
+`fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous: an `async`
+function is refused with a `TypeError` before it runs, and a plain function that returns a
+promise is refused after it ran, and rolled back (what the promise does later runs outside the
+transaction). A
 transaction is rolled back if a handler ends (or is stopped) without finishing it. A call inside
 another `runInTransaction` joins it (a throw of the inner call that the outer function catches
 keeps what the inner call wrote), and migrations always run in one transaction already. Saving, importing or deleting a
-collection inside it (`$app.save(collection)`, `importCollections`, `deleteCollection`) is done as
+collection inside it (`$app.save(collection)`, `$app.importCollections(...)`, `$app.delete(collection)`) is done as
 a migration does it: the collection hooks (`onCollection*`) and the SQL console's policy checks
 don't run, and the change is published when the transaction commits. If the collections were
 changed elsewhere after the transaction started, that call fails (and the transaction rolls
@@ -213,6 +215,32 @@ settings and `$app.db()` queries, and the files that saves stored. `$app.createB
 like use connections of their own, so a backup made in `fn` stays when `fn` throws and doesn't
 hold the writes `fn` hasn't committed; emails, HTTP calls and anything else outside the database
 aren't taken back either.
+
+#### What `runInTransaction` guarantees
+
+- **Writes are all or nothing.** What `fn` writes through `$app` or `txApp` (records, collections,
+  settings, `$app.db()` queries) is kept together when `fn` returns and the commit is confirmed,
+  and undone together when `fn` throws or the transaction ends early.
+- **A file a committed row may refer to is never deleted.** The files a call stored are removed
+  when it is rolled back. When the outcome is not known (the rollback of a transaction that
+  timed out is not confirmed yet, or the connection failed after COMMIT was sent), no file is
+  removed: a file may be left without a row, never a row without its file.
+- **Time is bound where you bound it.** With `hooks.db_wait_seconds` set, no database call of the
+  transaction waits longer than that, its COMMIT included (a deferred trigger that waits for a
+  lock, say): past it the server is told to end the session, the call throws, and the error
+  says whether the transaction was rolled back, is not confirmed yet, or may have been
+  committed ("not known"). Without it, and without `database.statement_timeout`, a call waits for
+  as long as the lock it waits for is held.
+- **What the transaction changed in memory is published after the commit, and not before.**
+  Collections and settings are installed (and the cached list totals dropped after a
+  `TRUNCATE`) once the commit is confirmed. When it is not known whether it took effect, they are read from the database
+  again. A collection written in `fn` is refused when the stored collections differ from the
+  ones the transaction started with (another request or instance changed them): it is checked
+  under the lock that serializes collection changes.
+- **What is outside it.** Collection saves, imports and deletes in `fn` don't run the
+  collection hooks (`onCollection*`) or the SQL console's policy checks, as in a migration.
+  `fn` can't be `async`. Backups, emails, HTTP calls and anything else outside the database are
+  not taken back.
 
 ### Templates
 

@@ -133,18 +133,26 @@ impl FileEffects {
                 // the files of every deleted record (including cascades)
                 for (collection_id, record_id) in &self.deleted_records {
                     let prefix = files::record_prefix(collection_id, record_id);
-                    // (a record created again with the same id keeps the files it was given)
-                    let kept: Vec<&str> = self
+                    let storage = core.storage();
+                    let uploaded = self
                         .written
                         .iter()
-                        .map(|f| f.key.as_str())
-                        .filter(|key| key.starts_with(&format!("{prefix}/")))
-                        .collect();
-                    let storage = core.storage();
-                    let removed = if kept.is_empty() {
+                        .any(|f| f.key.starts_with(&format!("{prefix}/")));
+                    let removed = if !uploaded {
                         storage.delete_prefix(&prefix).await
                     } else {
-                        storage.delete_prefix_except(&prefix, &kept).await
+                        // (a record deleted and created again with the same id, perhaps more than
+                        // once, keeps the files its last version names, not the ones it was given
+                        // on the way: the stored record says which)
+                        match files::stored_file_keys(core, collection_id, record_id).await {
+                            Ok(None) => storage.delete_prefix(&prefix).await,
+                            Ok(Some(keys)) => {
+                                let keep: Vec<&str> = keys.iter().map(String::as_str).collect();
+                                storage.delete_prefix_except(&prefix, &keep).await
+                            }
+                            // (not known: nothing is removed that it may name)
+                            Err(err) => Err(err),
+                        }
                     };
                     if let Err(err) = removed {
                         tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");

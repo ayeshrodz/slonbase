@@ -40,6 +40,21 @@ struct Progress {
     confirmed: std::sync::atomic::AtomicBool,
     /// Set just before COMMIT is sent (see [`TxHandle::commit_sent`]).
     committing: std::sync::atomic::AtomicBool,
+    /// Set when COMMIT was sent and the answer never came: the connection failed, or the
+    /// transaction was killed while it waited (see [`TxHandle::commit_lost`]).
+    commit_lost: std::sync::atomic::AtomicBool,
+}
+
+/// Whether a transaction's commit is left unknown, readable after its handles are gone.
+#[derive(Clone)]
+pub(crate) struct CommitWatch(Arc<Progress>);
+
+impl CommitWatch {
+    /// True when COMMIT was sent and no answer came (not a rejection by the server): the rows
+    /// may have been committed, so what they refer to (files) is left alone.
+    pub(crate) fn lost(&self) -> bool {
+        self.0.commit_lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 fn transaction_gone() -> ApiError {
@@ -180,6 +195,12 @@ impl TxHandle {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// A way to know, once the handle is dropped (a handle kept alive would keep the transaction
+    /// open), whether the commit is left unknown.
+    pub(crate) fn commit_watch(&self) -> CommitWatch {
+        CommitWatch(self.progress.clone())
+    }
+
     pub(crate) fn rollback_confirmed(&self) -> bool {
         self.progress
             .confirmed
@@ -265,17 +286,22 @@ async fn run_transaction(
                         ran = run_job(&tx, job, &mut effects, &mut jobs) => ran,
                     };
                     if let Some(reply) = ran {
-                        progress.committing.store(true, SeqCst);
-                        let _ =
-                            reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
-                        return;
+                        match commit(tx, &kill, &progress).await {
+                            Some(done) => {
+                                let _ = reply.send(done);
+                                return;
+                            }
+                            None => break true,
+                        }
                     }
                 }
-                Some(TxMessage::Commit(reply)) => {
-                    progress.committing.store(true, SeqCst);
-                    let _ = reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
-                    return;
-                }
+                Some(TxMessage::Commit(reply)) => match commit(tx, &kill, &progress).await {
+                    Some(done) => {
+                        let _ = reply.send(done);
+                        return;
+                    }
+                    None => break true,
+                },
                 None => break false,
             }
         };
@@ -290,6 +316,42 @@ async fn run_transaction(
             .store(end_process(&core, pid).await, SeqCst);
         drop(detached);
     }
+}
+
+/// COMMIT, which answers to a kill like every other step: `None` when the transaction was
+/// killed while it waited (a deferred trigger waiting for a lock, say), whose connection is then
+/// ended with its session, and whose outcome is not known.
+async fn commit(
+    tx: Transaction<'_>,
+    kill: &tokio::sync::Notify,
+    progress: &Progress,
+) -> Option<Result<(), ApiError>> {
+    use std::sync::atomic::Ordering::SeqCst;
+    progress.committing.store(true, SeqCst);
+    let done = tokio::select! {
+        biased;
+        _ = kill.notified() => {
+            progress.commit_lost.store(true, SeqCst);
+            return None;
+        }
+        done = tx.commit() => done,
+    };
+    Some(done.map_err(|e| {
+        if e.as_db_error().is_some() {
+            // (the server answered: it refused the commit, which rolled back)
+            return ApiError::internal(e.into());
+        }
+        // no answer from the server: the connection failed after COMMIT may have been sent
+        progress.commit_lost.store(true, SeqCst);
+        // (said as it is: the caller is told that the outcome is not known)
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "The connection failed while the transaction was being committed, and whether \
+                 it was committed is not known ({e})."
+            ),
+        )
+    }))
 }
 
 /// Has the server end the process of a connection whose transaction was killed, from another

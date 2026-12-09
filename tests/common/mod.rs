@@ -22,6 +22,18 @@ pub struct TestDb {
 }
 
 impl TestDb {
+    /// The same database reached through another URL (a proxy, say): it doesn't drop the
+    /// database when it goes.
+    #[allow(dead_code)]
+    pub fn through(&self, url: String) -> TestDb {
+        TestDb {
+            admin_url: self.admin_url.clone(),
+            name: self.name.clone(),
+            url,
+            dropped: true,
+        }
+    }
+
     pub async fn create() -> Option<Self> {
         let Ok(admin_url) = std::env::var("SLONBASE_TEST_DATABASE_URL") else {
             // CI sets this, so that a missing database fails the run instead of skipping the

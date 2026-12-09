@@ -691,6 +691,45 @@ pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, 
     }
 }
 
+/// The keys of the files a record names in its file fields as it is stored now. `None` when
+/// there is no such record (or no such collection any more): nothing refers to its prefix.
+pub(crate) async fn stored_file_keys(
+    core: &Core,
+    collection_id: &str,
+    record_id: &str,
+) -> anyhow::Result<Option<Vec<String>>> {
+    let registry = core.registry();
+    let Some(c) = registry.get(collection_id) else {
+        return Ok(None);
+    };
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let Some(values) = store::find_by_id(&client, c, record_id).await? else {
+        return Ok(None);
+    };
+    let mut keys = Vec::new();
+    for field in &c.fields {
+        if !matches!(field.kind, FieldKind::File(_)) {
+            continue;
+        }
+        let names: Vec<&str> = match values.get(&field.name) {
+            Some(Value::String(name)) => vec![name.as_str()],
+            Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        keys.extend(
+            names
+                .into_iter()
+                .filter(|name| !name.is_empty())
+                .map(|name| file_key(collection_id, record_id, name)),
+        );
+    }
+    Ok(Some(keys))
+}
+
 /// Deletes the files (and thumbnails) of file fields removed from their collections.
 pub async fn remove_field_files(core: &Core, files: &[crate::collections::store::RemovedFile]) {
     for file in files {
@@ -1887,8 +1926,8 @@ mod tests {
     }
 
     /// Removing files, stopped in a known place: the second of three deletes (the files go from
-    /// the last) waits for a write of its key that is held, the first is gone. The one that was
-    /// being deleted and the one before it stay tracked.
+    /// the last) is held at its start, once the first has finished. The one being deleted and
+    /// the one before it stay tracked, the file of the first delete is gone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_removal_that_is_stopped_keeps_the_files_it_did_not_delete_tracked() {
         let dir = tempfile::tempdir().unwrap();
@@ -1901,41 +1940,18 @@ mod tests {
         let mut written = Vec::new();
         write(&storage, &mut plan, &mut written).await.unwrap();
         assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin", "f2.bin"]);
-        // a write of the key of the second delete (the 4th of the storage), held
-        let pause = crate::storage::Pause::new("stopped-removal/f1.bin#4");
-        let held = {
-            let storage = storage.clone();
-            tokio::spawn(async move {
-                storage
-                    .put("c/stopped-removal/f1.bin", Bytes::from_static(b"y"))
-                    .await
-            })
-        };
-        until("the write is held", || temporary_in(&folder) == 1).await;
-        // (the file is gone a moment before the delete reports it: seen gone on three polls in a
-        // row, the future has moved on to the delete that waits for the held write)
-        let mut gone = 0;
+        let pause = crate::storage::Pause::new("delete:c/stopped-removal/f1.bin");
+        // (stopped when the second delete has arrived at its hold: the first has returned)
         stopped_when(
             discard_from(&storage, &mut written, 0),
-            "f2.bin is deleted",
-            || {
-                gone = if on_disk(&folder) == ["f0.bin", "f1.bin"] {
-                    gone + 1
-                } else {
-                    0
-                };
-                gone >= 3
-            },
+            "the second delete is held",
+            || pause.reached() == 1,
         )
         .await;
         assert_eq!(names_of(&written), ["f0.bin", "f1.bin"]);
-        pause.gate.add_permits(1);
-        held.await.unwrap().unwrap();
-        assert!(
-            storage
-                .writes_ended(std::time::Duration::from_secs(10))
-                .await
-        );
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
+        // (the held delete belonged to the future that was dropped: nothing more happens)
+        drop(pause);
         assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
     }
 
