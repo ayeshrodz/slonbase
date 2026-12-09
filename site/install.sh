@@ -99,7 +99,7 @@ have_server() {
 pg_candidate() {
     if [ "$PM" = apt ]; then
         DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-        _v=$(apt-cache policy postgresql | sed -n 's/^ *Candidate: *//p')
+        _v=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *//p')
         _v=${_v#*:}
         printf '%s\n' "${_v%%[!0-9]*}"
     else
@@ -171,10 +171,12 @@ else
         else
             # (the module stream was enabled above)
             dnf install -y postgresql-server
-            if [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
-                postgresql-setup --initdb
-            fi
         fi
+    fi
+    # also when the server came in as the slonbase package's recommendation: a fresh one has no
+    # data folder yet, and the service won't start without it
+    if [ "$PM" = dnf ] && [ -x /usr/bin/postgresql-setup ] && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
+        postgresql-setup --initdb
     fi
 
     start_service postgresql

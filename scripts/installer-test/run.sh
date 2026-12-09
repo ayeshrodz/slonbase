@@ -38,7 +38,7 @@ if command -v apt-get >/dev/null 2>&1; then
     apt-get update -q >/dev/null && apt-get install -y -q curl ca-certificates >/dev/null
     # a distribution whose PostgreSQL is older than 15 (Ubuntu 22.04): the installer stops before
     # it installs anything, and there is nothing more to run here
-    candidate=$(apt-cache policy postgresql | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
+    candidate=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
     if [ "${candidate:-0}" -lt 15 ]; then
         step "A00. this system's PostgreSQL is $candidate: the installer installs nothing"
         if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=a@example.com installer >/tmp/a00.log 2>&1; then
