@@ -436,7 +436,8 @@ fn check_server_version(version_num: i32, server_version: &str) -> Result<()> {
 }
 
 /// Tests name databases whose server is taken for PostgreSQL 14, to show how the refusal is
-/// reported where no server that old is at hand.
+/// reported where no server that old is at hand. Debug builds only: release binaries don't have it.
+#[cfg(debug_assertions)]
 #[doc(hidden)]
 pub static TOO_OLD_FOR_TESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -446,14 +447,19 @@ pub(crate) fn check_version_of(
     version_num: i32,
     server_version: &str,
 ) -> Result<()> {
-    let too_old = TOO_OLD_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|d| d == database);
-    if too_old {
-        return check_server_version(140_000, "14.0");
+    #[cfg(debug_assertions)]
+    {
+        let too_old = TOO_OLD_FOR_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|d| d == database);
+        if too_old {
+            return check_server_version(140_000, "14.0");
+        }
     }
+    #[cfg(not(debug_assertions))]
+    let _ = database;
     check_server_version(version_num, server_version)
 }
 

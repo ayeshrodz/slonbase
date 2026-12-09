@@ -942,9 +942,11 @@ async fn project_hooks_reload() {
 }
 
 /// Takes a database's server for PostgreSQL 14 until it is dropped (only that database: the
-/// tests run side by side).
+/// tests run side by side). The switch exists in debug builds only.
+#[cfg(debug_assertions)]
 struct TooOld(String);
 
+#[cfg(debug_assertions)]
 impl TooOld {
     fn start(database: &str) -> Self {
         slonbase::db::TOO_OLD_FOR_TESTS
@@ -955,6 +957,7 @@ impl TooOld {
     }
 }
 
+#[cfg(debug_assertions)]
 impl Drop for TooOld {
     fn drop(&mut self) {
         let mut list = slonbase::db::TOO_OLD_FOR_TESTS
@@ -966,6 +969,7 @@ impl Drop for TooOld {
 
 // A database on a server slonbase doesn't support is refused with the version, as a problem
 // with the URL, and nothing is started or written for it.
+#[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connecting_a_database_on_a_server_too_old_names_the_version() {
     let Some(tdb) = TestDb::create().await else {
