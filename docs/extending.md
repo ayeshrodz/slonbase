@@ -180,7 +180,13 @@ in one transaction. It commits when `fn` returns and rolls back, with the error 
 function is refused with a `TypeError`, and the transaction is rolled back): a
 transaction is rolled back if a handler ends (or is stopped) without finishing it. A call inside
 another `runInTransaction` joins it (a throw of the inner call that the outer function catches
-keeps what the inner call wrote), and migrations always run in one transaction already. A
+keeps what the inner call wrote), and migrations always run in one transaction already. Saving, importing or deleting a
+collection inside it (`$app.save(collection)`, `importCollections`, `deleteCollection`) is done as
+a migration does it: the collection hooks (`onCollection*`) and the SQL console's policy checks
+don't run, and the change is published when the transaction commits. If the collections were
+changed elsewhere after the transaction started, that call fails (and the transaction rolls
+back unless the function catches it) rather than write over the change; what the transaction
+already staged is kept. A
 transaction holds a database connection until `fn` returns, so keep `fn` short: no `sleep`, no
 HTTP calls. At most half of the API's connections to the database (`database.max_connections`
 less the few kept for background jobs, or `projects.max_connections` in a project, 4 by default:

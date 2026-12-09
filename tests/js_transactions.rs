@@ -324,6 +324,22 @@ routerAdd("POST", "/api/js/recreate", (e) => {
   e.json(200, { ok: true });
 });
 
+// saves two collections, after a pause if asked to
+routerAdd("POST", "/api/js/schema-after-pause", (e) => {
+  try {
+    $app.runInTransaction((txApp) => {
+      if (e.request.url.query().get("pause")) {
+        txApp.db().newQuery("SELECT pg_sleep(2)").execute();
+      }
+      txApp.save(new Collection({ name: "staged_first" }));
+      txApp.save(new Collection({ name: "staged_second" }));
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
 // an async function: its writes after an await would run outside the transaction
 routerAdd("POST", "/api/js/async-tx", (e) => {
   try {
@@ -1334,6 +1350,86 @@ async fn a_record_created_again_with_its_id_keeps_its_files() {
     assert!(name.starts_with("new"), "{record}");
     let stored = stored_files(&dir);
     assert_eq!(stored, vec![name], "the files of the record");
+}
+
+/// A collection written in a transaction after another change to the collections was installed
+/// is refused, and the transaction rolls back; without such a change both collections are saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collection_written_after_the_schema_changed_elsewhere_is_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    // (nothing changes meanwhile: both are saved)
+    let (status, res) = request(&app, "POST", "/api/js/schema-after-pause", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let bearer = format!("Bearer {token}");
+    for name in ["staged_first", "staged_second"] {
+        let (status, res) = request(
+            &app,
+            "GET",
+            &format!("/api/collections/{name}"),
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {res}");
+    }
+    // (a collection is created through the API while the transaction waits: it holds no lock on
+    // the schema yet)
+    let (status, res) = request(
+        &app,
+        "DELETE",
+        "/api/collections/staged_second",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, res) = request(
+        &app,
+        "DELETE",
+        "/api/collections/staged_first",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let running = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            request(
+                &app,
+                "POST",
+                "/api/js/schema-after-pause?pause=1",
+                &[],
+                None,
+            )
+            .await
+        })
+    };
+    until_active(&tdb.url, "%pg_sleep(2)", 1).await;
+    collection(&app, &token, json!({ "name": "elsewhere" })).await;
+    let (status, res) = running.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("collections were changed"), "{message}");
+    // (rolled back: neither collection of the transaction exists, the other change does)
+    for (name, expected) in [
+        ("staged_first", StatusCode::NOT_FOUND),
+        ("staged_second", StatusCode::NOT_FOUND),
+        ("elsewhere", StatusCode::OK),
+    ] {
+        let (status, res) = request(
+            &app,
+            "GET",
+            &format!("/api/collections/{name}"),
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, expected, "{name}: {res}");
+    }
 }
 
 /// An async function is refused: it would commit at its first await, and run the rest outside.

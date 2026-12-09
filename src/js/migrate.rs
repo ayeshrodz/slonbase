@@ -71,8 +71,9 @@ struct TxState {
     /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
     /// are dropped once the transaction commits.
     truncated: bool,
-    /// The registry's generation the staged registry started from.
+    /// The registry's generation the staged registry started from, and that registry.
     base_generation: u64,
+    base_registry: Arc<Registry>,
     /// `backups.cron_max_keep` as the first settings save of the transaction read it (stored).
     keep_before: Option<u32>,
 }
@@ -178,6 +179,7 @@ impl TxContext {
             core: core.clone(),
             tx,
             state: Arc::new(Mutex::new(TxState {
+                base_registry: registry.clone(),
                 registry,
                 collections_changed: false,
                 settings: None,
@@ -197,6 +199,30 @@ impl TxContext {
 
     fn registry(&self) -> Arc<Registry> {
         self.state.lock().expect("state lock").registry.clone()
+    }
+
+    /// Fails when the collections were changed elsewhere since the transaction started: what it
+    /// holds of them is out of date, and a collection written from it could undo that change.
+    /// What the transaction itself staged before is kept (it has not been installed). A registry
+    /// installed again with the same collections (a reload after an earlier commit) is no change.
+    fn schema_unchanged(&self) -> Result<(), ApiError> {
+        let current_generation = self.core.registry_generation();
+        let mut state = self.state.lock().expect("state lock");
+        if current_generation == state.base_generation {
+            return Ok(());
+        }
+        let current = self.core.registry();
+        let base = &state.base_registry;
+        let same = current.all().len() == base.all().len()
+            && current.all().iter().all(|c| base.by_id(&c.id) == Some(c));
+        if same {
+            state.base_generation = current_generation;
+            return Ok(());
+        }
+        Err(bad(
+            "The collections were changed while the transaction was running; the collection \
+             wasn't written. Run it again.",
+        ))
     }
 
     pub(super) fn collection(&self, id_or_name: &str) -> Result<Arc<Collection>, ApiError> {
@@ -498,6 +524,7 @@ pub(super) fn call_in_tx(
                     _ => return Err(bad("importCollections expects a list of collections.")),
                 }
             };
+            ctx.schema_unchanged()?;
             let registry = ctx.registry();
             let single = name == "saveCollection";
             let key = ctx.core.secrets_key_owned();
@@ -520,6 +547,7 @@ pub(super) fn call_in_tx(
             Ok(saved.unwrap_or(Value::Null))
         })(),
         "deleteCollection" => (|| {
+            ctx.schema_unchanged()?;
             let registry = ctx.registry();
             let id = a.str(0);
             let key = ctx.core.secrets_key_owned();

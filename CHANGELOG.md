@@ -31,6 +31,8 @@ changes, listed in its **Upgrading** section.
   cached list totals at commit, and a password or token is read from the record as the
   transaction has it. An `async` function is refused with a `TypeError`, and the commit is
   bound by `hooks.db_wait_seconds` too (reported as not known if it was cut short once sent).
+  Saving a collection in it runs no collection hooks, and fails if the collections were changed
+  elsewhere since it started.
   It is documented in the extending guide.
 
 ## [2.7.4] - 2026-12-08
