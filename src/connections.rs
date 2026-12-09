@@ -40,6 +40,10 @@ pub struct Connections {
     /// what waits for it does.
     #[doc(hidden)]
     pub slow_kill_ms: std::sync::atomic::AtomicU64,
+    /// Tests make the connection of a killed transaction look like one a pooler gave to someone
+    /// else (its recorded transaction start no longer matches), to show that it isn't ended.
+    #[doc(hidden)]
+    pub foreign_backend: std::sync::atomic::AtomicBool,
 }
 
 /// Held while a worker works: the reserve is the workers' until the last one is dropped.
@@ -61,6 +65,7 @@ impl Connections {
             working: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
             slow_kill_ms: AtomicU64::new(0),
+            foreign_backend: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

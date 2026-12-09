@@ -251,11 +251,16 @@ async fn run_transaction(
             started = async {
                 let tx = client.transaction().await.map_err(|e| ApiError::internal(e.into()))?;
                 crate::origin::mark(&tx).await.map_err(|e| ApiError::internal(e.into()))?;
-                let pid: Option<i32> = if killable {
-                    tx.query_one("SELECT pg_backend_pid()", &[])
-                        .await
-                        .ok()
-                        .map(|row| row.get(0))
+                // (the process and when this transaction started on it: behind a pooler in
+                // transaction mode the process may serve another client by the time it is ended)
+                let pid: Option<(i32, String)> = if killable {
+                    tx.query_one(
+                        "SELECT pg_backend_pid(), extract(epoch from transaction_timestamp())::text",
+                        &[],
+                    )
+                    .await
+                    .ok()
+                    .map(|row| (row.get(0), row.get(1)))
                 } else {
                     None
                 };
@@ -355,12 +360,24 @@ async fn commit(
 }
 
 /// Has the server end the process of a connection whose transaction was killed, from another
-/// connection that isn't one of the pools', and waits until `pg_stat_activity` no longer shows it: true then, so the
-/// transaction is rolled back. False when that couldn't be shown in 2 s (no connection could be
-/// made, the terminate refused, the session still there): the server then ends the session when its
+/// connection that isn't one of the pools', and waits until `pg_stat_activity` no longer shows
+/// the transaction: true then, so the transaction is rolled back. Only a process that still runs
+/// this very transaction (`pid` and the time it started) is ended: behind a pooler in transaction
+/// mode it may serve someone else by now, and is left alone. False when that couldn't be shown
+/// in 2 s (no connection could be made, the process isn't running the transaction any more, the
+/// terminate refused, the session still there): the server then ends the session when its
 /// statement is done, and rolls the transaction back.
-async fn end_process(core: &Core, pid: Option<i32>) -> bool {
-    let Some(pid) = pid else { return false };
+async fn end_process(core: &Core, pid: Option<(i32, String)>) -> bool {
+    let Some((pid, mut started)) = pid else {
+        return false;
+    };
+    if core
+        .db()
+        .foreign_backend
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        started = "0".into();
+    }
     let slow = core
         .db()
         .slow_kill_ms
@@ -371,15 +388,27 @@ async fn end_process(core: &Core, pid: Option<i32>) -> bool {
     let gone = async {
         // (a connection of its own: the pools may be in use, by the very requests that wait)
         let client = core.db().standalone().await?;
-        // (false: no such process, or not ours to end; either way, look whether it is there)
-        let _: bool = client
-            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+        const THIS_TRANSACTION: &str = "pid = $1 AND extract(epoch from xact_start)::text = $2";
+        let ended = client
+            .query_one(
+                &format!(
+                    "SELECT count(*), coalesce(bool_or(pg_terminate_backend(pid)), false)
+                     FROM pg_stat_activity WHERE {THIS_TRANSACTION}"
+                ),
+                &[&pid, &started],
+            )
             .await
-            .ok()?
-            .get(0);
+            .ok()?;
+        // (none: the process runs something else now, or the transaction is over; not shown)
+        if ended.get::<_, i64>(0) == 0 {
+            return None;
+        }
         loop {
             let there = client
-                .query_opt("SELECT 1 FROM pg_stat_activity WHERE pid = $1", &[&pid])
+                .query_opt(
+                    &format!("SELECT 1 FROM pg_stat_activity WHERE {THIS_TRANSACTION}"),
+                    &[&pid, &started],
+                )
                 .await
                 .ok()?;
             if there.is_none() {

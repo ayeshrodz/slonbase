@@ -30,9 +30,12 @@ changes, listed in its **Upgrading** section.
   settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
   cached list totals at commit, and a password or token is read from the record as the
   transaction has it. An `async` function is refused with a `TypeError` before it runs (a plain function that
-  returns a promise is rolled back after it ran). The commit is bound by `hooks.db_wait_seconds`
-  too, and ended with the call when it waits for a lock; a commit that was cut short once sent,
-  or whose connection failed, is reported as not known, and no file is removed then. A file is
+  returns a promise is rolled back after it ran, in the call that owns the transaction; in a
+  nested call it throws, and the outer function may catch it). The commit is bound by
+  `hooks.db_wait_seconds` too (the point where ending starts, not the longest the call can take),
+  and ended with the call when it waits for a lock; a commit that was cut short once sent,
+  or whose connection failed, is reported as not known, and no file is removed then (nor when the
+  outcome of a rollback is unconfirmed after COMMIT was sent). A file is
   only removed when no committed row may refer to it: a record deleted and made again in the
   call, or a collection made again with the same id, keeps the files of its last version.
   Saving a collection in it runs no collection hooks, and fails if the collections were changed

@@ -222,15 +222,21 @@ aren't taken back either.
   settings, `$app.db()` queries) is kept together when `fn` returns and the commit is confirmed,
   and undone together when `fn` throws or the transaction ends early.
 - **A file a committed row may refer to is never deleted.** The files a call stored are removed
-  when it is rolled back. When the outcome is not known (the rollback of a transaction that
-  timed out is not confirmed yet, or the connection failed after COMMIT was sent), no file is
-  removed: a file may be left without a row, never a row without its file.
+  when it is rolled back, also when the rollback of a transaction that timed out is not
+  confirmed yet and COMMIT was never sent. They are kept when COMMIT may have taken effect (it
+  was sent and no answer came, or the transaction was ended while it waited): a file may be left
+  without a row, never a row without its file. This is about the writes of the call itself: a
+  different request that makes a record with the same id again while the call removes the
+  files of the one it deleted can lose its files, as it can after a plain delete (which commits
+  and then removes the record's files).
 - **Time is bound where you bound it.** With `hooks.db_wait_seconds` set, no database call of the
   transaction waits longer than that, its COMMIT included (a deferred trigger that waits for a
-  lock, say): past it the server is told to end the session, the call throws, and the error
-  says whether the transaction was rolled back, is not confirmed yet, or may have been
-  committed ("not known"). Without it, and without `database.statement_timeout`, a call waits for
-  as long as the lock it waits for is held.
+  lock, say): past it the call starts ending the transaction, the server is told to end the
+  session, and the call throws; the error says whether the transaction was rolled back, is not
+  confirmed yet, or may have been committed ("not known"). The setting is where ending starts,
+  not the longest the call can take: it can wait up to 5 seconds more for the session to end,
+  and the transaction's task up to 10. Without it, and without `database.statement_timeout`, a
+  call waits for as long as the lock it waits for is held.
 - **What the transaction changed in memory is published after the commit, and not before.**
   Collections and settings are installed (and the cached list totals dropped after a
   `TRUNCATE`) once the commit is confirmed. When it is not known whether it took effect, they are read from the database
@@ -239,8 +245,11 @@ aren't taken back either.
   under the lock that serializes collection changes.
 - **What is outside it.** Collection saves, imports and deletes in `fn` don't run the
   collection hooks (`onCollection*`) or the SQL console's policy checks, as in a migration.
-  `fn` can't be `async`. Backups, emails, HTTP calls and anything else outside the database are
-  not taken back.
+  `fn` can't be `async`; a plain function that returns a promise is rolled back only in the
+  call that owns the transaction. In a call nested in another, that throws the `TypeError`
+  and, if the outer function catches it, what the inner call wrote is committed with the rest
+  (as for any error the outer function catches). Backups, emails, HTTP calls and anything else
+  outside the database are not taken back.
 
 ### Templates
 

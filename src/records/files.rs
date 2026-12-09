@@ -691,43 +691,65 @@ pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, 
     }
 }
 
-/// The keys of the files a record names in its file fields as it is stored now. `None` when
-/// there is no such record (or no such collection any more): nothing refers to its prefix.
+/// The keys of the files that the records `ids` of a collection name in their file fields as
+/// they are stored now, by id; a record that is not there has no entry. `None` when the
+/// collection is not among the ones installed: that is not known, and not the same as absent (a
+/// cache that doesn't have it yet says nothing of its records).
 pub(crate) async fn stored_file_keys(
     core: &Core,
     collection_id: &str,
-    record_id: &str,
-) -> anyhow::Result<Option<Vec<String>>> {
+    ids: &[String],
+) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
     let registry = core.registry();
     let Some(c) = registry.get(collection_id) else {
         return Ok(None);
     };
+    let wanted: Vec<&crate::collections::model::Field> = c
+        .fields
+        .iter()
+        .filter(|f| f.name == "id" || matches!(f.kind, FieldKind::File(_)))
+        .collect();
     let client = core
         .db()
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
-    let Some(values) = store::find_by_id(&client, c, record_id).await? else {
-        return Ok(None);
-    };
-    let mut keys = Vec::new();
-    for field in &c.fields {
-        if !matches!(field.kind, FieldKind::File(_)) {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = ANY($1::text[])",
+                store::select_list(&wanted),
+                crate::collections::schema::table_ref(&c.name)
+            ),
+            &[&ids],
+        )
+        .await?;
+    let mut found = HashMap::new();
+    for row in &rows {
+        let values = store::row_values(&wanted, row);
+        let Some(id) = values.get("id").and_then(Value::as_str) else {
             continue;
-        }
-        let names: Vec<&str> = match values.get(&field.name) {
-            Some(Value::String(name)) => vec![name.as_str()],
-            Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
         };
-        keys.extend(
-            names
-                .into_iter()
-                .filter(|name| !name.is_empty())
-                .map(|name| file_key(collection_id, record_id, name)),
-        );
+        let mut keys = Vec::new();
+        for field in &wanted {
+            if !matches!(field.kind, FieldKind::File(_)) {
+                continue;
+            }
+            let names: Vec<&str> = match values.get(&field.name) {
+                Some(Value::String(name)) => vec![name.as_str()],
+                Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            };
+            keys.extend(
+                names
+                    .into_iter()
+                    .filter(|name| !name.is_empty())
+                    .map(|name| file_key(collection_id, id, name)),
+            );
+        }
+        found.insert(id.to_string(), keys);
     }
-    Ok(Some(keys))
+    Ok(Some(found))
 }
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.
@@ -2150,13 +2172,33 @@ mod tests {
 
     /// A removal has one wait for all the writes of its key, not one for each: with writes that
     /// never end it is over after one wait, and each of them removes its own file when it ends.
+    /// The wait is measured against the removal's own wait for a single held write (the same
+    /// deadline, whatever the speed of the machine): three waits one after the other would take
+    /// about three times as long.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_removal_has_one_deadline_for_all_its_writes() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(Storage::local(dir.path()));
-        let pause = crate::storage::Pause::new("paused-deadline");
-        let folder = dir.path().join("c").join("paused-deadline");
-        let key = "c/paused-deadline/f.bin";
+
+        // one held write: how long a removal waits
+        let single = crate::storage::Pause::new("deadline-single/");
+        let folder = dir.path().join("c").join("deadline-single");
+        let key = "c/deadline-single/f.bin";
+        let write = {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.put(key, Bytes::from_static(b"x")).await })
+        };
+        until("the write is held", || temporary_in(&folder) == 1).await;
+        let started = std::time::Instant::now();
+        storage.delete(key).await.unwrap();
+        let one_wait = started.elapsed();
+        single.gate.add_permits(1);
+        write.await.unwrap().unwrap();
+
+        // three held writes of one key
+        let triple = crate::storage::Pause::new("deadline-triple/");
+        let folder = dir.path().join("c").join("deadline-triple");
+        let key = "c/deadline-triple/f.bin";
         let writes: Vec<_> = (0..3)
             .map(|_| {
                 let storage = storage.clone();
@@ -2166,13 +2208,12 @@ mod tests {
         until("all writes are held", || temporary_in(&folder) == 3).await;
         let started = std::time::Instant::now();
         storage.delete(key).await.unwrap();
-        // (a wait of 600 ms in tests: one for each of the three would be 1.8 s)
+        let three_writes = started.elapsed();
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(1400),
-            "the removal waited {:?}",
-            started.elapsed()
+            three_writes < one_wait * 2,
+            "the removal waited {three_writes:?} for three writes, {one_wait:?} for one"
         );
-        pause.gate.add_permits(3);
+        triple.gate.add_permits(3);
         assert!(
             storage
                 .writes_ended(std::time::Duration::from_secs(10))

@@ -89,6 +89,9 @@ struct StateMark {
     removed_files: usize,
     truncated: bool,
     keep_before: Option<u32>,
+    /// (a check made inside a savepoint that is rolled back is undone with it: the lock it took
+    /// is released by the rollback, so the check is made again)
+    schema_checked: bool,
 }
 
 impl TxState {
@@ -101,6 +104,7 @@ impl TxState {
             removed_files: self.removed_files.len(),
             truncated: self.truncated,
             keep_before: self.keep_before,
+            schema_checked: self.schema_checked,
         }
     }
 
@@ -114,6 +118,7 @@ impl TxState {
         self.removed_files.truncate(mark.removed_files);
         self.truncated = mark.truncated;
         self.keep_before = mark.keep_before;
+        self.schema_checked = mark.schema_checked;
     }
 }
 

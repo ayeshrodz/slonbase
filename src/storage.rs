@@ -773,9 +773,18 @@ mod tests {
                     .await
             })
         };
-        while pause.reached() == 0 {
+        // (bounded, and a write that failed before it got there is said, not waited for)
+        for _ in 0..1000 {
+            assert!(
+                !put.is_finished(),
+                "the write ended before it reached the rename"
+            );
+            if pause.reached() > 0 {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+        assert!(pause.reached() > 0, "the write did not reach the rename");
         let delete = {
             let storage = storage.clone();
             tokio::spawn(async move { storage.delete("c/renaming/f.bin").await })
