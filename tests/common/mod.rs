@@ -88,9 +88,9 @@ impl Drop for TestDb {
             };
             // (bounded: a server that takes the connection and never answers must not hold up the
             // test, or the report of its failure)
-            let dropped = runtime.block_on(tokio::time::timeout(
-                std::time::Duration::from_secs(20),
-                async {
+            // (the timeout is made inside the runtime: its timer needs one)
+            let dropped = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(20), async {
                     let Ok((client, conn)) =
                         tokio_postgres::connect(&admin_url, tokio_postgres::NoTls).await
                     else {
@@ -100,8 +100,9 @@ impl Drop for TestDb {
                     let _ = client
                         .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
                         .await;
-                },
-            ));
+                })
+                .await
+            });
             if dropped.is_err() {
                 eprintln!("the test database {name} could not be dropped in 20 s");
             }
