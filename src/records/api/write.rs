@@ -132,11 +132,21 @@ impl FileEffects {
                 }
                 // the files of every deleted record (including cascades)
                 for (collection_id, record_id) in &self.deleted_records {
-                    if let Err(err) = core
-                        .storage()
-                        .delete_prefix(&files::record_prefix(collection_id, record_id))
-                        .await
-                    {
+                    let prefix = files::record_prefix(collection_id, record_id);
+                    // (a record created again with the same id keeps the files it was given)
+                    let kept: Vec<&str> = self
+                        .written
+                        .iter()
+                        .map(|f| f.key.as_str())
+                        .filter(|key| key.starts_with(&format!("{prefix}/")))
+                        .collect();
+                    let storage = core.storage();
+                    let removed = if kept.is_empty() {
+                        storage.delete_prefix(&prefix).await
+                    } else {
+                        storage.delete_prefix_except(&prefix, &kept).await
+                    };
+                    if let Err(err) = removed {
                         tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
                     }
                 }

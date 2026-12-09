@@ -176,7 +176,8 @@ $app.runInTransaction((txApp) => {
 
 Everything `fn` does through `$app` or `txApp` (saves, deletes, finds, `$app.db()` queries) runs
 in one transaction. It commits when `fn` returns and rolls back, with the error thrown again, when
-`fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous: a
+`fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous (an `async`
+function is refused with a `TypeError`, and the transaction is rolled back): a
 transaction is rolled back if a handler ends (or is stopped) without finishing it. A call inside
 another `runInTransaction` joins it (a throw of the inner call that the outer function catches
 keeps what the inner call wrote), and migrations always run in one transaction already. A

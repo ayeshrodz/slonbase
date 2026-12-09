@@ -1038,10 +1038,18 @@
     // one transaction for everything `fn` does, rolled back if it throws; inside a migration
     // (or another runInTransaction) everything already runs in one
     runInTransaction: (fn) => {
-      if (call("txBegin")) return fn($app);
+      // (an async function returns at its first await: what follows would run outside the
+      // transaction, and a throw after it would be lost)
+      const sync = (result) => {
+        if (result && typeof result.then === "function") {
+          throw new TypeError("$app.runInTransaction expects a synchronous function");
+        }
+        return result;
+      };
+      if (call("txBegin")) return sync(fn($app));
       let result;
       try {
-        result = fn($app);
+        result = sync(fn($app));
       } catch (e) {
         call("txRollback");
         throw e;

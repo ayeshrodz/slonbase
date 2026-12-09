@@ -29,7 +29,9 @@ changes, listed in its **Upgrading** section.
   rolled back past it), and a save that fails and is caught leaves no row, file, collection or
   settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
   cached list totals at commit, and a password or token is read from the record as the
-  transaction has it. It is documented in the extending guide.
+  transaction has it. An `async` function is refused with a `TypeError`, and the commit is
+  bound by `hooks.db_wait_seconds` too (reported as not known if it was cut short once sent).
+  It is documented in the extending guide.
 
 ## [2.7.4] - 2026-12-08
 

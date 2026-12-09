@@ -65,6 +65,9 @@ struct TxState {
     removed_files: Vec<crate::collections::store::RemovedFile>,
     /// Why the transaction was ended before its function was done (a call took too long).
     failed: Option<ApiError>,
+    /// The commit was cut short after COMMIT was sent: whether it took effect is not known, so
+    /// the files are left as they are.
+    commit_unknown: bool,
     /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
     /// are dropped once the transaction commits.
     truncated: bool,
@@ -181,6 +184,7 @@ impl TxContext {
                 deleted: Vec::new(),
                 removed_files: Vec::new(),
                 failed: None,
+                commit_unknown: false,
                 truncated: false,
                 base_generation: generation,
                 keep_before: None,
@@ -310,20 +314,22 @@ impl TxContext {
     /// after it fails. The error says rolled back only when the server was shown to have ended
     /// the session (a write that is dropped may still go through, which the rollback undoes).
     fn timed_out(&self, handle: &tokio::runtime::Handle, limit: std::time::Duration) -> ApiError {
-        let error = |confirmed: bool| {
-            let after = if confirmed {
-                "the transaction was rolled back."
-            } else {
-                "the transaction's rollback is not confirmed yet: the server ends it when the \
-                 running statement returns."
-            };
+        handle.block_on(self.end_after_timeout(limit))
+    }
+
+    /// Ends the transaction of a call that took longer than `limit` (or of a commit that did):
+    /// kills it, waits for its session to be gone, and returns the error that says what is known.
+    async fn end_after_timeout(&self, limit: std::time::Duration) -> ApiError {
+        let error = |what: &str| {
             bad(format!(
-                "The database didn't answer within hooks.db_wait_seconds ({} s): {after}",
+                "The database didn't answer within hooks.db_wait_seconds ({} s): {what}",
                 limit.as_secs()
             ))
         };
+        let unconfirmed = "the transaction's rollback is not confirmed yet: the server ends it \
+                           when the running statement returns.";
         // (every call after this one fails, whatever the wait below finds)
-        self.state.lock().expect("state lock").failed = Some(error(false));
+        self.state.lock().expect("state lock").failed = Some(error(unconfirmed));
         // (a hook's transaction only: the statement may still be running)
         self.tx.kill();
         // (not before the server was told to end the session and the connection is out of the
@@ -331,11 +337,25 @@ impl TxContext {
         // (every step of the task answers to the kill, and the longest, ending the session and
         // seeing it gone, stops at 2 s, so 5 s is above what it can take; past it the task is
         // left to end)
-        let ended = handle.block_on(self.tx.ended(std::time::Duration::from_secs(5)));
+        let ended = self.tx.ended(std::time::Duration::from_secs(5)).await;
         if !ended {
             tracing::warn!("a transaction ended by a timeout hasn't released its connection yet");
         }
-        let err = error(ended && self.tx.rollback_confirmed());
+        // (read once the task is done: a commit that was sent may have gone through)
+        let committing = self.tx.commit_sent();
+        if committing {
+            self.state.lock().expect("state lock").commit_unknown = true;
+        }
+        let err = if committing {
+            error(
+                "the transaction was being committed, and whether it was committed is not \
+                 known.",
+            )
+        } else if ended && self.tx.rollback_confirmed() {
+            error("the transaction was rolled back.")
+        } else {
+            error(unconfirmed)
+        };
         self.state.lock().expect("state lock").failed = Some(err.clone());
         err
     }
@@ -739,6 +759,21 @@ async fn conclude(
         }
     }
     let _ = worker.await;
+    if ctx.state.lock().expect("state lock").commit_unknown {
+        // (the commit may have taken effect: no file is removed, new or old, and what the
+        // transaction changed in the collections and settings is read from the database)
+        let (collections, settings) = {
+            let state = ctx.state.lock().expect("state lock");
+            (state.collections_changed, state.settings.is_some())
+        };
+        if collections {
+            reload_registry(core).await;
+        }
+        if settings {
+            crate::realtime::keep_reloading_settings(core);
+        }
+        return outcome;
+    }
     let mut effects = std::mem::take(&mut *effects.lock().await);
     // (what the model hooks of a call kept, when the call didn't get to hand it over)
     effects.append(std::mem::take(&mut *ctx.kept.lock().await));
@@ -909,7 +944,15 @@ pub(super) fn end_hook_tx(
         let outcome = if let Some(err) = failed {
             Err(err)
         } else if commit {
-            ctx.tx.commit().await
+            // (within `hooks.db_wait_seconds` too: a callback with no database call of its own
+            // reaches the commit while the transaction may still wait for a connection)
+            match ctx.db_wait {
+                None => ctx.tx.commit().await,
+                Some(limit) => match tokio::time::timeout(limit, ctx.tx.commit()).await {
+                    Ok(done) => done,
+                    Err(_) => Err(ctx.end_after_timeout(limit).await),
+                },
+            }
         } else {
             Err(ApiError::bad_request("the transaction was rolled back"))
         };

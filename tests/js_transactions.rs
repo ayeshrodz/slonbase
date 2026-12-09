@@ -309,6 +309,46 @@ routerAdd("POST", "/api/js/catch-timeout", (e) => {
   e.json(200, { caughtAt, message });
 });
 
+// a record deleted and created again with the same id in one transaction
+routerAdd("POST", "/api/js/recreate", (e) => {
+  const make = (file) => {
+    const r = doc("t-" + file, file);
+    r.set("id", "recreated000001");
+    return r;
+  };
+  $app.save(make("old"));
+  $app.runInTransaction((txApp) => {
+    txApp.delete(txApp.findRecordById("docs", "recreated000001"));
+    txApp.save(make("new"));
+  });
+  e.json(200, { ok: true });
+});
+
+// an async function: its writes after an await would run outside the transaction
+routerAdd("POST", "/api/js/async-tx", (e) => {
+  try {
+    $app.runInTransaction(async (txApp) => {
+      add(txApp, "async-1");
+      await Promise.resolve();
+      add(txApp, "async-2");
+      throw new Error("late");
+    });
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
+// a callback with no database call of its own
+routerAdd("POST", "/api/js/empty-tx", (e) => {
+  try {
+    $app.runInTransaction(() => {});
+  } catch (err) {
+    return e.json(400, { message: String(err) });
+  }
+  e.json(200, { ok: true });
+});
+
 // holds a connection for a while, outside a transaction
 routerAdd("POST", "/api/js/sleep-plain", (e) => {
   $app.db().newQuery("SELECT pg_sleep(4)").execute();
@@ -792,19 +832,25 @@ fn stored_files(dir: &tempfile::TempDir) -> Vec<String> {
     stored
 }
 
-/// Makes ending the session of a killed transaction slow, until it is dropped.
-struct SlowKill;
+/// Makes ending the session of a killed transaction slow, in this app only, until it is dropped.
+struct SlowKill(std::sync::Arc<slonbase::core::Core>);
 
 impl SlowKill {
-    fn start(ms: u64) -> Self {
-        slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(ms, std::sync::atomic::Ordering::Relaxed);
-        SlowKill
+    fn start(app: &std::sync::Arc<slonbase::app::App>, ms: u64) -> Self {
+        let core = app.core().unwrap();
+        core.db()
+            .slow_kill_ms
+            .store(ms, std::sync::atomic::Ordering::Relaxed);
+        SlowKill(core)
     }
 }
 
 impl Drop for SlowKill {
     fn drop(&mut self) {
-        slonbase::db::SLOW_KILL_MS_FOR_TESTS.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .db()
+            .slow_kill_ms
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1187,7 +1233,7 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
     };
     let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
     // (the server is told a moment late, as on a busy one)
-    let _slow = SlowKill::start(400);
+    let _slow = SlowKill::start(&app, 400);
     let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -1238,7 +1284,8 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
     );
     let late: Vec<_> = seen
         .iter()
-        .filter(|(started, busy)| *started >= caught_at && *busy > 0)
+        // (strictly after: a sample that began in the millisecond of the catch can't tell)
+        .filter(|(started, busy)| *started > caught_at && *busy > 0)
         .collect();
     assert!(
         late.is_empty(),
@@ -1255,13 +1302,255 @@ async fn a_timeout_whose_session_isnt_shown_gone_says_the_rollback_is_unconfirme
     };
     let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
     // (the session is ended too late for the 5 s the callback waits)
-    let _slow = SlowKill::start(6_000);
+    let _slow = SlowKill::start(&app, 6_000);
     let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let message = res["message"].as_str().unwrap();
     assert!(message.contains("rollback is not confirmed"), "{message}");
     assert!(!message.contains("was rolled back"), "{message}");
     assert!(message.contains("hooks.db_wait_seconds"), "{message}");
+}
+
+/// A record deleted and created again with the same id in one transaction keeps the files of the
+/// new one; the files of the old one go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_created_again_with_its_id_keeps_its_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/recreate", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let bearer = format!("Bearer {token}");
+    let (_, record) = request(
+        &app,
+        "GET",
+        "/api/collections/docs/records/recreated000001",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    let name = record["doc"].as_str().unwrap().to_string();
+    assert!(name.starts_with("new"), "{record}");
+    let stored = stored_files(&dir);
+    assert_eq!(stored, vec![name], "the files of the record");
+}
+
+/// An async function is refused: it would commit at its first await, and run the rest outside.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_async_function_in_run_in_transaction_is_refused_and_rolled_back() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (status, res) = request(&app, "POST", "/api/js/async-tx", &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(
+        message.contains("expects a synchronous function"),
+        "{message}"
+    );
+    // (the save before the first await was rolled back; what follows the await still runs, later,
+    // as the promise's own: it can't be stopped from here, and the caller got the error)
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let titles = titles(&app, &token).await;
+    assert!(!titles.contains(&"async-1".to_string()), "{titles:?}");
+}
+
+/// Waits until PostgreSQL shows `count` statements with `text` active (a bound of a few seconds).
+async fn until_active(url: &str, text: &str, count: i64) {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let mut seen = 0i64;
+    for _ in 0..400 {
+        seen = client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND state = 'active'
+                   AND query LIKE $1 AND pid <> pg_backend_pid()",
+                &[&format!("%{text}%")],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if seen == count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("{seen} of {count} statements with {text} became active");
+}
+
+/// The connection of a transaction that timed out is out of the pool when the callback catches
+/// the error, even while the server is slow to end its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_connection_is_out_of_the_pool_before_the_callback_goes_on() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    let _slow = SlowKill::start(&app, 6_000);
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    // (the connections in use, sampled while the request runs)
+    let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let poller = {
+        let (watching, core) = (watching.clone(), app.core().unwrap());
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while watching.load(std::sync::atomic::Ordering::Relaxed) {
+                let status = core.db().status();
+                seen.push((now_ms(), status.size - status.available));
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            seen
+        })
+    };
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    watching.store(false, std::sync::atomic::Ordering::Relaxed);
+    let seen = poller.await.unwrap();
+    let caught_at = res["caughtAt"].as_i64().unwrap();
+    assert!(
+        seen.iter().any(|(_, in_use)| *in_use > 0),
+        "the connection was never seen in use"
+    );
+    // (the server is still told late: what ends the session waits 6 s, the callback 5 s.) A
+    // connection is used briefly after the catch (the request is logged, say); the one of the
+    // transaction, still held, would show in use in every sample until the session is ended.
+    let after: Vec<_> = seen.iter().filter(|(at, _)| *at > caught_at).collect();
+    let busy = after.iter().filter(|(_, in_use)| *in_use > 0).count();
+    assert!(
+        busy * 2 <= after.len(),
+        "a connection was in use in {busy} of {} samples after the error was caught at {caught_at}",
+        after.len()
+    );
+}
+
+/// With every connection in use the session of a timed out transaction is still ended, from a
+/// connection of its own, and the error says it was rolled back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_is_ended_when_the_pool_is_full() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 2, Some(3)).await;
+    let timed = {
+        let app = app.clone();
+        tokio::spawn(async move { request(&app, "POST", "/api/js/catch-timeout", &[], None).await })
+    };
+    until_active(&tdb.url, "%pg_sleep(10)", 1).await;
+    let mut sleeps: Vec<_> = (0..2)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(
+                async move { request(&app, "POST", "/api/js/sleep-plain", &[], None).await },
+            )
+        })
+        .collect();
+    until_active(&tdb.url, "%pg_sleep(4)", 2).await;
+    // one more request waits for a connection: it takes the one the timed out transaction gives
+    // up, so the cleanup finds the pools full
+    sleeps.push({
+        let app = app.clone();
+        tokio::spawn(async move { request(&app, "POST", "/api/js/sleep-plain", &[], None).await })
+    });
+    for _ in 0..400 {
+        if app.core().unwrap().db().status().waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        app.core().unwrap().db().status().waiting > 0,
+        "no request is waiting for a connection"
+    );
+    let (status, res) = timed.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
+    for sleep in sleeps {
+        sleep.await.unwrap();
+    }
+}
+
+/// A callback that makes no database call doesn't wait for a connection past
+/// `hooks.db_wait_seconds`: its commit is bound by it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_waiting_for_a_connection_is_bound_by_the_database_wait() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, Some(3)).await;
+    let sleeps: Vec<_> = (0..3)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(
+                async move { request(&app, "POST", "/api/js/sleep-plain", &[], None).await },
+            )
+        })
+        .collect();
+    until_active(&tdb.url, "%pg_sleep(4)", 3).await;
+    let started = std::time::Instant::now();
+    let (status, res) = request(&app, "POST", "/api/js/empty-tx", &[], None).await;
+    let took = started.elapsed();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res} after {took:?}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("hooks.db_wait_seconds"), "{message}");
+    assert!(message.contains("was rolled back"), "{message}");
+    assert!(
+        took < std::time::Duration::from_millis(3000),
+        "took {took:?}"
+    );
+    for sleep in sleeps {
+        sleep.await.unwrap();
+    }
+}
+
+/// A commit cut short after COMMIT was sent is reported as not known, never as rolled back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_cut_short_is_reported_as_not_known() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 1).await;
+    // (the commit runs a deferred trigger that takes 3 s)
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let table: String = client
+        .query_one(
+            "SELECT quote_ident(table_schema) || '.' || quote_ident(table_name)
+             FROM information_schema.tables WHERE table_name = 'notes' AND table_type = 'BASE TABLE'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN PERFORM pg_sleep(3); RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON {table}
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit();"
+        ))
+        .await
+        .unwrap();
+    let (status, res) = request(&app, "POST", "/api/js/tx/commits", &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("hooks.db_wait_seconds"), "{message}");
+    assert!(message.contains("not known"), "{message}");
+    assert!(!message.contains("was rolled back"), "{message}");
 }
 
 async fn keep_files(dir: &tempfile::TempDir, count: usize) -> std::path::PathBuf {

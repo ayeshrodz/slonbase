@@ -29,8 +29,17 @@ pub(crate) struct TxHandle {
     kill: Arc<tokio::sync::Notify>,
     /// Resolves when the task has ended, its connection settled (its sender is dropped then).
     ended: tokio::sync::watch::Receiver<()>,
-    /// Set by the task when the rollback is shown (see [`TxHandle::rollback_confirmed`]).
-    confirmed: Arc<std::sync::atomic::AtomicBool>,
+    /// What the task knows of how it ended (see [`Progress`]).
+    progress: Arc<Progress>,
+}
+
+/// What the transaction's task tells those who wait for it.
+#[derive(Default)]
+struct Progress {
+    /// Set when the rollback is shown (see [`TxHandle::rollback_confirmed`]).
+    confirmed: std::sync::atomic::AtomicBool,
+    /// Set just before COMMIT is sent (see [`TxHandle::commit_sent`]).
+    committing: std::sync::atomic::AtomicBool,
 }
 
 fn transaction_gone() -> ApiError {
@@ -89,14 +98,14 @@ impl TxHandle {
         // (the transaction's task is the caller's work: it writes under the same chain)
         let kill = Arc::new(tokio::sync::Notify::new());
         let (ended_by, ended) = tokio::sync::watch::channel(());
-        let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let progress = Arc::new(Progress::default());
         let work = run_transaction(
             core.clone(),
             receiver,
             effects.clone(),
             kill.clone(),
             killable,
-            confirmed.clone(),
+            progress.clone(),
             ended_by,
         );
         let work = async move {
@@ -114,7 +123,7 @@ impl TxHandle {
                 sender,
                 kill,
                 ended,
-                confirmed,
+                progress,
             },
             effects,
             worker,
@@ -164,8 +173,17 @@ impl TxHandle {
     /// True once the task showed that the transaction is rolled back: its session is gone from
     /// the server, or it never had one. False until then, and after a kill whose termination
     /// couldn't be confirmed (the server rolls it back when the running statement returns).
+    /// True once COMMIT was (about to be) sent: what a kill after that leaves is not known.
+    pub(crate) fn commit_sent(&self) -> bool {
+        self.progress
+            .committing
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub(crate) fn rollback_confirmed(&self) -> bool {
-        self.confirmed.load(std::sync::atomic::Ordering::SeqCst)
+        self.progress
+            .confirmed
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Waits, for `limit` at most, until the task has ended (after a [kill](TxHandle::kill): the
@@ -185,7 +203,7 @@ async fn run_transaction(
     effects: Arc<tokio::sync::Mutex<FileEffects>>,
     kill: Arc<tokio::sync::Notify>,
     killable: bool,
-    confirmed: Arc<std::sync::atomic::AtomicBool>,
+    progress: Arc<Progress>,
     _ended_by: tokio::sync::watch::Sender<()>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
@@ -194,18 +212,18 @@ async fn run_transaction(
         biased;
         _ = kill.notified() => {
             // (no connection, so no transaction to roll back)
-            confirmed.store(true, SeqCst);
+            progress.confirmed.store(true, SeqCst);
             return;
         }
         client = core.db().get() => match client {
             Ok(client) => client,
             Err(e) => {
-                confirmed.store(true, SeqCst);
+                progress.confirmed.store(true, SeqCst);
                 return fail_all(jobs, ApiError::internal(describe_pool_error(e)), &kill).await;
             }
         },
     };
-    let killed = 'run: {
+    let (killed, pid) = 'run: {
         let started = tokio::select! {
             biased;
             _ = kill.notified() => None,
@@ -226,11 +244,11 @@ async fn run_transaction(
         let (tx, pid) = match started {
             Some(Ok(started)) => started,
             Some(Err(error)) => {
-                confirmed.store(true, SeqCst);
+                progress.confirmed.store(true, SeqCst);
                 return fail_all(jobs, error, &kill).await;
             }
             // (killed while starting: the connection goes, with whatever it was doing)
-            None => break 'run true,
+            None => break 'run (true, None),
         };
         let killed = loop {
             let message = tokio::select! {
@@ -247,42 +265,50 @@ async fn run_transaction(
                         ran = run_job(&tx, job, &mut effects, &mut jobs) => ran,
                     };
                     if let Some(reply) = ran {
+                        progress.committing.store(true, SeqCst);
                         let _ =
                             reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
                         return;
                     }
                 }
                 Some(TxMessage::Commit(reply)) => {
+                    progress.committing.store(true, SeqCst);
                     let _ = reply.send(tx.commit().await.map_err(|e| ApiError::internal(e.into())));
                     return;
                 }
                 None => break false,
             }
         };
-        if killed {
-            confirmed.store(end_process(&core, pid).await, SeqCst);
-        }
-        killed
+        (killed, pid)
     };
     if killed {
-        // (a connection whose statement may still be running isn't for the next request)
-        let _ = deadpool_postgres::Object::take(client);
+        // (a connection whose statement may still be running isn't for the next request: it is
+        // out of the pool before the server is asked to end it, which takes a while)
+        let detached = deadpool_postgres::Object::take(client);
+        progress
+            .confirmed
+            .store(end_process(&core, pid).await, SeqCst);
+        drop(detached);
     }
 }
 
 /// Has the server end the process of a connection whose transaction was killed, from another
-/// connection, and waits until `pg_stat_activity` no longer shows it: true then, so the
-/// transaction is rolled back. False when that couldn't be shown in 2 s (no connection free, the
-/// terminate refused, the session still there): the server then ends the session when its
+/// connection that isn't one of the pools', and waits until `pg_stat_activity` no longer shows it: true then, so the
+/// transaction is rolled back. False when that couldn't be shown in 2 s (no connection could be
+/// made, the terminate refused, the session still there): the server then ends the session when its
 /// statement is done, and rolls the transaction back.
 async fn end_process(core: &Core, pid: Option<i32>) -> bool {
     let Some(pid) = pid else { return false };
-    let slow = crate::db::SLOW_KILL_MS_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed);
+    let slow = core
+        .db()
+        .slow_kill_ms
+        .load(std::sync::atomic::Ordering::Relaxed);
     if slow > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
     }
     let gone = async {
-        let client = core.db().get().await.ok()?;
+        // (a connection of its own: the pools may be in use, by the very requests that wait)
+        let client = core.db().standalone().await?;
         // (false: no such process, or not ours to end; either way, look whether it is there)
         let _: bool = client
             .query_one("SELECT pg_terminate_backend($1)", &[&pid])

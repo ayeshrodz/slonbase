@@ -115,9 +115,9 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
-                let result = local.put(key, data).await;
-                local.changed();
-                result
+                // (the revision for the usage figures moves in the write's own task, which ends
+                // whether the caller waits for it or not)
+                local.put(key, data).await
             }
             Self::S3(client) => client.put(key, data).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
@@ -251,6 +251,47 @@ impl Storage {
         }
     }
 
+    /// [`Storage::delete_prefix`], except the files whose keys are in `keep`: a record deleted and
+    /// created again with the same id in one transaction keeps the files of the new one.
+    pub async fn delete_prefix_except(&self, prefix: &str, keep: &[&str]) -> Result<()> {
+        check_key(prefix)?;
+        match self {
+            Self::Local(local) => {
+                let result: std::io::Result<()> = async {
+                    let mut entries = tokio::fs::read_dir(local.path(prefix)).await?;
+                    while let Some(entry) = entries.next_entry().await? {
+                        let key = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+                        if keep.contains(&key.as_str()) {
+                            continue;
+                        }
+                        if entry.file_type().await?.is_dir() {
+                            tokio::fs::remove_dir_all(entry.path()).await?;
+                        } else {
+                            tokio::fs::remove_file(entry.path()).await?;
+                        }
+                    }
+                    Ok(())
+                }
+                .await;
+                local.changed();
+                match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }
+            }
+            Self::S3(client) => {
+                let keys: Vec<String> = client
+                    .list(&format!("{prefix}/"))
+                    .await?
+                    .into_iter()
+                    .filter(|k| !keep.contains(&k.as_str()))
+                    .collect();
+                client.delete_many(&keys).await
+            }
+            Self::Unavailable(message) => Err(Self::unavailable(message)),
+        }
+    }
+
     /// Stores a file from disk (moved when the storage is local, streamed to S3).
     pub async fn put_file(&self, key: &str, path: &Path) -> Result<()> {
         check_key(key)?;
@@ -347,7 +388,7 @@ pub struct Local {
     root: PathBuf,
     /// Counts the writes and deletes made through this storage, so that the settings page's
     /// usage figures know when they are out of date (see `storage_info`).
-    changes: std::sync::atomic::AtomicU64,
+    changes: Arc<std::sync::atomic::AtomicU64>,
     id: u64,
     /// The writes under way, by key: a task that was started goes on when its caller is stopped,
     /// so a delete of the key waits for it (see [`Local::put`]).
@@ -437,6 +478,7 @@ impl Local {
             id
         };
         let (writes, key) = (self.writes.clone(), key.to_string());
+        let changes = self.changes.clone();
         #[cfg(test)]
         let running = {
             self.running.send_modify(|n| *n += 1);
@@ -448,6 +490,8 @@ impl Local {
             let result = write_file(path, data, &writes, &key, id).await;
             // (the entry goes at the rename; this covers a write that failed before it)
             leave(&mut writes.lock().expect("writes lock"), &key, id);
+            // (after the rename, or the removal of the temporary file of a write that gave way)
+            changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             drop(ended_by);
             result
         })
@@ -619,6 +663,47 @@ async fn pause_for_tests(path: &Path, id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write whose caller was stopped still moves the revision of the usage figures, once it
+    /// has stored its file (the dashboard counts what is on disk).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_the_caller_stopped_still_moves_the_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let Storage::Local(local) = &storage else {
+            unreachable!()
+        };
+        let pause = Pause::new("revision-late/");
+        let folder = dir.path().join("c").join("revision-late");
+        let before = local.changes();
+        {
+            let mut put = Box::pin(storage.put("c/revision-late/f.bin", Bytes::from_static(b"x")));
+            for _ in 0..1000 {
+                let _ = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(put.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                let held = std::fs::read_dir(&folder)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with(".tmp-"));
+                if held {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        // (the caller is gone; the write is let through)
+        pause.gate.add_permits(1);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        assert!(folder.join("f.bin").exists());
+        assert_ne!(local.changes(), before);
+    }
 
     /// A file renamed or removed while the folder is listed (a backup being finished) is skipped,
     /// not an error.
