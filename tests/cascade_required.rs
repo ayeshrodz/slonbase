@@ -596,11 +596,28 @@ async fn a_record_moved_away_during_the_delete_is_not_left_with_its_required_rel
             .await
         })
     };
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    assert!(
-        !deleting.is_finished(),
-        "the delete didn't wait for the held record"
-    );
+    // wait for the signal that the delete is blocked on the held record: a backend of this
+    // database waiting for a lock
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let waiting: i64 = held
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline && !deleting.is_finished(),
+            "the delete didn't wait for the held record"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     held.execute("UPDATE slonbase.cs SET x = $2 WHERE id = $1", &[&c, &x2])
         .await
         .unwrap();
