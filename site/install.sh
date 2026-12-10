@@ -98,7 +98,9 @@ have_server() {
 # told: the install then fails on its own, with the package manager's message).
 pg_candidate() {
     if [ "$PM" = apt ]; then
-        DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
+        # a failed update leaves the lists as they were; the install below runs it again and stops
+        # with apt's own message
+        DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null || true
         _v=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *//p')
         _v=${_v#*:}
         printf '%s\n' "${_v%%[!0-9]*}"
@@ -119,14 +121,20 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
         '' | *[!0-9]*) note "Could not tell which version it is; it is checked again once it runs." ;;
         *)
             [ "$candidate" -ge 15 ] \
-                || die "this system installs PostgreSQL $candidate, which is older than 15, which slonbase needs. Nothing was installed. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
+                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
             note "PostgreSQL $candidate."
             ;;
     esac
 fi
 
+# whether this script (or the slonbase package's recommendation) brought the server in: only a
+# server that wasn't here before gets its data folder set up below
+HAD_SERVER=no
+have_server && HAD_SERVER=yes
+
 # ------------------------------------------------------------------ slonbase
-# first, so that a failed download changes nothing in PostgreSQL
+# first, so that a failed download creates nothing in PostgreSQL (on dnf, the check above has
+# already chosen the postgresql:16 module stream, which installs nothing)
 say "Installing slonbase"
 # with a database of its own given, the package's recommended PostgreSQL server isn't wanted (apt
 # is always told so: PostgreSQL is installed below when it is wanted)
@@ -174,8 +182,11 @@ else
         fi
     fi
     # also when the server came in as the slonbase package's recommendation: a fresh one has no
-    # data folder yet, and the service won't start without it
-    if [ "$PM" = dnf ] && [ -x /usr/bin/postgresql-setup ] && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
+    # data folder yet, and the service won't start without it. A server that was already here is
+    # left alone: its data may be elsewhere (PGDATA in a systemd drop-in), and postgresql-setup
+    # would refuse that folder
+    if [ "$PM" = dnf ] && [ "$HAD_SERVER" = no ] && [ -x /usr/bin/postgresql-setup ] \
+        && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
         postgresql-setup --initdb
     fi
 

@@ -4,6 +4,8 @@
 #   A. the package can't be installed: nothing is created in PostgreSQL;
 #   B. setup fails after the role exists: a rerun reuses the role and its saved password;
 #   C. a rerun on an installed system only upgrades the package and keeps the configuration;
+#   on dnf, a system without PostgreSQL gets the server through the package's recommendation, with
+#   its data folder set up; on a system whose PostgreSQL is older than 15, nothing is installed;
 #   and the installed service starts and answers /api/health, as the slonbase user.
 #
 #   scripts/installer-test/run.sh <image> <package v1> <package v2>
@@ -36,6 +38,9 @@ fi
 if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q >/dev/null && apt-get install -y -q curl ca-certificates >/dev/null
+    # an older server must not come in through the package's recommendation either
+    dpkg-deb -f "$V1" Recommends | grep -q 'postgresql (>= 15)' \
+        || fail "the package recommends: $(dpkg-deb -f "$V1" Recommends)"
     # a distribution whose PostgreSQL is older than 15 (Ubuntu 22.04): the installer stops before
     # it installs anything, and there is nothing more to run here
     candidate=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
@@ -44,7 +49,7 @@ if command -v apt-get >/dev/null 2>&1; then
         if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=a@example.com installer >/tmp/a00.log 2>&1; then
             cat /tmp/a00.log; fail "the installer went on with PostgreSQL $candidate"
         fi
-        grep -q "older than 15" /tmp/a00.log || { cat /tmp/a00.log; fail "no explanation"; }
+        grep -q "slonbase needs 15 or newer. Nothing was installed" /tmp/a00.log || { cat /tmp/a00.log; fail "no explanation"; }
         if dpkg -l postgresql slonbase 2>/dev/null | grep -q '^ii'; then
             fail "something was installed: $(dpkg -l postgresql slonbase | grep '^ii')"
         fi
@@ -62,14 +67,43 @@ else
     if rpm -q postgresql-server >/dev/null 2>&1; then fail "postgresql-server came with the package"; fi
     dnf remove -y -q slonbase >/dev/null
     echo "ok: no server installed"
-    dnf install -y -q postgresql-server >/dev/null
-    # Red Hat's defaults: peer on the socket, ident (no password) on localhost TCP
-    su postgres -s /bin/sh -c 'initdb -D /var/lib/pgsql/data --auth-local=peer --auth-host=ident >/dev/null'
-    # systemd-tmpfiles creates the socket directory at boot; there is no boot here
-    mkdir -p /run/postgresql && chown postgres:postgres /run/postgresql
-    su postgres -s /bin/sh -c 'pg_ctl -D /var/lib/pgsql/data -l /tmp/pg.log -w start >/dev/null' \
-        || { cat /tmp/pg.log; fail "PostgreSQL didn't start"; }
+
+    step "A1. no PostgreSQL yet: the package's recommendation brings one, and its data folder is set up"
+    rpm -qp --recommends "$V1" | grep -q 'postgresql-server >= 15' \
+        || fail "the package recommends: $(rpm -qp --recommends "$V1")"
+    # there is no systemd here: `service postgresql start` does what the unit would (the
+    # installer's start_service falls back to it). systemd-tmpfiles makes the socket folder at boot
+    cat >/usr/local/bin/service <<'SERVICE'
+#!/bin/sh
+[ "$1 $2" = "postgresql start" ] || exit 0
+mkdir -p /run/postgresql && chown postgres:postgres /run/postgresql
+su postgres -s /bin/sh -c 'pg_ctl -D /var/lib/pgsql/data -l /tmp/pg.log -w start' >/dev/null
+SERVICE
+    # and postgresql-setup asks systemd where the data folder of Fedora's unit is
+    cat >/usr/local/bin/systemctl <<'SYSTEMCTL'
+#!/bin/sh
+case "$*" in
+    *"-p Environment postgresql.service") echo "Environment=PGDATA=/var/lib/pgsql/data" ;;
+    *"-p EnvironmentFiles postgresql.service") echo "EnvironmentFiles=" ;;
+    *"-p NeedDaemonReload postgresql.service") echo "NeedDaemonReload=no" ;;
+esac
+SYSTEMCTL
+    chmod 755 /usr/local/bin/service /usr/local/bin/systemctl
+    # no email: the installer stops before setup, with the role and database made
+    SLONBASE_PACKAGE="$V1" installer >/tmp/a1.log 2>&1 || { cat /tmp/a1.log; cat /tmp/pg.log 2>/dev/null; fail "the install failed"; }
+    candidate=$(sed -n 's/^ *PostgreSQL \([0-9]*\)\.$/\1/p' /tmp/a1.log)
+    [ "${candidate:-0}" -ge 15 ] || { cat /tmp/a1.log; fail "the installer didn't read the version it would install"; }
+    rm /usr/local/bin/systemctl
+    rpm -q postgresql-server >/dev/null || fail "no server came with the package"
+    [ -s /var/lib/pgsql/data/PG_VERSION ] || fail "the server's data folder wasn't set up"
     psql_as() { su postgres -s /bin/sh -c "psql -X -qtA -c \"$1\""; }
+    [ "$(psql_as "SELECT count(*) FROM pg_roles WHERE rolname = 'slonbase'")" = 1 ] || fail "no role"
+    echo "ok: PostgreSQL $candidate installed, its data folder set up"
+    # what follows starts again from a system with this server and no slonbase (rpm -e: dnf would
+    # also take away the server, which only the package wanted)
+    psql_as 'DROP DATABASE slonbase' && psql_as 'DROP ROLE slonbase'
+    rm -rf /var/lib/slonbase-install
+    rpm -e slonbase
 fi
 export SLONBASE_DB_USER=itest SLONBASE_DB_NAME=itest
 
