@@ -1,6 +1,6 @@
 [package]
 name = "slonbase"
-version = "2.7.4"
+version = "2.8.0-rc.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, auth with roles, files, hooks and a multi-project admin dashboard"
@@ -35,6 +35,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 chrono-tz = { version = "0.10.4", default-features = false, features = ["std"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 crc32fast = "1.5.2"
+deadpool = { version = "0.13.1", default-features = false, features = ["managed"] }
 deadpool-postgres = "0.14.2"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"

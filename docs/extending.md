@@ -161,6 +161,101 @@ $app.db().newQuery("DELETE FROM {{posts}} WHERE [[status]] = {:s}").bind({ s: "s
   `not`, `and`, `or`, `in`, `notIn`, `like`, `orLike`, `notLike`, `orNotLike` (with
   `.match(left, right)` and `.escape(...)`), `exists`, `notExists`, `between`, `notBetween`.
 
+### Transactions
+
+Every `$app.save()` and `$app.delete()` in a handler commits on its own. To make several writes
+apply together, run them in `$app.runInTransaction`:
+
+```js
+$app.runInTransaction((txApp) => {
+  txApp.save(order);
+  txApp.save(invoice);
+  if (!stockIsEnough) throw new Error("not enough stock"); // neither record is kept
+});
+```
+
+Everything `fn` does through `$app` or `txApp` (saves, deletes, finds, `$app.db()` queries) runs
+in one transaction. It commits when `fn` returns and rolls back, with the error thrown again, when
+`fn` throws; files written meanwhile are removed on a rollback. `fn` must be synchronous: an `async`
+function is refused with a `TypeError` before it runs, and a plain function that returns a
+promise is refused after it ran, and, in the call that owns the transaction, rolled back (what the
+promise does later runs outside the transaction; in a nested call it only throws). A
+transaction is rolled back if a handler ends (or is stopped) without finishing it. A call inside
+another `runInTransaction` joins it (a throw of the inner call that the outer function catches
+keeps what the inner call wrote), and migrations always run in one transaction already. Saving, importing or deleting a
+collection inside it (`$app.save(collection)`, `$app.importCollections(...)`, `$app.delete(collection)`) is done as
+a migration does it: the collection hooks (`onCollection*`) and the SQL console's policy checks
+don't run, and the change is published when the transaction commits. If the collections were
+changed elsewhere after the transaction started, that call fails (and the transaction rolls
+back unless the function catches it) rather than write over the change; what the transaction
+already staged is kept. A
+transaction holds a database connection until `fn` returns, so keep `fn` short: no `sleep`, no
+HTTP calls. At most half of the API's connections to the database (`database.max_connections`
+less the few kept for background jobs, or `projects.max_connections` in a project, 4 by default:
+3 for the API, so one transaction) run transactions of hooks at once, so they can't take the whole
+pool; other requests and the job connections share the rest, and when they are busy a request can
+still wait for a connection. With a single API connection there is no room for one, and the call
+throws. A call that finds no place free waits for one for as long as the hook's time limit
+(`hooks.timeout_seconds`, 30 seconds without one) and then throws "Too many
+`$app.runInTransaction` calls are running".
+
+A save in the transaction runs the database calls of its model hooks (`onRecordCreate`,
+`onRecordUpdate`, `onRecordValidate` and the like) in the same transaction,
+so they see its uncommitted rows and don't wait for the locks it holds; the handlers that run
+after a save succeeded (`onRecordAfterCreateSuccess`, ...) run once the transaction commits. A
+call that waits for a lock another request holds keeps its connection while it waits: set
+`database.statement_timeout` (0, no limit, by default) so that it fails at some point, and
+`hooks.db_wait_seconds` to bound every database call of a transaction, the handlers it runs
+included. Past it the call throws, the transaction is rolled back, and the calls after it throw
+too. A call that fails and is caught leaves nothing behind: its writes are undone, and so are the
+files it stored.
+
+Only what goes through the transaction's connection is undone on a rollback: records, collections,
+settings and `$app.db()` queries, and the files that saves stored. `$app.createBackup()` and the
+like use connections of their own, so a backup made in `fn` stays when `fn` throws and doesn't
+hold the writes `fn` hasn't committed; emails, HTTP calls and anything else outside the database
+aren't taken back either.
+
+#### What `runInTransaction` guarantees
+
+- **Writes are all or nothing.** What `fn` writes through `$app` or `txApp` (records, collections,
+  settings, `$app.db()` queries) is kept together when `fn` returns and the commit is confirmed,
+  and undone together when `fn` throws or the transaction ends early.
+- **A file this call stored is never deleted when a committed row may refer to it.** The files a
+  call stored are removed when it is rolled back, also when the rollback of a transaction that
+  timed out is not confirmed yet and COMMIT was never sent. They are kept when COMMIT may have
+  taken effect (it was sent and no answer came, or the transaction was ended while it waited):
+  a file may be left without a row, never a row without its file. This is about the writes of
+  the call itself: a
+  different request that makes a record with the same id again while the call removes the
+  files of the one it deleted can lose its files, as it can after a plain delete (which commits
+  and then removes the record's files).
+- **Time is bound where you bound it.** With `hooks.db_wait_seconds` set, no database call of the
+  transaction waits longer than that, its COMMIT included (a deferred trigger that waits for a
+  lock, say): past it the call starts ending the transaction, and throws. Before COMMIT was sent
+  the server is told to end the session; once it was, the connection is only dropped (a session
+  that may have finished the commit, and may have been handed to someone else by a pooler, is
+  not ended), and the outcome is "not known"; the error says whether the transaction was rolled back, is not
+  confirmed yet, or may have been committed ("not known"). The setting is where ending starts,
+  not the longest the call can take: it can wait up to 5 seconds more for the session to end,
+  and the transaction's task up to 10. Without it, and without `database.statement_timeout`, a
+  call waits for as long as the lock it waits for is held.
+- **What the transaction changed in memory is published after the commit, and not before.**
+  Collections and settings are installed (and the cached list totals dropped after a
+  `TRUNCATE`) once the commit is confirmed. When it is not known whether it took effect, they are read from the database
+  again. A collection written in `fn` is refused when the stored collections differ from the
+  ones the transaction started with (another request or instance changed them): it is checked
+  under the lock that serializes collection changes.
+- **What is outside it.** Collection saves, imports and deletes in `fn` don't run the
+  collection hooks (`onCollection*`) or the SQL console's policy checks, as in a migration.
+  SQL that begins, ends or splits the transaction (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`,
+  `RELEASE`, `PREPARE TRANSACTION`) is refused in `$app.db()`: the transaction is the call's own.
+  `fn` can't be `async`; a plain function that returns a promise is rolled back only in the
+  call that owns the transaction. In a call nested in another, that throws the `TypeError`
+  and, if the outer function catches it, what the inner call wrote is committed with the rest
+  (as for any error the outer function catches). Backups, emails, HTTP calls and anything else
+  outside the database are not taken back.
+
 ### Templates
 
 `$template` renders Go's `html/template` language:
