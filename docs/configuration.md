@@ -203,7 +203,9 @@ database too; see [logs](#logs).
 
   The role setting is a guard against mistakes, not a boundary: the connection is still slonbase's
   (`session_user`), so a statement can go back to slonbase's privileges with `RESET ROLE` or
-  `SET ROLE`. Only owners use the console; treat it as giving them slonbase's own database
+  `SET ROLE`. slonbase logs a warning at startup (and lists it under the dashboard's configuration
+  warnings) when the role is set with `--sql-console-writes` and without a login of its own.
+  Only owners use the console; treat it as giving them slonbase's own database
   privileges.
 
 - **A login of its own** (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`): a connection URL for
@@ -218,8 +220,10 @@ database too; see [logs](#logs).
 
   With `--sql-console-url` set, the paragraphs above about the role (the view check and the
   guard against mistakes) don't apply: the console's connections are the login's, and its
-  privileges are the limit. If both are set, the login is used and the role is ignored. A
-  collections import still uses the role for its checks. A hosted project doesn't use the
+  privileges are the limit. If both are set, the login is used and the role is ignored, except
+  that a collections import still checks its new view queries with the role. With only the login
+  set, an import's new view queries are not checked against any role (a view created or changed
+  through the API is, on the login), so set the role as well if imports should be checked. A hosted project doesn't use the
   main installation's login: its console follows `--sql-console-role`. A URL that isn't a
   PostgreSQL URL stops startup; a login that can't connect is logged as a warning at startup.
 - Collections are tables in the `slonbase` schema, which the console searches first:
