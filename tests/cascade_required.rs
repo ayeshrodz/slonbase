@@ -683,3 +683,68 @@ async fn a_big_truncate_with_hooks_checks_its_minimums_without_resending_the_clo
     assert_eq!(total(&app, &token, "xs").await, 0);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_delete_hook_of_a_cascaded_record_may_save_that_record() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // the handler of a record that a cascade removes updates it before the delete goes on: the
+    // update is a transaction of its own, so nothing may hold the record while the hook runs
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut ext = slonbase::Extensions::default();
+    let seen = ran.clone();
+    ext.hooks.on_record_delete.add(&["bs"], move |e, next| {
+        let seen = seen.clone();
+        async move {
+            let mut data = serde_json::Map::new();
+            data.insert("id".into(), e.record["id"].clone());
+            data.insert("note".into(), json!("seen"));
+            e.core.save_record("bs", data).await?;
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            next.run(e).await
+        }
+    });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(&app, &token, plain("pbc_hokx0000001", "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_hokb0000001",
+            "bs",
+            vec![
+                relation("x", "pbc_hokx0000001", json!({ "cascadeDelete": true })),
+                json!({ "name": "note", "type": "text" }),
+            ],
+        ),
+    )
+    .await;
+    let x = record(&app, &token, "xs", json!({})).await;
+    record(&app, &token, "bs", json!({ "x": x })).await;
+    let deleting = {
+        let (app, token, x) = (app.clone(), token.clone(), x.clone());
+        tokio::spawn(async move {
+            call(
+                &app,
+                &token,
+                "DELETE",
+                &format!("/api/collections/xs/records/{x}"),
+                None,
+            )
+            .await
+        })
+    };
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), deleting).await;
+    let Ok(done) = done else {
+        panic!("the delete hung: the hook's update waits for a lock the delete holds");
+    };
+    let (status, res) = done.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert!(
+        ran.load(std::sync::atomic::Ordering::SeqCst),
+        "the hook didn't run"
+    );
+    assert_eq!(total(&app, &token, "bs").await, 0);
+    tdb.drop_db().await;
+}

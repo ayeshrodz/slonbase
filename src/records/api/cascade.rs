@@ -8,12 +8,61 @@ pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// What a delete removes with its cascades: the ids by collection id.
 pub(super) struct Closure {
     ids: HashMap<String, Vec<String>>,
+    /// The records of the relations' collections that a minimum check ignored because the
+    /// cascades remove them (by collection id): [`Closure::verify`] checks they are gone.
+    exempted: std::sync::Mutex<HashMap<String, Vec<String>>>,
     /// Past [`SPILL`] ids they are also in the temporary table [`GONE_TABLE`], so that the checks
     /// of a big delete (a truncate) don't send them all again with every record.
     spilled: bool,
 }
 
+/// The error of a delete that a required relation, or one that needs a minimum number of records,
+/// refuses.
+fn blocked_error() -> ApiError {
+    ApiError::bad_request(
+        "Failed to delete record. Make sure that the record is not part of a required relation reference or one that needs a minimum number of records.",
+    )
+}
+
 impl Closure {
+    /// Once the walk is done: every record a minimum check ignored because the cascades would
+    /// remove it must be gone. One that is not (another request moved it out of the cascade
+    /// after the closure was read, so the cascade never reached it) was ignored wrongly: the
+    /// delete is refused, and the transaction's changes, among them the reference it cleared,
+    /// are rolled back. Nothing is locked ahead of the walk, so the hooks of the records that
+    /// go (which may save the record they are about to delete) run as they always did.
+    pub(super) async fn verify(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &Registry,
+    ) -> Result<(), ApiError> {
+        let exempted =
+            std::mem::take(&mut *self.exempted.lock().unwrap_or_else(|e| e.into_inner()));
+        for (collection_id, mut ids) in exempted {
+            let Some(k) = registry.by_id(&collection_id) else {
+                continue;
+            };
+            ids.sort();
+            ids.dedup();
+            for batch in ids.chunks(SPILL) {
+                let left = tx
+                    .query_opt(
+                        &format!(
+                            "SELECT 1 FROM {} WHERE id = ANY($1::text[]) LIMIT 1",
+                            table_ref(&k.name)
+                        ),
+                        &[&batch],
+                    )
+                    .await
+                    .map_err(db_error)?;
+                if left.is_some() {
+                    return Err(blocked_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn ids(&self, collection_id: &str) -> &[String] {
         self.ids
             .get(collection_id)
@@ -32,9 +81,8 @@ const GONE_REF: &str = "pg_temp._cascade_gone";
 /// removes by following the cascade relations alone, the records themselves included. The
 /// minimums of the other relations are judged against what is left after that, not against rows
 /// the walk below just hasn't reached yet. Stops at the cascade depth limit: the walk is the one
-/// that reports it. The records it finds are locked (in a fixed order, so that two deletes lock
-/// alike): one that another request moves away meanwhile waits for this delete, and one that was
-/// moved away first isn't found, so the closure is still true when the walk gets to it.
+/// that reports it. Nothing is locked: a record that another request moves out of the cascade
+/// meanwhile is caught by [`Closure::verify`] when the walk is done.
 pub(super) async fn cascade_closure(
     tx: &Transaction<'_>,
     registry: &Registry,
@@ -68,10 +116,7 @@ pub(super) async fn cascade_closure(
                 };
                 let rows = tx
                     .query(
-                        &format!(
-                            "SELECT id FROM {} WHERE {matches} ORDER BY id FOR UPDATE",
-                            table_ref(&other.name)
-                        ),
+                        &format!("SELECT id FROM {} WHERE {matches}", table_ref(&other.name)),
                         &[from_ids],
                     )
                     .await
@@ -114,7 +159,11 @@ pub(super) async fn cascade_closure(
             }
         }
     }
-    Ok(Closure { ids, spilled })
+    Ok(Closure {
+        ids,
+        exempted: Default::default(),
+        spilled,
+    })
 }
 
 /// Deletes a record after handling the relation fields pointing to it:
@@ -141,11 +190,7 @@ pub(super) fn delete_with_references<'b>(
                 "Failed to delete record: too many cascading deletes.",
             ));
         }
-        let blocked = || {
-            ApiError::bad_request(
-                "Failed to delete record. Make sure that the record is not part of a required relation reference or one that needs a minimum number of records.",
-            )
-        };
+        let blocked = blocked_error;
 
         // The relations to this record that delete their records go first, so a record one of
         // them removes no longer counts against a minimum of another relation to it (a required
@@ -292,6 +337,34 @@ pub(super) fn delete_with_references<'b>(
                     .map_err(db_error)?;
                 if blocked_rows.is_some() {
                     return Err(blocked());
+                }
+                if !leaving.is_empty() {
+                    // the rows this check ignored: they have to be gone when the walk is done
+                    let (is_gone, extra): (String, &(dyn ToSql + Sync)) = if gone.spilled {
+                        (
+                            format!(
+                                " AND EXISTS (SELECT 1 FROM {GONE_REF} g \
+                                 WHERE g.collection_id = $2::text AND g.id = {table}.id)"
+                            ),
+                            &other.id,
+                        )
+                    } else {
+                        (" AND id = ANY($2::text[])".to_string(), &leaving)
+                    };
+                    let ignored = tx
+                        .query(
+                            &format!("SELECT id FROM {table} WHERE {single_left}{own}{is_gone}"),
+                            &[&id, extra],
+                        )
+                        .await
+                        .map_err(db_error)?;
+                    if !ignored.is_empty() {
+                        let mut exempted = gone.exempted.lock().unwrap_or_else(|e| e.into_inner());
+                        exempted
+                            .entry(other.id.clone())
+                            .or_default()
+                            .extend(ignored.iter().map(|row| row.get::<_, String>(0)));
+                    }
                 }
             }
             let other_fields = all_fields(&other);

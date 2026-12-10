@@ -591,6 +591,7 @@ pub async fn truncate(
         )
         .await?;
     }
+    gone.verify(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
     Hooks::committed(&core, changes);
 
