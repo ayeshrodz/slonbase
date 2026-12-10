@@ -31,6 +31,12 @@ pub struct Core {
     /// How many heavy writes (`/api/batch`, uploads) may run at once: the pool's size less one.
     /// The others wait here rather than for a connection (see `http_policy`).
     pub(crate) heavy_writes: tokio::sync::Semaphore,
+    /// How many `$app.runInTransaction` calls of hooks may run at once: half of the API pool
+    /// (`database.max_connections` less the job reserve), none when it has one connection only,
+    /// so that they never take all of it (and how many that is). Other requests, and the job
+    /// reserve, still share what is left.
+    pub(crate) hook_transactions: Arc<tokio::sync::Semaphore>,
+    pub(crate) hook_transaction_slots: usize,
     /// The collections, with a generation that every replacement bumps.
     registry: RwLock<(u64, Arc<Registry>)>,
     auth_secret: RwLock<Arc<Vec<u8>>>,
@@ -247,6 +253,7 @@ impl Core {
         // but one, so everything else (the dashboard, health checks) always finds one free
         let heavy_writes =
             tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
+        let hook_transaction_slots = pool.status().max_size / 2;
         let mut handlers = crate::queue::Handlers::default();
         crate::cron_jobs::register(&mut handlers);
         crate::hooks::register_jobs(&mut handlers);
@@ -258,6 +265,8 @@ impl Core {
             queue: crate::queue::Queue::new(handlers),
             maintenance_ticks: Default::default(),
             heavy_writes,
+            hook_transactions: Arc::new(tokio::sync::Semaphore::new(hook_transaction_slots)),
+            hook_transaction_slots,
             registry: RwLock::new((0, Arc::new(registry))),
             auth_secret: RwLock::new(Arc::new(secret.into_bytes())),
             settings: RwLock::new(Arc::new(settings)),
@@ -345,7 +354,7 @@ impl Core {
         // a changed collection (a dropped field, a new rule) can change any count
         self.counts.changed();
         // and the prepared statements' tables may have changed
-        self.pool.manager().statement_caches.clear();
+        self.connections.clear_statements();
         let mut current = self.registry.write().expect("registry lock");
         *current = (current.0 + 1, Arc::new(registry));
     }
@@ -362,6 +371,9 @@ impl Core {
         if current.0 != generation {
             return false;
         }
+        // (as in `set_registry`: the prepared statements may name columns and types that changed)
+        self.counts.changed();
+        self.connections.clear_statements();
         *current = (generation + 1, Arc::new(registry));
         true
     }

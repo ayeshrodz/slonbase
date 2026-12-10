@@ -3,6 +3,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -58,7 +59,33 @@ impl Storage {
             // when the settings replaced it, is never taken for current)
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             changes: Default::default(),
+            writes: Default::default(),
+            #[cfg(test)]
+            running: Arc::new(tokio::sync::watch::channel(0).0),
+            #[cfg(test)]
+            write_wait: Default::default(),
         })
+    }
+
+    /// For tests: how long a delete waits for a write under way (the usual wait is short).
+    #[cfg(test)]
+    pub(crate) fn set_write_wait(&self, wait: std::time::Duration) {
+        if let Self::Local(local) = self {
+            *local.write_wait.lock().expect("wait lock") = Some(wait);
+        }
+    }
+
+    /// For tests: waits, `bound` at most, until every write started so far has ended (its file
+    /// stored or removed, its temporary file gone). False when one is still going by then.
+    #[cfg(test)]
+    pub(crate) async fn writes_ended(&self, bound: std::time::Duration) -> bool {
+        let Self::Local(local) = self else {
+            return true;
+        };
+        let mut running = local.running.subscribe();
+        tokio::time::timeout(bound, running.wait_for(|n| *n == 0))
+            .await
+            .is_ok()
     }
 
     pub fn s3(config: s3::Config) -> Self {
@@ -98,9 +125,9 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
-                let result = local.put(key, &data).await;
-                local.changed();
-                result
+                // (the revision for the usage figures moves in the write's own task, which ends
+                // whether the caller waits for it or not)
+                local.put(key, data).await
             }
             Self::S3(client) => client.put(key, data).await,
             Self::Unavailable(message) => Err(Self::unavailable(message)),
@@ -200,6 +227,10 @@ impl Storage {
         check_key(key)?;
         match self {
             Self::Local(local) => {
+                #[cfg(test)]
+                pause_matching(&format!("delete:{key}")).await;
+                // (a write that is still under way ends first, or it would store the file after)
+                local.finish_write(key).await;
                 let result = tokio::fs::remove_file(local.path(key)).await;
                 local.changed();
                 match result {
@@ -226,6 +257,47 @@ impl Storage {
             }
             Self::S3(client) => {
                 let keys = client.list(&format!("{prefix}/")).await?;
+                client.delete_many(&keys).await
+            }
+            Self::Unavailable(message) => Err(Self::unavailable(message)),
+        }
+    }
+
+    /// [`Storage::delete_prefix`], except the files whose keys are in `keep`: a record deleted and
+    /// created again with the same id in one transaction keeps the files of the new one.
+    pub async fn delete_prefix_except(&self, prefix: &str, keep: &[&str]) -> Result<()> {
+        check_key(prefix)?;
+        match self {
+            Self::Local(local) => {
+                let result: std::io::Result<()> = async {
+                    let mut entries = tokio::fs::read_dir(local.path(prefix)).await?;
+                    while let Some(entry) = entries.next_entry().await? {
+                        let key = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+                        if keep.contains(&key.as_str()) {
+                            continue;
+                        }
+                        if entry.file_type().await?.is_dir() {
+                            tokio::fs::remove_dir_all(entry.path()).await?;
+                        } else {
+                            tokio::fs::remove_file(entry.path()).await?;
+                        }
+                    }
+                    Ok(())
+                }
+                .await;
+                local.changed();
+                match result {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }
+            }
+            Self::S3(client) => {
+                let keys: Vec<String> = client
+                    .list(&format!("{prefix}/"))
+                    .await?
+                    .into_iter()
+                    .filter(|k| !keep.contains(&k.as_str()))
+                    .collect();
                 client.delete_many(&keys).await
             }
             Self::Unavailable(message) => Err(Self::unavailable(message)),
@@ -328,9 +400,91 @@ pub struct Local {
     root: PathBuf,
     /// Counts the writes and deletes made through this storage, so that the settings page's
     /// usage figures know when they are out of date (see `storage_info`).
-    changes: std::sync::atomic::AtomicU64,
+    changes: Arc<std::sync::atomic::AtomicU64>,
     id: u64,
+    /// The writes under way, by key: a task that was started goes on when its caller is stopped,
+    /// so a delete of the key waits for it (see [`Local::put`]).
+    writes: Arc<std::sync::Mutex<Writes>>,
+    /// How many write tasks are going (tests wait for none, see [`Storage::writes_ended`]).
+    #[cfg(test)]
+    running: Arc<tokio::sync::watch::Sender<usize>>,
+    /// How long a delete of this storage waits for a write, when a test sets one (a test that
+    /// checks a removal that is still waiting must not race the usual wait).
+    #[cfg(test)]
+    write_wait: std::sync::Mutex<Option<std::time::Duration>>,
 }
+
+/// The writes under way: by key, each with an id (several of a key can overlap).
+#[derive(Default)]
+struct Writes {
+    next: u64,
+    by_key: std::collections::HashMap<String, Vec<InFlight>>,
+}
+
+struct InFlight {
+    id: u64,
+    ended: tokio::sync::watch::Receiver<()>,
+    /// Set by a delete that gave up waiting: the write removes its file when it is done.
+    delete_when_done: bool,
+    /// Set by the write when it has decided to publish its file (and is renaming it): a delete
+    /// can't mark it any more, and waits for it to end.
+    renaming: bool,
+}
+
+/// Counts a write task down when it ends, wherever it ends.
+#[cfg(test)]
+struct Counted(Arc<tokio::sync::watch::Sender<usize>>);
+
+#[cfg(test)]
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+/// Takes the write `id` of `key` out of the table; true when a delete that gave up waiting for it
+/// had marked it. Does nothing (false) for a write that was taken out already.
+fn leave(writes: &mut Writes, key: &str, id: u64) -> bool {
+    let mut marked = false;
+    if let Some(list) = writes.by_key.get_mut(key) {
+        if let Some(at) = list.iter().position(|w| w.id == id) {
+            marked = list.remove(at).delete_when_done;
+        }
+        if list.is_empty() {
+            writes.by_key.remove(key);
+        }
+    }
+    marked
+}
+
+/// The write `id` of `key` decides, under the lock of the writes: true when a delete that gave
+/// up waiting marked it (it is taken out of the table, and the caller removes its temporary file);
+/// false when it is to publish its file, and is noted as renaming, which a delete can no longer
+/// mark but waits for. The lock is let go before the rename: it is only held for these lines.
+fn begin_publish(writes: &mut Writes, key: &str, id: u64) -> bool {
+    let marked = writes
+        .by_key
+        .get(key)
+        .and_then(|list| list.iter().find(|w| w.id == id))
+        .is_some_and(|w| w.delete_when_done);
+    if marked {
+        return leave(writes, key, id);
+    }
+    if let Some(write) = writes
+        .by_key
+        .get_mut(key)
+        .and_then(|list| list.iter_mut().find(|w| w.id == id))
+    {
+        write.renaming = true;
+    }
+    false
+}
+
+/// How long a delete waits for a write of its key.
+#[cfg(not(test))]
+const WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const WRITE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl Local {
     fn path(&self, key: &str) -> PathBuf {
@@ -345,25 +499,98 @@ impl Local {
         path
     }
 
-    async fn put(&self, key: &str, data: &[u8]) -> Result<()> {
+    async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         let path = self.path(key);
-        let dir = path.parent().context("key has no directory")?;
-        tokio::fs::create_dir_all(dir)
-            .await
-            .with_context(|| format!("failed to create {}", dir.display()))?;
-        let tmp = dir.join(format!(".tmp-{}", crate::ids::random_id(12)));
-        let result = async {
-            let mut file = tokio::fs::File::create(&tmp).await?;
-            file.write_all(data).await?;
-            file.sync_all().await?;
-            tokio::fs::rename(&tmp, &path).await?;
-            anyhow::Ok(())
+        // (a task of its own: a write that the caller stops, by a timeout, still ends, with the
+        // file stored or none left, and no temporary file behind; a delete of the key waits for it)
+        let (ended_by, ended) = tokio::sync::watch::channel(());
+        let id = {
+            let mut writes = self.writes.lock().expect("writes lock");
+            writes.next += 1;
+            let id = writes.next;
+            writes
+                .by_key
+                .entry(key.to_string())
+                .or_default()
+                .push(InFlight {
+                    id,
+                    ended,
+                    delete_when_done: false,
+                    renaming: false,
+                });
+            id
+        };
+        let (writes, key) = (self.writes.clone(), key.to_string());
+        let changes = self.changes.clone();
+        #[cfg(test)]
+        let running = {
+            self.running.send_modify(|n| *n += 1);
+            self.running.clone()
+        };
+        tokio::spawn(async move {
+            #[cfg(test)]
+            let _counted = Counted(running);
+            let result = write_file(path, data, &writes, &key, id).await;
+            // (the entry goes at the rename; this covers a write that failed before it)
+            leave(&mut writes.lock().expect("writes lock"), &key, id);
+            // (after the rename, or the removal of the temporary file of a write that gave way)
+            changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            drop(ended_by);
+            result
+        })
+        .await
+        .context("the write was interrupted")?
+    }
+
+    /// Waits (a few seconds at most) for the writes of `key` that are under way; one that is
+    /// still going then removes its file when it is done.
+    async fn finish_write(&self, key: &str) {
+        let waiting: Vec<(u64, tokio::sync::watch::Receiver<()>)> = self
+            .writes
+            .lock()
+            .expect("writes lock")
+            .by_key
+            .get(key)
+            .map(|list| list.iter().map(|w| (w.id, w.ended.clone())).collect())
+            .unwrap_or_default();
+        // (one deadline for all of them: a delete waits `WRITE_WAIT` at most, not once per write)
+        #[cfg(test)]
+        let wait = self
+            .write_wait
+            .lock()
+            .expect("wait lock")
+            .unwrap_or(WRITE_WAIT);
+        #[cfg(not(test))]
+        let wait = WRITE_WAIT;
+        let deadline = tokio::time::Instant::now() + wait;
+        for (id, mut ended) in waiting {
+            // (the sender is dropped when the write ends, which is an error here)
+            if tokio::time::timeout_at(deadline, ended.changed())
+                .await
+                .is_err()
+            {
+                let renaming = {
+                    let mut writes = self.writes.lock().expect("writes lock");
+                    match writes
+                        .by_key
+                        .get_mut(key)
+                        .and_then(|list| list.iter_mut().find(|w| w.id == id))
+                    {
+                        Some(write) if write.renaming => true,
+                        Some(write) => {
+                            write.delete_when_done = true;
+                            false
+                        }
+                        None => false,
+                    }
+                };
+                if renaming {
+                    // (publishing its file, which a mark would come too late for: the rename is
+                    // all that is left, and the file is removed once it is done)
+                    let _ = ended.changed().await;
+                }
+            }
         }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&tmp).await;
-        }
-        result.with_context(|| format!("failed to write {}", path.display()))
     }
 
     pub fn root(&self) -> &Path {
@@ -403,9 +630,236 @@ pub(crate) fn file_chunks<R: tokio::io::AsyncRead + Unpin + Send>(
     })
 }
 
+/// Writes `data` to `path` through a temporary file in its directory, renamed once it is synced.
+///
+/// Whether to rename is decided under the lock of the writes under way, which is let go before
+/// any I/O (a slow filesystem must not hold up the writes and deletes of other keys, or the
+/// runtime's workers): a write that a delete marked (it stopped waiting) removes its temporary
+/// file and doesn't publish, so the file never appears; a write that isn't marked notes that it
+/// is renaming, so a delete that comes meanwhile waits for it instead of marking it too late,
+/// and then removes the file itself.
+async fn write_file(
+    path: PathBuf,
+    data: Bytes,
+    writes: &std::sync::Mutex<Writes>,
+    key: &str,
+    id: u64,
+) -> Result<()> {
+    let dir = path.parent().context("key has no directory")?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("failed to create {}", dir.display()))?;
+    let tmp = dir.join(format!(".tmp-{}", crate::ids::random_id(12)));
+    let result = async {
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        file.write_all(&data).await?;
+        file.sync_all().await?;
+        #[cfg(test)]
+        pause_for_tests(&path, id).await;
+        // (decided under the lock, which is let go before the I/O: from here a delete can't mark
+        // this write, it waits for it)
+        let marked = begin_publish(&mut writes.lock().expect("writes lock"), key, id);
+        if marked {
+            tokio::fs::remove_file(&tmp).await?;
+        } else {
+            #[cfg(test)]
+            pause_matching(&format!("rename:{}", path.display())).await;
+            tokio::fs::rename(&tmp, &path).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    result.with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Tests hold a write whose path contains the name, before its rename, until a permit is added.
+#[cfg(test)]
+pub(crate) static PAUSES: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+
+/// A name a test holds operations by, the gate they wait at, and how many have arrived at it.
+#[cfg(test)]
+pub(crate) type Held = (
+    String,
+    Arc<tokio::sync::Semaphore>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+/// Holds writes whose path, followed by `#` and the write's id, contains `name` before their rename until permits are added; the hold
+/// is lifted, and only this one, when the guard is dropped, also when a test fails. A name that
+/// starts with `delete:` holds the deletes of a key (`delete:` and the key) at their start
+/// instead. [`Pause::reached`] counts the operations that arrived and are held (or went through).
+#[cfg(test)]
+pub(crate) struct Pause {
+    pub(crate) gate: Arc<tokio::sync::Semaphore>,
+    arrived: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(test)]
+impl Pause {
+    pub(crate) fn new(name: &str) -> Self {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        PAUSES
+            .lock()
+            .unwrap()
+            .push((name.to_string(), gate.clone(), arrived.clone()));
+        Self { gate, arrived }
+    }
+
+    /// How many operations have arrived at the hold.
+    pub(crate) fn reached(&self) -> usize {
+        self.arrived.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Pause {
+    fn drop(&mut self) {
+        // (a lock that a failed test poisoned is still usable here)
+        let mut pauses = PAUSES.lock().unwrap_or_else(|e| e.into_inner());
+        pauses.retain(|(_, gate, _)| !Arc::ptr_eq(gate, &self.gate));
+        // (and a write still held is let go, so its task ends)
+        self.gate.add_permits(1 << 16);
+    }
+}
+
+#[cfg(test)]
+async fn pause_for_tests(path: &Path, id: u64) {
+    pause_matching(&format!("{}#{id}", path.display())).await;
+}
+
+/// Holds the operation described by `text` (a write's path and id, or `delete:` and a key) at
+/// the gate of the first test hold whose name it contains.
+#[cfg(test)]
+async fn pause_matching(text: &str) {
+    // (the separators of the platform and of the name a test gives are the same)
+    let slashes = |text: &str| text.replace('\\', "/");
+    // (a hold named `delete:` or `rename:` is for those operations, the others for writes)
+    let kind = |text: &str| {
+        ["delete:", "rename:"]
+            .into_iter()
+            .find(|k| text.starts_with(k))
+    };
+    let deletes = kind(text);
+    let held = PAUSES
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(name, _, _)| kind(name) == deletes && slashes(text).contains(&slashes(name)))
+        .map(|(_, gate, arrived)| (gate.clone(), arrived.clone()));
+    if let Some((gate, arrived)) = held {
+        arrived.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        gate.acquire().await.unwrap().forget();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pause named with `/` holds a path written with `\` (Windows), and not another one.
+    #[tokio::test]
+    async fn a_pause_matches_a_path_whatever_its_separators() {
+        let pause = Pause::new("pause-separators/f1.bin#2");
+        let held = |path: &'static str, id: u64| async move {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                pause_for_tests(Path::new(path), id),
+            )
+            .await
+            .is_err()
+        };
+        assert!(held("c\\pause-separators\\f1.bin", 2).await);
+        assert!(held("c/pause-separators/f1.bin", 2).await);
+        assert!(!held("c\\pause-separators\\f2.bin", 2).await);
+        assert!(!held("c\\pause-separators\\f1.bin", 3).await);
+        drop(pause);
+    }
+
+    /// A delete that comes while a write is renaming its file waits for it, and removes the file
+    /// once it is there: it doesn't give up and mark a write that has decided to publish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delete_waits_for_a_write_that_is_renaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let path = dir.path().join("c").join("renaming").join("f.bin");
+        let pause = Pause::new(&format!("rename:{}", path.display()));
+        let put = {
+            let storage = storage.clone();
+            tokio::spawn(async move {
+                storage
+                    .put("c/renaming/f.bin", Bytes::from_static(b"x"))
+                    .await
+            })
+        };
+        // (bounded, and a write that failed before it got there is said, not waited for)
+        for _ in 0..1000 {
+            assert!(
+                !put.is_finished(),
+                "the write ended before it reached the rename"
+            );
+            if pause.reached() > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(pause.reached() > 0, "the write did not reach the rename");
+        let delete = {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.delete("c/renaming/f.bin").await })
+        };
+        // (past what a delete waits for a write: it goes on waiting, as the write has decided)
+        tokio::time::sleep(WRITE_WAIT * 2).await;
+        assert!(!delete.is_finished());
+        pause.gate.add_permits(1);
+        put.await.unwrap().unwrap();
+        delete.await.unwrap().unwrap();
+        assert!(!path.exists(), "the file was published after the delete");
+    }
+
+    /// A write whose caller was stopped still moves the revision of the usage figures, once it
+    /// has stored its file (the dashboard counts what is on disk).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_the_caller_stopped_still_moves_the_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path());
+        let Storage::Local(local) = &storage else {
+            unreachable!()
+        };
+        let pause = Pause::new("revision-late/");
+        let folder = dir.path().join("c").join("revision-late");
+        let before = local.changes();
+        {
+            let mut put = Box::pin(storage.put("c/revision-late/f.bin", Bytes::from_static(b"x")));
+            for _ in 0..1000 {
+                let _ = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(put.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                let held = std::fs::read_dir(&folder)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with(".tmp-"));
+                if held {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        // (the caller is gone; the write is let through)
+        pause.gate.add_permits(1);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        assert!(folder.join("f.bin").exists());
+        assert_ne!(local.changes(), before);
+    }
 
     /// A file renamed or removed while the folder is listed (a backup being finished) is skipped,
     /// not an error.

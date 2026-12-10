@@ -74,7 +74,72 @@ pub(crate) struct FileEffects {
     failed: Vec<(Change, ApiError)>,
 }
 
+/// How much a [`FileEffects`] held at some point (see [`FileEffects::mark`]).
+pub(crate) struct EffectsMark {
+    written: usize,
+    replaced: usize,
+    deleted_records: usize,
+    changes: usize,
+}
+
 impl FileEffects {
+    /// What is held now, to go back to with [`FileEffects::rewind`].
+    pub(crate) fn mark(&self) -> EffectsMark {
+        EffectsMark {
+            written: self.written.len(),
+            replaced: self.replaced.len(),
+            deleted_records: self.deleted_records.len(),
+            changes: self.changes.len(),
+        }
+    }
+
+    /// Forgets what a call added since `mark` whose writes were rolled back, and removes the
+    /// files it stored. (The writes that failed stay: they are reported to the after-error
+    /// hooks, as for any write that failed in a transaction that went on.)
+    pub(crate) async fn rewind(&mut self, core: &Core, mark: &EffectsMark) {
+        files::discard_from(&core.storage(), &mut self.written, mark.written).await;
+        self.replaced.truncate(mark.replaced);
+        self.deleted_records.truncate(mark.deleted_records);
+        self.changes.truncate(mark.changes);
+    }
+
+    /// [`FileEffects::rewind`] without the removal of the files: forgets what a call added since
+    /// `mark` and hands back the files it stored, to be removed by the caller (so that nothing
+    /// shared has to be held while the storage is waited for).
+    pub(crate) fn rewind_forgetting_files(&mut self, mark: &EffectsMark) -> Vec<files::NewFile> {
+        self.replaced.truncate(mark.replaced);
+        self.deleted_records.truncate(mark.deleted_records);
+        self.changes.truncate(mark.changes);
+        self.written.split_off(mark.written.min(self.written.len()))
+    }
+
+    /// What this holds of record deletions (for tests).
+    #[cfg(test)]
+    pub(crate) fn deleted_records_for_tests(&self) -> usize {
+        self.deleted_records.len()
+    }
+
+    /// Notes a record deletion (for tests).
+    #[cfg(test)]
+    pub(crate) fn delete_record_for_tests(&mut self, collection_id: &str, record_id: &str) {
+        self.deleted_records
+            .push((collection_id.into(), record_id.into()));
+    }
+
+    /// Puts files back among those held (a removal that was stopped before it finished).
+    pub(crate) fn keep_files(&mut self, files: Vec<files::NewFile>) {
+        self.written.extend(files);
+    }
+
+    /// Adds what `other` holds (a call whose writes were kept).
+    pub(crate) fn append(&mut self, other: FileEffects) {
+        self.written.extend(other.written);
+        self.replaced.extend(other.replaced);
+        self.deleted_records.extend(other.deleted_records);
+        self.changes.extend(other.changes);
+        self.failed.extend(other.failed);
+    }
+
     /// Applies the file changes for the transaction's outcome and returns it.
     pub(crate) async fn settle<T>(
         self,
@@ -93,14 +158,40 @@ impl FileEffects {
                 for (collection_id, record_id, names) in &self.replaced {
                     files::remove_replaced(core, collection_id, record_id, names).await;
                 }
-                // the files of every deleted record (including cascades)
+                // the files of every deleted record (including cascades), except the ones a record
+                // that is there after the commit names (made again in the call, or put back by
+                // SQL that ran in it). What can't be told is left: a collection the installed ones
+                // don't have yet, or a read that failed, removes nothing.
+                let mut by_collection: Vec<(&String, Vec<String>)> = Vec::new();
                 for (collection_id, record_id) in &self.deleted_records {
-                    if let Err(err) = core
-                        .storage()
-                        .delete_prefix(&files::record_prefix(collection_id, record_id))
-                        .await
-                    {
-                        tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+                    match by_collection.iter_mut().find(|(c, _)| *c == collection_id) {
+                        Some((_, ids)) if !ids.contains(record_id) => ids.push(record_id.clone()),
+                        Some(_) => {}
+                        None => by_collection.push((collection_id, vec![record_id.clone()])),
+                    }
+                }
+                for (collection_id, ids) in by_collection {
+                    let stored = match files::stored_file_keys(core, collection_id, &ids).await {
+                        Ok(Some(stored)) => stored,
+                        Ok(None) => continue,
+                        Err(err) => {
+                            tracing::warn!(error = %format!("{err:#}"), "failed to read the records whose files are removed");
+                            continue;
+                        }
+                    };
+                    for record_id in &ids {
+                        let prefix = files::record_prefix(collection_id, record_id);
+                        let storage = core.storage();
+                        let removed = match stored.get(record_id) {
+                            None => storage.delete_prefix(&prefix).await,
+                            Some(keys) => {
+                                let keep: Vec<&str> = keys.iter().map(String::as_str).collect();
+                                storage.delete_prefix_except(&prefix, &keep).await
+                            }
+                        };
+                        if let Err(err) = removed {
+                            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+                        }
                     }
                 }
                 // SQL run in the transaction may have written records too (`$app.db()` in a
@@ -270,7 +361,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     let mut errors = Errors::new();
     let changes = values::apply_body(c, &mut values, &body, true, &mut errors);
     values::finalize(c, &mut values, true, &request.now, &mut errors);
-    let file_plan = files::apply(
+    let mut file_plan = files::apply(
         c,
         &mut values,
         &Values::new(),
@@ -288,8 +379,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     }
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, false).await?;
-    files::write(core, &file_plan).await?;
-    effects.written.extend(file_plan.new);
+    files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
 
     let given = hook_view(c, &values);
     let hook = &core.hooks.on_record_create_execute;
@@ -546,7 +636,7 @@ pub(super) async fn update_checked(
 
     let changes = values::apply_body(c, &mut values, &body, false, &mut errors);
     values::finalize(c, &mut values, false, &request.now, &mut errors);
-    let file_plan = files::apply(
+    let mut file_plan = files::apply(
         c,
         &mut values,
         &original,
@@ -564,8 +654,7 @@ pub(super) async fn update_checked(
     }
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, email_changed).await?;
-    files::write(core, &file_plan).await?;
-    effects.written.extend(file_plan.new);
+    files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
     effects
         .replaced
         .push((c.id.clone(), id.to_string(), file_plan.removed));

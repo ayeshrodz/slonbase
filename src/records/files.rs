@@ -34,6 +34,7 @@ use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo};
 use crate::hooks::DataEvent;
+use crate::storage::Storage;
 use crate::validation::Errors;
 
 /// Default max size per file (same as PocketBase).
@@ -477,6 +478,10 @@ impl RecordBody {
 pub struct NewFile {
     pub key: String,
     pub data: Bytes,
+    /// The storage the file was written to (set when it is): a rollback removes it from there,
+    /// also when the settings replaced the storage meanwhile (its writes under way are known to
+    /// the one that started them).
+    pub storage: Option<Arc<Storage>>,
 }
 
 /// Files to write before saving the record, and to delete after it's saved.
@@ -561,6 +566,7 @@ pub fn apply(
                 }
                 let stored = normalize_name(&upload.original_name, &upload.data);
                 plan.new.push(NewFile {
+                    storage: None,
                     key: file_key(&c.id, &record_id, &stored),
                     data: upload.data,
                 });
@@ -611,21 +617,56 @@ pub fn apply(
     plan
 }
 
-/// Writes new files; on failure, already written ones are removed.
-pub async fn write(core: &Core, plan: &FilePlan) -> Result<(), ApiError> {
-    for (i, file) in plan.new.iter().enumerate() {
-        if let Err(err) = core.storage().put(&file.key, file.data.clone()).await {
-            discard(core, &plan.new[..i]).await;
+/// Writes new files, each added to `written` before it is stored (so that a write that is
+/// stopped midway, by a timeout, leaves every file it may have stored tracked); on failure, the
+/// ones this call wrote are removed again.
+pub async fn write(
+    storage: &Arc<Storage>,
+    plan: &mut FilePlan,
+    written: &mut Vec<NewFile>,
+) -> Result<(), ApiError> {
+    let start = written.len();
+    for file in std::mem::take(&mut plan.new) {
+        // (tracked before it is written: a write that is stopped may still have stored it)
+        written.push(NewFile {
+            storage: Some(storage.clone()),
+            ..file
+        });
+        let file = &written[written.len() - 1];
+        if let Err(err) = storage.put(&file.key, file.data.clone()).await {
+            discard_from(storage, written, start).await;
             return Err(ApiError::internal(err));
         }
     }
     Ok(())
 }
 
+/// Removes the files of `written` from index `len` on, each one dropped from the list only
+/// once it is deleted: a call that is stopped midway leaves the rest in it.
+pub async fn discard_from(storage: &Storage, written: &mut Vec<NewFile>, len: usize) {
+    while written.len() > len {
+        if let Some(file) = written.last() {
+            let storage = file.storage.as_deref().unwrap_or(storage);
+            if let Err(err) = storage.delete(&file.key).await {
+                tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
+            }
+        }
+        written.pop();
+    }
+}
+
 /// Removes written files after a failed save.
 pub async fn discard(core: &Core, files: &[NewFile]) {
     for file in files {
-        if let Err(err) = core.storage().delete(&file.key).await {
+        let current;
+        let storage = match &file.storage {
+            Some(storage) => storage,
+            None => {
+                current = core.storage();
+                &current
+            }
+        };
+        if let Err(err) = storage.delete(&file.key).await {
             tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
         }
     }
@@ -648,6 +689,67 @@ pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, 
             }
         }
     }
+}
+
+/// The keys of the files that the records `ids` of a collection name in their file fields as
+/// they are stored now, by id; a record that is not there has no entry. `None` when the
+/// collection is not among the ones installed: that is not known, and not the same as absent (a
+/// cache that doesn't have it yet says nothing of its records).
+pub(crate) async fn stored_file_keys(
+    core: &Core,
+    collection_id: &str,
+    ids: &[String],
+) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
+    let registry = core.registry();
+    let Some(c) = registry.get(collection_id) else {
+        return Ok(None);
+    };
+    let wanted: Vec<&crate::collections::model::Field> = c
+        .fields
+        .iter()
+        .filter(|f| f.name == "id" || matches!(f.kind, FieldKind::File(_)))
+        .collect();
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = ANY($1::text[])",
+                store::select_list(&wanted),
+                crate::collections::schema::table_ref(&c.name)
+            ),
+            &[&ids],
+        )
+        .await?;
+    let mut found = HashMap::new();
+    for row in &rows {
+        let values = store::row_values(&wanted, row);
+        let Some(id) = values.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut keys = Vec::new();
+        for field in &wanted {
+            if !matches!(field.kind, FieldKind::File(_)) {
+                continue;
+            }
+            let names: Vec<&str> = match values.get(&field.name) {
+                Some(Value::String(name)) => vec![name.as_str()],
+                Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            };
+            keys.extend(
+                names
+                    .into_iter()
+                    .filter(|name| !name.is_empty())
+                    .map(|name| file_key(collection_id, id, name)),
+            );
+        }
+        found.insert(id.to_string(), keys);
+    }
+    Ok(Some(found))
 }
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.
@@ -1753,6 +1855,152 @@ async fn client_auth(
 mod tests {
     use super::*;
 
+    /// The names of the stored files under `dir` (without the temporary ones).
+    fn on_disk(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| !n.starts_with(".tmp-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn new_files(folder: &str, count: usize) -> Vec<NewFile> {
+        (0..count)
+            .map(|i| NewFile {
+                storage: None,
+                key: format!("c/{folder}/f{i}.bin"),
+                data: Bytes::from(vec![b'x'; 20_000]),
+            })
+            .collect()
+    }
+
+    fn names_of(written: &[NewFile]) -> Vec<String> {
+        written
+            .iter()
+            .map(|f| f.key.rsplit('/').next().unwrap().to_string())
+            .collect()
+    }
+
+    /// Polls `future` once a moment until `ready` says its operation reached the state the test
+    /// waits for, then returns (the caller drops the future: it was stopped there). Fails if the
+    /// future finishes first, or the state never comes.
+    async fn stopped_when<F: std::future::Future>(
+        future: F,
+        what: &str,
+        mut ready: impl FnMut() -> bool,
+    ) {
+        let mut future = Box::pin(future);
+        for _ in 0..1000 {
+            let done = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
+            })
+            .await;
+            assert!(!done, "finished before {what}");
+            if ready() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    /// A save that is stopped while it stores its files (a timeout drops it) is stopped in a known
+    /// place here: the second write of three is held before its rename, the first is stored.
+    /// The files it stored and the one it was storing are tracked, the third was never started,
+    /// and the held write goes on to end in its own task.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_that_is_stopped_keeps_the_files_it_stored_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        // (the writes of a storage are numbered from 1, in the order they are started)
+        let pause = crate::storage::Pause::new("stopped-write/f1.bin#2");
+        let folder = dir.path().join("c").join("stopped-write");
+        let mut plan = FilePlan {
+            new: new_files("stopped-write", 3),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        stopped_when(
+            write(&storage, &mut plan, &mut written),
+            "the second write is held",
+            || on_disk(&folder) == ["f0.bin"] && temporary_in(&folder) == 1,
+        )
+        .await;
+        assert_eq!(names_of(&written), ["f0.bin", "f1.bin"]);
+        assert_eq!(on_disk(&folder), ["f0.bin"]);
+        // (the write that was stopped goes on)
+        pause.gate.add_permits(1);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
+        assert_eq!(temporary_in(&folder), 0);
+        // (everything that is stored is tracked, and a rollback removes it)
+        discard_from(&storage, &mut written, 0).await;
+        assert!(written.is_empty());
+        assert_eq!(files_in(&folder), Vec::<String>::new());
+    }
+
+    /// Removing files, stopped in a known place: the second of three deletes (the files go from
+    /// the last) is held at its start, once the first has finished. The one being deleted and
+    /// the one before it stay tracked, the file of the first delete is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_that_is_stopped_keeps_the_files_it_did_not_delete_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let folder = dir.path().join("c").join("stopped-removal");
+        let mut plan = FilePlan {
+            new: new_files("stopped-removal", 3),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        write(&storage, &mut plan, &mut written).await.unwrap();
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin", "f2.bin"]);
+        let pause = crate::storage::Pause::new("delete:c/stopped-removal/f1.bin");
+        // (stopped when the second delete has arrived at its hold: the first has returned)
+        stopped_when(
+            discard_from(&storage, &mut written, 0),
+            "the second delete is held",
+            || pause.reached() == 1,
+        )
+        .await;
+        assert_eq!(names_of(&written), ["f0.bin", "f1.bin"]);
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
+        // (the held delete belonged to the future that was dropped: nothing more happens)
+        drop(pause);
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
+    }
+
+    /// The files of a save are removed from the storage they were written to, also when the
+    /// storage was replaced meanwhile (an S3 setting changed): the one that started the write
+    /// knows about it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rollback_uses_the_storage_that_wrote_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Arc::new(Storage::local(dir.path()));
+        let replacement = Arc::new(Storage::local(dir.path()));
+        let pause = crate::storage::Pause::new("replaced/f0.bin");
+        let folder = dir.path().join("c").join("replaced");
+        let mut plan = FilePlan {
+            new: new_files("replaced", 1),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        stop_a_held_write(&old, &mut plan, &mut written, &folder).await;
+        // the rollback is given the new storage, which knows of no write
+        discard_from(&replacement, &mut written, 0).await;
+        pause.gate.add_permits(1);
+        assert!(old.writes_ended(std::time::Duration::from_secs(10)).await);
+        let left = files_in(&folder);
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
     /// The first file of a multipart body made of `data`.
     async fn multipart_of(data: &[u8]) -> Multipart {
         let mut body =
@@ -1767,6 +2015,217 @@ mod tests {
             .body(Body::from(body))
             .unwrap();
         Multipart::from_request(request, &()).await.unwrap()
+    }
+
+    /// Polls `condition` for a few seconds at most; a test that waits for something that never
+    /// happens fails here instead of hanging.
+    async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    fn files_in(folder: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect()
+    }
+
+    fn temporary_in(folder: &std::path::Path) -> usize {
+        files_in(folder)
+            .iter()
+            .filter(|n| n.starts_with(".tmp-"))
+            .count()
+    }
+
+    /// Polls a `write` until its file is held, written to its temporary name, then drops it (a
+    /// timeout stopped it); the write goes on in its own task.
+    async fn stop_a_held_write(
+        storage: &Arc<Storage>,
+        plan: &mut FilePlan,
+        written: &mut Vec<NewFile>,
+        folder: &std::path::Path,
+    ) {
+        let mut future = Box::pin(write(storage, plan, written));
+        for _ in 0..1000 {
+            let _ = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())
+            })
+            .await;
+            if temporary_in(folder) > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("the write was never held before its rename");
+    }
+
+    /// A write that was stopped and is still under way when the files are removed is waited for:
+    /// it doesn't store its file after they were deleted, nor leave a temporary one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_waits_for_a_stopped_write_that_is_still_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let pause = crate::storage::Pause::new("paused-write");
+        let folder = dir.path().join("c").join("paused-write");
+        let mut plan = FilePlan {
+            new: new_files("paused-write", 1),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        stop_a_held_write(&storage, &mut plan, &mut written, &folder).await;
+        // (the write goes on, and is let through while the removal waits for it)
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            pause.gate.add_permits(1);
+        };
+        tokio::join!(discard_from(&storage, &mut written, 0), release);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        let left = files_in(&folder);
+        assert!(left.is_empty(), "left behind: {left:?}");
+        assert!(written.is_empty());
+    }
+
+    /// A write that outlives the removal's wait doesn't publish: it removes its temporary file and
+    /// never renames, so the file never appears (not even for a moment) after the removal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_that_outlives_the_wait_of_a_removal_never_publishes_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let pause = crate::storage::Pause::new("paused-late");
+        let folder = dir.path().join("c").join("paused-late");
+        let mut plan = FilePlan {
+            new: new_files("paused-late", 1),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        stop_a_held_write(&storage, &mut plan, &mut written, &folder).await;
+        // the removal gives up waiting (a short wait in tests), and the write ends after it
+        discard_from(&storage, &mut written, 0).await;
+        pause.gate.add_permits(1);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        let left = files_in(&folder);
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// Two writes of one key under way: the first to end doesn't make a removal stop waiting
+    /// for the other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_waits_for_every_write_of_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        // (a wait far past what the checks below take, however slow the machine: "still
+        // pending" is looked at well before it ends)
+        storage.set_write_wait(std::time::Duration::from_secs(60));
+        // (the writes of the key are numbered from 1, in the order they are started)
+        let first = crate::storage::Pause::new("paused-twice/f.bin#1");
+        let second = crate::storage::Pause::new("paused-twice/f.bin#2");
+        let folder = dir.path().join("c").join("paused-twice");
+        let key = "c/paused-twice/f.bin";
+        let mut writes = Vec::new();
+        for held in 1..=2 {
+            let storage = storage.clone();
+            writes.push(tokio::spawn(async move {
+                storage.put(key, Bytes::from_static(b"x")).await
+            }));
+            until("a write is held", || temporary_in(&folder) == held).await;
+        }
+        // the removal starts while both are held: its first poll takes its snapshot of the writes
+        let mut removal = Box::pin(storage.delete(key));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut removal)
+                .await
+                .is_err(),
+            "the removal ended with two writes held"
+        );
+        // the first one ends: the removal still waits for the second
+        first.gate.add_permits(1);
+        until("one write has ended", || temporary_in(&folder) == 1).await;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut removal)
+                .await
+                .is_err(),
+            "the removal didn't wait for the second write"
+        );
+        second.gate.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(10), removal)
+            .await
+            .expect("the removal never ended")
+            .unwrap();
+        for write in writes {
+            write.await.unwrap().unwrap();
+        }
+        assert_eq!(files_in(&folder), Vec::<String>::new());
+    }
+
+    /// A removal has one wait for all the writes of its key, not one for each: with writes that
+    /// never end it is over after one wait, and each of them removes its own file when it ends.
+    /// The wait is measured against the removal's own wait for a single held write (the same
+    /// deadline, whatever the speed of the machine): three waits one after the other would take
+    /// about three times as long.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_has_one_deadline_for_all_its_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+
+        // one held write: how long a removal waits
+        let single = crate::storage::Pause::new("deadline-single/");
+        let folder = dir.path().join("c").join("deadline-single");
+        let key = "c/deadline-single/f.bin";
+        let write = {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.put(key, Bytes::from_static(b"x")).await })
+        };
+        until("the write is held", || temporary_in(&folder) == 1).await;
+        let started = std::time::Instant::now();
+        storage.delete(key).await.unwrap();
+        let one_wait = started.elapsed();
+        single.gate.add_permits(1);
+        write.await.unwrap().unwrap();
+
+        // three held writes of one key
+        let triple = crate::storage::Pause::new("deadline-triple/");
+        let folder = dir.path().join("c").join("deadline-triple");
+        let key = "c/deadline-triple/f.bin";
+        let writes: Vec<_> = (0..3)
+            .map(|_| {
+                let storage = storage.clone();
+                tokio::spawn(async move { storage.put(key, Bytes::from_static(b"x")).await })
+            })
+            .collect();
+        until("all writes are held", || temporary_in(&folder) == 3).await;
+        let started = std::time::Instant::now();
+        storage.delete(key).await.unwrap();
+        let three_writes = started.elapsed();
+        assert!(
+            three_writes < one_wait * 2,
+            "the removal waited {three_writes:?} for three writes, {one_wait:?} for one"
+        );
+        triple.gate.add_permits(3);
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        for write in writes {
+            write.await.unwrap().unwrap();
+        }
+        assert_eq!(files_in(&folder), Vec::<String>::new());
     }
 
     #[tokio::test]

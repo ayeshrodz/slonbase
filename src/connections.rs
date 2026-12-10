@@ -18,7 +18,7 @@
 //! A request whose own pool is in use waits likewise for either, while no worker works.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use deadpool_postgres::{Object, Pool, PoolError, Status, Timeouts};
@@ -36,6 +36,14 @@ pub struct Connections {
     /// Told when the last worker stops, so requests waiting for a connection may take a
     /// reserved one again.
     idle: tokio::sync::Notify,
+    /// Tests make ending the session of a killed transaction slow (milliseconds), to show that
+    /// what waits for it does.
+    #[doc(hidden)]
+    pub slow_kill_ms: std::sync::atomic::AtomicU64,
+    /// Tests make the connection of a killed transaction look like one a pooler gave to someone
+    /// else (its recorded transaction start no longer matches), to show that it isn't ended.
+    #[doc(hidden)]
+    pub foreign_backend: std::sync::atomic::AtomicBool,
 }
 
 /// Held while a worker works: the reserve is the workers' until the last one is dropped.
@@ -56,6 +64,8 @@ impl Connections {
             reserve: OnceLock::new(),
             working: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
+            slow_kill_ms: AtomicU64::new(0),
+            foreign_backend: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -177,6 +187,21 @@ impl Connections {
     pub(crate) fn release_idle_reserve(&self) {
         if let Some(reserve) = self.reserve.get() {
             reserve.retain(|_, _| false);
+        }
+    }
+
+    /// A new connection with the pool's settings that belongs to neither pool: for ending a
+    /// session when both are full. The caller bounds the time it takes, and drops it when done.
+    pub(crate) async fn standalone(&self) -> Option<deadpool_postgres::ClientWrapper> {
+        use deadpool::managed::Manager as _;
+        self.api.manager().create().await.ok()
+    }
+
+    /// Forgets the prepared statements of both pools' connections (a table or a type changed).
+    pub(crate) fn clear_statements(&self) {
+        self.api.manager().statement_caches.clear();
+        if let Some(reserve) = self.reserve.get() {
+            reserve.manager().statement_caches.clear();
         }
     }
 
