@@ -537,22 +537,197 @@ async fn two_records_that_need_each_other_can_be_deleted_through_the_cascade() {
     tdb.drop_db().await;
 }
 
+/// A delete that fails the test, rather than hanging it, when it waits for a hook that waits for it.
+async fn delete_within(app: &Arc<App>, token: &str, uri: &str) -> (StatusCode, Value) {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        call(app, token, "DELETE", uri, None),
+    )
+    .await
+    .expect("the delete hung: the hook's save waits for a lock the delete holds")
+}
+
+/// Deleting an x deletes its bs, its hs and its cs, in that order, and a c requires a b. The
+/// delete hook of the hs saves whatever `plan` holds, as another request would while the delete
+/// is under way: from a transaction of its own, after the delete has dropped the b (and left
+/// the c, which the cascade is about to remove) and before it gets to the cs.
+async fn moving_app(
+    tdb: &TestDb,
+    prefix: &str,
+) -> (
+    Arc<App>,
+    String,
+    tempfile::TempDir,
+    Arc<std::sync::Mutex<Option<serde_json::Map<String, Value>>>>,
+) {
+    let plan = Arc::new(std::sync::Mutex::new(
+        None::<serde_json::Map<String, Value>>,
+    ));
+    let mut ext = slonbase::Extensions::default();
+    let pending = plan.clone();
+    ext.hooks.on_record_delete.add(&["hs"], move |e, next| {
+        let pending = pending.clone();
+        async move {
+            let save = pending.lock().unwrap().take();
+            if let Some(data) = save {
+                e.core.save_record("cs", data).await?;
+            }
+            next.run(e).await
+        }
+    });
+    let (app, token, dir) = ready_app_with(tdb, ext).await;
+    // (the walk follows the collections in the order they were made, then by id)
+    let (x, b, h, c) = (
+        format!("pbc_{prefix}x0000001"),
+        format!("pbc_{prefix}b0000001"),
+        format!("pbc_{prefix}bh000001"),
+        format!("pbc_{prefix}c0000001"),
+    );
+    collection(&app, &token, plain(&x, "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            &b,
+            "bs",
+            vec![relation("x", &x, json!({ "cascadeDelete": true }))],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            &h,
+            "hs",
+            vec![relation("x", &x, json!({ "cascadeDelete": true }))],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            &c,
+            "cs",
+            vec![
+                relation("x", &x, json!({ "cascadeDelete": true })),
+                relation("b", &b, json!({ "required": true })),
+            ],
+        ),
+    )
+    .await;
+    (app, token, dir, plan)
+}
+
 #[tokio::test]
 async fn a_record_moved_away_during_the_delete_is_not_left_with_its_required_relation_cleared() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let (app, token, _dir) = ready_app(&tdb).await;
-    collection(&app, &token, plain("pbc_racx0000001", "xs", vec![])).await;
+    let (app, token, _dir, plan) = moving_app(&tdb, "rac").await;
+    let x1 = record(&app, &token, "xs", json!({})).await;
+    let x2 = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x1 })).await;
+    let c = record(&app, &token, "cs", json!({ "x": x1, "b": b })).await;
+    record(&app, &token, "hs", json!({ "x": x1 })).await;
+
+    // the c moves to x2 while x1 is being deleted, so the cascade no longer removes it, and it
+    // still needs the b that goes: the delete is refused
+    let mut data = serde_json::Map::new();
+    data.insert("id".into(), json!(c));
+    data.insert("x".into(), json!(x2));
+    *plan.lock().unwrap() = Some(data);
+    let (status, res) =
+        delete_within(&app, &token, &format!("/api/collections/xs/records/{x1}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, found) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/collections/cs/records/{c}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["b"], b.as_str(), "{found}");
+    assert_eq!(found["x"], x2.as_str(), "{found}");
+    assert_eq!(total(&app, &token, "xs").await, 2);
+    assert_eq!(total(&app, &token, "bs").await, 1);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_record_moved_away_during_the_delete_to_another_record_it_needs_lets_the_delete_through()
+{
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, plan) = moving_app(&tdb, "mov").await;
+    let x1 = record(&app, &token, "xs", json!({})).await;
+    let x2 = record(&app, &token, "xs", json!({})).await;
+    let b1 = record(&app, &token, "bs", json!({ "x": x1 })).await;
+    let b2 = record(&app, &token, "bs", json!({ "x": x2 })).await;
+    let c = record(&app, &token, "cs", json!({ "x": x1, "b": b1 })).await;
+    record(&app, &token, "hs", json!({ "x": x1 })).await;
+
+    // the c moves to x2 and to the b2 while x1 is being deleted: it needs nothing the delete
+    // removes any more, so the delete goes through and the c stays as it was saved
+    let mut data = serde_json::Map::new();
+    data.insert("id".into(), json!(c));
+    data.insert("x".into(), json!(x2));
+    data.insert("b".into(), json!(b2));
+    *plan.lock().unwrap() = Some(data);
+    let (status, res) =
+        delete_within(&app, &token, &format!("/api/collections/xs/records/{x1}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, found) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/collections/cs/records/{c}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["b"], b2.as_str(), "{found}");
+    assert_eq!(total(&app, &token, "xs").await, 1);
+    assert_eq!(total(&app, &token, "bs").await, 1);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_delete_hook_may_save_a_record_whose_required_relation_the_cascade_removes() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // deleting an x deletes its b and then its c, which requires the b. The c's delete hook saves
+    // the c from a transaction of its own: the delete must not hold the c by then
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut ext = slonbase::Extensions::default();
+    let seen = ran.clone();
+    ext.hooks.on_record_delete.add(&["cs"], move |e, next| {
+        let seen = seen.clone();
+        async move {
+            let mut data = serde_json::Map::new();
+            data.insert("id".into(), e.record["id"].clone());
+            data.insert("note".into(), json!("seen"));
+            e.core.save_record("cs", data).await?;
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            next.run(e).await
+        }
+    });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(&app, &token, plain("pbc_hkrx0000001", "xs", vec![])).await;
     collection(
         &app,
         &token,
         plain(
-            "pbc_racb0000001",
+            "pbc_hkrb0000001",
             "bs",
             vec![relation(
                 "x",
-                "pbc_racx0000001",
+                "pbc_hkrx0000001",
                 json!({ "cascadeDelete": true }),
             )],
         ),
@@ -562,86 +737,49 @@ async fn a_record_moved_away_during_the_delete_is_not_left_with_its_required_rel
         &app,
         &token,
         plain(
-            "pbc_racc0000001",
+            "pbc_hkrc0000001",
             "cs",
             vec![
-                relation("x", "pbc_racx0000001", json!({ "cascadeDelete": true })),
-                relation("b", "pbc_racb0000001", json!({ "required": true })),
+                relation("x", "pbc_hkrx0000001", json!({ "cascadeDelete": true })),
+                relation("b", "pbc_hkrb0000001", json!({ "required": true })),
+                json!({ "name": "note", "type": "text" }),
             ],
         ),
     )
     .await;
-    let x1 = record(&app, &token, "xs", json!({})).await;
-    let x2 = record(&app, &token, "xs", json!({})).await;
-    let b = record(&app, &token, "bs", json!({ "x": x1 })).await;
-    let c = record(&app, &token, "cs", json!({ "x": x1, "b": b })).await;
-
-    // another request holds the c (a plain read doesn't wait for it, a lock does), the delete of
-    // x1 gets to it, and the other request moves the c to x2 and commits
-    let mut other = tdb.pool().get().await.unwrap();
-    let held = other.transaction().await.unwrap();
-    held.query("SELECT 1 FROM slonbase.cs WHERE id = $1 FOR UPDATE", &[&c])
-        .await
-        .unwrap();
+    let x = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x })).await;
+    record(&app, &token, "cs", json!({ "x": x, "b": b })).await;
     let deleting = {
-        let (app, token, x1) = (app.clone(), token.clone(), x1.clone());
+        let (app, token, x) = (app.clone(), token.clone(), x.clone());
         tokio::spawn(async move {
             call(
                 &app,
                 &token,
                 "DELETE",
-                &format!("/api/collections/xs/records/{x1}"),
+                &format!("/api/collections/xs/records/{x}"),
                 None,
             )
             .await
         })
     };
-    // wait for the signal that the delete is blocked on the held record: a backend of this
-    // database waiting for a lock
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let waiting: i64 = held
-            .query_one(
-                "SELECT count(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if waiting > 0 {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline && !deleting.is_finished(),
-            "the delete didn't wait for the held record"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    held.execute("UPDATE slonbase.cs SET x = $2 WHERE id = $1", &[&c, &x2])
-        .await
-        .unwrap();
-    held.commit().await.unwrap();
-    let (status, res) = deleting.await.unwrap();
-
-    // the c is no longer part of the delete, and it still needs its b: the delete is refused
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
-    let (status, c) = call(
-        &app,
-        &token,
-        "GET",
-        &format!("/api/collections/cs/records/{c}"),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{c}");
-    assert_eq!(c["b"], b.as_str(), "{c}");
-    assert_eq!(total(&app, &token, "xs").await, 2);
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), deleting).await;
+    let Ok(done) = done else {
+        panic!("the delete hung: the hook's save waits for a lock the delete holds");
+    };
+    let (status, res) = done.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert!(
+        ran.load(std::sync::atomic::Ordering::SeqCst),
+        "the hook didn't run"
+    );
+    assert_eq!(total(&app, &token, "bs").await, 0);
+    assert_eq!(total(&app, &token, "cs").await, 0);
     tdb.drop_db().await;
 }
 
 #[tokio::test]
-async fn a_big_truncate_with_hooks_checks_its_minimums_without_resending_the_closure() {
+async fn a_big_truncate_with_hooks_checks_its_minimums() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };

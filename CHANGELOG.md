@@ -50,6 +50,16 @@ changes, listed in its **Upgrading** section.
 - **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
+- **Deleting a record no longer fails on a minimum that the same delete resolves.** A relation with
+  a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
+  another cascade of that delete removed the referring record anyway, so the result depended on
+  the order of the collections (sibling cascades, a record two levels down that an ancestor
+  requires, and two records that need each other). The minimums are now judged against what
+  remains once the cascades have removed their records, so such deletes go through. A record that
+  the delete does not remove still keeps its minimum, and the delete is refused; one that another
+  request moves out of the cascade during the delete is judged by what it refers to by then. The
+  records that go are not touched before their delete hooks run, so a hook may still save its
+  record, and the delete needs no temporary tables. Hooks run in the same order as before.
 
 ## [2.8.0-rc.1] - 2026-12-09
 
@@ -97,14 +107,6 @@ changes, listed in its **Upgrading** section.
 - **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
-- **Deleting a record no longer fails on a minimum that the same delete resolves.** A relation with
-  a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
-  another cascade of that delete removed the referring record anyway, so the result depended on
-  the order of the collections (sibling cascades, a record two levels down that an ancestor
-  requires, and two records that need each other). The minimums are now judged against what
-  remains once the cascades have removed their records, so such deletes go through. A record that
-  the delete does not remove still keeps its minimum, and the delete is refused. Hooks run in the
-  same order as before.
 
 ## [2.7.4] - 2026-12-08
 

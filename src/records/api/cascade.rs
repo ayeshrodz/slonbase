@@ -1,19 +1,21 @@
 //! Deleting a record together with what refers to it: cascade deletes, references dropped
 //! from relation fields, and required relations that block the delete.
 
+use std::collections::BTreeSet;
+
 use super::*;
+use crate::collections::model::{Field, RelationOptions};
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// What a delete removes with its cascades: the ids by collection id.
+/// What a delete removes with its cascades, by collection id, and the references to it that a
+/// minimum would have refused but were left for [`Closure::finish`], because the record holding
+/// them goes too.
 pub(super) struct Closure {
-    ids: HashMap<String, Vec<String>>,
-    /// The records of the relations' collections that a minimum check ignored because the
-    /// cascades remove them (by collection id): [`Closure::verify`] checks they are gone.
-    exempted: std::sync::Mutex<HashMap<String, Vec<String>>>,
-    /// Past [`SPILL`] ids they are also in the temporary table [`GONE_TABLE`], so that the checks
-    /// of a big delete (a truncate) don't send them all again with every record.
-    spilled: bool,
+    ids: HashMap<String, HashSet<String>>,
+    /// The ids dropped from a relation (collection id, field name) whose records the cascades
+    /// remove: what is left of them when the walk is done gets the same treatment then.
+    deferred: std::sync::Mutex<BTreeMap<(String, String), BTreeSet<String>>>,
 }
 
 /// The error of a delete that a required relation, or one that needs a minimum number of records,
@@ -24,71 +26,164 @@ fn blocked_error() -> ApiError {
     )
 }
 
+/// How many records a relation field needs: its `minSelect` for a multiple relation (at least
+/// one when it is required), one for a required single relation.
+fn needed(field: &Field, options: &RelationOptions) -> i64 {
+    if field.is_multi() {
+        options.min_select.max(usize::from(options.required)) as i64
+    } else {
+        i64::from(options.required)
+    }
+}
+
+/// An UPDATE that drops the ids in `$1` from `field` of the records of `other` that refer to one
+/// of them (but not those in `$2`, with `except`), and returns each record it changed, followed by
+/// whether the record is now below the field's minimum. An optional multiple relation may end up
+/// empty; one that keeps some, but too few, is below it.
+fn clearing_update(
+    other: &Collection,
+    field: &Field,
+    options: &RelationOptions,
+    except: bool,
+) -> String {
+    let table = table_ref(&other.name);
+    let column = quote_ident(&field.name);
+    let needed = needed(field, options);
+    let (matches, set, short) = if field.is_multi() {
+        let length = format!("jsonb_array_length({ALIAS}.{column})");
+        let short = if needed == 0 {
+            "false".to_string()
+        } else if options.required {
+            format!("COALESCE({length} < {needed}, false)")
+        } else {
+            format!("COALESCE({length} < {needed} AND {length} > 0, false)")
+        };
+        (
+            format!("{ALIAS}.{column} ?| $1::text[]"),
+            format!("{column} - $1::text[]"),
+            short,
+        )
+    } else {
+        (
+            format!("{ALIAS}.{column} = ANY($1::text[])"),
+            "''".to_string(),
+            (needed > 0).to_string(),
+        )
+    };
+    let except = if except {
+        format!(" AND NOT ({ALIAS}.id = ANY($2::text[]))")
+    } else {
+        String::new()
+    };
+    let other_fields = all_fields(other);
+    format!(
+        "UPDATE {table} AS {ALIAS} SET {column} = {set} WHERE {matches}{except} RETURNING {}, {short}",
+        select_list(&other_fields)
+    )
+}
+
+/// Runs a [`clearing_update`]: each changed record goes into `changes`, and one left below its
+/// minimum refuses the delete (the transaction, and so every change, is rolled back).
+async fn clear_references(
+    tx: &Transaction<'_>,
+    other: &Arc<Collection>,
+    field: &Field,
+    options: &RelationOptions,
+    gone_ids: &[String],
+    except: &[String],
+    changes: &mut Vec<Change>,
+) -> Result<(), ApiError> {
+    let update = clearing_update(other, field, options, !except.is_empty());
+    let mut params: Vec<&(dyn ToSql + Sync)> = vec![&gone_ids];
+    if !except.is_empty() {
+        params.push(&except);
+    }
+    let other_fields = all_fields(other);
+    let mut short = false;
+    for row in tx.query(&update, &params).await.map_err(db_error)? {
+        short |= row.get::<_, bool>(other_fields.len());
+        changes.push(Change {
+            collection: other.clone(),
+            action: Action::Update,
+            values: row_values(&other_fields, &row),
+        });
+    }
+    if short {
+        return Err(blocked_error());
+    }
+    Ok(())
+}
+
 impl Closure {
-    /// Once the walk is done: every record a minimum check ignored because the cascades would
-    /// remove it must be gone. One that is not (another request moved it out of the cascade
-    /// after the closure was read, so the cascade never reached it) was ignored wrongly: the
-    /// delete is refused, and the transaction's changes, among them the reference it cleared,
-    /// are rolled back. Nothing is locked ahead of the walk, so the hooks of the records that
-    /// go (which may save the record they are about to delete) run as they always did.
-    pub(super) async fn verify(
+    /// Once the walk is done, and so once every hook of the records that go has run: the
+    /// references that were left because the record holding them goes are dropped from what is
+    /// still there, with the minimums checked as anywhere else. Usually nothing is left. A record
+    /// that another request moved out of the cascade meanwhile is: if it still needs a record
+    /// the delete removed, the delete is refused; if it no longer refers to one, it is left alone.
+    /// Nothing is locked ahead of the walk, so the hooks of the records that go (which may save
+    /// the record they are about to delete) run as they always did.
+    pub(super) async fn finish(
         &self,
         tx: &Transaction<'_>,
         registry: &Registry,
+        changes: &mut Vec<Change>,
     ) -> Result<(), ApiError> {
-        let exempted =
-            std::mem::take(&mut *self.exempted.lock().unwrap_or_else(|e| e.into_inner()));
-        for (collection_id, mut ids) in exempted {
-            let Some(k) = registry.by_id(&collection_id) else {
+        let deferred =
+            std::mem::take(&mut *self.deferred.lock().unwrap_or_else(|e| e.into_inner()));
+        for ((collection_id, field_name), removed) in deferred {
+            let Some(other) = registry.by_id(&collection_id) else {
                 continue;
             };
-            ids.sort();
-            ids.dedup();
-            for batch in ids.chunks(SPILL) {
-                let left = tx
-                    .query_opt(
-                        &format!(
-                            "SELECT 1 FROM {} WHERE id = ANY($1::text[]) LIMIT 1",
-                            table_ref(&k.name)
-                        ),
-                        &[&batch],
-                    )
-                    .await
-                    .map_err(db_error)?;
-                if left.is_some() {
-                    return Err(blocked_error());
-                }
-            }
+            let Some(field) = other.field(&field_name) else {
+                continue;
+            };
+            let FieldKind::Relation(options) = &field.kind else {
+                continue;
+            };
+            let removed: Vec<String> = removed.into_iter().collect();
+            clear_references(tx, other, field, options, &removed, &[], changes).await?;
         }
         Ok(())
     }
 
-    fn ids(&self, collection_id: &str) -> &[String] {
+    fn contains(&self, collection_id: &str, id: &str) -> bool {
         self.ids
             .get(collection_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+            .is_some_and(|ids| ids.contains(id))
+    }
+
+    fn has_any(&self, collection_id: &str) -> bool {
+        self.ids
+            .get(collection_id)
+            .is_some_and(|ids| !ids.is_empty())
     }
 }
-
-const SPILL: usize = 1000;
-const GONE_TABLE: &str = "_cascade_gone";
-/// The temporary table by its schema, so that a table of that name elsewhere on the search path
-/// is never the one used.
-const GONE_REF: &str = "pg_temp._cascade_gone";
 
 /// Everything deleting the record `id` of `collection_id` (or, for a truncate, all of `ids`)
 /// removes by following the cascade relations alone, the records themselves included. The
 /// minimums of the other relations are judged against what is left after that, not against rows
 /// the walk below just hasn't reached yet. Stops at the cascade depth limit: the walk is the one
-/// that reports it. Nothing is locked: a record that another request moves out of the cascade
-/// meanwhile is caught by [`Closure::verify`] when the walk is done.
+/// that reports it. Nothing is read when no relation has a minimum. Nothing is locked: a record
+/// that another request moves out of the cascade meanwhile is handled by [`Closure::finish`].
 pub(super) async fn cascade_closure(
     tx: &Transaction<'_>,
     registry: &Registry,
     collection_id: &str,
     ids: &[String],
 ) -> Result<Closure, ApiError> {
+    let closure = |ids| Closure {
+        ids,
+        deferred: Default::default(),
+    };
+    let any_minimum = registry.all().iter().any(|c| {
+        c.fields.iter().any(|f| match &f.kind {
+            FieldKind::Relation(o) => !o.cascade_delete && needed(f, o) > 0,
+            _ => false,
+        })
+    });
+    if !any_minimum {
+        return Ok(closure(HashMap::new()));
+    }
     let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
     seen.entry(collection_id.to_string())
         .or_default()
@@ -135,35 +230,7 @@ pub(super) async fn cascade_closure(
         }
         frontier = next;
     }
-    let ids: HashMap<String, Vec<String>> = seen
-        .into_iter()
-        .map(|(collection, ids)| (collection, ids.into_iter().collect()))
-        .collect();
-    let spilled = ids.values().map(Vec::len).sum::<usize>() > SPILL;
-    if spilled {
-        tx.batch_execute(&format!(
-            "CREATE TEMP TABLE IF NOT EXISTS {GONE_TABLE} (collection_id text NOT NULL, \
-             id text NOT NULL, PRIMARY KEY (collection_id, id)) ON COMMIT DROP; \
-             TRUNCATE {GONE_REF}"
-        ))
-        .await
-        .map_err(db_error)?;
-        for (collection, ids) in &ids {
-            for batch in ids.chunks(SPILL) {
-                tx.execute(
-                    &format!("INSERT INTO {GONE_REF} SELECT $1::text, unnest($2::text[])"),
-                    &[collection, &batch],
-                )
-                .await
-                .map_err(db_error)?;
-            }
-        }
-    }
-    Ok(Closure {
-        ids,
-        exempted: Default::default(),
-        spilled,
-    })
+    Ok(closure(seen))
 }
 
 /// Deletes a record after handling the relation fields pointing to it:
@@ -190,8 +257,6 @@ pub(super) fn delete_with_references<'b>(
                 "Failed to delete record: too many cascading deletes.",
             ));
         }
-        let blocked = blocked_error;
-
         // The relations to this record that delete their records go first, so a record one of
         // them removes no longer counts against a minimum of another relation to it (a required
         // relation between two records the cascade removes can still depend on their order).
@@ -211,32 +276,10 @@ pub(super) fn delete_with_references<'b>(
             };
             let table = table_ref(&other.name);
             let column = quote_ident(&field.name);
-            // a multiple relation is blocked when removing this id leaves fewer than it needs
-            // (its `min_select`, or one when it is required)
-            let needed = if field.is_multi() {
-                options.min_select.max(usize::from(options.required)) as i64
+            let matches = if field.is_multi() {
+                format!("{column} ? $1::text")
             } else {
-                i64::from(options.required)
-            };
-            let (matches, single_left) = if field.is_multi() {
-                // (an optional relation may end up empty, so it is only blocked when some,
-                // but too few, would be left)
-                let floor = if options.required {
-                    String::new()
-                } else {
-                    format!(" AND jsonb_array_length({column}) > 1")
-                };
-                (
-                    format!("{column} ? $1::text"),
-                    format!(
-                        "{column} ? $1::text AND jsonb_array_length({column}) <= {needed}{floor}"
-                    ),
-                )
-            } else {
-                (
-                    format!("{column} = $1::text"),
-                    format!("{column} = $1::text"),
-                )
+                format!("{column} = $1::text")
             };
 
             if options.cascade_delete {
@@ -304,87 +347,34 @@ pub(super) fn delete_with_references<'b>(
                 continue;
             }
 
-            if needed > 0 {
-                // (a record that refers to itself goes with it, and so does any record that
-                // the cascades remove, whichever of them the walk reaches first)
-                let own = if other.id == c.id {
-                    " AND id <> $1::text"
-                } else {
-                    ""
-                };
-                let leaving = gone.ids(&other.id);
-                let (leaves, extra): (String, Option<&(dyn ToSql + Sync)>) = if leaving.is_empty() {
-                    (String::new(), None)
-                } else if gone.spilled {
-                    (
-                        format!(
-                            " AND NOT EXISTS (SELECT 1 FROM {GONE_REF} g \
-                             WHERE g.collection_id = $2::text AND g.id = {table}.id)"
-                        ),
-                        Some(&other.id),
-                    )
-                } else {
-                    (" AND id <> ALL($2::text[])".to_string(), Some(&leaving))
-                };
-                let mut params: Vec<&(dyn ToSql + Sync)> = vec![&id];
-                params.extend(extra);
-                let blocked_rows = tx
-                    .query_opt(
-                        &format!("SELECT 1 FROM {table} WHERE {single_left}{own}{leaves} LIMIT 1"),
-                        &params,
-                    )
+            // A record that goes too (it refers to itself, or the cascades remove it, whichever
+            // of them the walk reaches first) doesn't count against a minimum, and it is not
+            // touched here: its delete hook may still save it, from a transaction of its own.
+            // What is left of it when the walk is done is handled then (Closure::finish).
+            let mut going = Vec::new();
+            if needed(field, options) > 0 && (other.id == c.id || gone.has_any(&other.id)) {
+                for row in tx
+                    .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
                     .await
-                    .map_err(db_error)?;
-                if blocked_rows.is_some() {
-                    return Err(blocked());
-                }
-                if !leaving.is_empty() {
-                    // the rows this check ignored: they have to be gone when the walk is done
-                    let (is_gone, extra): (String, &(dyn ToSql + Sync)) = if gone.spilled {
-                        (
-                            format!(
-                                " AND EXISTS (SELECT 1 FROM {GONE_REF} g \
-                                 WHERE g.collection_id = $2::text AND g.id = {table}.id)"
-                            ),
-                            &other.id,
-                        )
-                    } else {
-                        (" AND id = ANY($2::text[])".to_string(), &leaving)
-                    };
-                    let ignored = tx
-                        .query(
-                            &format!("SELECT id FROM {table} WHERE {single_left}{own}{is_gone}"),
-                            &[&id, extra],
-                        )
-                        .await
-                        .map_err(db_error)?;
-                    if !ignored.is_empty() {
-                        let mut exempted = gone.exempted.lock().unwrap_or_else(|e| e.into_inner());
-                        exempted
-                            .entry(other.id.clone())
-                            .or_default()
-                            .extend(ignored.iter().map(|row| row.get::<_, String>(0)));
+                    .map_err(db_error)?
+                {
+                    let ref_id: String = row.get(0);
+                    if (other.id == c.id && ref_id == id) || gone.contains(&other.id, &ref_id) {
+                        going.push(ref_id);
                     }
                 }
             }
-            let other_fields = all_fields(&other);
-            let returning = select_list(&other_fields);
-            let update = if field.is_multi() {
-                format!(
-                    "UPDATE {table} AS {ALIAS} SET {column} = {column} - $1::text WHERE {matches} RETURNING {returning}"
-                )
-            } else {
-                format!(
-                    "UPDATE {table} AS {ALIAS} SET {column} = '' WHERE {matches} RETURNING {returning}"
-                )
-            };
-            for row in tx.query(&update, &[&id]).await.map_err(db_error)? {
-                let values = row_values(&other_fields, &row);
-                changes.push(Change {
-                    collection: other.clone(),
-                    action: Action::Update,
-                    values,
-                });
+            // the minimum is judged on what the update writes, so a record that starts referring
+            // to this one after the read above is checked too
+            let ids = [id.clone()];
+            clear_references(tx, &other, field, options, &ids, &going, changes).await?;
+            if !going.is_empty() {
+                gone.deferred
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry((other.id.clone(), field.name.clone()))
+                    .or_default()
+                    .insert(id.clone());
             }
         }
 

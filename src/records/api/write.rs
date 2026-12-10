@@ -820,7 +820,7 @@ pub(super) async fn delete_checked(
             &mut effects.changes,
         )
         .await?;
-        gone.verify(tx, ctx.registry).await?;
+        gone.finish(tx, ctx.registry, &mut effects.changes).await?;
         effects.deleted_records.extend(visited);
         Ok(((), current))
     })
