@@ -68,6 +68,29 @@ pub fn collect(core: &Core) -> Vec<Warning> {
         });
     }
 
+    // `SET LOCAL ROLE` on slonbase's own connection is undone by `RESET ROLE`, which a script
+    // may contain
+    if console_role_can_be_left(
+        core.sql_console,
+        core.sql_console_writes,
+        core.sql_console_role.is_some(),
+        core.sql_console_pool.is_some(),
+    ) {
+        warnings.push(Warning {
+            code: "consoleRole",
+            title: "The SQL console's role can be switched back",
+            link: "",
+            subject: "server.sql_console_role".into(),
+            message: "The SQL console runs scripts (server.sql_console_writes) as \
+                      server.sql_console_role on slonbase's own connection, so a script can \
+                      switch back with RESET ROLE or set_config('role', ...): the role guards \
+                      against mistakes, not against an owner. To confine the console, give it a \
+                      login of its own with server.sql_console_url (--sql-console-url, \
+                      SLONBASE_SQL_CONSOLE_URL)."
+                .into(),
+        });
+    }
+
     // connections out can be recorded now and decrypted later, once quantum computers break
     // their classical key exchange
     if crate::tls::mode() == crate::tls::KeyExchange::Classical {
@@ -349,4 +372,42 @@ pub async fn list(
     let mut items: Vec<Value> = collect(&core).iter().map(Warning::json).collect();
     items.extend(stored(&core).iter().map(Warning::json));
     Ok(axum::Json(json!({ "items": items })))
+}
+
+/// Whether the console's statements run under a role they can switch back from: the console is
+/// on, may run scripts, has a role, and no login of its own. (Without writes the console runs
+/// one read at a time, and `set_config('role', ...)` inside it is still possible, but nothing
+/// it can read beyond the role would be changed: the warning is for the setup that is easy to
+/// take for a boundary.)
+fn console_role_can_be_left(console: bool, writes: bool, role: bool, login: bool) -> bool {
+    console && writes && role && !login
+}
+
+#[cfg(test)]
+mod tests {
+    use super::console_role_can_be_left;
+
+    #[test]
+    fn the_console_role_warning_is_for_a_role_without_a_login_and_with_writes() {
+        // (console, writes, role, login)
+        for console in [false, true] {
+            for writes in [false, true] {
+                for role in [false, true] {
+                    for login in [false, true] {
+                        let expected = console && writes && role && !login;
+                        assert_eq!(
+                            console_role_can_be_left(console, writes, role, login),
+                            expected,
+                            "console {console}, writes {writes}, role {role}, login {login}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(console_role_can_be_left(true, true, true, false));
+        assert!(!console_role_can_be_left(true, true, true, true));
+        assert!(!console_role_can_be_left(true, false, true, false));
+        assert!(!console_role_can_be_left(true, true, false, false));
+        assert!(!console_role_can_be_left(false, true, true, false));
+    }
 }

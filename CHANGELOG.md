@@ -10,6 +10,14 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **A warning when the SQL console's role can be switched back (#217).** With
+  `server.sql_console_role` set, `server.sql_console_writes` on and no `server.sql_console_url`,
+  a script run in the console can undo the role with `RESET ROLE` or `set_config('role', ...)`.
+  That was documented as a guard against mistakes; slonbase now also says so at startup and in
+  the dashboard's configuration warnings, and points to `--sql-console-url` (a login of its own),
+  which a statement can't leave. The docs also say that, with only a login set, a collections
+  import's new view queries are not checked against a role.
+
 - **PostgreSQL 15 or newer is required.** PostgreSQL 14, deprecated in 2.7.4, is now refused at
   start: slonbase does not start against a 14 server. It keeps answering "Starting", logs
   "PostgreSQL 14.x is not supported (15 or newer is required)" at every try, says what to do in an
