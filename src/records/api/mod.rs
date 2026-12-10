@@ -574,28 +574,15 @@ pub async fn truncate(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut visited = HashSet::new();
-    let mut changes = Vec::new();
-    let gone = cascade_closure(&tx, &registry, &c.id, &ids).await?;
+    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids).await?;
     for id in ids {
-        delete_with_references(
-            &core,
-            &tx,
-            &registry,
-            c.clone(),
-            id,
-            0,
-            &gone,
-            &mut visited,
-            &mut changes,
-        )
-        .await?;
+        delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
     }
-    gone.finish(&tx, &registry, &mut changes).await?;
+    walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
-    Hooks::committed(&core, changes);
+    Hooks::committed(&core, walk.changes);
 
-    for (collection_id, record_id) in &visited {
+    for (collection_id, record_id) in &walk.visited {
         if let Err(err) = core
             .storage()
             .delete_prefix(&files::record_prefix(collection_id, record_id))
