@@ -27,6 +27,83 @@ changes, listed in its **Upgrading** section.
   `.rpm` now recommend PostgreSQL 15 or newer, so `apt install slonbase` on Ubuntu 22.04 no longer
   pulls in 14, and a local package file given to the installer no longer installs recommended
   packages on Debian and Ubuntu.
+- **`$app.runInTransaction` in a hook runs `fn` in one transaction.** It only called `fn`, so
+  each save committed on its own and an error after the first left it saved. Now the writes
+  commit together, or roll back when `fn` throws. The model hooks of a save in it run their
+  database calls in the same transaction, so a hook that saves a row the transaction holds no
+  longer waits for it forever. Only half of the API's database connections run such
+  transactions at once, `hooks.db_wait_seconds` bounds each call in one (the transaction is
+  rolled back past it), and a save that fails and is caught leaves no row, file, collection or
+  settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
+  cached list totals at commit, and a password or token is read from the record as the
+  transaction has it. An `async` function is refused with a `TypeError` before it runs (a plain function that
+  returns a promise is rolled back after it ran, in the call that owns the transaction; in a
+  nested call it throws, and the outer function may catch it). The commit is bound by
+  `hooks.db_wait_seconds` too (the point where ending starts, not the longest the call can take),
+  and ended with the call when it waits for a lock; a commit that was cut short once sent,
+  or whose connection failed, is reported as not known, and no file is removed then (nor when the
+  outcome of a rollback is unconfirmed after COMMIT was sent). A file is
+  only removed when no committed row may refer to it: a record deleted and made again in the
+  call, or a collection made again with the same id, keeps the files of its last version.
+  Saving a collection in it runs no collection hooks, and fails if the collections were changed
+  elsewhere since it started (checked under the lock that serializes collection changes).
+  Settings saved in a migration or in such a transaction are checked as the settings API checks
+  them: the logo, favicon and background must name assets that exist.
+  **Upgrading:** a migration that sets one of them to a missing asset id now fails, where it was
+  stored before; correct the id (or upload the asset first) before the migration runs.
+  `$app.db()` in a migration or in `runInTransaction` now refuses `BEGIN`, `COMMIT`, `ROLLBACK`,
+  `SAVEPOINT`, `RELEASE` and `PREPARE TRANSACTION` (it would end the migration's own transaction).
+  It is documented in the extending guide, with what it guarantees.
+- **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
+  answered "Something went wrong" (a server error); it now answers that the URL's server, with
+  its version, is not supported (15 or newer is required), before anything is started for it.
+
+## [2.8.0-rc.1] - 2026-12-09
+
+**PostgreSQL 15 or newer, and `runInTransaction` that keeps its promise.** The first candidate of 2.8.0: slonbase no longer starts against PostgreSQL 14, `$app.runInTransaction` in a hook commits its writes together or rolls them all back, and a project on a PostgreSQL 14 database is refused with the reason.
+
+### Changed
+
+- **PostgreSQL 15 or newer is required.** PostgreSQL 14, deprecated in 2.7.4, is now refused at
+  start: slonbase does not start against a 14 server. It keeps answering "Starting", logs
+  "PostgreSQL 14.x is not supported (15 or newer is required)" at every try, says what to do in an
+  error line, and starts by itself once the server is upgraded. CI no longer tests on it. Upgrade
+  the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
+  versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
+  15+ now.
+
+### Fixed
+
+- **`$app.runInTransaction` in a hook runs `fn` in one transaction.** It only called `fn`, so
+  each save committed on its own and an error after the first left it saved. Now the writes
+  commit together, or roll back when `fn` throws. The model hooks of a save in it run their
+  database calls in the same transaction, so a hook that saves a row the transaction holds no
+  longer waits for it forever. Only half of the API's database connections run such
+  transactions at once, `hooks.db_wait_seconds` bounds each call in one (the transaction is
+  rolled back past it), and a save that fails and is caught leaves no row, file, collection or
+  settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
+  cached list totals at commit, and a password or token is read from the record as the
+  transaction has it. An `async` function is refused with a `TypeError` before it runs (a plain function that
+  returns a promise is rolled back after it ran, in the call that owns the transaction; in a
+  nested call it throws, and the outer function may catch it). The commit is bound by
+  `hooks.db_wait_seconds` too (the point where ending starts, not the longest the call can take),
+  and ended with the call when it waits for a lock; a commit that was cut short once sent,
+  or whose connection failed, is reported as not known, and no file is removed then (nor when the
+  outcome of a rollback is unconfirmed after COMMIT was sent). A file is
+  only removed when no committed row may refer to it: a record deleted and made again in the
+  call, or a collection made again with the same id, keeps the files of its last version.
+  Saving a collection in it runs no collection hooks, and fails if the collections were changed
+  elsewhere since it started (checked under the lock that serializes collection changes).
+  Settings saved in a migration or in such a transaction are checked as the settings API checks
+  them: the logo, favicon and background must name assets that exist.
+  **Upgrading:** a migration that sets one of them to a missing asset id now fails, where it was
+  stored before; correct the id (or upload the asset first) before the migration runs.
+  `$app.db()` in a migration or in `runInTransaction` now refuses `BEGIN`, `COMMIT`, `ROLLBACK`,
+  `SAVEPOINT`, `RELEASE` and `PREPARE TRANSACTION` (it would end the migration's own transaction).
+  It is documented in the extending guide, with what it guarantees.
+- **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
+  answered "Something went wrong" (a server error); it now answers that the URL's server, with
+  its version, is not supported (15 or newer is required), before anything is started for it.
 
 ## [2.7.4] - 2026-12-08
 
@@ -2734,7 +2811,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0-rc.1...HEAD
+[2.8.0-rc.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.8.0-rc.1
 [2.7.4]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3...v2.7.4
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2

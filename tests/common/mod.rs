@@ -18,9 +18,22 @@ pub struct TestDb {
     pub admin_url: String,
     pub name: String,
     pub url: String,
+    dropped: bool,
 }
 
 impl TestDb {
+    /// The same database reached through another URL (a proxy, say): it doesn't drop the
+    /// database when it goes.
+    #[allow(dead_code)]
+    pub fn through(&self, url: String) -> TestDb {
+        TestDb {
+            admin_url: self.admin_url.clone(),
+            name: self.name.clone(),
+            url,
+            dropped: true,
+        }
+    }
+
     pub async fn create() -> Option<Self> {
         let Ok(admin_url) = std::env::var("SLONBASE_TEST_DATABASE_URL") else {
             // CI sets this, so that a missing database fails the run instead of skipping the
@@ -40,6 +53,7 @@ impl TestDb {
             admin_url,
             name,
             url,
+            dropped: false,
         })
     }
 
@@ -47,12 +61,53 @@ impl TestDb {
         db::connect(&self.url, &DatabaseConfig::default()).unwrap()
     }
 
-    pub async fn drop_db(self) {
+    pub async fn drop_db(mut self) {
+        self.dropped = true;
         admin_exec(
             &self.admin_url,
             &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
         )
         .await;
+    }
+}
+
+/// The database goes with the test, also when it fails (a panic unwinds through here).
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        if self.dropped {
+            return;
+        }
+        let (admin_url, name) = (self.admin_url.clone(), self.name.clone());
+        // (a thread and runtime of their own: this may run inside a runtime that is shutting down)
+        let _ = std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            // (bounded: a server that takes the connection and never answers must not hold up the
+            // test, or the report of its failure)
+            // (the timeout is made inside the runtime: its timer needs one)
+            let dropped = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                    let Ok((client, conn)) =
+                        tokio_postgres::connect(&admin_url, tokio_postgres::NoTls).await
+                    else {
+                        return;
+                    };
+                    tokio::spawn(conn);
+                    let _ = client
+                        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+                        .await;
+                })
+                .await
+            });
+            if dropped.is_err() {
+                eprintln!("the test database {name} could not be dropped in 20 s");
+            }
+        })
+        .join();
     }
 }
 

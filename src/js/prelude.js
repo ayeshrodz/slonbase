@@ -12,6 +12,10 @@
   delete g.__native_next;
   delete g.__native_log;
 
+  // the constructors of async functions (not globals: taken from functions of those kinds)
+  const AsyncFunction = (async () => {}).constructor;
+  const AsyncGeneratorFunction = (async function* () {}).constructor;
+
   // ------------------------------------------------------------------ errors
 
   class ApiError extends Error {
@@ -1035,8 +1039,34 @@
       if (!(model instanceof Record)) throw new BadRequestError("$app.delete() expects a Record or a Collection.");
       call("delete", model._ref.name || model._ref.id, model.id);
     },
-    // in migrations everything already runs in the migration's transaction
-    runInTransaction: (fn) => fn($app),
+    // one transaction for everything `fn` does, rolled back if it throws; inside a migration
+    // (or another runInTransaction) everything already runs in one
+    runInTransaction: (fn) => {
+      // (an async function returns at its first await: what follows would run outside the
+      // transaction, and a throw after it would be lost. It is refused before it runs, since
+      // what it does up to the first await would otherwise leave a continuation behind that
+      // runs after the rollback)
+      if (fn instanceof AsyncFunction || fn instanceof AsyncGeneratorFunction) {
+        throw new TypeError("$app.runInTransaction expects a synchronous function");
+      }
+      // (a plain function that returns a promise is caught after it ran: it is rolled back)
+      const sync = (result) => {
+        if (result && typeof result.then === "function") {
+          throw new TypeError("$app.runInTransaction expects a synchronous function");
+        }
+        return result;
+      };
+      if (call("txBegin")) return sync(fn($app));
+      let result;
+      try {
+        result = sync(fn($app));
+      } catch (e) {
+        call("txRollback");
+        throw e;
+      }
+      call("txCommit");
+      return result;
+    },
     db: () => dbBuilder,
     recordQuery,
     settings: () => settingsModel(call("settings")),

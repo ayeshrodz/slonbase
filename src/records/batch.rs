@@ -406,12 +406,19 @@ async fn run_batch(
         }
         Err(e) => Err(e),
     };
+    let commit = tx.commit_watch();
     // without a commit, the transaction rolls back when its task ends
     drop(tx);
     if outcome.is_err() {
         worker.abort();
     }
     let _ = worker.await;
+    // (COMMIT was sent and no answer came: the records may be committed, so the files they
+    // refer to stay, and nothing is announced as failed)
+    let outcome = match outcome {
+        Err(err) if commit.lost() => return Err(err),
+        other => other,
+    };
     let effects = std::mem::take(&mut *effects.lock().await);
     let done = effects.settle(core, outcome).await?;
 

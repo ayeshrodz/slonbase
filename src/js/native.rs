@@ -358,7 +358,16 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
     }
 
     let core = shared.core()?;
-    // in a migration, the database calls run in its transaction
+    // `$app.runInTransaction` outside a migration
+    match name {
+        "txBegin" => return super::migrate::begin_hook_tx(shared, &core).map(Value::Bool),
+        "txCommit" | "txRollback" => {
+            super::migrate::end_hook_tx(&core, handle, name == "txCommit")?;
+            return Ok(Value::Null);
+        }
+        _ => {}
+    }
+    // in a migration (or `runInTransaction`), the database calls run in its transaction
     if let Some(tx) = super::migrate::current() {
         if let Some(result) = super::migrate::call_in_tx(&tx, handle, name, &a) {
             return result;
@@ -456,7 +465,7 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             Ok(Value::Null)
         }
         "validatePassword" => {
-            let values = block(shared, handle, stored_values(&core, &a.str(0), &a.str(1)))?;
+            let values = stored_values_any(shared, handle, &core, &a.str(0), &a.str(1))?;
             let hash = values
                 .get(FIELD_PASSWORD)
                 .and_then(Value::as_str)
@@ -470,14 +479,14 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             )))
         }
         "authToken" => {
-            let record = block(shared, handle, auth_record(&core, &a.str(0), &a.str(1)))?;
+            let record = auth_record(shared, handle, &core, &a.str(0), &a.str(1))?;
             Ok(Value::String(record.issue_auth_token(&core, None, true)))
         }
         // record.newVerificationToken(), newPasswordResetToken(), newEmailChangeToken(email),
         // newFileToken(), newStaticAuthToken(seconds)
         "recordToken" => {
             use crate::auth::TokenType;
-            let record = block(shared, handle, auth_record(&core, &a.str(0), &a.str(1)))?;
+            let record = auth_record(shared, handle, &core, &a.str(0), &a.str(1))?;
             let kind = match a.str(2).as_str() {
                 "verification" => TokenType::Verification,
                 "passwordReset" => TokenType::PasswordReset,
@@ -504,7 +513,7 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             use crate::records::{auth_api, otp};
             // the emails are sent in the background, on the async runtime
             let _runtime = handle.enter();
-            let record = block(shared, handle, auth_record(&core, &a.str(1), &a.str(2)))?;
+            let record = auth_record(shared, handle, &core, &a.str(1), &a.str(2))?;
             if record.email().is_empty() {
                 return Err(bad("The record has no email."));
             }
@@ -751,12 +760,37 @@ fn fs_stat(shared: &Shared, path: &str, within: &str) -> Result<Value, ApiError>
 }
 
 /// A record of an auth collection, with its secrets.
-async fn auth_record(core: &Core, collection: &str, id: &str) -> Result<AuthRecord, ApiError> {
-    let c = core.collection(collection)?;
+/// [`stored_values`], read in the transaction the calls of this thread run in, if there is one
+/// (so that a record saved there is seen as saved).
+fn stored_values_any(
+    shared: &Shared,
+    handle: &tokio::runtime::Handle,
+    core: &Core,
+    collection: &str,
+    id: &str,
+) -> Result<Map<String, Value>, ApiError> {
+    match super::migrate::current() {
+        Some(ctx) => ctx.stored_values(handle, collection, id),
+        None => block(shared, handle, stored_values(core, collection, id)),
+    }
+}
+
+fn auth_record(
+    shared: &Shared,
+    handle: &tokio::runtime::Handle,
+    core: &Core,
+    collection: &str,
+    id: &str,
+) -> Result<AuthRecord, ApiError> {
+    // (the collection as the transaction has it, with what it changed)
+    let c = match super::migrate::current() {
+        Some(ctx) => ctx.collection(collection)?,
+        None => core.collection(collection)?,
+    };
     if !c.is_auth() {
         return Err(bad("The record isn't from an auth collection."));
     }
-    let values = stored_values(core, collection, id).await?;
+    let values = stored_values_any(shared, handle, core, collection, id)?;
     Ok(AuthRecord {
         collection: c,
         values,
