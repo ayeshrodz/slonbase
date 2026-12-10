@@ -91,10 +91,12 @@ SYSTEMCTL
     chmod 755 /usr/local/bin/service /usr/local/bin/systemctl
     # no email: the installer stops before setup, with the role and database made
     SLONBASE_PACKAGE="$V1" installer >/tmp/a1.log 2>&1 || { cat /tmp/a1.log; cat /tmp/pg.log 2>/dev/null; fail "the install failed"; }
-    candidate=$(sed -n 's/^ *PostgreSQL \([0-9]*\)\.$/\1/p' /tmp/a1.log)
-    [ "${candidate:-0}" -ge 15 ] || { cat /tmp/a1.log; fail "the installer didn't read the version it would install"; }
+    grep -q 'Checking the PostgreSQL this system would install' /tmp/a1.log \
+        || { cat /tmp/a1.log; fail "the installer didn't check the version it would install"; }
     rm /usr/local/bin/systemctl
-    rpm -q postgresql-server >/dev/null || fail "no server came with the package"
+    installed=$(rpm -q --qf '%{VERSION}' postgresql-server) || fail "no server came with the package"
+    candidate=${installed%%.*}
+    [ "$candidate" -ge 15 ] || fail "PostgreSQL $installed came with the package"
     [ -s /var/lib/pgsql/data/PG_VERSION ] || fail "the server's data folder wasn't set up"
     psql_as() { su postgres -s /bin/sh -c "psql -X -qtA -c \"$1\""; }
     [ "$(psql_as "SELECT count(*) FROM pg_roles WHERE rolname = 'slonbase'")" = 1 ] || fail "no role"

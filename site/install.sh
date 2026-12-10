@@ -83,6 +83,8 @@ start_service() { # start_service <name>
 
 # ------------------------------------------------------------------ PostgreSQL to install
 DATABASE_URL=${SLONBASE_DATABASE_URL:-}
+# what a system whose PostgreSQL is older than 15 can do
+PG_ADVICE="Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
 DB_PASSWORD=
 CONFIGURED=no
 [ -s "$CONFIG" ] && grep -q '^url' "$CONFIG" 2>/dev/null && CONFIGURED=yes
@@ -105,8 +107,6 @@ pg_candidate() {
         _v=${_v#*:}
         printf '%s\n' "${_v%%[!0-9]*}"
     else
-        # RHEL 8 and 9 ship PostgreSQL as module streams, and 9's default (13) is too old
-        dnf module enable -y postgresql:16 >/dev/null 2>&1 || true
         _v=$(dnf -q repoquery --latest-limit=1 --queryformat '%{version}\n' postgresql-server 2>/dev/null | head -n 1)
         printf '%s\n' "${_v%%.*}"
     fi
@@ -116,12 +116,17 @@ pg_candidate() {
 # installed and the install dead at the version check
 if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
     say "Checking the PostgreSQL this system would install"
+    # RHEL 8 and 9 ship PostgreSQL as module streams, and 9's default (13) is too old (Fedora has no
+    # module streams: nothing changes there)
+    if [ "$PM" = dnf ] && dnf module enable -y postgresql:16 >/dev/null 2>&1; then
+        note "Chose the postgresql:16 module stream."
+    fi
     candidate=$(pg_candidate)
     case $candidate in
         '' | *[!0-9]*) note "Could not tell which version it is; it is checked again once it runs." ;;
         *)
             [ "$candidate" -ge 15 ] \
-                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
+                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. $PG_ADVICE"
             note "PostgreSQL $candidate."
             ;;
     esac
@@ -139,7 +144,7 @@ say "Installing slonbase"
 # with a database of its own given, the package's recommended PostgreSQL server isn't wanted (apt
 # is always told so: PostgreSQL is installed below when it is wanted)
 WEAK_DEPS=
-[ -n "${SLONBASE_DATABASE_URL:-}" ] && WEAK_DEPS=--setopt=install_weak_deps=False
+[ -n "$DATABASE_URL" ] && WEAK_DEPS=--setopt=install_weak_deps=False
 if [ -n "${SLONBASE_PACKAGE:-}" ]; then
     case $PM in
         apt) apt-get install -y --no-install-recommends "$SLONBASE_PACKAGE" ;;
@@ -202,7 +207,7 @@ else
     version=$(pg -d postgres -c 'SHOW server_version_num')
     shown=$(pg -d postgres -c 'SHOW server_version')
     [ "$version" -ge 150000 ] 2>/dev/null \
-        || die "PostgreSQL $shown is older than 15, which slonbase needs. Install a newer one from https://www.postgresql.org/download/linux/ (or use SLONBASE_DATABASE_URL) and run this again."
+        || die "PostgreSQL $shown is older than 15, which slonbase needs. $PG_ADVICE"
     note "PostgreSQL $shown is running."
 
     say "Creating the database role and database"
