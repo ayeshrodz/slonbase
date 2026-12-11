@@ -691,65 +691,103 @@ pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, 
     }
 }
 
-/// The keys of the files that the records `ids` of a collection name in their file fields as
-/// they are stored now, by id; a record that is not there has no entry. `None` when the
-/// collection is not among the ones installed: that is not known, and not the same as absent (a
-/// cache that doesn't have it yet says nothing of its records).
-pub(crate) async fn stored_file_keys(
+/// Takes, until `tx` ends, the lock of a record's files: a write takes it before it stores
+/// files for the record, and [`remove_deleted`] while it reads what to keep and removes the
+/// rest, so a removal can't take the files of a record made again with the same id meanwhile.
+pub(crate) async fn lock_record_files(
+    tx: &impl deadpool_postgres::GenericClient,
+    collection_id: &str,
+    record_id: &str,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!("slonbase.files:{collection_id}/{record_id}")],
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Removes the files of deleted records (collection id, record id), except the ones a record
+/// that is there now names (made again with the same id, or put back by SQL). What can't be
+/// told is left: a collection the installed ones don't have yet, or a read that failed, removes
+/// nothing. Each record is read and cleared under its lock (see [`lock_record_files`]): a write
+/// that stores a file for it meanwhile is waited for, and its file kept.
+pub(crate) async fn remove_deleted<'a>(
+    core: &Core,
+    records: impl IntoIterator<Item = &'a (String, String)>,
+) {
+    let mut seen = HashSet::new();
+    for (collection_id, record_id) in records {
+        if !seen.insert((collection_id, record_id)) {
+            continue;
+        }
+        if let Err(err) = remove_deleted_one(core, collection_id, record_id).await {
+            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+        }
+    }
+}
+
+async fn remove_deleted_one(
     core: &Core,
     collection_id: &str,
-    ids: &[String],
-) -> anyhow::Result<Option<HashMap<String, Vec<String>>>> {
+    record_id: &str,
+) -> anyhow::Result<()> {
     let registry = core.registry();
     let Some(c) = registry.get(collection_id) else {
-        return Ok(None);
+        return Ok(());
     };
     let wanted: Vec<&crate::collections::model::Field> = c
         .fields
         .iter()
-        .filter(|f| f.name == "id" || matches!(f.kind, FieldKind::File(_)))
+        .filter(|f| matches!(f.kind, FieldKind::File(_)))
         .collect();
-    let client = core
+    let mut client = core
         .db()
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
-    let rows = client
-        .query(
+    let tx = client.transaction().await?;
+    lock_record_files(&tx, collection_id, record_id).await?;
+    let row = if wanted.is_empty() {
+        None
+    } else {
+        tx.query_opt(
             &format!(
-                "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = ANY($1::text[])",
+                "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = $1::text",
                 store::select_list(&wanted),
                 crate::collections::schema::table_ref(&c.name)
             ),
-            &[&ids],
+            &[&record_id],
         )
-        .await?;
-    let mut found = HashMap::new();
-    for row in &rows {
+        .await?
+    };
+    let mut keep = Vec::new();
+    if let Some(row) = &row {
         let values = store::row_values(&wanted, row);
-        let Some(id) = values.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let mut keys = Vec::new();
         for field in &wanted {
-            if !matches!(field.kind, FieldKind::File(_)) {
-                continue;
-            }
             let names: Vec<&str> = match values.get(&field.name) {
                 Some(Value::String(name)) => vec![name.as_str()],
                 Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
                 _ => Vec::new(),
             };
-            keys.extend(
+            keep.extend(
                 names
                     .into_iter()
                     .filter(|name| !name.is_empty())
-                    .map(|name| file_key(collection_id, id, name)),
+                    .map(|name| file_key(collection_id, record_id, name)),
             );
         }
-        found.insert(id.to_string(), keys);
     }
-    Ok(Some(found))
+    let prefix = record_prefix(collection_id, record_id);
+    let storage = core.storage();
+    if keep.is_empty() {
+        storage.delete_prefix(&prefix).await?;
+    } else {
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        storage.delete_prefix_except(&prefix, &keep).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.

@@ -2766,3 +2766,88 @@ async fn a_field_changed_in_a_transaction_doesnt_leave_stale_prepared_statements
     assert!(after.iter().all(|n| *n == 0), "statements kept: {after:?}");
     reads(app.clone()).await;
 }
+
+/// Pauses the create of a `papers` record noted "pause" after its file is stored.
+const PAUSED_CREATE: &str = r#"
+onRecordCreateExecute((e) => {
+  if (e.record.get("note") === "pause") {
+    $app.db().newQuery("SELECT pg_sleep(1.5)").execute();
+  }
+  e.next();
+}, "papers");
+"#;
+
+/// Creates a `papers` record with this id, note and file, from a multipart body.
+async fn create_paper(
+    app: &std::sync::Arc<slonbase::app::App>,
+    bearer: &str,
+    id: &str,
+    note: &str,
+    file: &str,
+) -> (StatusCode, serde_json::Value) {
+    let (content_type, body) = multipart(
+        &[("id", id), ("note", note)],
+        &[("doc", file, b"content".as_slice())],
+    );
+    let (status, _, bytes) = raw_request(
+        app,
+        "POST",
+        "/api/collections/papers/records",
+        &[
+            ("authorization", bearer),
+            ("content-type", content_type.as_str()),
+        ],
+        body,
+    )
+    .await;
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// The delete of a record doesn't remove the file of a record made again with its id while the
+/// files of the old one are removed (#300).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_made_again_with_the_id_of_a_deleted_one_keeps_its_file() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = app_with(&tdb, PAUSED_CREATE, 2, 0, 0, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "name": "papers",
+            "fields": [
+                { "name": "note", "type": "text" },
+                { "name": "doc", "type": "file", "maxSelect": 1 },
+            ],
+        }),
+    )
+    .await;
+    let bearer = format!("Bearer {token}");
+    let id = "samepaperid0001";
+    let (status, old) = create_paper(&app, &bearer, id, "old", "old.txt").await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    // the new record's file is stored, and its create waits
+    let made = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move { create_paper(&app, &bearer, id, "pause", "new.txt").await }
+    });
+    while stored_files(&dir).len() < 2 {
+        assert!(!made.is_finished(), "{:?}", made.await);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let (status, res) = request(
+        &app,
+        "DELETE",
+        &format!("/api/collections/papers/records/{id}"),
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, new) = made.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{new}");
+    let name = new["doc"].as_str().unwrap();
+    let stored = stored_files(&dir);
+    assert_eq!(stored, [name.to_string()], "the new record names {name}");
+}

@@ -1694,3 +1694,66 @@ async fn a_project_under_a_path_sends_no_hsts() {
     assert_eq!(hsts("/api/health", "shop.example.com").await, full);
     assert_eq!(hsts("/_/", "shop.example.com").await, full);
 }
+
+/// A restarted project whose start takes longer than the restart waits goes on starting, and
+/// serves once it is ready (#304).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_restart_goes_on_starting() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let (status, project) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "blog", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    // the project's migrations wait for the schema lock, held for longer than the restart waits
+    let project_url =
+        tdb.url
+            .replacen(&format!("/{}", tdb.name), &format!("/{}_blog", tdb.name), 1);
+    let (client, connection) = tokio_postgres::connect(&project_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .execute(
+            "SELECT pg_advisory_lock($1)",
+            &[&slonbase::migrations::SCHEMA_LOCK_KEY],
+        )
+        .await
+        .unwrap();
+    app.projects()
+        .restart_wait_ms
+        .store(200, std::sync::atomic::Ordering::Relaxed);
+    let (status, _) = request(&app, "POST", "/api/projects/blog/restart", &admin, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request(&app, "GET", "/p/blog/api/health", &[], None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    client
+        .execute(
+            "SELECT pg_advisory_unlock($1)",
+            &[&slonbase::migrations::SCHEMA_LOCK_KEY],
+        )
+        .await
+        .unwrap();
+    assert!(
+        eventually(
+            async || request(&app, "GET", "/p/blog/api/health", &[], None)
+                .await
+                .0
+                == StatusCode::OK
+        )
+        .await,
+        "the restarted project never became ready"
+    );
+    tdb.drop_db().await;
+}

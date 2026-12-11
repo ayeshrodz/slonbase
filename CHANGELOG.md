@@ -31,6 +31,17 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A project restart that takes longer than 30 seconds goes on starting (#304).** The restart
+  waited for the new app's start for 30 seconds and then dropped it, so a project whose start was
+  slow (a long migration, a database that answered late) stayed "starting" (503) until the next
+  restart. The start now runs in a task of its own and goes on after the wait. The old app's idle
+  connections are also closed once the new one takes over.
+- **A record made again with the id of one just deleted keeps its files (#300).** The files of a
+  deleted record are removed after the delete commits, except the ones a record there by then
+  names. A create with the same id that stored its upload before that read and committed after it
+  lost the upload. A write that stores files now holds a lock on the record until it commits, and
+  the removal takes it before it reads what to keep.
+
 - **The installer no longer leaves PostgreSQL 14 installed.** On a system whose PostgreSQL package
   is older than 15 (Ubuntu 22.04 gives 14), `install.sh` installed it and then stopped at its
   version check. It now looks up the version first, and stops before installing anything, with

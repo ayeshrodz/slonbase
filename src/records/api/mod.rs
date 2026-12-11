@@ -582,14 +582,6 @@ pub async fn truncate(
     tx.commit().await.map_err(db_error)?;
     Hooks::committed(&core, walk.changes);
 
-    for (collection_id, record_id) in &walk.visited {
-        if let Err(err) = core
-            .storage()
-            .delete_prefix(&files::record_prefix(collection_id, record_id))
-            .await
-        {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
-        }
-    }
+    files::remove_deleted(&core, &walk.visited).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

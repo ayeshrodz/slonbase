@@ -159,41 +159,9 @@ impl FileEffects {
                     files::remove_replaced(core, collection_id, record_id, names).await;
                 }
                 // the files of every deleted record (including cascades), except the ones a record
-                // that is there after the commit names (made again in the call, or put back by
-                // SQL that ran in it). What can't be told is left: a collection the installed ones
-                // don't have yet, or a read that failed, removes nothing.
-                let mut by_collection: Vec<(&String, Vec<String>)> = Vec::new();
-                for (collection_id, record_id) in &self.deleted_records {
-                    match by_collection.iter_mut().find(|(c, _)| *c == collection_id) {
-                        Some((_, ids)) if !ids.contains(record_id) => ids.push(record_id.clone()),
-                        Some(_) => {}
-                        None => by_collection.push((collection_id, vec![record_id.clone()])),
-                    }
-                }
-                for (collection_id, ids) in by_collection {
-                    let stored = match files::stored_file_keys(core, collection_id, &ids).await {
-                        Ok(Some(stored)) => stored,
-                        Ok(None) => continue,
-                        Err(err) => {
-                            tracing::warn!(error = %format!("{err:#}"), "failed to read the records whose files are removed");
-                            continue;
-                        }
-                    };
-                    for record_id in &ids {
-                        let prefix = files::record_prefix(collection_id, record_id);
-                        let storage = core.storage();
-                        let removed = match stored.get(record_id) {
-                            None => storage.delete_prefix(&prefix).await,
-                            Some(keys) => {
-                                let keep: Vec<&str> = keys.iter().map(String::as_str).collect();
-                                storage.delete_prefix_except(&prefix, &keep).await
-                            }
-                        };
-                        if let Err(err) = removed {
-                            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
-                        }
-                    }
-                }
+                // that is there after the commit names (made again, or put back by SQL that ran in
+                // the call)
+                files::remove_deleted(core, &self.deleted_records).await;
                 // SQL run in the transaction may have written records too (`$app.db()` in a
                 // hook): they're read and announced at once, not on the reader's timer
                 core.realtime.maybe_written();
@@ -379,6 +347,12 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     }
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, false).await?;
+    if !file_plan.new.is_empty() {
+        let id = values.get("id").and_then(Value::as_str).unwrap_or_default();
+        files::lock_record_files(tx, &c.id, id)
+            .await
+            .map_err(db_error)?;
+    }
     files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
 
     let given = hook_view(c, &values);
@@ -654,6 +628,11 @@ pub(super) async fn update_checked(
     }
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, email_changed).await?;
+    if !file_plan.new.is_empty() {
+        files::lock_record_files(tx, &c.id, id)
+            .await
+            .map_err(db_error)?;
+    }
     files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
     effects
         .replaced
