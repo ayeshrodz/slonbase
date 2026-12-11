@@ -173,7 +173,14 @@ export function Callout({ kind = "info", icon, children }) {
 export function CopyButton({ text, label = "Copy", size = "sm" }) {
   const [done, setDone] = useState(false);
   const timer = useRef();
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    },
+    []
+  );
   return html`<${IconButton}
     size=${size}
     icon=${done ? "check" : "copy"}
@@ -189,6 +196,8 @@ export function CopyButton({ text, label = "Copy", size = "sm" }) {
         toast.error("Couldn't copy: the browser refused access to the clipboard.");
         return;
       }
+      // the button may have gone while the copy was pending
+      if (!mounted.current) return;
       setDone(true);
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setDone(false), 1400);

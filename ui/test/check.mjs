@@ -334,6 +334,21 @@ for (const theme of ["light", "dark"]) {
       if (unhandled) out.push("CopyButton: the clipboard's refusal is an unhandled rejection");
       window.removeEventListener("unhandledrejection", onUnhandled);
       unmountCopy();
+      // a copy still pending when the button goes: nothing is scheduled once it completes
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => wait(50) } });
+      const unmountPending = mount(html`<${ui.CopyButton} text="x" />`);
+      await wait(50); // (its effects run after the first paint, as before any real click)
+      document.querySelector(".icon-btn[aria-label=Copy]").click();
+      unmountPending();
+      const schedule = window.setTimeout;
+      let lateTimers = 0;
+      window.setTimeout = (fn, ms, ...rest) => {
+        if (ms === 1400) lateTimers++;
+        return schedule(fn, ms, ...rest);
+      };
+      await wait(100);
+      window.setTimeout = schedule;
+      if (lateTimers) out.push("CopyButton: a copy that completed after the button went scheduled its reset timer");
       if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
       else delete navigator.clipboard;
 
