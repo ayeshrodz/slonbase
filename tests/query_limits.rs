@@ -155,3 +155,88 @@ async fn a_javascript_migration_is_not_bounded() {
     );
     tdb.drop_db().await;
 }
+
+/// A collection saved in a hook's transaction may wait for the schema lock behind a long change,
+/// and build its indexes, however long that takes; the transaction's other statements stay
+/// bounded.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_schema_change_in_a_hook_transaction_is_not_bounded() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks.path().join("main.pb.js"),
+        r#"routerAdd("POST", "/api/js/schema-then-sleep", (e) => {
+  let slept = "";
+  $app.runInTransaction((txApp) => {
+    txApp.save(new Collection({ name: "made_in_tx" }));
+    try {
+      txApp.db().newQuery("SELECT pg_sleep(2)").execute();
+      slept = "ran";
+    } catch (err) {
+      slept = String(err);
+    }
+  });
+  e.json(200, { slept });
+});"#,
+    )
+    .unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &slonbase::config::HooksConfig {
+            dir: hooks.path().to_path_buf(),
+            pool_size: 2,
+            watch: false,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, token, _dir) = ready_app_with_file_and(&tdb, ONE_SECOND, ext).await;
+    // another change holds the schema lock for longer than the timeout
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .execute(
+            "SELECT pg_advisory_lock($1)",
+            &[&slonbase::migrations::SCHEMA_LOCK_KEY],
+        )
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        client
+            .execute(
+                "SELECT pg_advisory_unlock($1)",
+                &[&slonbase::migrations::SCHEMA_LOCK_KEY],
+            )
+            .await
+            .unwrap();
+    });
+    let (status, res) = request(&app, "POST", "/api/js/schema-then-sleep", &[], None).await;
+    release.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(
+        res["slept"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("statement timeout"),
+        "{res}"
+    );
+    let bearer = format!("Bearer {token}");
+    let (status, made) = request(
+        &app,
+        "GET",
+        "/api/collections/made_in_tx",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    tdb.drop_db().await;
+}

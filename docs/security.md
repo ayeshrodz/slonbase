@@ -253,7 +253,8 @@ Found by reviews, and what they mean in practice:
 - **A query time limit.** A view that is slow to read, or a heavy filter, would run until it ends
   and hold a pooled connection meanwhile: `database.statement_timeout` ends a statement after 30
   seconds by default, answered `503`. The work that takes as long as the data is large is exempt:
-  migrations (JavaScript ones too), schema changes (index builds), imports, backups, restores,
+  migrations (JavaScript ones too), schema changes (index builds, in a hook's transaction too),
+  imports, backups, restores,
   emptying a collection and the hourly cleanups. A wait for a lock counts too: while a schema
   change rebuilds a table, a request that reads it fails after 30 seconds instead of waiting
   for the change to end. Set it to `0` for no limit, or higher if a view legitimately reads for

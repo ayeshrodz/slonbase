@@ -1923,6 +1923,8 @@ async fn heartbeat(core: &Core) {
 /// (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
+    // held by the cleanup that runs, so the next one is skipped until it ends
+    let cleaning = Arc::new(tokio::sync::Mutex::new(()));
     let stop = core.realtime.stop_listening.clone();
     let delivery = spawn_delivery(weak.clone());
     spawn_poller(weak.clone(), delivery);
@@ -2049,15 +2051,16 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                         // idle connections are let go (many projects, many instances: each pool
                                         // would otherwise keep what it once needed)
                                         core.db().release_idle(IDLE_CONNECTION);
-                                        crate::jobs::prune_hourly(&core).await;
-                                        let max_days = core.settings().logs.max_days;
-                                        if max_days > 0 {
-                                            if let Err(err) = crate::logs::cleanup(&core.pool, max_days, core.settings().logs.max_rows).await {
-                                                tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
-                                            }
-                                        }
-                                        if let Err(err) = prune_expired(&core).await {
-                                            tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
+                                        // (off the listener's task: a cleanup has no time limit, and one that
+                                        // waits for a lock must not hold up notifications and the schedule)
+                                        if let Ok(turn) = cleaning.clone().try_lock_owned() {
+                                            let cleaner = weak.clone();
+                                            tokio::spawn(async move {
+                                                let _turn = turn;
+                                                if let Some(core) = cleaner.upgrade() {
+                                                    clean_up(&core).await;
+                                                }
+                                            });
                                         }
                                     }
                                 }
@@ -2100,6 +2103,20 @@ mod tests {
         for bad in ["", "/x", "posts/", "posts/a/b", "posts?options=notjson"] {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
+    }
+}
+
+/// The periodic cleanups: old job runs, old logs (with `logs.max_days`) and expired rows.
+async fn clean_up(core: &Core) {
+    crate::jobs::prune_hourly(core).await;
+    let logs = core.settings().logs.clone();
+    if logs.max_days > 0 {
+        if let Err(err) = crate::logs::cleanup(&core.pool, logs.max_days, logs.max_rows).await {
+            tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
+        }
+    }
+    if let Err(err) = prune_expired(core).await {
+        tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
     }
 }
 

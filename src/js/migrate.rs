@@ -302,15 +302,23 @@ impl TxContext {
         let key = self.core.secrets_key_owned();
         let stored = self.run(handle, move |tx, _| {
             Box::pin(async move {
+                // (another schema change may hold the lock for as long as it takes)
+                let bound = crate::db::lift_statement_timeout(tx)
+                    .await
+                    .map_err(db_error)?;
                 tx.execute(
                     "SELECT pg_advisory_xact_lock($1)",
                     &[&crate::migrations::SCHEMA_LOCK_KEY],
                 )
                 .await
                 .map_err(internal)?;
-                crate::collections::store::load_with(tx, key.as_deref())
+                let stored = crate::collections::store::load_with(tx, key.as_deref())
                     .await
-                    .map_err(internal)
+                    .map_err(internal)?;
+                crate::db::restore_statement_timeout(tx, &bound)
+                    .await
+                    .map_err(db_error)?;
+                Ok(stored)
             })
         })?;
         let mut state = self.state.lock().expect("state lock");
@@ -656,7 +664,11 @@ pub(super) fn call_in_tx(
             let key = ctx.core.secrets_key_owned();
             let imported = ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
-                    crate::collections::tx::import(
+                    // (it may build an index on, or rewrite, a large table)
+                    let bound = crate::db::lift_statement_timeout(tx)
+                        .await
+                        .map_err(db_error)?;
+                    let imported = crate::collections::tx::import(
                         tx,
                         &registry,
                         items,
@@ -665,7 +677,11 @@ pub(super) fn call_in_tx(
                         key.as_deref(),
                         None,
                     )
-                    .await
+                    .await?;
+                    crate::db::restore_statement_timeout(tx, &bound)
+                        .await
+                        .map_err(db_error)?;
+                    Ok(imported)
                 })
             })?;
             let saved = imported.saved.first().map(|c| collection_json(c));
@@ -679,7 +695,15 @@ pub(super) fn call_in_tx(
             let key = ctx.core.secrets_key_owned();
             let (registry, deleted) = ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
-                    crate::collections::tx::delete(tx, &registry, &id, key.as_deref()).await
+                    let bound = crate::db::lift_statement_timeout(tx)
+                        .await
+                        .map_err(db_error)?;
+                    let deleted =
+                        crate::collections::tx::delete(tx, &registry, &id, key.as_deref()).await?;
+                    crate::db::restore_statement_timeout(tx, &bound)
+                        .await
+                        .map_err(db_error)?;
+                    Ok(deleted)
                 })
             })?;
             ctx.collections_saved(registry, vec![deleted], Vec::new());

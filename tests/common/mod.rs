@@ -304,6 +304,16 @@ pub async fn ready_app_with_file(
     ready_app_from(tdb, toml, slonbase::Extensions::default(), |_| {}).await
 }
 
+/// [`ready_app`] started from a configuration file with this content, with hooks and routes.
+#[allow(dead_code)]
+pub async fn ready_app_with_file_and(
+    tdb: &TestDb,
+    toml: &str,
+    extensions: slonbase::Extensions,
+) -> (Arc<App>, String, tempfile::TempDir) {
+    ready_app_from(tdb, toml, extensions, |_| {}).await
+}
+
 async fn ready_app_from(
     tdb: &TestDb,
     toml: &str,

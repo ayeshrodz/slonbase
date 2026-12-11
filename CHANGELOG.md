@@ -28,7 +28,8 @@ changes, listed in its **Upgrading** section.
 - **A statement ends after 30 seconds by default (#220).** `database.statement_timeout` was `0`
   (no limit), so a client's heavy filter (two `@collection` lookups without conditions of their
   own, on large tables) could hold a pooled connection, and the database's CPU, until it ended.
-  It is now `30`. Migrations (JavaScript ones too), schema changes (index builds), imports of a
+  It is now `30`. Migrations (JavaScript ones too), schema changes (index builds, also those a
+  hook makes in `$app.runInTransaction`, whose other statements stay bounded), imports of a
   schema or of PocketBase data, backups, restores, emptying a collection and the hourly cleanups
   are exempt. A request whose statement is ended is answered `503` ("The database took too long
   to answer this request.") and logged as a warning, not as an internal error. A wait for a lock
