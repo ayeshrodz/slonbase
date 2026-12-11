@@ -25,9 +25,18 @@ changes, listed in its **Upgrading** section.
   the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
   versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
   15+ now.
+- **The installer installs a local package file without its recommended packages on Debian and
+  Ubuntu.** A `.deb` given with `SLONBASE_PACKAGE` brought in the packages it recommends, so on
+  Ubuntu 22.04 PostgreSQL 14; the installer installs PostgreSQL itself, when it is wanted.
 
 ### Fixed
 
+- **The installer no longer leaves PostgreSQL 14 installed.** On a system whose PostgreSQL package
+  is older than 15 (Ubuntu 22.04 gives 14), `install.sh` installed it and then stopped at its
+  version check. It now looks up the version first, and stops before installing anything, with
+  the same advice (PostgreSQL's own repository, or `SLONBASE_DATABASE_URL`). The `.deb` and
+  `.rpm` now recommend PostgreSQL 15 or newer, so `apt install slonbase` on Ubuntu 22.04 no longer
+  pulls in 14.
 - **`$app.runInTransaction` in a hook runs `fn` in one transaction.** It only called `fn`, so
   each save committed on its own and an error after the first left it saved. Now the writes
   commit together, or roll back when `fn` throws. The model hooks of a save in it run their

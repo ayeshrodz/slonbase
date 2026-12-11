@@ -242,6 +242,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { image: "ubuntu:22.04", format: deb }
           - { image: "ubuntu:24.04", format: deb }
           - { image: "debian:trixie", format: deb }
           - { image: "fedora:42", format: rpm }
