@@ -10,6 +10,15 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **An update converts the row as it was once, in the realtime trigger (#310).** The trigger that
+  writes realtime events converted the old row to JSON twice to tell a secret-only update, and
+  once per column when it listed the changed columns for `record.updated` automations. It does it
+  once (migration 28).
+- **The command center reads the logs once per installation (#236).** `GET
+  /api/projects/overview` scanned the last 24 hours of logs three times per project (the totals
+  and latency, the requests per minute, the requests per hour). One pass now gives the same
+  figures, so a busy fleet is less likely to pass the overview's 4 s limit and show a healthy
+  project as degraded.
 - **A write keeps the cached list totals of the other collections (#236).** A list's total
   was counted again after any write to any collection, so a busy collection (sessions, events)
   had every other list count all its rows on each request. Each collection now has its own
