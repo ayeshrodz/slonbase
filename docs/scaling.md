@@ -155,7 +155,9 @@ works behind **PgBouncer in transaction mode** (1.21 or newer) when you do two t
   work across transactions, and `ignore_startup_parameters = extra_float_digits,options`;
 - give slonbase a **direct** connection for its listeners: `--database-listen-url` (or
   `SLONBASE_DATABASE_LISTEN_URL`, or `database.listen_url`) pointing at the same server without
-  the pooler. `LISTEN` needs a session, which a transaction pooler cannot give.
+  the pooler. `LISTEN` needs a session, which a transaction pooler cannot give. It is also how a
+  hook transaction that passed `hooks.db_wait_seconds` is ended: the pooler may be full, by the
+  very requests that wait for it.
 
 slonbase sends `database.statement_timeout` as a startup option, which PgBouncer drops with that
 setting. Set it on slonbase's role instead, so it still applies (slonbase warns at startup when it

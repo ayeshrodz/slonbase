@@ -203,6 +203,10 @@ impl Core {
             .max_connections
             .saturating_sub(core.pool.status().max_size)
             .min(config.database.job_reserve());
+        if let Some(direct) = &config.database.listen_url {
+            core.connections
+                .set_direct(crate::db::manager(direct, &config.database)?);
+        }
         if reserve > 0 {
             let mut jobs_db = config.database.clone();
             jobs_db.max_connections = reserve;

@@ -396,7 +396,9 @@ pub struct DatabaseConfig {
     pub max_connections: usize,
     /// A direct (or session-mode) connection URL for `LISTEN/NOTIFY`, when `url` points at a
     /// pooler in transaction mode (PgBouncer, say), which can't carry `LISTEN`. Defaults to `url`.
-    /// Only used for databases on the same server as `url`, never for a connected project.
+    /// Also used to end the session of a hook transaction that ran out of time, which the pooler
+    /// may have no free connection for. Only used for databases on the same server as `url`,
+    /// never for a connected project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen_url: Option<String>,
     /// Seconds after which PostgreSQL ends a statement of slonbase's connections (0: never; 30

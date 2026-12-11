@@ -153,8 +153,10 @@ while they run, and requests have the others, so neither waits for the other in 
 
 **Behind a pooler:** a transaction-mode pooler (PgBouncer `pool_mode = transaction`, version 1.21
 or newer, with `max_prepared_statements` set) can carry the queries but not `LISTEN`. Set
-`database.listen_url` to a direct (or session-mode) URL for the same database, and the listeners
-use it while everything else goes through `database.url`. Without it the instances stop hearing
+`database.listen_url` to a direct (or session-mode) URL for the same database: the listeners use
+it, and so does ending the session of a hook transaction that passed `hooks.db_wait_seconds`
+(the pooler may have no free connection for that; `database.url` is tried when the direct one
+can't end it). Everything else goes through `database.url`. Without it the instances stop hearing
 each other, and Health shows a **sync** error saying so. See the [scaling guide](scaling.md#d-several-instances-behind-pgbouncer).
 
 ### Server logging
