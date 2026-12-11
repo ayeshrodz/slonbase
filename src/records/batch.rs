@@ -32,6 +32,15 @@ use crate::hooks::{DataEvent, RecordRequestEvent};
 /// The default and maximum body size (PocketBase's default).
 pub(crate) const MAX_BODY: u64 = 128 << 20;
 
+/// The most bytes a batch's body may have: `batch.max_body_size` (0: [`MAX_BODY`]), never more
+/// than [`MAX_BODY`].
+pub(crate) fn body_limit(settings: &crate::settings::Batch) -> u64 {
+    match settings.max_body_size {
+        0 => MAX_BODY,
+        size => size.min(MAX_BODY),
+    }
+}
+
 enum Action {
     Create,
     Upsert,
@@ -216,10 +225,7 @@ pub async fn batch(
     if !settings.enabled || settings.max_requests == 0 {
         return Err(ApiError::forbidden("Batch requests are not allowed."));
     }
-    let max_body = match settings.max_body_size {
-        0 => MAX_BODY,
-        size => size.min(MAX_BODY),
-    };
+    let max_body = body_limit(&settings);
     let length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

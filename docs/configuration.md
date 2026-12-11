@@ -397,7 +397,8 @@ templates) as PocketBase does, and slonbase's `{APP_LOGO}` (the logo, or the nam
 `{APP_LOGO_URL}`, `{ACCENT}` and `{RECORD:field}` (the recipient's fields: escaped in the body,
 and in a subject as plain text on one line, at most 200 characters; hidden fields stay empty).
 
-**Uploads.** A request is at most `security.maxUploadMb` (128 MB; backup uploads have no limit).
+**Uploads.** A request is at most `security.maxUploadMb` (128 MB; backup uploads have no limit,
+and a batch is held to its own limit, `batch.maxBodySize`).
 The files of a form are held in memory while the record is saved, so slonbase bounds that
 memory: a file larger than the biggest limit of the collection's file fields is read and dropped
 as it arrives, and not held whole (it fails its field's size check with the same error as
@@ -424,7 +425,7 @@ says which rate-limit rule a request would meet.
 **CORS.** Pages on any site may call the API, as with PocketBase (`security.allowedOrigins` is
 `["*"]`). List origins (`https://app.example.com`) to allow only those; an empty list allows
 none, so browsers only call the API from its own address. **Maintenance** answers `503` with
-your message to everyone but superusers and `/api/health`.
+your message to everyone but superusers (signed in, or with an API key) and `/api/health`.
 
 Secrets (the SMTP password, S3 secrets, OAuth2 client secrets) are never returned by the API.
 `POST /api/settings/test/email` and `POST /api/settings/test/s3` check the mail and S3 settings.

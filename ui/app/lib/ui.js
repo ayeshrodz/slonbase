@@ -10,6 +10,8 @@ import {
   cx,
   useClickOutside,
   render,
+  createContext,
+  useContext,
 } from "./core.js";
 import { Icon } from "./icons.js";
 
@@ -170,16 +172,35 @@ export function Callout({ kind = "info", icon, children }) {
 
 export function CopyButton({ text, label = "Copy", size = "sm" }) {
   const [done, setDone] = useState(false);
+  const timer = useRef();
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    },
+    []
+  );
   return html`<${IconButton}
     size=${size}
     icon=${done ? "check" : "copy"}
     label=${done ? "Copied" : label}
     class=${done ? "copy-ok" : ""}
-    onClick=${(e) => {
+    onClick=${async (e) => {
       e.stopPropagation();
-      navigator.clipboard && navigator.clipboard.writeText(text);
+      try {
+        // no clipboard outside a secure context (plain http), and the browser may refuse
+        if (!navigator.clipboard) throw new Error("no clipboard");
+        await navigator.clipboard.writeText(text);
+      } catch {
+        toast.error("Couldn't copy: the browser refused access to the clipboard.");
+        return;
+      }
+      // the button may have gone while the copy was pending
+      if (!mounted.current) return;
       setDone(true);
-      setTimeout(() => setDone(false), 1400);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setDone(false), 1400);
     }}
   />`;
 }
@@ -216,8 +237,26 @@ export function useAutofocus(ref) {
   }, []);
 }
 
-export function Modal({ onClose, size = "", children, dismissable = true, labelledBy }) {
+// the open modals, the last on top: only the top one answers Escape, and the page under them
+// scrolls again once none is left
+const openModals = [];
+
+// a modal's title (SheetHead) tells the modal its id, so each dialog is labelled by its own
+const SheetTitle = createContext(null);
+let titles = 0;
+const useTitleId = () => {
+  const id = useRef();
+  if (!id.current) id.current = `sheet-title-${++titles}`;
+  return id.current;
+};
+
+export function Modal({ onClose, size = "", children, dismissable = true }) {
   const [closing, setClosing] = useState(false);
+  const titleId = useTitleId();
+  // how many titles are mounted (one can replace another in the same render)
+  const [titles, setTitles] = useState(0);
+  const sheet = useRef({ id: titleId, titleMounted: (n) => setTitles((count) => count + n) }).current;
+  const self = useRef({}).current;
   const sheetRef = useRef();
   useAutofocus(sheetRef);
   const close = () => {
@@ -227,35 +266,56 @@ export function Modal({ onClose, size = "", children, dismissable = true, labell
   };
   useEffect(() => {
     const fn = (e) => {
-      if (e.key === "Escape" && dismissable) {
+      if (e.key === "Escape" && dismissable && openModals[openModals.length - 1] === self) {
         e.stopPropagation();
         close();
       }
     };
     window.addEventListener("keydown", fn);
+    return () => window.removeEventListener("keydown", fn);
+  }, [dismissable]);
+  useEffect(() => {
+    openModals.push(self);
     document.body.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", fn);
-      document.body.style.overflow = "";
+      openModals.splice(openModals.indexOf(self), 1);
+      if (!openModals.length) document.body.style.overflow = "";
     };
-  }, [dismissable]);
+  }, []);
   return html`<${Portal}>
     <div
       class=${cx("backdrop", { closing, "at-side": size === "drawer" })}
       onMouseDown=${(e) => dismissable && e.target === e.currentTarget && close()}
     >
-      <div class=${cx("sheet", size)} ref=${sheetRef} role="dialog" aria-modal="true" aria-labelledby=${labelledBy}>
-        ${typeof children === "function" ? children(close) : children}
+      <div
+        class=${cx("sheet", size)}
+        ref=${sheetRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby=${titles > 0 ? titleId : undefined}
+      >
+        <${SheetTitle.Provider} value=${sheet}>
+          ${typeof children === "function" ? children(close) : children}
+        </${SheetTitle.Provider}>
       </div>
     </div>
   </${Portal}>`;
 }
 
 export function SheetHead({ title, subtitle, icon, onClose, children }) {
+  const sheet = useContext(SheetTitle);
+  // the id of a title outside any modal (made in a modal too: hooks can't be skipped)
+  const ownId = useTitleId();
+  const id = sheet ? sheet.id : ownId;
+  useLayoutEffect(() => {
+    if (!sheet) return;
+    sheet.titleMounted(1);
+    return () => sheet.titleMounted(-1);
+  }, [sheet]);
   return html`<div class="sheet-head">
     ${icon && html`<div class="field-type-badge"><${Icon} name=${icon} /></div>`}
     <div class="grow">
-      <h2 id="sheet-title">${title}</h2>
+      <h2 id=${id}>${title}</h2>
       ${subtitle && html`<div class="small muted">${subtitle}</div>`}
     </div>
     ${children}
@@ -335,8 +395,13 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
   return new Promise((resolve) => {
     const host = document.createElement("div");
     document.body.appendChild(host);
-    const done = (value) => {
-      resolve(value);
+    // answered at once (the action can start), removed once the exit animation has played
+    // (Modal calls onClose then); Escape and the backdrop answer false
+    let removed = false;
+    const remove = () => {
+      if (removed) return;
+      removed = true;
+      resolve(false);
       setTimeout(() => {
         render(null, host);
         host.remove();
@@ -344,9 +409,8 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
     };
     function Confirm() {
       const [text, setText] = useState("");
-      const [answer, setAnswer] = useState(null);
       const ok = !typed || text === typed;
-      return html`<${Modal} size="narrow" onClose=${() => done(answer === true)}>
+      return html`<${Modal} size="narrow" onClose=${remove}>
         ${(close) => html`
           <div class="sheet-body stack">
             <div class="row top">
@@ -366,7 +430,7 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
           <div class="sheet-foot">
             <span class="spacer"></span>
             <${Button} variant="ghost" onClick=${() => {
-              setAnswer(false);
+              resolve(false);
               close();
             }}>Cancel</${Button}>
             <${Button}
@@ -374,8 +438,7 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
               disabled=${!ok}
               autofocus=${!typed}
               onClick=${() => {
-                setAnswer(true);
-                done(true);
+                resolve(true);
                 close();
               }}
             >${confirm}</${Button}>
