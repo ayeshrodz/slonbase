@@ -311,3 +311,91 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
     assert_eq!(list_total("notes").await, 2);
     tdb.drop_db().await;
 }
+
+/// Deleting an auth record drops the cached totals of its OAuth2 links, which go with it, before
+/// the delete answers.
+#[tokio::test]
+async fn deleting_an_account_drops_the_total_of_its_links() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let admin = Some(admin.as_str());
+    let (status, users) = call(
+        &app,
+        admin,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "users", "type": "auth", "createRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{users}");
+    let client = tdb.pool().get().await.unwrap();
+    let links = || async {
+        let (status, res) = call(
+            &app,
+            admin,
+            "GET",
+            "/api/collections/_externalAuths/records?perPage=1",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["totalItems"].as_i64().unwrap()
+    };
+    for round in 0..20 {
+        let email = format!("u{round}@example.com");
+        let (status, user) = call(
+            &app,
+            None,
+            "POST",
+            "/api/collections/users/records",
+            Some(json!({
+                "email": email, "password": "password123", "passwordConfirm": "password123",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{user}");
+        let id = user["id"].as_str().unwrap();
+        client
+            .execute(
+                r#"INSERT INTO slonbase."_externalAuths"
+                       (id, "collectionRef", "recordRef", provider, "providerId", created, updated)
+                   VALUES ($1, $2, $3, 'github', $1, now(), now())"#,
+                &[
+                    &format!("link{round:011}"),
+                    &users["id"].as_str().unwrap(),
+                    &id,
+                ],
+            )
+            .await
+            .unwrap();
+        // (the link's insert is counted once the poller reads it)
+        eventually_links(&links, 1).await;
+        let (status, res) = call(
+            &app,
+            admin,
+            "DELETE",
+            &format!("/api/collections/users/records/{id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+        assert_eq!(links().await, 0, "round {round}");
+    }
+    tdb.drop_db().await;
+}
+
+async fn eventually_links<F, Fut>(links: &F, want: i64)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = i64>,
+{
+    for _ in 0..100 {
+        if links().await == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(links().await, want);
+}

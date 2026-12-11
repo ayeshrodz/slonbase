@@ -59,7 +59,8 @@ impl CountCache {
     /// The current generations of a count over `collections` (ids), read before counting
     /// (see the module docs).
     pub fn stamp(&self, collections: &[String]) -> Stamp {
-        // (all data's first: a change of both, read between the two, leaves the stamp old)
+        // (each generation only has to be read before the count: a change after either read
+        // leaves the stamp old)
         let all = self.generation.load(Ordering::Acquire);
         let generations = self.collections.lock().expect("count cache lock");
         Stamp {

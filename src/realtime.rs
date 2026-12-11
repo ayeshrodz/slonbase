@@ -91,12 +91,12 @@ impl Action {
     }
 }
 
-/// Announces a change of collections or settings to all instances.
 /// The notice that data changed where no event says (a `TRUNCATE`, SQL the console ran): the
 /// other instances drop every cached total. It's sent with `changed`, which instances before
-/// 2.8 drop them on (and which only wakes the reader since).
+/// this one drop them on (and which only wakes the reader since).
 pub(crate) const COUNTS_STALE: &str = "counts";
 
+/// Announces a change of collections or settings to all instances.
 pub async fn notify(client: &impl GenericClient, what: &str) -> Result<(), tokio_postgres::Error> {
     client
         .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &what])
@@ -1598,6 +1598,8 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
                 }
                 Err(err) => {
                     every = POLL_EVERY;
+                    // (what was written isn't known, nor where: every total goes)
+                    core.counts.changed();
                     tracing::debug!(error = %format!("{err:#}"), "failed to read new events")
                 }
             }
