@@ -154,6 +154,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "cleanup_indexes",
         sql: include_str!("../migrations/0027_cleanup_indexes.sql"),
     },
+    Migration {
+        version: 28,
+        name: "record_change_old_once",
+        sql: include_str!("../migrations/0028_record_change_old_once.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.

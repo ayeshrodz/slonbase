@@ -10,6 +10,16 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **An update converts the row as it was once, in the realtime trigger (#310).** The trigger that
+  writes realtime events converted the old row to JSON twice to tell a secret-only update, and
+  once per column when it listed the changed columns for `record.updated` automations. It does it
+  once (migration 28).
+- **The command center reads the logs once per installation (#236).** `GET
+  /api/projects/overview` scanned the last 24 hours of logs three times per project (the totals
+  and latency, the requests per minute, the requests per hour). One pass now gives the same
+  figures, so a busy fleet is less likely to pass the overview's 4 s limit and show a healthy
+  project as degraded.
+
 - **A warning when the SQL console's role can be switched back (#217).** With
   `server.sql_console_role` set, `server.sql_console_writes` on and no `server.sql_console_url`,
   a script run in the console can undo the role with `RESET ROLE` or `set_config('role', ...)`.
