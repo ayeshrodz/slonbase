@@ -1923,6 +1923,8 @@ async fn heartbeat(core: &Core) {
 /// (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
+    // held by the cleanup that runs, so the next one is skipped until it ends
+    let cleaning = Arc::new(tokio::sync::Mutex::new(()));
     let stop = core.realtime.stop_listening.clone();
     let delivery = spawn_delivery(weak.clone());
     spawn_poller(weak.clone(), delivery);
@@ -2049,26 +2051,16 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                         // idle connections are let go (many projects, many instances: each pool
                                         // would otherwise keep what it once needed)
                                         core.db().release_idle(IDLE_CONNECTION);
-                                        crate::jobs::prune_hourly(&core).await;
-                                        let max_days = core.settings().logs.max_days;
-                                        if max_days > 0 {
-                                            if let Err(err) = crate::logs::cleanup(&core.pool, max_days, core.settings().logs.max_rows).await {
-                                                tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
-                                            }
-                                        }
-                                        if let Ok(client) = core.db().get().await {
-                                            let _ = client
-                                                .batch_execute(&format!(
-                                                    "{}
-                                     DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
-                                     DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
-                                     DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
-                                     DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
-                                     DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-                                     DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';",
-                                                    crate::events::prune_sql(EVENT_RETENTION_SECS)
-                                                ))
-                                                .await;
+                                        // (off the listener's task: a cleanup has no time limit, and one that
+                                        // waits for a lock must not hold up notifications and the schedule)
+                                        if let Ok(turn) = cleaning.clone().try_lock_owned() {
+                                            let cleaner = weak.clone();
+                                            tokio::spawn(async move {
+                                                let _turn = turn;
+                                                if let Some(core) = cleaner.upgrade() {
+                                                    clean_up(&core).await;
+                                                }
+                                            });
                                         }
                                     }
                                 }
@@ -2112,6 +2104,47 @@ mod tests {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
     }
+}
+
+/// The periodic cleanups: old job runs, old logs (with `logs.max_days`) and expired rows.
+async fn clean_up(core: &Core) {
+    crate::jobs::prune_hourly(core).await;
+    let logs = core.settings().logs.clone();
+    if logs.max_days > 0 {
+        if let Err(err) = crate::logs::cleanup(&core.pool, logs.max_days, logs.max_rows).await {
+            tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
+        }
+    }
+    if let Err(err) = prune_expired(core).await {
+        tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
+    }
+}
+
+/// Deletes what has expired: the rows of instances that stopped, realtime forwards, rate limits,
+/// sent-mail marks, one-time passwords, MFA sessions and realtime events.
+pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    // (a backlog of a day of events may take a while)
+    let tx = client.transaction().await?;
+    tx.batch_execute(&format!(
+            "{};
+             {}
+             DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
+             DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
+             DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
+             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
+             DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
+             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';",
+            crate::db::NO_STATEMENT_TIMEOUT,
+            crate::events::prune_sql(EVENT_RETENTION_SECS)
+        ))
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

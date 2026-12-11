@@ -320,9 +320,30 @@ impl Core {
         if config.database.statement_timeout == 0 && crate::js::has_hook_files(&config.hooks.dir) {
             tracing::warn!(
                 "database.statement_timeout is 0, so a query made by a hook that waits for a \
-                 lock is not stopped; set it (30000 ms is a sensible value) or set \
-                 hooks.db_wait_seconds."
+                 lock is not stopped; set it in seconds (30, the default, is a sensible value) \
+                 or set hooks.db_wait_seconds."
             );
+        }
+        if config.database.statement_timeout > 0 {
+            match crate::db::statement_timeout_dropped(
+                &core.pool,
+                config.database.statement_timeout,
+            )
+            .await
+            {
+                Ok(Some(applied)) => tracing::warn!(
+                    "database.statement_timeout is {} s, but the database applies {applied} ms: \
+                     a pooler in between drops it (PgBouncer with \
+                     ignore_startup_parameters = options). Set it for slonbase's role instead: \
+                     ALTER ROLE <role> SET statement_timeout = '{}s'.",
+                    config.database.statement_timeout,
+                    config.database.statement_timeout
+                ),
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::debug!(error = %format!("{err:#}"), "could not read statement_timeout")
+                }
+            }
         }
         Ok(core)
     }

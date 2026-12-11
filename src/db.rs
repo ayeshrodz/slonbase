@@ -92,6 +92,59 @@ fn require_post_quantum(
     Ok(())
 }
 
+/// Lifts `database.statement_timeout` for the rest of a transaction, for the work a superuser or
+/// the server starts that takes as long as the data is large: migrations (JavaScript ones too),
+/// schema changes (an index build), imports, backups and restores, emptying a collection, and the
+/// hourly cleanups. The bound is for the requests that serve clients (a heavy filter), and it
+/// stays on everywhere else.
+pub const NO_STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = 0";
+
+/// Lifts the statement timeout in `tx` for the work that follows, and returns the one that was
+/// in force, for [`restore_statement_timeout`]: for schema work in a transaction whose other
+/// statements stay bounded (a hook's). A failure in between is undone by rolling back to a
+/// savepoint taken before, which puts the timeout back too.
+pub async fn lift_statement_timeout(
+    tx: &impl deadpool_postgres::GenericClient,
+) -> Result<String, tokio_postgres::Error> {
+    Ok(tx
+        .query_one(
+            "SELECT current_setting('statement_timeout'), \
+                    set_config('statement_timeout', '0', true)",
+            &[],
+        )
+        .await?
+        .get(0))
+}
+
+/// Puts back the statement timeout [`lift_statement_timeout`] returned.
+pub async fn restore_statement_timeout(
+    tx: &impl deadpool_postgres::GenericClient,
+    bound: &str,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "SELECT set_config('statement_timeout', $1, true)",
+        &[&bound],
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The statement timeout the server applies to `pool`'s connections, in milliseconds, when it
+/// isn't `configured` (seconds): a pooler that ignores the `options` startup parameter, such as
+/// PgBouncer with `ignore_startup_parameters = options`, drops the one slonbase sends.
+pub async fn statement_timeout_dropped(pool: &Pool, configured: u64) -> Result<Option<u64>> {
+    let client = pool.get().await.map_err(describe_pool_error)?;
+    let applied: String = client
+        .query_one(
+            "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let applied: u64 = applied.parse()?;
+    Ok((applied != configured * 1000).then_some(applied))
+}
+
 /// Builds a connection pool. Connections are opened lazily,
 /// so call [`check_server`] to verify the database is reachable.
 pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {

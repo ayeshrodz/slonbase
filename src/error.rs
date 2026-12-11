@@ -82,6 +82,22 @@ impl ApiError {
 
     pub fn internal(err: anyhow::Error) -> Self {
         let details = format!("{err:#}");
+        // a statement `database.statement_timeout` ended: a heavy request, or one that waited
+        // for a lock, not a fault of the server's
+        let canceled = err.chain().any(|e| {
+            e.downcast_ref::<tokio_postgres::Error>()
+                .and_then(tokio_postgres::Error::code)
+                == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+        });
+        if canceled {
+            tracing::warn!(error = %details, "statement timed out");
+            let mut error = Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The database took too long to answer this request.",
+            );
+            error.details = Some(Box::new(details));
+            return error;
+        }
         tracing::error!(error = %details, "internal error");
         let mut error = Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,

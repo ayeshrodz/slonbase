@@ -22,7 +22,7 @@ file, and then the defaults.
 | `--http-ca-file` | `SLONBASE_HTTP_CA_FILE` | `server.http_ca_file` | none |
 | `--database-url` | `SLONBASE_DATABASE_URL` | `database.url` | none (setup mode) |
 | `--database-max-connections` | `SLONBASE_DATABASE_MAX_CONNECTIONS` | `database.max_connections` | `16` |
-| | | `database.statement_timeout` | `0` (seconds; 0: no limit) |
+| | | `database.statement_timeout` | `30` (seconds; 0: no limit) |
 | | | `database.job_connections` | `2` (1 when `max_connections` is below 8): of `max_connections`, reserved for background jobs while they run; 0 for none |
 | `--database-ca-file` | `SLONBASE_DATABASE_CA_FILE` | `database.ca_file` | none |
 | `--database-listen-url` | `SLONBASE_DATABASE_LISTEN_URL` | `database.listen_url` | none (the listeners use `database.url`) |
@@ -94,7 +94,7 @@ sql_console = false
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
 max_connections = 16
-# statement_timeout = 60   # seconds; ends a query that runs longer (backups are exempt); 30-60 is advised for a public API
+# statement_timeout = 30   # seconds (the default; 0: no limit); ends a statement that runs, or waits for a lock, longer (migrations, schema changes, imports, backups and the hourly cleanups are exempt; behind PgBouncer see scaling.md)
 # job_connections = 2      # of max_connections, reserved for jobs while they run (0: none)
 # ca_file = "/etc/ssl/certs/rds-global-bundle.pem"
 
