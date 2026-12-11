@@ -228,8 +228,9 @@ export function useAutofocus(ref) {
   }, []);
 }
 
-// the page under a modal doesn't scroll; counted, as a modal can open over another
-let openModals = 0;
+// the open modals, the last on top: only the top one answers Escape, and the page under them
+// scrolls again once none is left
+const openModals = [];
 
 // a modal's title (SheetHead) tells the modal its id, so each dialog is labelled by its own
 const SheetTitle = createContext(null);
@@ -240,11 +241,13 @@ const useTitleId = () => {
   return id.current;
 };
 
-export function Modal({ onClose, size = "", children, dismissable = true, labelledBy }) {
+export function Modal({ onClose, size = "", children, dismissable = true }) {
   const [closing, setClosing] = useState(false);
   const titleId = useTitleId();
-  const [titled, setTitled] = useState(false);
-  const sheet = useRef({ id: titleId, shown: setTitled }).current;
+  // how many titles are mounted (one can replace another in the same render)
+  const [titles, setTitles] = useState(0);
+  const sheet = useRef({ id: titleId, titleMounted: (n) => setTitles((count) => count + n) }).current;
+  const self = useRef({}).current;
   const sheetRef = useRef();
   useAutofocus(sheetRef);
   const close = () => {
@@ -254,7 +257,7 @@ export function Modal({ onClose, size = "", children, dismissable = true, labell
   };
   useEffect(() => {
     const fn = (e) => {
-      if (e.key === "Escape" && dismissable) {
+      if (e.key === "Escape" && dismissable && openModals[openModals.length - 1] === self) {
         e.stopPropagation();
         close();
       }
@@ -263,9 +266,11 @@ export function Modal({ onClose, size = "", children, dismissable = true, labell
     return () => window.removeEventListener("keydown", fn);
   }, [dismissable]);
   useEffect(() => {
-    if (openModals++ === 0) document.body.style.overflow = "hidden";
+    openModals.push(self);
+    document.body.style.overflow = "hidden";
     return () => {
-      if (--openModals === 0) document.body.style.overflow = "";
+      openModals.splice(openModals.indexOf(self), 1);
+      if (!openModals.length) document.body.style.overflow = "";
     };
   }, []);
   return html`<${Portal}>
@@ -278,7 +283,7 @@ export function Modal({ onClose, size = "", children, dismissable = true, labell
         ref=${sheetRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby=${labelledBy || (titled ? titleId : undefined)}
+        aria-labelledby=${titles > 0 ? titleId : undefined}
       >
         <${SheetTitle.Provider} value=${sheet}>
           ${typeof children === "function" ? children(close) : children}
@@ -290,12 +295,13 @@ export function Modal({ onClose, size = "", children, dismissable = true, labell
 
 export function SheetHead({ title, subtitle, icon, onClose, children }) {
   const sheet = useContext(SheetTitle);
+  // the id of a title outside any modal (made in a modal too: hooks can't be skipped)
   const ownId = useTitleId();
   const id = sheet ? sheet.id : ownId;
   useLayoutEffect(() => {
     if (!sheet) return;
-    sheet.shown(true);
-    return () => sheet.shown(false);
+    sheet.titleMounted(1);
+    return () => sheet.titleMounted(-1);
   }, [sheet]);
   return html`<div class="sheet-head">
     ${icon && html`<div class="field-type-badge"><${Icon} name=${icon} /></div>`}
