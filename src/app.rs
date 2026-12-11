@@ -51,6 +51,9 @@ pub struct App {
     project: Option<String>,
     /// The projects hosted by the main installation (empty for projects).
     pub(crate) projects: crate::projects::Projects,
+    /// A project's start running in a task of its own ([`App::spawn_bootstrap`]), to stop it
+    /// when the project is stopped or replaced before it is ready.
+    bootstrap_task: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 /// How many failed attempts to reach the database before it is reported as an error.
@@ -173,6 +176,7 @@ impl App {
             routes: extensions.routes,
             project: project.clone(),
             projects: crate::projects::Projects::new(app.clone()),
+            bootstrap_task: Mutex::new(None),
         }))
     }
 
@@ -249,6 +253,32 @@ impl App {
 
     pub fn setup_token(&self) -> &str {
         &self.setup_token
+    }
+
+    /// Runs [`App::bootstrap`] in a task of its own (a project's start), logging what fails;
+    /// [`App::stop_bootstrap`] ends it.
+    pub(crate) fn spawn_bootstrap(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let app = self.clone();
+        let task = tokio::spawn(async move {
+            if let Err(err) = app.bootstrap().await {
+                tracing::error!(project = app.project().unwrap_or_default(), error = %format!("{err:#}"), "failed to start a project");
+            }
+        });
+        *self.bootstrap_task.lock().expect("bootstrap task lock") = Some(task.abort_handle());
+        task
+    }
+
+    /// Ends the start [`App::spawn_bootstrap`] began, if it is still running: the project was
+    /// stopped or replaced (a start that retries would otherwise go on for good).
+    pub(crate) fn stop_bootstrap(&self) {
+        if let Some(task) = self
+            .bootstrap_task
+            .lock()
+            .expect("bootstrap task lock")
+            .take()
+        {
+            task.abort();
+        }
     }
 
     /// Brings the app to `Setup` or `Ready`. Transient database errors are retried
@@ -355,8 +385,8 @@ impl App {
                     } else {
                         tracing::warn!(error = %status, retry_in = ?delay, "database not ready");
                     }
-                    // (the line is the process's: only the main app reports to it, not a project
-                    // whose restart can be cancelled)
+                    // (the line is the process's: only the main app reports to it, not a project,
+                    // whose start may be stopped)
                     if self.project.is_none() && failures >= UNREACHABLE_AFTER {
                         crate::service_status::set(&waiting_status(
                             too_old,

@@ -80,6 +80,9 @@ impl Project {
     }
 }
 
+/// How long a restart waits for the new app to be ready by default (milliseconds).
+const RESTART_WAIT_MS: u64 = 30_000;
+
 /// The projects of the main installation.
 pub struct Projects {
     root: Weak<App>,
@@ -88,6 +91,10 @@ pub struct Projects {
     active: AtomicBool,
     /// Serializes changes to the list within this instance.
     lock: tokio::sync::Mutex<()>,
+    /// How long a restart waits for the new app to be ready before it takes over (milliseconds;
+    /// tests make it short).
+    #[doc(hidden)]
+    pub restart_wait_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A row of `_slonbase.projects`.
@@ -146,6 +153,7 @@ impl Projects {
             projects: RwLock::new(HashMap::new()),
             active: AtomicBool::new(false),
             lock: tokio::sync::Mutex::new(()),
+            restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
         }
     }
 
@@ -267,12 +275,7 @@ impl Projects {
                 }
                 _ => {
                     let project = start(&root, row).await?;
-                    let app = project.app.clone();
-                    tokio::spawn(async move {
-                        if let Err(err) = app.bootstrap().await {
-                            tracing::error!(project = app.project().unwrap_or_default(), error = %format!("{err:#}"), "failed to start a project");
-                        }
-                    });
+                    project.app.spawn_bootstrap();
                     self.insert(project);
                 }
             }
@@ -294,20 +297,24 @@ impl Projects {
         let project = start(&root, old.row()).await?;
         if !matches!(project.app.mode(), Mode::Starting { ref status } if status.contains("hooks"))
         {
-            let bootstrap = project.app.bootstrap();
-            if tokio::time::timeout(Duration::from_secs(30), bootstrap)
-                .await
-                .is_err()
-            {
-                tracing::warn!(project = %name, "the restarted project isn't ready yet");
+            // in a task of its own: a start that takes longer than the wait goes on (dropped, it
+            // would leave the project starting for good)
+            let mut bootstrap = project.app.spawn_bootstrap();
+            let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
+            if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
+                tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
             }
         }
         self.insert(project);
+        // (the old app's own start, if it never ended, has nothing left to start)
+        old.app.stop_bootstrap();
         if let Mode::Ready { core } = old.app.mode() {
             // the old app's database listener closes now, not when it next wakes (its connection
             // counts against the server's), and realtime clients reconnect, to the new app
             core.realtime.stop_listening();
             core.realtime.disconnect_all();
+            // (requests in flight finish on it, with what they hold or open; what is idle goes)
+            core.db().release_idle(Duration::ZERO);
         }
         tracing::info!(project = %name, "restarted project");
         Ok(())
@@ -327,6 +334,7 @@ impl Projects {
     fn stop(&self, name: &str) {
         let removed = self.projects.write().expect("projects lock").remove(name);
         if let Some(project) = removed {
+            project.app.stop_bootstrap();
             if let Mode::Ready { core } = project.app.mode() {
                 core.realtime.disconnect_all();
                 core.realtime.stop_listening();
