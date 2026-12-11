@@ -151,10 +151,13 @@ export function useKey(handler, deps = []) {
 }
 
 export function useClickOutside(ref, onOutside, active = true) {
+  // the latest render's handler: the listener stays while `active` does
+  const handler = useRef(onOutside);
+  handler.current = onOutside;
   useEffect(() => {
     if (!active) return;
     const fn = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) onOutside(e);
+      if (ref.current && !ref.current.contains(e.target)) handler.current(e);
     };
     const timer = setTimeout(() => document.addEventListener("mousedown", fn));
     return () => {

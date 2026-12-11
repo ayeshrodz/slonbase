@@ -378,7 +378,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
   const examples = EXAMPLES.filter((x) => x.needs !== "template" || templates.length > 0);
   const toggleAction = (a) => setActions((list) => (list.includes(a) ? list.filter((x) => x !== a) : [...list, a]));
   if (made)
-    return html`<${Modal} onClose=${onClose} size="mid" labelledBy="sheet-title">
+    return html`<${Modal} onClose=${onClose} size="mid">
       <${SheetHead} title="Signing secrets" subtitle="Give each to the receiver of its webhook. They are shown this once." onClose=${onClose} />
       <div class="sheet-body stack">
         <${Callout} kind="warn">Copy them now: they can't be shown again, only replaced.</${Callout}>
@@ -388,7 +388,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
       </div>
     </${Modal}>`;
   // a drawer from the right, as the record editor: the page stays in view and in place beside it
-  return html`<${Modal} onClose=${onClose} size="drawer" labelledBy="sheet-title">
+  return html`<${Modal} onClose=${onClose} size="drawer">
     ${(close) => html`<form onSubmit=${submit}>
     <${SheetHead} title=${editing ? "Edit automation" : copyOf ? "Copy automation" : "New automation"} subtitle="Runs its steps in order, on a schedule or when a record changes, and shows in the history" onClose=${close} />
     <div class="sheet-body stack">
@@ -653,7 +653,7 @@ function TemplateEditor({ template, onClose, onDone }) {
       setSending(false);
     }
   };
-  return html`<${Modal} onClose=${onClose} size="wide" labelledBy="sheet-title">
+  return html`<${Modal} onClose=${onClose} size="wide">
     <${SheetHead} title=${editing ? "Edit template" : "New template"} subtitle="An email written once and sent by automations with the data of each run" onClose=${onClose} />
     <form class="sheet-body stack" onSubmit=${submit}>
       <div class="grid-2">
