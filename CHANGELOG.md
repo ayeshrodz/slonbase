@@ -25,6 +25,13 @@ changes, listed in its **Upgrading** section.
   the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
   versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
   15+ now.
+- **A statement ends after 30 seconds by default (#220).** `database.statement_timeout` was `0`
+  (no limit), so a client's heavy filter (two `@collection` lookups without conditions of their
+  own, on large tables) could hold a pooled connection, and the database's CPU, until it ended.
+  It is now `30`. Migrations, schema changes (index builds), imports of a schema or of PocketBase
+  data, backups, restores and emptying a collection are exempt. Set it to `0` to keep no limit,
+  or higher if a view of yours reads for longer. The startup warning about a timeout of `0`
+  named milliseconds; it is in seconds (#305).
 - **The installer installs a local package file without its recommended packages on Debian and
   Ubuntu.** A `.deb` given with `SLONBASE_PACKAGE` brought in the packages it recommends, so on
   Ubuntu 22.04 PostgreSQL 14; the installer installs PostgreSQL itself, when it is wanted.

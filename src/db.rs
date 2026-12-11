@@ -92,6 +92,12 @@ fn require_post_quantum(
     Ok(())
 }
 
+/// Lifts `database.statement_timeout` for the rest of a transaction, for the work a superuser or
+/// the server starts that takes as long as the data is large: migrations, schema changes (an
+/// index build), imports, backups and restores, and emptying a collection. The bound is for
+/// the requests that serve clients (a heavy filter), and it stays on everywhere else.
+pub const UNBOUNDED: &str = "SET LOCAL statement_timeout = 0";
+
 /// Builds a connection pool. Connections are opened lazily,
 /// so call [`check_server`] to verify the database is reachable.
 pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {

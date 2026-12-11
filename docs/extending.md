@@ -204,7 +204,7 @@ A save in the transaction runs the database calls of its model hooks (`onRecordC
 so they see its uncommitted rows and don't wait for the locks it holds; the handlers that run
 after a save succeeded (`onRecordAfterCreateSuccess`, ...) run once the transaction commits. A
 call that waits for a lock another request holds keeps its connection while it waits: set
-`database.statement_timeout` (0, no limit, by default) so that it fails at some point, and
+`database.statement_timeout` (30 seconds by default) so that it fails at some point, and
 `hooks.db_wait_seconds` to bound every database call of a transaction, the handlers it runs
 included. Past it the call throws, the transaction is rolled back, and the calls after it throw
 too. A call that fails and is caught leaves nothing behind: its writes are undone, and so are the

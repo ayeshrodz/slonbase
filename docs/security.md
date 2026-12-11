@@ -250,10 +250,11 @@ Found by reviews, and what they mean in practice:
   tokens travel in the `Authorization` header, never in cookies, so a page on another origin
   can't use a visitor's session. Limit it in Settings, Security, to the origins of your apps if
   you want browsers to refuse the rest.
-- **No query time limit by default.** A view that is slow to read, or a heavy filter, runs until
-  it ends and holds a pooled connection meanwhile. Set `database.statement_timeout` (seconds) to
-  end such queries; backups and restores are exempt. It's off by default because a limit that is
-  too low would cut long migrations and index builds.
+- **A query time limit.** A view that is slow to read, or a heavy filter, would run until it ends
+  and hold a pooled connection meanwhile: `database.statement_timeout` ends a statement after 30
+  seconds by default. The work that takes as long as the data is large is exempt: migrations,
+  schema changes (index builds), imports, backups, restores and emptying a collection. Set it to
+  `0` for no limit, or higher if a view legitimately reads for longer.
 - **Projects need `CREATEDB`** on the main installation's PostgreSQL role. Connect existing
   databases instead (`databaseUrl`) if you want a role without it.
 

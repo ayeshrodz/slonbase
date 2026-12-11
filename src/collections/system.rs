@@ -95,6 +95,8 @@ fn legacy(id: &str) -> Option<(&'static str, &'static str)> {
 pub async fn ensure_with(pool: &Pool, key: Option<&crate::secrets::SecretsKey>) -> Result<()> {
     let mut client = pool.get().await.map_err(describe_pool_error)?;
     let tx = client.transaction().await?;
+    // (it may move the rows of legacy tables)
+    tx.batch_execute(crate::db::UNBOUNDED).await?;
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;
     let mut registry = store::load_with(&tx, key).await?;
