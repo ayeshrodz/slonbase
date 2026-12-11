@@ -262,7 +262,8 @@ async fn the_overview_traffic_is_counted_from_the_logs() {
     // batches) before the table is emptied
     let signed_in =
         "SELECT count(*) FROM _slonbase.logs WHERE data->>'url' LIKE '%auth-with-password%'";
-    for _ in 0..100 {
+    let mut written = false;
+    for _ in 0..200 {
         if client
             .query_one(signed_in, &[])
             .await
@@ -270,10 +271,15 @@ async fn the_overview_traffic_is_counted_from_the_logs() {
             .get::<_, i64>(0)
             > 0
         {
+            written = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    assert!(
+        written,
+        "the sign-in's log entry wasn't written within 10 s"
+    );
     client
         .batch_execute("DELETE FROM _slonbase.logs")
         .await
