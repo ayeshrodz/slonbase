@@ -134,11 +134,14 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
     let request = if path == "/api/backups/upload" {
         request
     } else if heavy(&request) == Some(Heavy::Batch) {
-        // (its uploads still take their share of the memory for uploads)
+        // its uploads take their share of the memory for uploads, by the batch's own limit
+        let batch_mb = crate::records::batch::body_limit(&settings.batch).div_ceil(1 << 20);
         let mut request = request;
         request
             .extensions_mut()
-            .insert(crate::records::files::UploadLimitMb(security.max_upload_mb));
+            .insert(crate::records::files::UploadLimitMb(
+                u32::try_from(batch_mb).unwrap_or(u32::MAX),
+            ));
         request
     } else {
         use axum::body::HttpBody;
@@ -175,10 +178,14 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
 
     // maintenance: superusers only (signed in, or with an API key), on the path as the handlers
     // read it
-    let canonical = crate::roles::canonical_path(&path, &core.registry());
     let mut request = request;
     if security.maintenance
-        && !open_in_maintenance(request.method(), canonical.as_deref().unwrap_or(&path))
+        && !open_in_maintenance(
+            request.method(),
+            crate::roles::canonical_path(&path, &core.registry())
+                .as_deref()
+                .unwrap_or(&path),
+        )
     {
         let token = request
             .headers()
@@ -282,10 +289,7 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
             return ApiError::forbidden("Batch requests are not allowed.").into_response();
         }
         // a batch is read up to its own limit, whatever its length header says (or doesn't)
-        let limit = match settings.max_body_size {
-            0 => crate::records::batch::MAX_BODY,
-            size => size.min(crate::records::batch::MAX_BODY),
-        };
+        let limit = crate::records::batch::body_limit(&settings);
         // (a declared length over the limit is refused as it always was; a body that only
         // turns out too large while it is read is cut off by the limit below)
         let declared = request

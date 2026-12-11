@@ -293,9 +293,11 @@ pub(crate) async fn settings(
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     auth.require_superuser()?;
+    // (the caller is a superuser of the main installation: its role is the main one's)
+    let viewer = crate::roles::is_viewer(&*app.core()?, &auth);
     let core = project_core(&app, &name)?;
     // a viewer sees what is on, not the infrastructure behind it (as in `GET /api/settings`)
-    Ok(Json(if crate::roles::is_viewer(&core, &auth) {
+    Ok(Json(if viewer {
         core.settings().viewer_json()
     } else {
         core.settings().public_json()
