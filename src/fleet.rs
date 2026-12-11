@@ -115,11 +115,11 @@ async fn snapshot(core: &Arc<Core>) -> anyhow::Result<Value> {
     // latency, and the requests by minute and by hour, of the requests the server answered (not
     // the dashboard's own calls); in one pass over the logs, whose rows are reduced to what the
     // figures read before they're kept for the three of them. The buckets are rolling, as in
-    // `logs::counted_requests_by_period`, oldest first.
+    // `logs::counted_requests_by_period` (the same SQL), oldest first.
     let traffic = client
         .query_one(
             &format!(
-                "WITH l AS MATERIALIZED (
+                "WITH recent AS MATERIALIZED (
                     SELECT level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
                                OR CASE WHEN data->>'status' ~ '^[0-9]{{1,9}}$' THEN (data->>'status')::int >= 500 END)
                                AS error,
@@ -128,19 +128,19 @@ async fn snapshot(core: &Arc<Core>) -> anyhow::Result<Value> {
                            extract(epoch FROM now() - created)::float8 AS age
                     FROM _slonbase.logs WHERE created > now() - interval '24 hours'
                  ),
-                 hours AS (SELECT floor(age / 3600)::int AS ago, count(*) AS n FROM l WHERE counted GROUP BY 1),
-                 minutes AS (SELECT floor(age / 60)::int AS ago, count(*) AS n FROM l WHERE counted AND age < 3600 GROUP BY 1),
                  totals AS (
                     SELECT count(*) FILTER (WHERE error) AS errors,
                            COALESCE(avg(ms) FILTER (WHERE counted), 0)::float8 AS avg_ms,
                            COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) FILTER (WHERE counted), 0)::float8 AS p95_ms
-                    FROM l
+                    FROM recent
                  )
                  SELECT t.errors, t.avg_ms, t.p95_ms,
-                        (SELECT array_agg(coalesce(m.n, 0) ORDER BY g DESC) FROM generate_series(0, 59) g LEFT JOIN minutes m ON m.ago = g),
-                        (SELECT array_agg(coalesce(h.n, 0) ORDER BY g DESC) FROM generate_series(0, 23) g LEFT JOIN hours h ON h.ago = g)
+                        {per_minute},
+                        {per_hour}
                  FROM totals t",
-                counted = crate::logs::COUNTED_REQUESTS
+                counted = crate::logs::COUNTED_REQUESTS,
+                per_minute = crate::logs::period_series_sql("recent", 60, 60),
+                per_hour = crate::logs::period_series_sql("recent", 3600, 24),
             ),
             &[],
         )

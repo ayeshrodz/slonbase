@@ -258,7 +258,22 @@ async fn the_overview_traffic_is_counted_from_the_logs() {
     let auth = format!("Bearer {token}");
     let headers = [("authorization", auth.as_str())];
     let client = tdb.pool().get().await.unwrap();
-    // only these entries count: the test's own requests were logged before the table is emptied
+    // only these entries count: the sign-in of `ready_app` is written (logs are written in
+    // batches) before the table is emptied
+    let signed_in =
+        "SELECT count(*) FROM _slonbase.logs WHERE data->>'url' LIKE '%auth-with-password%'";
+    for _ in 0..100 {
+        if client
+            .query_one(signed_in, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            > 0
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     client
         .batch_execute("DELETE FROM _slonbase.logs")
         .await
@@ -278,13 +293,13 @@ async fn the_overview_traffic_is_counted_from_the_logs() {
         ),
         (
             "tr0000000000003",
-            7_200,
+            9_000,
             0,
             json!({ "type": "request", "status": 200 }),
         ),
         (
             "tr0000000000004",
-            18_000,
+            19_800,
             8,
             json!({ "type": "request", "status": 500 }),
         ),
