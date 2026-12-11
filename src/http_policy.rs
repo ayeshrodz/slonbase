@@ -134,14 +134,7 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
     let request = if path == "/api/backups/upload" {
         request
     } else if heavy(&request) == Some(Heavy::Batch) {
-        // its uploads take their share of the memory for uploads, by the batch's own limit
-        let batch_mb = crate::records::batch::body_limit(&settings.batch).div_ceil(1 << 20);
-        let mut request = request;
-        request
-            .extensions_mut()
-            .insert(crate::records::files::UploadLimitMb(
-                u32::try_from(batch_mb).unwrap_or(u32::MAX),
-            ));
+        // (its share of the memory for uploads is set by `heavy_turn` too, from the same limit)
         request
     } else {
         use axum::body::HttpBody;
@@ -302,7 +295,14 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
             return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request entity too large.")
                 .into_response();
         }
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
+        // its uploads take their share of the memory for uploads by that same limit: the
+        // settings may change while the guard resolves the credentials
+        parts
+            .extensions
+            .insert(crate::records::files::UploadLimitMb(
+                u32::try_from(limit.div_ceil(1 << 20)).unwrap_or(u32::MAX),
+            ));
         request = Request::from_parts(
             parts,
             Body::new(http_body_util::Limited::new(body, limit as usize)),
