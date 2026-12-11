@@ -5,7 +5,7 @@
 //! filter; view/update/delete answer 404 for records the rule hides; create checks the rule
 //! against the inserted row inside the transaction and rolls back on failure.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value, json};
+use tokio_postgres::types::ToSql;
 
 use super::access::{email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql};
 use super::expand;
@@ -573,25 +574,15 @@ pub async fn truncate(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut visited = HashSet::new();
-    let mut changes = Vec::new();
+    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids).await?;
     for id in ids {
-        delete_with_references(
-            &core,
-            &tx,
-            &registry,
-            c.clone(),
-            id,
-            0,
-            &mut visited,
-            &mut changes,
-        )
-        .await?;
+        delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
     }
+    walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
-    Hooks::committed(&core, changes);
+    Hooks::committed(&core, walk.changes);
 
-    for (collection_id, record_id) in &visited {
+    for (collection_id, record_id) in &walk.visited {
         if let Err(err) = core
             .storage()
             .delete_prefix(&files::record_prefix(collection_id, record_id))
