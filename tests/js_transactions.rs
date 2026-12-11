@@ -1621,8 +1621,12 @@ impl CountingProxy {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxied = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let url = database_url.replacen(&target, &proxied, 1);
-        assert_ne!(url, database_url, "the URL names {target}");
+        // the URL's host (and port, when it has one) replaced: everything else is kept
+        let (scheme, rest) = database_url.split_once("://").unwrap();
+        let (credentials, rest) = rest.rsplit_once('@').map_or(("", rest), |(c, r)| (c, r));
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let at = if credentials.is_empty() { "" } else { "@" };
+        let url = format!("{scheme}://{credentials}{at}{proxied}{}", &rest[end..]);
         let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = connections.clone();
         tokio::spawn(async move {
@@ -1678,6 +1682,36 @@ async fn eventually_true(check: impl Fn() -> bool) -> bool {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     false
+}
+
+/// When the direct address can't be reached, the session is ended through the pool's address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_is_ended_through_the_pool_when_the_direct_address_is_down() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // a port nothing listens on
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (scheme, rest) = tdb.url.split_once("://").unwrap();
+    let (credentials, rest) = rest.rsplit_once('@').unwrap();
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let listen_url = format!(
+        "{scheme}://{credentials}@127.0.0.1:{closed}{}",
+        &rest[end..]
+    );
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
 }
 
 /// When the direct connection signs in as a role that may not end the transaction's session,

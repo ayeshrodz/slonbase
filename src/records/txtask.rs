@@ -418,15 +418,24 @@ async fn end_process(core: &Core, pid: Option<(i32, String)>) -> bool {
     };
     let gone = async {
         // (a connection of its own: the pools may be in use, by the very requests that wait)
-        let mut client = core.db().standalone().await?;
-        let mut ended = terminate(&client).await;
+        // (a direct connection that can't be opened is tried through the pool's address too)
+        let direct = core.db().standalone().await;
+        let mut ended = match &direct {
+            Some(client) => terminate(client).await,
+            None => None,
+        };
+        let mut client = direct;
         // the direct connection's role may not see the pooled one's session (another role's
         // transaction start is hidden from it) or end it: through the pool's address then, as
         // without one
         if core.db().has_direct() && !matches!(ended, Some((running, true)) if running > 0) {
-            client = core.db().standalone_pooled().await?;
-            ended = terminate(&client).await;
+            client = core.db().standalone_pooled().await;
+            ended = match &client {
+                Some(client) => terminate(client).await,
+                None => None,
+            };
         }
+        let client = client?;
         let (running, _) = ended?;
         // (none: the process runs something else now, or the transaction is over; not shown)
         if running == 0 {
