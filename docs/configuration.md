@@ -22,7 +22,7 @@ file, and then the defaults.
 | `--http-ca-file` | `SLONBASE_HTTP_CA_FILE` | `server.http_ca_file` | none |
 | `--database-url` | `SLONBASE_DATABASE_URL` | `database.url` | none (setup mode) |
 | `--database-max-connections` | `SLONBASE_DATABASE_MAX_CONNECTIONS` | `database.max_connections` | `16` |
-| | | `database.statement_timeout` | `0` (seconds; 0: no limit) |
+| | | `database.statement_timeout` | `30` (seconds; 0: no limit) |
 | | | `database.job_connections` | `2` (1 when `max_connections` is below 8): of `max_connections`, reserved for background jobs while they run; 0 for none |
 | `--database-ca-file` | `SLONBASE_DATABASE_CA_FILE` | `database.ca_file` | none |
 | `--database-listen-url` | `SLONBASE_DATABASE_LISTEN_URL` | `database.listen_url` | none (the listeners use `database.url`) |
@@ -94,7 +94,7 @@ sql_console = false
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
 max_connections = 16
-# statement_timeout = 60   # seconds; ends a query that runs longer (backups are exempt); 30-60 is advised for a public API
+# statement_timeout = 30   # seconds (the default; 0: no limit); ends a statement that runs, or waits for a lock, longer (migrations, schema changes, imports, backups and the hourly cleanups are exempt; behind PgBouncer see scaling.md)
 # job_connections = 2      # of max_connections, reserved for jobs while they run (0: none)
 # ca_file = "/etc/ssl/certs/rds-global-bundle.pem"
 
@@ -153,8 +153,10 @@ while they run, and requests have the others, so neither waits for the other in 
 
 **Behind a pooler:** a transaction-mode pooler (PgBouncer `pool_mode = transaction`, version 1.21
 or newer, with `max_prepared_statements` set) can carry the queries but not `LISTEN`. Set
-`database.listen_url` to a direct (or session-mode) URL for the same database, and the listeners
-use it while everything else goes through `database.url`. Without it the instances stop hearing
+`database.listen_url` to a direct (or session-mode) URL for the same database: the listeners use
+it, and so does ending the session of a hook transaction that passed `hooks.db_wait_seconds`
+(the pooler may have no free connection for that; `database.url` is tried when the direct one
+can't end it). Everything else goes through `database.url`. Without it the instances stop hearing
 each other, and Health shows a **sync** error saying so. See the [scaling guide](scaling.md#d-several-instances-behind-pgbouncer).
 
 ### Server logging
@@ -397,7 +399,8 @@ templates) as PocketBase does, and slonbase's `{APP_LOGO}` (the logo, or the nam
 `{APP_LOGO_URL}`, `{ACCENT}` and `{RECORD:field}` (the recipient's fields: escaped in the body,
 and in a subject as plain text on one line, at most 200 characters; hidden fields stay empty).
 
-**Uploads.** A request is at most `security.maxUploadMb` (128 MB; backup uploads have no limit).
+**Uploads.** A request is at most `security.maxUploadMb` (128 MB; backup uploads have no limit,
+and a batch is held to its own limit, `batch.maxBodySize`).
 The files of a form are held in memory while the record is saved, so slonbase bounds that
 memory: a file larger than the biggest limit of the collection's file fields is read and dropped
 as it arrives, and not held whole (it fails its field's size check with the same error as
@@ -424,7 +427,7 @@ says which rate-limit rule a request would meet.
 **CORS.** Pages on any site may call the API, as with PocketBase (`security.allowedOrigins` is
 `["*"]`). List origins (`https://app.example.com`) to allow only those; an empty list allows
 none, so browsers only call the API from its own address. **Maintenance** answers `503` with
-your message to everyone but superusers and `/api/health`.
+your message to everyone but superusers (signed in, or with an API key) and `/api/health`.
 
 Secrets (the SMTP password, S3 secrets, OAuth2 client secrets) are never returned by the API.
 `POST /api/settings/test/email` and `POST /api/settings/test/s3` check the mail and S3 settings.

@@ -80,6 +80,9 @@ impl Project {
     }
 }
 
+/// How long a restart waits for the new app to be ready by default (milliseconds).
+const RESTART_WAIT_MS: u64 = 30_000;
+
 /// The projects of the main installation.
 pub struct Projects {
     root: Weak<App>,
@@ -88,6 +91,10 @@ pub struct Projects {
     active: AtomicBool,
     /// Serializes changes to the list within this instance.
     lock: tokio::sync::Mutex<()>,
+    /// How long a restart waits for the new app to be ready before it takes over (milliseconds;
+    /// tests make it short).
+    #[doc(hidden)]
+    pub restart_wait_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A row of `_slonbase.projects`.
@@ -146,6 +153,7 @@ impl Projects {
             projects: RwLock::new(HashMap::new()),
             active: AtomicBool::new(false),
             lock: tokio::sync::Mutex::new(()),
+            restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
         }
     }
 
@@ -267,12 +275,7 @@ impl Projects {
                 }
                 _ => {
                     let project = start(&root, row).await?;
-                    let app = project.app.clone();
-                    tokio::spawn(async move {
-                        if let Err(err) = app.bootstrap().await {
-                            tracing::error!(project = app.project().unwrap_or_default(), error = %format!("{err:#}"), "failed to start a project");
-                        }
-                    });
+                    project.app.spawn_bootstrap();
                     self.insert(project);
                 }
             }
@@ -294,20 +297,24 @@ impl Projects {
         let project = start(&root, old.row()).await?;
         if !matches!(project.app.mode(), Mode::Starting { ref status } if status.contains("hooks"))
         {
-            let bootstrap = project.app.bootstrap();
-            if tokio::time::timeout(Duration::from_secs(30), bootstrap)
-                .await
-                .is_err()
-            {
-                tracing::warn!(project = %name, "the restarted project isn't ready yet");
+            // in a task of its own: a start that takes longer than the wait goes on (dropped, it
+            // would leave the project starting for good)
+            let mut bootstrap = project.app.spawn_bootstrap();
+            let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
+            if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
+                tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
             }
         }
         self.insert(project);
+        // (the old app's own start, if it never ended, has nothing left to start)
+        old.app.stop_bootstrap();
         if let Mode::Ready { core } = old.app.mode() {
             // the old app's database listener closes now, not when it next wakes (its connection
             // counts against the server's), and realtime clients reconnect, to the new app
             core.realtime.stop_listening();
             core.realtime.disconnect_all();
+            // (requests in flight finish on it, with what they hold or open; what is idle goes)
+            core.db().release_idle(Duration::ZERO);
         }
         tracing::info!(project = %name, "restarted project");
         Ok(())
@@ -327,6 +334,7 @@ impl Projects {
     fn stop(&self, name: &str) {
         let removed = self.projects.write().expect("projects lock").remove(name);
         if let Some(project) = removed {
+            project.app.stop_bootstrap();
             if let Mode::Ready { core } = project.app.mode() {
                 core.realtime.disconnect_all();
                 core.realtime.stop_listening();
@@ -1518,26 +1526,18 @@ async fn forward(
 
 // ---------------------------------------------------------------------- API
 
-fn require_superuser(auth: &RequestAuth) -> Result<(), ApiError> {
-    if auth.is_superuser() {
-        Ok(())
-    } else {
-        Err(ApiError::superusers_only())
-    }
-}
-
 /// `GET /api/projects`
 pub(crate) async fn list(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
-    app.core()?;
+    auth.require_superuser()?;
+    let core = app.core()?;
     let items: Vec<Value> = app
         .projects
         .list()
         .iter()
-        .map(|p| shown_to(&auth, p.to_json()))
+        .map(|p| shown_to(&core, &auth, p.to_json()))
         .collect();
     Ok(Json(json!({ "items": items })))
 }
@@ -1548,15 +1548,16 @@ pub(crate) async fn view(
     auth: RequestAuth,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
+    let core = app.core()?;
     let project = app.projects.get(&name).ok_or_else(ApiError::not_found)?;
-    Ok(Json(shown_to(&auth, project.to_json())))
+    Ok(Json(shown_to(&core, &auth, project.to_json())))
 }
 
 /// A project as the caller may see it: a viewer doesn't see where its database is or the
 /// role it is reached as.
-fn shown_to(auth: &RequestAuth, mut project: Value) -> Value {
-    if crate::roles::is_viewer(auth) {
+fn shown_to(core: &crate::core::Core, auth: &RequestAuth, mut project: Value) -> Value {
+    if crate::roles::is_viewer(core, auth) {
         crate::fleet::redact_for_viewer(&mut project);
     }
     project
@@ -1584,7 +1585,7 @@ pub(crate) async fn create(
     auth: RequestAuth,
     Json(req): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
     if req
         .database_url
         .as_deref()
@@ -1626,7 +1627,7 @@ pub(crate) async fn update(
     axum::extract::Path(name): axum::extract::Path<String>,
     Json(req): Json<UpdateRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
     let used: Vec<String> = headers
         .get(axum::http::header::HOST)
         .and_then(|h| h.to_str().ok())
@@ -1662,7 +1663,7 @@ pub(crate) async fn delete(
     axum::extract::Path(name): axum::extract::Path<String>,
     Query(query): Query<DeleteQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
     if query.confirm != name {
         return Err(ApiError::bad_request(
             "Repeat the project's name in the confirm parameter to delete it.",

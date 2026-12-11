@@ -324,7 +324,11 @@ pub(crate) async fn create_request(
             let mut effects = FileEffects::default();
             let outcome = async {
                 let mut client = pooled(ctx.core).await?;
-                if creates_without_transaction(ctx.core, &e.collection, &e.auth) {
+                // (a create that stores files holds its record's file lock until it commits:
+                // see `files::lock_record_files`)
+                if uploads.is_empty()
+                    && creates_without_transaction(ctx.core, &e.collection, &e.auth)
+                {
                     // one statement (after any reads): BEGIN and COMMIT would only add round
                     // trips
                     return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
@@ -564,6 +568,10 @@ pub async fn truncate(
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
     let tx = client.transaction().await.map_err(db_error)?;
+    // every row of the collection is locked and deleted, however many there are
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
+        .await
+        .map_err(db_error)?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
@@ -582,14 +590,6 @@ pub async fn truncate(
     tx.commit().await.map_err(db_error)?;
     Hooks::committed(&core, walk.changes);
 
-    for (collection_id, record_id) in &walk.visited {
-        if let Err(err) = core
-            .storage()
-            .delete_prefix(&files::record_prefix(collection_id, record_id))
-            .await
-        {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
-        }
-    }
+    files::remove_deleted(&core, &walk.visited).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:8090";
 pub const DEFAULT_MAX_CONNECTIONS: usize = 16;
+/// `database.statement_timeout` when it isn't set, in seconds: long enough for any query a
+/// request makes on a healthy database, short enough that a heavy client filter can't hold a
+/// pooled connection for good.
+pub const DEFAULT_STATEMENT_TIMEOUT: u64 = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -392,12 +396,15 @@ pub struct DatabaseConfig {
     pub max_connections: usize,
     /// A direct (or session-mode) connection URL for `LISTEN/NOTIFY`, when `url` points at a
     /// pooler in transaction mode (PgBouncer, say), which can't carry `LISTEN`. Defaults to `url`.
-    /// Only used for databases on the same server as `url`, never for a connected project.
+    /// Also used to end the session of a hook transaction that ran out of time, which the pooler
+    /// may have no free connection for. Only used for databases on the same server as `url`,
+    /// never for a connected project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen_url: Option<String>,
-    /// Seconds after which PostgreSQL ends a query of slonbase's connections (0: never). It
-    /// bounds a slow view or a heavy filter that would otherwise hold a pooled connection;
-    /// backups and restores are exempt.
+    /// Seconds after which PostgreSQL ends a statement of slonbase's connections (0: never; 30
+    /// by default). It bounds a slow view or a heavy filter that would otherwise hold a pooled
+    /// connection; migrations, schema changes, imports, backups, restores and emptying a
+    /// collection are exempt (see [`crate::db::NO_STATEMENT_TIMEOUT`]).
     pub statement_timeout: u64,
     /// Extra PEM CA bundle to trust for TLS connections (e.g. a managed provider's CA).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -438,7 +445,7 @@ impl Default for DatabaseConfig {
             url: None,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             listen_url: None,
-            statement_timeout: 0,
+            statement_timeout: DEFAULT_STATEMENT_TIMEOUT,
             ca_file: None,
             job_connections: None,
             dbname: None,

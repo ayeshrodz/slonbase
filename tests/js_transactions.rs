@@ -683,7 +683,7 @@ async fn app_with(
         timeout_seconds,
         memory_limit_mb,
         db_wait_seconds,
-        None,
+        |_| {},
     )
     .await
 }
@@ -695,7 +695,7 @@ async fn app_with_pool(
     timeout_seconds: u64,
     memory_limit_mb: usize,
     db_wait_seconds: u64,
-    max_connections: Option<usize>,
+    configure: impl FnOnce(&mut slonbase::config::Overrides),
 ) -> (
     std::sync::Arc<slonbase::app::App>,
     String,
@@ -719,8 +719,7 @@ async fn app_with_pool(
     )
     .await
     .unwrap();
-    let (app, token, dir) =
-        ready_app_configured(tdb, ext, |o| o.max_connections = max_connections).await;
+    let (app, token, dir) = ready_app_configured(tdb, ext, configure).await;
     let bearer = format!("Bearer {token}");
     let (status, res) = request(
         &app,
@@ -862,7 +861,8 @@ async fn transactions_of_hooks_never_take_the_whole_pool() {
         return;
     };
     // 10 connections, 2 of them for jobs: an API pool of 8, so 4 transactions at once
-    let (app, token, _dir, _hooks) = app_with_pool(&tdb, HOOKS, 32, 1, 0, 0, Some(10)).await;
+    let (app, token, _dir, _hooks) =
+        app_with_pool(&tdb, HOOKS, 32, 1, 0, 0, |o| o.max_connections = Some(10)).await;
     let most = 4;
     let max = 10;
 
@@ -1603,6 +1603,156 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
     );
 }
 
+/// A TCP proxy to a database that counts the connections made through it.
+struct CountingProxy {
+    url: String,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingProxy {
+    async fn start(database_url: &str) -> Self {
+        let config: tokio_postgres::Config = database_url.parse().unwrap();
+        let tokio_postgres::config::Host::Tcp(host) = &config.get_hosts()[0] else {
+            panic!("the test database is reached over TCP");
+        };
+        let target = format!(
+            "{host}:{}",
+            config.get_ports().first().copied().unwrap_or(5432)
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxied = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        // the URL's host (and port, when it has one) replaced: everything else is kept
+        let (scheme, rest) = database_url.split_once("://").unwrap();
+        let (credentials, rest) = rest.rsplit_once('@').map_or(("", rest), |(c, r)| (c, r));
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let at = if credentials.is_empty() { "" } else { "@" };
+        let url = format!("{scheme}://{credentials}{at}{proxied}{}", &rest[end..]);
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = connections.clone();
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let target = target.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut outbound) = tokio::net::TcpStream::connect(&target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    }
+                });
+            }
+        });
+        CountingProxy { url, connections }
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Behind a pooler, the session of a timed-out transaction is ended through the direct
+/// connection (`database.listen_url`), not through the pooler, which may be full by the very
+/// requests that wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_is_ended_through_the_direct_connection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let direct = CountingProxy::start(&tdb.url).await;
+    let listen_url = direct.url.clone();
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    // (the listener connects there too, in a task of its own)
+    assert!(eventually_true(|| direct.connections() >= 1).await);
+    let before = direct.connections();
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
+    assert!(direct.connections() > before, "{message}");
+}
+
+/// Waits up to 5 s for `check` to hold.
+async fn eventually_true(check: impl Fn() -> bool) -> bool {
+    for _ in 0..200 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    false
+}
+
+/// When the direct address can't be reached, the session is ended through the pool's address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_is_ended_through_the_pool_when_the_direct_address_is_down() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // a port nothing listens on
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (scheme, rest) = tdb.url.split_once("://").unwrap();
+    let (credentials, rest) = rest.rsplit_once('@').unwrap();
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let listen_url = format!(
+        "{scheme}://{credentials}@127.0.0.1:{closed}{}",
+        &rest[end..]
+    );
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
+}
+
+/// When the direct connection signs in as a role that may not end the transaction's session,
+/// it is ended through the pool's address, as without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_the_direct_role_cant_end_is_ended_through_the_pool() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let role = format!("{}_listener", tdb.name);
+    let (admin, connection) = tokio_postgres::connect(&tdb.admin_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'listener-pass'"
+        ))
+        .await
+        .unwrap();
+    let (scheme, rest) = tdb.url.split_once("://").unwrap();
+    let (_, host) = rest.split_once('@').unwrap();
+    let listen_url = format!("{scheme}://{role}:listener-pass@{host}");
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    // (the role is the server's, not the test database's: dropped before anything can fail)
+    drop(app);
+    tdb.drop_db().await;
+    admin
+        .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
+}
+
 /// When the server isn't shown to have ended the session within the bound, the error says the
 /// rollback is not confirmed, rather than that it happened.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1923,7 +2073,8 @@ async fn a_timed_out_session_is_ended_when_the_pool_is_full() {
         return;
     };
     let source = format!("{HOOKS}{ROUND2_HOOKS}");
-    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 2, Some(3)).await;
+    let (app, _token, _dir, _hooks) =
+        app_with_pool(&tdb, &source, 4, 0, 0, 2, |o| o.max_connections = Some(3)).await;
     let timed = {
         let app = app.clone();
         tokio::spawn(async move { request(&app, "POST", "/api/js/catch-timeout", &[], None).await })
@@ -1971,7 +2122,8 @@ async fn a_commit_waiting_for_a_connection_is_bound_by_the_database_wait() {
         return;
     };
     let source = format!("{HOOKS}{ROUND2_HOOKS}");
-    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, Some(3)).await;
+    let (app, _token, _dir, _hooks) =
+        app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| o.max_connections = Some(3)).await;
     let sleeps: Vec<_> = (0..3)
         .map(|_| {
             let app = app.clone();
@@ -2625,7 +2777,8 @@ async fn a_transaction_that_cannot_get_a_connection_ends_with_the_timeout() {
     };
     // 3 connections, all held by the sleeps below
     let source = format!("{HOOKS}{ROUND2_HOOKS}");
-    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, Some(3)).await;
+    let (app, _token, _dir, _hooks) =
+        app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| o.max_connections = Some(3)).await;
     let sleeps: Vec<_> = (0..3)
         .map(|_| {
             let app = app.clone();
@@ -2765,4 +2918,169 @@ async fn a_field_changed_in_a_transaction_doesnt_leave_stale_prepared_statements
     let after = cached().await;
     assert!(after.iter().all(|n| *n == 0), "statements kept: {after:?}");
     reads(app.clone()).await;
+}
+
+/// Pauses the create of a `papers` record noted "pause" after its file is stored.
+const PAUSED_CREATE: &str = r#"
+onRecordCreateExecute((e) => {
+  if (e.record.get("note") === "pause") {
+    $app.db().newQuery("SELECT pg_sleep(1.5)").execute();
+  }
+  e.next();
+}, "papers");
+"#;
+
+/// Creates a `papers` record with this id, note and file, from a multipart body.
+async fn create_paper(
+    app: &std::sync::Arc<slonbase::app::App>,
+    bearer: &str,
+    id: &str,
+    note: &str,
+    file: &str,
+) -> (StatusCode, serde_json::Value) {
+    let (content_type, body) = multipart(
+        &[("id", id), ("note", note)],
+        &[("doc", file, b"content".as_slice())],
+    );
+    let (status, _, bytes) = raw_request(
+        app,
+        "POST",
+        "/api/collections/papers/records",
+        &[
+            ("authorization", bearer),
+            ("content-type", content_type.as_str()),
+        ],
+        body,
+    )
+    .await;
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// The delete of a record doesn't remove the file of a record made again with its id while the
+/// files of the old one are removed (#300).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_made_again_with_the_id_of_a_deleted_one_keeps_its_file() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = app_with(&tdb, PAUSED_CREATE, 2, 0, 0, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "name": "papers",
+            "fields": [
+                { "name": "note", "type": "text" },
+                { "name": "doc", "type": "file", "maxSelect": 1 },
+            ],
+        }),
+    )
+    .await;
+    let bearer = format!("Bearer {token}");
+    let id = "samepaperid0001";
+    let (status, old) = create_paper(&app, &bearer, id, "old", "old.txt").await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    // the new record's file is stored, and its create waits
+    let made = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move { create_paper(&app, &bearer, id, "pause", "new.txt").await }
+    });
+    while stored_files(&dir).len() < 2 {
+        assert!(!made.is_finished(), "{:?}", made.await);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let (status, res) = request(
+        &app,
+        "DELETE",
+        &format!("/api/collections/papers/records/{id}"),
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, new) = made.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{new}");
+    let name = new["doc"].as_str().unwrap();
+    let stored = stored_files(&dir);
+    assert_eq!(stored, [name.to_string()], "the new record names {name}");
+}
+
+/// A create that stores files holds its record's file lock until it commits, also when it would
+/// otherwise run without a transaction (a superuser, no create rule, no hook): a removal of a
+/// deleted record's files that takes the lock after it sees its row (#300).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_with_files_holds_the_record_lock_until_it_commits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = app_with(&tdb, "", 1, 0, 0, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "name": "papers",
+            "fields": [
+                { "name": "note", "type": "text" },
+                { "name": "doc", "type": "file", "maxSelect": 1 },
+            ],
+        }),
+    )
+    .await;
+    let bearer = format!("Bearer {token}");
+    let (_, papers) = request(
+        &app,
+        "GET",
+        "/api/collections/papers",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    let id = "lockedpaper0001";
+    let key = format!("slonbase.files:{}/{id}", papers["id"].as_str().unwrap());
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let lock = "SELECT pg_advisory_lock(hashtextextended($1, 0))";
+    let unlock = "SELECT pg_advisory_unlock(hashtextextended($1, 0))";
+    client.execute(lock, &[&key]).await.unwrap();
+    let made = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move { create_paper(&app, &bearer, id, "new", "new.txt").await }
+    });
+    // the create waits for the lock
+    // (in this test's database: the tests running beside it take advisory locks of their own)
+    let waiting = "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                   WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database()";
+    while client
+        .query_one(waiting, &[])
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+        == 0
+    {
+        assert!(!made.is_finished(), "{:?}", made.await);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    client.execute(unlock, &[&key]).await.unwrap();
+    client.execute(lock, &[&key]).await.unwrap();
+    // (read at once, as the removal does: an API request would be slow enough to see it anyway)
+    let there: i64 = client
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM {} WHERE id = $1",
+                slonbase::collections::schema::table_ref("papers")
+            ),
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client.execute(unlock, &[&key]).await.unwrap();
+    let (status, res) = made.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        there, 1,
+        "the lock was let go before the record was committed"
+    );
 }

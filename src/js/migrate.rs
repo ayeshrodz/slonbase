@@ -246,6 +246,10 @@ pub(super) fn current() -> Option<TxContext> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
+/// What a timeout's error says while the server isn't shown to have ended the transaction.
+const UNCONFIRMED: &str = "the transaction's rollback is not confirmed yet: the server ends it \
+                           when the running statement returns.";
+
 fn db_error(e: tokio_postgres::Error) -> ApiError {
     let message = e
         .as_db_error()
@@ -302,15 +306,23 @@ impl TxContext {
         let key = self.core.secrets_key_owned();
         let stored = self.run(handle, move |tx, _| {
             Box::pin(async move {
+                // (another schema change may hold the lock for as long as it takes)
+                let bound = crate::db::lift_statement_timeout(tx)
+                    .await
+                    .map_err(db_error)?;
                 tx.execute(
                     "SELECT pg_advisory_xact_lock($1)",
                     &[&crate::migrations::SCHEMA_LOCK_KEY],
                 )
                 .await
                 .map_err(internal)?;
-                crate::collections::store::load_with(tx, key.as_deref())
+                let stored = crate::collections::store::load_with(tx, key.as_deref())
                     .await
-                    .map_err(internal)
+                    .map_err(internal)?;
+                crate::db::restore_statement_timeout(tx, &bound)
+                    .await
+                    .map_err(db_error)?;
+                Ok(stored)
             })
         })?;
         let mut state = self.state.lock().expect("state lock");
@@ -376,7 +388,7 @@ impl TxContext {
             + Send
             + 'static,
     {
-        if let Some(err) = self.state.lock().expect("state lock").failed.clone() {
+        if let Some(err) = self.failed() {
             return Err(err);
         }
         let core = self.core.clone();
@@ -448,10 +460,21 @@ impl TxContext {
         });
         match self.db_wait {
             None => handle.block_on(call),
-            Some(limit) => handle
-                .block_on(async { tokio::time::timeout(limit, call).await })
-                .unwrap_or_else(|_| Err(self.timed_out(handle, limit))),
+            Some(limit) => match handle.block_on(async { tokio::time::timeout(limit, call).await })
+            {
+                Err(_) => Err(self.timed_out(handle, limit)),
+                // a call that ran a handler whose own call timed out (whichever wait ran out
+                // first) fails because the transaction was ended: it says so, once what the end
+                // shows is known, not what the end did to it ("the transaction ended early")
+                Ok(Err(_)) if self.failed().is_some() => Err(handle.block_on(self.settled(limit))),
+                Ok(result) => result,
+            },
         }
+    }
+
+    /// The error every call fails with once a timeout ended the transaction.
+    fn failed(&self) -> Option<ApiError> {
+        self.state.lock().expect("state lock").failed.clone()
     }
 
     /// A call took longer than `hooks.db_wait_seconds`: the transaction ends here, and every call
@@ -470,12 +493,22 @@ impl TxContext {
                 limit.as_secs()
             ))
         };
-        let unconfirmed = "the transaction's rollback is not confirmed yet: the server ends it \
-                           when the running statement returns.";
         // (every call after this one fails, whatever the wait below finds)
-        self.state.lock().expect("state lock").failed = Some(error(unconfirmed));
+        self.state.lock().expect("state lock").failed = Some(error(UNCONFIRMED));
         // (a hook's transaction only: the statement may still be running)
         self.tx.kill();
+        self.settled(limit).await
+    }
+
+    /// Waits for the transaction a timeout ended to be over, and returns the error that says
+    /// what is known (the same for every call that asks).
+    async fn settled(&self, limit: std::time::Duration) -> ApiError {
+        let error = |what: &str| {
+            bad(format!(
+                "The database didn't answer within hooks.db_wait_seconds ({} s): {what}",
+                limit.as_secs()
+            ))
+        };
         // (not before the server was told to end the session and the connection is out of the
         // pool: a callback that catches the error can't go on while the statement still runs)
         // (every step of the task answers to the kill, and the longest, ending the session and
@@ -498,7 +531,7 @@ impl TxContext {
         } else if ended && self.tx.rollback_confirmed() {
             error("the transaction was rolled back.")
         } else {
-            error(unconfirmed)
+            error(UNCONFIRMED)
         };
         self.state.lock().expect("state lock").failed = Some(err.clone());
         err
@@ -656,7 +689,11 @@ pub(super) fn call_in_tx(
             let key = ctx.core.secrets_key_owned();
             let imported = ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
-                    crate::collections::tx::import(
+                    // (it may build an index on, or rewrite, a large table)
+                    let bound = crate::db::lift_statement_timeout(tx)
+                        .await
+                        .map_err(db_error)?;
+                    let imported = crate::collections::tx::import(
                         tx,
                         &registry,
                         items,
@@ -665,7 +702,11 @@ pub(super) fn call_in_tx(
                         key.as_deref(),
                         None,
                     )
-                    .await
+                    .await?;
+                    crate::db::restore_statement_timeout(tx, &bound)
+                        .await
+                        .map_err(db_error)?;
+                    Ok(imported)
                 })
             })?;
             let saved = imported.saved.first().map(|c| collection_json(c));
@@ -679,7 +720,15 @@ pub(super) fn call_in_tx(
             let key = ctx.core.secrets_key_owned();
             let (registry, deleted) = ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
-                    crate::collections::tx::delete(tx, &registry, &id, key.as_deref()).await
+                    let bound = crate::db::lift_statement_timeout(tx)
+                        .await
+                        .map_err(db_error)?;
+                    let deleted =
+                        crate::collections::tx::delete(tx, &registry, &id, key.as_deref()).await?;
+                    crate::db::restore_statement_timeout(tx, &bound)
+                        .await
+                        .map_err(db_error)?;
+                    Ok(deleted)
                 })
             })?;
             ctx.collections_saved(registry, vec![deleted], Vec::new());
@@ -829,6 +878,10 @@ async fn run_one(
     let started = tx
         .run(move |tx, _| {
             Box::pin(async move {
+                // a migration may build an index on, or rewrite, a large table
+                tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
+                    .await
+                    .map_err(db_error)?;
                 tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATIONS_LOCK_KEY])
                     .await
                     .map_err(db_error)?;
