@@ -254,6 +254,106 @@ for (const theme of ["light", "dark"]) {
   }
   await context.close();
 }
+// The shared overlays and hooks (lib/ui.js, lib/core.js), driven directly in the page: the
+// modules are imported from where the page loaded them, so they share its Preact.
+{
+  const context = await browser.newContext({ viewport: VIEWPORT, bypassCSP: true });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(`components: ${e}`));
+  await page.goto(base + "/_/");
+  await page.waitForSelector("input[type=password]");
+  const problems = await page.evaluate(async () => {
+    const main = document.querySelector("script[type=module]").src;
+    const ui = await import(new URL("lib/ui.js", main).href);
+    const { html, render, useRef, useState, useClickOutside } = await import(new URL("lib/core.js", main).href);
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const mount = (vnode) => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      render(vnode, host);
+      return () => {
+        render(null, host);
+        host.remove();
+      };
+    };
+    const out = [];
+
+    // a confirmation over an open modal: confirming plays the exit animation and answers true,
+    // and the page stays locked until the last modal closes
+    let closeOuter;
+    const unmountOuter = mount(html`<${ui.Modal} onClose=${() => unmountOuter()}>
+      ${(close) => ((closeOuter = close), html`<p>outer</p>`)}
+    </${ui.Modal}>`);
+    await wait(50);
+    const answer = ui.confirmDialog({ title: "Sure?" });
+    await wait(100);
+    const buttons = [...document.querySelectorAll(".sheet-foot button")];
+    buttons[buttons.length - 1].click();
+    await wait(30);
+    if (document.querySelectorAll(".backdrop.closing").length !== 1) out.push("confirmDialog: confirming removed the dialog without its exit animation");
+    if ((await answer) !== true) out.push("confirmDialog: confirming didn't answer true");
+    await wait(400);
+    if (document.body.style.overflow !== "hidden") out.push("Modal: closing a confirmation over an open modal unlocked the page's scroll");
+    closeOuter();
+    await wait(400);
+    if (document.body.style.overflow !== "") out.push("Modal: the page's scroll is still locked after every modal closed");
+    // cancelling answers false
+    const cancelled = ui.confirmDialog({ title: "Sure?" });
+    await wait(100);
+    document.querySelector(".sheet-foot button").click();
+    if ((await cancelled) !== false) out.push("confirmDialog: cancelling didn't answer false");
+    await wait(400);
+
+    // a clipboard that refuses: no "Copied", and no unhandled rejection
+    let unhandled = 0;
+    const onUnhandled = (e) => {
+      unhandled++;
+      e.preventDefault();
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.reject(new Error("denied")) } });
+    const unmountCopy = mount(html`<${ui.CopyButton} text="x" />`);
+    document.querySelector(".icon-btn[aria-label=Copy]").click();
+    await wait(100);
+    if (document.querySelector(".icon-btn[aria-label=Copied]")) out.push("CopyButton: says Copied when the clipboard refused");
+    if (unhandled) out.push("CopyButton: the clipboard's refusal is an unhandled rejection");
+    window.removeEventListener("unhandledrejection", onUnhandled);
+    unmountCopy();
+
+    // two open sheets: each dialog is labelled by its own title
+    const unmountSheets = mount(html`
+      <${ui.Modal} onClose=${() => {}}><${ui.SheetHead} title="First" /></${ui.Modal}>
+      <${ui.Modal} onClose=${() => {}}><${ui.SheetHead} title="Second" /></${ui.Modal}>`);
+    await wait(50);
+    const ids = [...document.querySelectorAll(".sheet-head h2")].map((h) => h.id);
+    if (new Set(ids).size !== ids.length) out.push(`SheetHead: two open sheets share the title id ${ids[0]}`);
+    for (const dialog of document.querySelectorAll("[role=dialog]")) {
+      const title = document.getElementById(dialog.getAttribute("aria-labelledby") || "");
+      if (!title || !dialog.contains(title)) out.push("Modal: a sheet isn't labelled by its own title");
+    }
+    unmountSheets();
+    document.body.style.overflow = "";
+
+    // the handler of the latest render runs, also when `active` didn't change
+    const seen = [];
+    function Probe() {
+      const ref = useRef();
+      const [count, setCount] = useState(0);
+      useClickOutside(ref, () => seen.push(count), true);
+      return html`<button ref=${ref} id="probe" onClick=${() => setCount(count + 1)}>more</button>`;
+    }
+    const unmountProbe = mount(html`<${Probe} />`);
+    await wait(20);
+    document.getElementById("probe").click();
+    await wait(20);
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    if (seen.join() !== "1") out.push(`useClickOutside: an outside click ran the handler of an earlier render (it saw ${seen.join() || "nothing"}, not 1)`);
+    unmountProbe();
+    return out;
+  });
+  failures.push(...problems);
+  await context.close();
+}
 await browser.close();
 for (const e of errors) failures.push(`page error: ${e}`);
 if (failures.length) {

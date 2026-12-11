@@ -67,6 +67,12 @@ changes, listed in its **Upgrading** section.
 - **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
+- **Dashboard dialogs (#309).** Closing a confirmation opened over another dialog no longer lets
+  the page behind it scroll; confirming plays the dialog's exit animation instead of removing it
+  at once; a copy button whose clipboard access the browser refuses (plain `http`, or permission
+  denied) says so instead of showing "Copied"; each open dialog is labelled by its own title for
+  screen readers (two open ones shared one id); and a menu or popover closed by an outside click
+  runs its latest handler, not the one of an earlier render.
 - **Deleting a record no longer fails on a minimum that the same delete resolves (#253).** A relation with
   a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
   another cascade of that delete removed the referring record anyway, so the result depended on
