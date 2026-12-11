@@ -35,6 +35,7 @@ importer does and doesn't bring over, are in [migrating](migrating-from-pocketba
 | Team | Roles (Owner, Admin, Developer, Viewer) and API keys | Superusers |
 | Operations | Job history, encrypted backups, lockout, rate-limit tester, metrics | Backups, logs |
 | Extending | JavaScript hooks, or Rust | JavaScript hooks, or Go |
+| Deleting a record that others require | Goes through when its cascades remove every record that needs it through a required (or `minSelect`) relation; refused when one outside the cascade does | Refused when a record that the same delete's cascades remove later still needs it through such a relation, so the result depends on the order the cascades run in |
 | Moving parts | One binary and a PostgreSQL server | One binary |
 
 ## Which to choose

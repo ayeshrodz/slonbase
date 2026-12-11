@@ -1,14 +1,246 @@
 //! Deleting a record together with what refers to it: cascade deletes, references dropped
-//! from relation fields, and required relations that block the delete.
+//! from relation fields, and relation minimums (`required`, `minSelect`) that block the delete.
+
+use std::collections::BTreeSet;
 
 use super::*;
+use crate::collections::model::{Field, RelationOptions};
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Deletes a record after handling the relation fields pointing to it:
-/// cascade-delete fields delete the referencing records, other fields drop the id,
-/// and required fields that would become empty block the delete.
-#[allow(clippy::too_many_arguments)]
+/// One delete (or truncate) as it walks the records it removes: started by [`DeleteWalk::start`],
+/// passed through [`delete_with_references`], and ended by [`DeleteWalk::finish`].
+pub(super) struct DeleteWalk {
+    /// What the delete's cascades remove, by collection id (empty when no relation is left for them).
+    removed: HashMap<String, HashSet<String>>,
+    /// The ids dropped from a relation (collection id, field name) whose records the cascades
+    /// remove: what is left of those references when the walk is done is cleared then.
+    deferred: BTreeMap<(String, String), BTreeSet<String>>,
+    /// The records deleted (collection id, record id), each walked once.
+    pub(super) visited: HashSet<(String, String)>,
+    /// The changes made, for the hooks and realtime once the transaction commits.
+    pub(super) changes: Vec<Change>,
+}
+
+/// The error of a delete that a required relation, or one that needs a minimum number of records,
+/// refuses.
+fn blocked_error() -> ApiError {
+    ApiError::bad_request(
+        "Failed to delete record. Make sure that the record is not part of a required relation reference or one that needs a minimum number of records.",
+    )
+}
+
+/// How many records a relation field needs: its `minSelect` for a multiple relation (at least
+/// one when it is required), one for a required single relation.
+fn needed(field: &Field, options: &RelationOptions) -> i64 {
+    if field.is_multi() {
+        options.min_select.max(usize::from(options.required)) as i64
+    } else {
+        i64::from(options.required)
+    }
+}
+
+/// The condition that a record's relation `column` refers to the id in `param` (a `text`), or with
+/// `many` to one of the ids in `param` (a `text[]`).
+fn refers_to(field: &Field, column: &str, param: &str, many: bool) -> String {
+    match (field.is_multi(), many) {
+        (true, false) => format!("{column} ? {param}::text"),
+        (true, true) => format!("{column} ?| {param}::text[]"),
+        (false, false) => format!("{column} = {param}::text"),
+        (false, true) => format!("{column} = ANY({param}::text[])"),
+    }
+}
+
+/// An UPDATE that drops the ids in `$1` from `field` of the records of `other` that refer to one
+/// of them (but not those in `$2`, with `except`), and returns each record it changed, followed by
+/// whether the record is now below the field's minimum. An optional multiple relation may end up
+/// empty; one that keeps some, but too few, is below it.
+fn clearing_update(
+    other: &Collection,
+    field: &Field,
+    options: &RelationOptions,
+    except: bool,
+) -> String {
+    let table = table_ref(&other.name);
+    let column = quote_ident(&field.name);
+    let needed = needed(field, options);
+    let matches = refers_to(field, &format!("{ALIAS}.{column}"), "$1", true);
+    let (set, short) = if field.is_multi() {
+        let length = format!("jsonb_array_length({ALIAS}.{column})");
+        let short = if needed == 0 {
+            "false".to_string()
+        } else if options.required {
+            format!("COALESCE({length} < {needed}, false)")
+        } else {
+            format!("COALESCE({length} < {needed} AND {length} > 0, false)")
+        };
+        (format!("{column} - $1::text[]"), short)
+    } else {
+        ("''".to_string(), (needed > 0).to_string())
+    };
+    let except = if except {
+        format!(" AND NOT ({ALIAS}.id = ANY($2::text[]))")
+    } else {
+        String::new()
+    };
+    let other_fields = all_fields(other);
+    format!(
+        "UPDATE {table} AS {ALIAS} SET {column} = {set} WHERE {matches}{except} RETURNING {}, {short}",
+        select_list(&other_fields)
+    )
+}
+
+/// Runs a [`clearing_update`]: each changed record goes into `changes`, and one left below its
+/// minimum refuses the delete (the transaction, and so every change, is rolled back).
+async fn clear_references(
+    tx: &Transaction<'_>,
+    other: &Arc<Collection>,
+    field: &Field,
+    options: &RelationOptions,
+    gone_ids: &[String],
+    except: &[String],
+    changes: &mut Vec<Change>,
+) -> Result<(), ApiError> {
+    let update = clearing_update(other, field, options, !except.is_empty());
+    let mut params: Vec<&(dyn ToSql + Sync)> = vec![&gone_ids];
+    if !except.is_empty() {
+        params.push(&except);
+    }
+    let other_fields = all_fields(other);
+    let mut short = false;
+    for row in tx.query(&update, &params).await.map_err(db_error)? {
+        short |= row.get::<_, bool>(other_fields.len());
+        changes.push(Change {
+            collection: other.clone(),
+            action: Action::Update,
+            values: row_values(&other_fields, &row),
+        });
+    }
+    if short {
+        return Err(blocked_error());
+    }
+    Ok(())
+}
+
+impl DeleteWalk {
+    /// Once the walk is done, and so once every hook of the records that go has run: the
+    /// references that were left because the record holding them goes are dropped from what is
+    /// still there, with the minimums checked as anywhere else. Usually nothing is left. A record
+    /// that another request moved out of the cascade meanwhile is: if it still needs a record
+    /// the delete removed, the delete is refused; if it no longer refers to one, it is left alone.
+    /// Nothing is locked ahead of the walk, so the hooks of the records that go (which may save
+    /// the record they are about to delete) run as they always did.
+    pub(super) async fn finish(
+        &mut self,
+        tx: &Transaction<'_>,
+        registry: &Registry,
+    ) -> Result<(), ApiError> {
+        let deferred = std::mem::take(&mut self.deferred);
+        for ((collection_id, field_name), removed) in deferred {
+            let Some(other) = registry.by_id(&collection_id) else {
+                continue;
+            };
+            let Some(field) = other.field(&field_name) else {
+                continue;
+            };
+            let FieldKind::Relation(options) = &field.kind else {
+                continue;
+            };
+            let removed: Vec<String> = removed.into_iter().collect();
+            clear_references(tx, other, field, options, &removed, &[], &mut self.changes).await?;
+        }
+        Ok(())
+    }
+
+    fn removes(&self, collection_id: &str, id: &str) -> bool {
+        self.removed
+            .get(collection_id)
+            .is_some_and(|ids| ids.contains(id))
+    }
+
+    fn removes_any(&self, collection_id: &str) -> bool {
+        self.removed
+            .get(collection_id)
+            .is_some_and(|ids| !ids.is_empty())
+    }
+
+    /// Everything deleting the record `id` of `collection_id` (or, for a truncate, all of `ids`)
+    /// removes by following the cascade relations alone, the records themselves included. The
+    /// minimums of the other relations are judged against what is left after that, not against rows
+    /// the walk below just hasn't reached yet. Stops at the cascade depth limit: the walk is the one
+    /// that reports it. Nothing is read without cascade relations. Nothing is locked: a record
+    /// that another request moves out of the cascade meanwhile is handled by [`DeleteWalk::finish`].
+    pub(super) async fn start(
+        tx: &Transaction<'_>,
+        registry: &Registry,
+        collection_id: &str,
+        ids: &[String],
+    ) -> Result<Self, ApiError> {
+        let walk = |removed| Self {
+            removed,
+            deferred: BTreeMap::new(),
+            visited: HashSet::new(),
+            changes: Vec::new(),
+        };
+        // only a relation that doesn't cascade is left for the records that go (and it is only read
+        // through the cascade relations, so a schema without them reads nothing here either)
+        let any_reference = registry.all().iter().any(|c| {
+            c.fields
+                .iter()
+                .any(|f| matches!(&f.kind, FieldKind::Relation(o) if !o.cascade_delete))
+        });
+        if !any_reference {
+            return Ok(walk(HashMap::new()));
+        }
+        let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
+        seen.entry(collection_id.to_string())
+            .or_default()
+            .extend(ids.iter().cloned());
+        let mut frontier: BTreeMap<String, Vec<String>> =
+            BTreeMap::from([(collection_id.to_string(), ids.to_vec())]);
+        for _ in 0..=MAX_CASCADE_DEPTH {
+            let mut next: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (from, from_ids) in &frontier {
+                for (other, field_name) in registry.references_to(from) {
+                    let Some(field) = other.field(&field_name) else {
+                        continue;
+                    };
+                    let FieldKind::Relation(options) = &field.kind else {
+                        continue;
+                    };
+                    if !options.cascade_delete {
+                        continue;
+                    }
+                    let matches = refers_to(field, &quote_ident(&field.name), "$1", true);
+                    let rows = tx
+                        .query(
+                            &format!("SELECT id FROM {} WHERE {matches}", table_ref(&other.name)),
+                            &[from_ids],
+                        )
+                        .await
+                        .map_err(db_error)?;
+                    let known = seen.entry(other.id.clone()).or_default();
+                    for row in rows {
+                        let found: String = row.get(0);
+                        if known.insert(found.clone()) {
+                            next.entry(other.id.clone()).or_default().push(found);
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        Ok(walk(seen))
+    }
+}
+
+/// Deletes a record after handling the relation fields pointing to it: cascade-delete fields
+/// delete the referring records (their hooks run first), and other fields drop the id. A record
+/// left below a relation's minimum (`required`, `minSelect`) blocks the delete, unless the delete
+/// removes that record too: its reference is left for [`DeleteWalk::finish`].
 pub(super) fn delete_with_references<'b>(
     core: &'b Arc<Core>,
     tx: &'b Transaction<'_>,
@@ -16,11 +248,10 @@ pub(super) fn delete_with_references<'b>(
     c: Arc<Collection>,
     id: String,
     depth: usize,
-    visited: &'b mut HashSet<(String, String)>,
-    changes: &'b mut Vec<Change>,
+    walk: &'b mut DeleteWalk,
 ) -> BoxFuture<'b, Result<(), ApiError>> {
     Box::pin(async move {
-        if !visited.insert((c.id.clone(), id.clone())) {
+        if !walk.visited.insert((c.id.clone(), id.clone())) {
             return Ok(());
         }
         if depth > MAX_CASCADE_DEPTH {
@@ -28,15 +259,9 @@ pub(super) fn delete_with_references<'b>(
                 "Failed to delete record: too many cascading deletes.",
             ));
         }
-        let blocked = || {
-            ApiError::bad_request(
-                "Failed to delete record. Make sure that the record is not part of a required relation reference or one that needs a minimum number of records.",
-            )
-        };
-
-        // The relations to this record that delete their records go first, so a record one of
-        // them removes no longer counts against a minimum of another relation to it (a required
-        // relation between two records the cascade removes can still depend on their order).
+        // The relations to this record that delete their records go first, so that the hooks of
+        // the records they remove run in the order they always did. (Which records go doesn't
+        // depend on that order: the minimums are judged against `walk.removed`.)
         let mut references = registry.references_to(&c.id);
         references.sort_by_key(|(other, name)| {
             !matches!(
@@ -53,33 +278,7 @@ pub(super) fn delete_with_references<'b>(
             };
             let table = table_ref(&other.name);
             let column = quote_ident(&field.name);
-            // a multiple relation is blocked when removing this id leaves fewer than it needs
-            // (its `min_select`, or one when it is required)
-            let needed = if field.is_multi() {
-                options.min_select.max(usize::from(options.required)) as i64
-            } else {
-                i64::from(options.required)
-            };
-            let (matches, single_left) = if field.is_multi() {
-                // (an optional relation may end up empty, so it is only blocked when some,
-                // but too few, would be left)
-                let floor = if options.required {
-                    String::new()
-                } else {
-                    format!(" AND jsonb_array_length({column}) > 1")
-                };
-                (
-                    format!("{column} ? $1::text"),
-                    format!(
-                        "{column} ? $1::text AND jsonb_array_length({column}) <= {needed}{floor}"
-                    ),
-                )
-            } else {
-                (
-                    format!("{column} = $1::text"),
-                    format!("{column} = $1::text"),
-                )
-            };
+            let matches = refers_to(field, &column, "$1", false);
 
             if options.cascade_delete {
                 let rows = tx
@@ -125,7 +324,7 @@ pub(super) fn delete_with_references<'b>(
                     }
                     let hook = &hooks.on_record_delete_execute;
                     let cascade = other.clone();
-                    let (visited, changes) = (&mut *visited, &mut *changes);
+                    let walk = &mut *walk;
                     execute_hook(core, hook, &other, current.clone(), |_| async move {
                         delete_with_references(
                             core,
@@ -134,8 +333,7 @@ pub(super) fn delete_with_references<'b>(
                             cascade,
                             ref_id,
                             depth + 1,
-                            visited,
-                            changes,
+                            walk,
                         )
                         .await?;
                         Ok(((), current))
@@ -145,42 +343,33 @@ pub(super) fn delete_with_references<'b>(
                 continue;
             }
 
-            if needed > 0 {
-                // (a record that refers to itself goes with it)
-                let own = if other.id == c.id {
-                    " AND id <> $1::text"
-                } else {
-                    ""
-                };
-                let blocked_rows = tx
-                    .query_opt(
-                        &format!("SELECT 1 FROM {table} WHERE {single_left}{own} LIMIT 1"),
-                        &[&id],
-                    )
+            // A record that goes too (it refers to itself, or the cascades remove it, whichever
+            // of them the walk reaches first) doesn't count against a minimum, and it is not
+            // touched here, through any of its relations (an optional one would lock it as well):
+            // its delete hook may still save it, from a transaction of its own. What is left of
+            // it when the walk is done is handled then (DeleteWalk::finish).
+            let mut going = Vec::new();
+            if other.id == c.id || walk.removes_any(&other.id) {
+                for row in tx
+                    .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
                     .await
-                    .map_err(db_error)?;
-                if blocked_rows.is_some() {
-                    return Err(blocked());
+                    .map_err(db_error)?
+                {
+                    let ref_id: String = row.get(0);
+                    if (other.id == c.id && ref_id == id) || walk.removes(&other.id, &ref_id) {
+                        going.push(ref_id);
+                    }
                 }
             }
-            let other_fields = all_fields(&other);
-            let returning = select_list(&other_fields);
-            let update = if field.is_multi() {
-                format!(
-                    "UPDATE {table} AS {ALIAS} SET {column} = {column} - $1::text WHERE {matches} RETURNING {returning}"
-                )
-            } else {
-                format!(
-                    "UPDATE {table} AS {ALIAS} SET {column} = '' WHERE {matches} RETURNING {returning}"
-                )
-            };
-            for row in tx.query(&update, &[&id]).await.map_err(db_error)? {
-                let values = row_values(&other_fields, &row);
-                changes.push(Change {
-                    collection: other.clone(),
-                    action: Action::Update,
-                    values,
-                });
+            // the minimum is judged on what the update writes, so a record that starts referring
+            // to this one after the read above is checked too
+            let ids = [id.clone()];
+            clear_references(tx, &other, field, options, &ids, &going, &mut walk.changes).await?;
+            if !going.is_empty() {
+                walk.deferred
+                    .entry((other.id.clone(), field.name.clone()))
+                    .or_default()
+                    .insert(id.clone());
             }
         }
 
@@ -198,7 +387,7 @@ pub(super) fn delete_with_references<'b>(
             .map_err(db_error)?;
         if let Some(row) = deleted {
             let values = row_values(&fields, &row);
-            changes.push(Change {
+            walk.changes.push(Change {
                 collection: c.clone(),
                 action: Action::Delete,
                 values,

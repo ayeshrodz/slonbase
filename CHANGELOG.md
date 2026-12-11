@@ -67,6 +67,25 @@ changes, listed in its **Upgrading** section.
 - **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
+- **Deleting a record no longer fails on a minimum that the same delete resolves (#253).** A relation with
+  a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
+  another cascade of that delete removed the referring record anyway, so the result depended on
+  the order of the collections (sibling cascades, a record two levels down that an ancestor
+  requires, and two records that need each other). The minimums are now judged against what
+  remains once the cascades have removed their records, so such deletes go through. A record that
+  the delete does not remove still keeps its minimum, and the delete is refused; one that another
+  request moves out of the cascade during the delete is judged by what it refers to by then. The
+  records that go are not touched before their delete hooks run, so a hook may still save its
+  record: such a record keeps its references until it goes (its hook sees them unchanged), and
+  realtime sends its delete without an update first. Hooks run in the same order as before.
+
+### Security
+
+- **`lettre` updated to 0.11.26**, which fixes RUSTSEC-2026-0665 to -0669. The ones that reach
+  slonbase's email (the message builder and the SMTP transport): line breaks in SMTP command
+  arguments could inject SMTP commands, CR and LF in custom header names could inject headers, and
+  converting line endings took quadratic time. The other two (`FileTransport::read`, and MIME
+  boundaries on wasm32) are in parts slonbase doesn't build. The dependency audit in CI flags them.
 
 ## [2.8.0-rc.1] - 2026-12-09
 
