@@ -206,8 +206,20 @@ impl Connections {
         use deadpool::managed::Manager as _;
         match self.direct.get() {
             Some(direct) => direct.create().await.ok(),
-            None => self.api.manager().create().await.ok(),
+            None => self.standalone_pooled().await,
         }
+    }
+
+    /// [`Connections::standalone`] through the pool's address, also when there is a direct one:
+    /// for what the direct one's role may not do (end another role's session).
+    pub(crate) async fn standalone_pooled(&self) -> Option<deadpool_postgres::ClientWrapper> {
+        use deadpool::managed::Manager as _;
+        self.api.manager().create().await.ok()
+    }
+
+    /// Whether [`Connections::standalone`] goes past the pooler.
+    pub(crate) fn has_direct(&self) -> bool {
+        self.direct.get().is_some()
     }
 
     /// Forgets the prepared statements of both pools' connections (a table or a type changed).

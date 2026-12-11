@@ -42,7 +42,9 @@ changes, listed in its **Upgrading** section.
   from a new connection to `database.url`. Behind a full pooler, often the reason the transaction
   waited, that connection waited too, so the call reported the rollback as not confirmed and the
   session kept its locks. With `database.listen_url` set (as the PgBouncer setup advises), the
-  session is ended through it.
+  session is ended through it, or through `database.url` when its role may not end it. A
+  `listen_url` that isn't a usable URL now stops the start with an error, where the listener
+  only logged it and retried.
 
 - **The installer no longer leaves PostgreSQL 14 installed.** On a system whose PostgreSQL package
   is older than 15 (Ubuntu 22.04 gives 14), `install.sh` installed it and then stopped at its

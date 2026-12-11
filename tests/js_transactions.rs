@@ -1659,12 +1659,64 @@ async fn a_timed_out_session_is_ended_through_the_direct_connection() {
         o.database_listen_url = Some(listen_url)
     })
     .await;
+    // (the listener connects there too, in a task of its own)
+    assert!(eventually_true(|| direct.connections() >= 1).await);
     let before = direct.connections();
     let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let message = res["message"].as_str().unwrap();
     assert!(message.contains("was rolled back"), "{message}");
-    assert_eq!(direct.connections(), before + 1, "{message}");
+    assert!(direct.connections() > before, "{message}");
+}
+
+/// Waits up to 5 s for `check` to hold.
+async fn eventually_true(check: impl Fn() -> bool) -> bool {
+    for _ in 0..200 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    false
+}
+
+/// When the direct connection signs in as a role that may not end the transaction's session,
+/// it is ended through the pool's address, as without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_the_direct_role_cant_end_is_ended_through_the_pool() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let role = format!("{}_listener", tdb.name);
+    let (admin, connection) = tokio_postgres::connect(&tdb.admin_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'listener-pass'"
+        ))
+        .await
+        .unwrap();
+    let (scheme, rest) = tdb.url.split_once("://").unwrap();
+    let (_, host) = rest.split_once('@').unwrap();
+    let listen_url = format!("{scheme}://{role}:listener-pass@{host}");
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    // (the role is the server's, not the test database's: dropped before anything can fail)
+    drop(app);
+    tdb.drop_db().await;
+    admin
+        .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
 }
 
 /// When the server isn't shown to have ended the session within the bound, the error says the

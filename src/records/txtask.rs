@@ -401,11 +401,10 @@ async fn end_process(core: &Core, pid: Option<(i32, String)>) -> bool {
     if slow > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
     }
-    let gone = async {
-        // (a connection of its own: the pools may be in use, by the very requests that wait)
-        let client = core.db().standalone().await?;
-        const THIS_TRANSACTION: &str = "pid = $1 AND extract(epoch from xact_start)::text = $2";
-        let ended = client
+    const THIS_TRANSACTION: &str = "pid = $1 AND extract(epoch from xact_start)::text = $2";
+    // (how many processes run the transaction, and whether the terminate was sent to them)
+    let terminate = async |client: &deadpool_postgres::ClientWrapper| {
+        let row = client
             .query_one(
                 &format!(
                     "SELECT count(*), coalesce(bool_or(pg_terminate_backend(pid)), false)
@@ -415,8 +414,22 @@ async fn end_process(core: &Core, pid: Option<(i32, String)>) -> bool {
             )
             .await
             .ok()?;
+        Some((row.get::<_, i64>(0), row.get::<_, bool>(1)))
+    };
+    let gone = async {
+        // (a connection of its own: the pools may be in use, by the very requests that wait)
+        let mut client = core.db().standalone().await?;
+        let mut ended = terminate(&client).await;
+        // the direct connection's role may not see the pooled one's session (another role's
+        // transaction start is hidden from it) or end it: through the pool's address then, as
+        // without one
+        if core.db().has_direct() && !matches!(ended, Some((running, true)) if running > 0) {
+            client = core.db().standalone_pooled().await?;
+            ended = terminate(&client).await;
+        }
+        let (running, _) = ended?;
         // (none: the process runs something else now, or the transaction is over; not shown)
-        if ended.get::<_, i64>(0) == 0 {
+        if running == 0 {
             return None;
         }
         loop {
