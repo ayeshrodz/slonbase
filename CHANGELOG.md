@@ -31,6 +31,19 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A hook transaction that times out in a nested save answers the timeout (#303).** When a
+  model hook's own `$app.save` inside `$app.runInTransaction` ran out of `hooks.db_wait_seconds`
+  before the outer save did, the outer save failed on the transaction the timeout had just ended,
+  and the call answered a generic 500 instead of the error that names `hooks.db_wait_seconds`.
+  A call that fails after a timeout ended its transaction now answers that timeout.
+
+- **A hook transaction that timed out behind PgBouncer is ended through the direct connection
+  (#301).** When a `$app.runInTransaction` passed `hooks.db_wait_seconds`, its session was ended
+  from a new connection to `database.url`. Behind a full pooler, often the reason the transaction
+  waited, that connection waited too, so the call reported the rollback as not confirmed and the
+  session kept its locks. With `database.listen_url` set (as the PgBouncer setup advises), the
+  session is ended through it.
+
 - **The installer no longer leaves PostgreSQL 14 installed.** On a system whose PostgreSQL package
   is older than 15 (Ubuntu 22.04 gives 14), `install.sh` installed it and then stopped at its
   version check. It now looks up the version first, and stops before installing anything, with

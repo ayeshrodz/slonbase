@@ -31,6 +31,8 @@ pub struct Connections {
     api: Pool,
     /// The reserve, when there is one (set when the core is started).
     reserve: OnceLock<Pool>,
+    /// Opens connections to PostgreSQL itself, past a pooler, when `database.listen_url` is set.
+    direct: OnceLock<deadpool_postgres::Manager>,
     /// How many workers (and lease renewals) are working: while any is, the reserve is theirs.
     working: AtomicUsize,
     /// Told when the last worker stops, so requests waiting for a connection may take a
@@ -62,11 +64,17 @@ impl Connections {
         Self {
             api,
             reserve: OnceLock::new(),
+            direct: OnceLock::new(),
             working: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
             slow_kill_ms: AtomicU64::new(0),
             foreign_backend: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Makes [`Connections::standalone`] connect here, to PostgreSQL itself (once).
+    pub(crate) fn set_direct(&self, direct: deadpool_postgres::Manager) {
+        let _ = self.direct.set(direct);
     }
 
     /// Gives the job queue a reserve of its own (once).
@@ -191,10 +199,15 @@ impl Connections {
     }
 
     /// A new connection with the pool's settings that belongs to neither pool: for ending a
-    /// session when both are full. The caller bounds the time it takes, and drops it when done.
+    /// session when both are full. It goes to the direct address when there is one: a pooler in
+    /// front may be full too, by the very requests that wait. The caller bounds the time it
+    /// takes, and drops it when done.
     pub(crate) async fn standalone(&self) -> Option<deadpool_postgres::ClientWrapper> {
         use deadpool::managed::Manager as _;
-        self.api.manager().create().await.ok()
+        match self.direct.get() {
+            Some(direct) => direct.create().await.ok(),
+            None => self.api.manager().create().await.ok(),
+        }
     }
 
     /// Forgets the prepared statements of both pools' connections (a table or a type changed).

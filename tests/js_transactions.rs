@@ -683,7 +683,7 @@ async fn app_with(
         timeout_seconds,
         memory_limit_mb,
         db_wait_seconds,
-        None,
+        |_| {},
     )
     .await
 }
@@ -695,7 +695,7 @@ async fn app_with_pool(
     timeout_seconds: u64,
     memory_limit_mb: usize,
     db_wait_seconds: u64,
-    max_connections: Option<usize>,
+    configure: impl FnOnce(&mut slonbase::config::Overrides),
 ) -> (
     std::sync::Arc<slonbase::app::App>,
     String,
@@ -719,8 +719,7 @@ async fn app_with_pool(
     )
     .await
     .unwrap();
-    let (app, token, dir) =
-        ready_app_configured(tdb, ext, |o| o.max_connections = max_connections).await;
+    let (app, token, dir) = ready_app_configured(tdb, ext, configure).await;
     let bearer = format!("Bearer {token}");
     let (status, res) = request(
         &app,
@@ -862,7 +861,8 @@ async fn transactions_of_hooks_never_take_the_whole_pool() {
         return;
     };
     // 10 connections, 2 of them for jobs: an API pool of 8, so 4 transactions at once
-    let (app, token, _dir, _hooks) = app_with_pool(&tdb, HOOKS, 32, 1, 0, 0, Some(10)).await;
+    let (app, token, _dir, _hooks) =
+        app_with_pool(&tdb, HOOKS, 32, 1, 0, 0, |o| o.max_connections = Some(10)).await;
     let most = 4;
     let max = 10;
 
@@ -1603,6 +1603,70 @@ async fn a_caught_timeout_is_reported_once_the_session_is_gone() {
     );
 }
 
+/// A TCP proxy to a database that counts the connections made through it.
+struct CountingProxy {
+    url: String,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingProxy {
+    async fn start(database_url: &str) -> Self {
+        let config: tokio_postgres::Config = database_url.parse().unwrap();
+        let tokio_postgres::config::Host::Tcp(host) = &config.get_hosts()[0] else {
+            panic!("the test database is reached over TCP");
+        };
+        let target = format!(
+            "{host}:{}",
+            config.get_ports().first().copied().unwrap_or(5432)
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxied = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let url = database_url.replacen(&target, &proxied, 1);
+        assert_ne!(url, database_url, "the URL names {target}");
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = connections.clone();
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let target = target.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut outbound) = tokio::net::TcpStream::connect(&target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    }
+                });
+            }
+        });
+        CountingProxy { url, connections }
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Behind a pooler, the session of a timed-out transaction is ended through the direct
+/// connection (`database.listen_url`), not through the pooler, which may be full by the very
+/// requests that wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_session_is_ended_through_the_direct_connection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let direct = CountingProxy::start(&tdb.url).await;
+    let listen_url = direct.url.clone();
+    let source = format!("{HOOKS}{ROUND2_HOOKS}");
+    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    let before = direct.connections();
+    let (status, res) = request(&app, "POST", "/api/js/catch-timeout", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("was rolled back"), "{message}");
+    assert_eq!(direct.connections(), before + 1, "{message}");
+}
+
 /// When the server isn't shown to have ended the session within the bound, the error says the
 /// rollback is not confirmed, rather than that it happened.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1923,7 +1987,8 @@ async fn a_timed_out_session_is_ended_when_the_pool_is_full() {
         return;
     };
     let source = format!("{HOOKS}{ROUND2_HOOKS}");
-    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 2, Some(3)).await;
+    let (app, _token, _dir, _hooks) =
+        app_with_pool(&tdb, &source, 4, 0, 0, 2, |o| o.max_connections = Some(3)).await;
     let timed = {
         let app = app.clone();
         tokio::spawn(async move { request(&app, "POST", "/api/js/catch-timeout", &[], None).await })
@@ -1971,7 +2036,8 @@ async fn a_commit_waiting_for_a_connection_is_bound_by_the_database_wait() {
         return;
     };
     let source = format!("{HOOKS}{ROUND2_HOOKS}");
-    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, Some(3)).await;
+    let (app, _token, _dir, _hooks) =
+        app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| o.max_connections = Some(3)).await;
     let sleeps: Vec<_> = (0..3)
         .map(|_| {
             let app = app.clone();
@@ -2625,7 +2691,8 @@ async fn a_transaction_that_cannot_get_a_connection_ends_with_the_timeout() {
     };
     // 3 connections, all held by the sleeps below
     let source = format!("{HOOKS}{ROUND2_HOOKS}");
-    let (app, _token, _dir, _hooks) = app_with_pool(&tdb, &source, 4, 0, 0, 1, Some(3)).await;
+    let (app, _token, _dir, _hooks) =
+        app_with_pool(&tdb, &source, 4, 0, 0, 1, |o| o.max_connections = Some(3)).await;
     let sleeps: Vec<_> = (0..3)
         .map(|_| {
             let app = app.clone();

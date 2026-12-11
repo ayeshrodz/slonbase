@@ -95,6 +95,18 @@ fn require_post_quantum(
 /// Builds a connection pool. Connections are opened lazily,
 /// so call [`check_server`] to verify the database is reachable.
 pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
+    Pool::builder(manager(url, cfg)?)
+        .max_size(cfg.max_connections)
+        .runtime(Runtime::Tokio1)
+        .create_timeout(Some(CONNECT_TIMEOUT))
+        .wait_timeout(Some(POOL_TIMEOUT))
+        .recycle_timeout(Some(POOL_TIMEOUT))
+        .build()
+        .context("failed to build the connection pool")
+}
+
+/// What opens the connections of a [`connect`] pool, with slonbase's session options.
+pub(crate) fn manager(url: &str, cfg: &DatabaseConfig) -> Result<Manager> {
     let mut pg = parse_url(url, cfg)?;
     // the realtime triggers don't NOTIFY for slonbase's own writes: it announces them after
     // they commit (see `realtime::written`), so writes don't queue on PostgreSQL's notify lock
@@ -112,22 +124,13 @@ pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
     };
     pg.options(&options);
     let tls = tls_connector(cfg.ca_file.as_deref())?;
-    let manager = Manager::from_config(
+    Ok(Manager::from_config(
         pg,
         tls,
         ManagerConfig {
             recycling_method: RecyclingMethod::Fast,
         },
-    );
-
-    Pool::builder(manager)
-        .max_size(cfg.max_connections)
-        .runtime(Runtime::Tokio1)
-        .create_timeout(Some(CONNECT_TIMEOUT))
-        .wait_timeout(Some(POOL_TIMEOUT))
-        .recycle_timeout(Some(POOL_TIMEOUT))
-        .build()
-        .context("failed to build the connection pool")
+    ))
 }
 
 /// The API's pool of an installation: [`connect`] with `max_connections` less the

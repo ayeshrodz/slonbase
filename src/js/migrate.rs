@@ -446,12 +446,23 @@ impl TxContext {
                 result
             }))
         });
-        match self.db_wait {
+        let result = match self.db_wait {
             None => handle.block_on(call),
             Some(limit) => handle
                 .block_on(async { tokio::time::timeout(limit, call).await })
                 .unwrap_or_else(|_| Err(self.timed_out(handle, limit))),
-        }
+        };
+        // a call that ran a handler whose own call timed out (whichever wait ran out first) fails
+        // because the transaction was ended: it says so, not what the end did to it ("the
+        // transaction ended early")
+        result.map_err(|err| {
+            self.state
+                .lock()
+                .expect("state lock")
+                .failed
+                .clone()
+                .unwrap_or(err)
+        })
     }
 
     /// A call took longer than `hooks.db_wait_seconds`: the transaction ends here, and every call
