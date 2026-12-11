@@ -10,7 +10,6 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
 
 use crate::app::App;
 use crate::error::ApiError;
@@ -42,17 +41,10 @@ fn allow_origin(security: &Security, origin: &HeaderValue) -> Option<HeaderValue
         .then(|| origin.clone())
 }
 
-fn error(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        axum::Json(json!({ "status": status.as_u16(), "message": message, "data": {} })),
-    )
-        .into_response()
-}
-
 /// Paths open during maintenance: health checks, and what superusers need to sign in to the
-/// dashboard: its branding (logo, icon, background), the superusers collection by name or id,
-/// and the OAuth2 redirect.
+/// dashboard: its branding (logo, icon, background), the superusers collection, and the OAuth2
+/// redirect. `path` is canonical (see [`crate::roles::canonical_path`]): the collection by id
+/// or by a percent-encoded name reads as its name.
 fn open_in_maintenance(method: &axum::http::Method, path: &str) -> bool {
     let under = |prefix: &str| {
         path == prefix
@@ -62,10 +54,6 @@ fn open_in_maintenance(method: &axum::http::Method, path: &str) -> bool {
     };
     path == "/api/health"
         || under("/api/collections/_superusers")
-        || under(&format!(
-            "/api/collections/{}",
-            crate::collections::model::SUPERUSERS_COLLECTION_ID
-        ))
         || path == "/api/oauth2-redirect"
         || (matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
             && path.starts_with("/api/branding/assets/"))
@@ -140,9 +128,13 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         return response;
     }
 
-    // too large (backup uploads have no limit: they're as large as the installation)
+    // too large (backup uploads have no limit: they're as large as the installation, and a batch
+    // has its own, `batch.max_body_size`, applied by `heavy_turn`)
     let limit = u64::from(security.max_upload_mb) * 1024 * 1024;
     let request = if path == "/api/backups/upload" {
+        request
+    } else if heavy(&request) == Some(Heavy::Batch) {
+        // (its share of the memory for uploads is set by `heavy_turn` too, from the same limit)
         request
     } else {
         use axum::body::HttpBody;
@@ -153,10 +145,11 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
             .and_then(|v| v.parse::<u64>().ok())
             .or_else(|| request.body().size_hint().exact());
         if length.is_some_and(|l| l > limit) {
-            let mut response = error(
+            let mut response = ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                &format!("The request is larger than {} MB.", security.max_upload_mb),
-            );
+                format!("The request is larger than {} MB.", security.max_upload_mb),
+            )
+            .into_response();
             if let Some(origin) = allowed {
                 response
                     .headers_mut()
@@ -176,8 +169,17 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         )
     };
 
-    // maintenance: superusers only
-    if security.maintenance && !open_in_maintenance(request.method(), &path) {
+    // maintenance: superusers only (signed in, or with an API key), on the path as the handlers
+    // read it
+    let mut request = request;
+    if security.maintenance
+        && !open_in_maintenance(
+            request.method(),
+            crate::roles::canonical_path(&path, &core.registry())
+                .as_deref()
+                .unwrap_or(&path),
+        )
+    {
         let token = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -185,9 +187,20 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
             .and_then(crate::auth::token_from_header)
             .map(str::to_string);
         let superuser = match token {
-            Some(token) => crate::auth::authenticate(&core, &token)
-                .await
-                .is_superuser(),
+            Some(token) => {
+                let ip = crate::ip::user_ip(
+                    request.headers(),
+                    crate::ip::remote_ip(request.extensions()),
+                    &settings.trusted_proxy,
+                );
+                let auth = crate::guard::resolve_credentials(&core, &token, ip).await;
+                let superuser = auth.is_superuser();
+                // the guard takes it from here rather than resolving the credentials again
+                request
+                    .extensions_mut()
+                    .insert(crate::guard::EarlyAuth(auth));
+                superuser
+            }
             None => false,
         };
         if !superuser {
@@ -195,7 +208,7 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
                 "" => "Down for maintenance. Try again shortly.",
                 m => m,
             };
-            let mut response = error(StatusCode::SERVICE_UNAVAILABLE, message);
+            let mut response = ApiError::unavailable(message).into_response();
             let h = response.headers_mut();
             h.insert(header::RETRY_AFTER, HeaderValue::from_static("120"));
             if let Some(origin) = allowed {
@@ -229,6 +242,28 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
     response
 }
 
+/// A write that takes a turn in [`heavy_turn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heavy {
+    /// `POST /api/batch`
+    Batch,
+    /// a create or an update with uploads (`multipart/form-data`)
+    Form,
+}
+
+fn heavy(request: &Request) -> Option<Heavy> {
+    let method = request.method();
+    if method == Method::POST && request.uri().path() == "/api/batch" {
+        return Some(Heavy::Batch);
+    }
+    let form = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("multipart/form-data"));
+    (form && matches!(*method, Method::POST | Method::PATCH)).then_some(Heavy::Form)
+}
+
 /// Heavy writes (a batch, a multipart form) take turns, leaving one connection free for
 /// everything else (a signed-in superuser's bulk import included: it's the pool, not the
 /// caller, that has to stay usable). Inside the guard: a request refused for its credentials, its
@@ -237,29 +272,17 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
     let Ok(core) = app.core() else {
         return next.run(request).await;
     };
-    let path = request.uri().path();
-    let batch = request.method() == Method::POST && path == "/api/batch";
-    let heavy = batch
-        || request.method() == Method::POST
-            && request
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|t| t.starts_with("multipart/form-data"));
-    if !heavy {
+    let Some(kind) = heavy(&request) else {
         return next.run(request).await;
-    }
+    };
     let mut request = request;
-    if batch {
+    if kind == Heavy::Batch {
         let settings = core.settings().batch.clone();
         if !settings.enabled || settings.max_requests == 0 {
             return ApiError::forbidden("Batch requests are not allowed.").into_response();
         }
         // a batch is read up to its own limit, whatever its length header says (or doesn't)
-        let limit = match settings.max_body_size {
-            0 => crate::records::batch::MAX_BODY,
-            size => size.min(crate::records::batch::MAX_BODY),
-        };
+        let limit = crate::records::batch::body_limit(&settings);
         // (a declared length over the limit is refused as it always was; a body that only
         // turns out too large while it is read is cut off by the limit below)
         let declared = request
@@ -272,7 +295,14 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
             return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request entity too large.")
                 .into_response();
         }
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
+        // its uploads take their share of the memory for uploads by that same limit: the
+        // settings may change while the guard resolves the credentials
+        parts
+            .extensions
+            .insert(crate::records::files::UploadLimitMb(
+                u32::try_from(limit.div_ceil(1 << 20)).unwrap_or(u32::MAX),
+            ));
         request = Request::from_parts(
             parts,
             Body::new(http_body_util::Limited::new(body, limit as usize)),
@@ -285,6 +315,45 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multipart_writes_and_batches_take_a_heavy_turn() {
+        let request = |method: Method, path: &str, content_type: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let form = "multipart/form-data; boundary=x";
+        let record = "/api/collections/posts/records/abc";
+        assert_eq!(
+            heavy(&request(
+                Method::POST,
+                "/api/collections/posts/records",
+                form
+            )),
+            Some(Heavy::Form)
+        );
+        assert_eq!(
+            heavy(&request(Method::PATCH, record, form)),
+            Some(Heavy::Form),
+            "an update's uploads too"
+        );
+        assert_eq!(
+            heavy(&request(Method::POST, "/api/batch", "application/json")),
+            Some(Heavy::Batch)
+        );
+        assert_eq!(
+            heavy(&request(Method::PATCH, record, "application/json")),
+            None
+        );
+        assert_eq!(
+            heavy(&request(Method::GET, "/api/batch", "application/json")),
+            None
+        );
+    }
 
     #[test]
     fn origins() {
@@ -329,6 +398,8 @@ mod maintenance_tests {
     use super::open_in_maintenance;
     use axum::http::Method;
 
+    // (paths as `roles::canonical_path` gives them: the superusers collection by id or by a
+    // percent-encoded name reads as `_superusers`, see tests/request_policy.rs)
     #[test]
     fn what_stays_open_during_maintenance() {
         for (method, path) in [
@@ -337,8 +408,8 @@ mod maintenance_tests {
                 Method::POST,
                 "/api/collections/_superusers/auth-with-password",
             ),
-            (Method::GET, "/api/collections/pbc_3142635823/auth-methods"),
-            (Method::GET, "/api/collections/pbc_3142635823"),
+            (Method::GET, "/api/collections/_superusers/auth-methods"),
+            (Method::GET, "/api/collections/_superusers"),
             (Method::GET, "/api/oauth2-redirect"),
             (Method::POST, "/api/oauth2-redirect"),
             (Method::GET, "/api/branding/assets/logo"),
@@ -349,7 +420,6 @@ mod maintenance_tests {
         for (method, path) in [
             (Method::GET, "/api/collections/posts/records"),
             (Method::GET, "/api/collections/_superusersx/records"),
-            (Method::GET, "/api/collections/pbc_3142635823x/records"),
             (Method::POST, "/api/branding/assets/logo"),
             (Method::GET, "/api/branding/assets"),
             (Method::GET, "/api/oauth2-redirectx"),

@@ -73,6 +73,17 @@ changes, listed in its **Upgrading** section.
   denied) says so instead of showing "Copied"; each open dialog is labelled by its own title for
   screen readers (two open ones shared one id); and a menu or popover closed by an outside click
   runs its latest handler, not the one of an earlier render.
+- **Request limits and maintenance mode (#307).** A record update with uploads (`PATCH`, multipart)
+  now waits its turn among the heavy writes, as a create always did. A batch is held to its own
+  limit, `batch.maxBodySize`, and no longer cut off at `security.maxUploadMb` when that is smaller.
+  During maintenance, a superuser's API key gets through as a sign-in does, the superusers
+  collection is recognised by a percent-encoded name too, and a superuser's credentials are checked
+  once per request instead of twice. A `413` for a request that is too large and the maintenance
+  `503` are now logged with their error message, like other refusals.
+- **Projects and the fleet overview answer `401` without credentials (#308).** They answered `403`,
+  unlike every other endpoint that needs a superuser. A viewer is also recognised by the stored
+  role when a request's role wasn't resolved on the way in, so what a viewer isn't shown stays
+  hidden.
 - **Deleting a record no longer fails on a minimum that the same delete resolves (#253).** A relation with
   a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
   another cascade of that delete removed the referring record anyway, so the result depended on

@@ -412,9 +412,13 @@ pub fn require_sql(core: &Core, auth: &RequestAuth, message: &str) -> Result<(),
 }
 
 /// Whether the request is a viewer's: a viewer sees what runs and how, not the servers,
-/// databases, roles and credentials behind it.
-pub fn is_viewer(auth: &RequestAuth) -> bool {
-    auth.role == Some(Role::Viewer)
+/// databases, roles and credentials behind it. The guard resolves the role of a superuser who
+/// isn't an owner; without it (a request that didn't pass the guard) the stored role decides.
+pub fn is_viewer(core: &Core, auth: &RequestAuth) -> bool {
+    let Some(su) = &auth.superuser else {
+        return false;
+    };
+    auth.role.unwrap_or_else(|| role_of(core, su.id())) == Role::Viewer
 }
 
 // ---------------------------------------------------------------------------

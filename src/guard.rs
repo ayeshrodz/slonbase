@@ -32,6 +32,35 @@ pub struct ClientIp(pub Option<IpAddr>);
 #[derive(Debug, Clone)]
 pub struct ResolvedAuth(pub RequestAuth);
 
+/// The caller, resolved before the guard (by the maintenance check in `http_policy`), so the
+/// guard doesn't resolve the credentials a second time.
+#[derive(Debug, Clone)]
+pub(crate) struct EarlyAuth(pub RequestAuth);
+
+/// What the credentials of the `Authorization` header resolve to: an API key acts for its
+/// superuser with the key's role, a token for its record (nothing when neither is valid).
+pub(crate) async fn resolve_credentials(
+    core: &Core,
+    token: &str,
+    ip: Option<IpAddr>,
+) -> RequestAuth {
+    if !crate::roles::is_api_key(token) {
+        return authenticate(core, token).await;
+    }
+    match crate::roles::authenticate_key(core, token, ip).await {
+        Some((record, role, key)) => RequestAuth {
+            superuser: Some(record),
+            record: None,
+            role: Some(role),
+            credential: crate::auth::Credential {
+                token_expires: None,
+                api_key: Some(key),
+            },
+        },
+        None => RequestAuth::default(),
+    }
+}
+
 /// Whether a superuser may act from `ip` (always, when the allowlist is empty).
 pub fn superuser_ip_allowed(allowlist: &[String], ip: Option<IpAddr>) -> bool {
     allowlist.is_empty() || ip.is_some_and(|ip| crate::ip::in_any(allowlist, ip))
@@ -750,27 +779,15 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         return next.run(request).await;
     }
     let via_key = token.as_deref().is_some_and(crate::roles::is_api_key);
-    let mut auth = match token {
-        Some(token) if crate::roles::is_api_key(&token) => {
-            // file tokens would act for the key's superuser with their role, not the key's
-            if request.uri().path() == "/api/files/token" {
-                return ApiError::forbidden("API keys can't make file tokens.").into_response();
-            }
-            match crate::roles::authenticate_key(&core, &token, ip).await {
-                Some((record, role, key)) => RequestAuth {
-                    superuser: Some(record),
-                    record: None,
-                    role: Some(role),
-                    credential: crate::auth::Credential {
-                        token_expires: None,
-                        api_key: Some(key),
-                    },
-                },
-                None => RequestAuth::default(),
-            }
-        }
-        Some(token) => authenticate(&core, &token).await,
-        None => RequestAuth::default(),
+    // file tokens would act for the key's superuser with their role, not the key's
+    if via_key && request.uri().path() == "/api/files/token" {
+        return ApiError::forbidden("API keys can't make file tokens.").into_response();
+    }
+    let early = request.extensions_mut().remove::<EarlyAuth>();
+    let mut auth = match (early, token) {
+        (Some(EarlyAuth(auth)), _) => auth,
+        (None, Some(token)) => resolve_credentials(&core, &token, ip).await,
+        (None, None) => RequestAuth::default(),
     };
     // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and
     // upload caps are written for collection names, and a collection's id or a percent-encoded
