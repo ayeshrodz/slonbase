@@ -71,6 +71,10 @@ struct TxState {
     /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
     /// are dropped once the transaction commits.
     truncated: bool,
+    /// A query ran (`$app.db()`): its writes name no collection until the reader here reads
+    /// their events, so every cached total is dropped once the transaction commits. (Kept
+    /// through a savepoint's rollback: dropping them then only costs a count.)
+    queried: bool,
     /// The registry generation the staged registry started from.
     base_generation: u64,
     /// The collections were compared with the stored ones under the schema lock (see
@@ -278,6 +282,7 @@ impl TxContext {
                 failed: None,
                 commit_unknown: false,
                 truncated: false,
+                queried: false,
                 base_generation: generation,
                 schema_checked: false,
                 keep_before: None,
@@ -654,8 +659,10 @@ pub(super) fn call_in_tx(
                     super::native::db_query_in(tx, &sql, &params, &mode, records.as_deref()).await
                 })
             })?;
+            let mut state = ctx.state.lock().expect("state lock");
+            state.queried = true;
             if truncates {
-                ctx.state.lock().expect("state lock").truncated = true;
+                state.truncated = true;
             }
             Ok(result)
         })(),
@@ -1011,7 +1018,7 @@ async fn conclude(
     effects.append(std::mem::take(&mut *kept_files(&ctx.kept)));
     let committed = outcome.is_ok();
 
-    let (registry, settings, deleted, removed_files, truncated, keep_before, current) = {
+    let (registry, settings, deleted, removed_files, truncated, queried, keep_before, current) = {
         let mut state = ctx.state.lock().expect("state lock");
         (
             state
@@ -1021,6 +1028,7 @@ async fn conclude(
             std::mem::take(&mut state.deleted),
             std::mem::take(&mut state.removed_files),
             std::mem::take(&mut state.truncated),
+            std::mem::take(&mut state.queried),
             state.keep_before.take(),
             state.registry.clone(),
         )
@@ -1036,6 +1044,10 @@ async fn conclude(
                 reload_registry(core).await;
             }
         }
+    }
+    if queried && committed {
+        // (before the call answers: what it wrote is counted by the next list)
+        crate::realtime::written(core);
     }
     effects.settle(core, outcome).await?;
     if let Some(settings) = settings {

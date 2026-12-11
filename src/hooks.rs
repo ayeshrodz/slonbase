@@ -657,7 +657,7 @@ impl Hooks {
         if !changes.is_empty() {
             // here at once (the poller delivers the events); the other instances hear of it
             // through the announcer
-            crate::realtime::written(core);
+            crate::realtime::written_to(core, changes.iter().map(|c| c.collection.id.as_str()));
         }
         let hooks = core.hooks.clone();
         let changes: Vec<Change> = changes

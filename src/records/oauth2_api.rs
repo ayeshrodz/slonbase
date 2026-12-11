@@ -374,7 +374,7 @@ async fn update_existing(
                 db_error(e)
             }
         })?;
-    crate::realtime::written(core);
+    crate::realtime::written_to(core, [c.id.as_str()]);
     store::find_by_id(&client, c, &id)
         .await
         .map_err(db_error)?
@@ -466,7 +466,7 @@ async fn create(
             )
             .await
             .map_err(db_error)?;
-        crate::realtime::written(core);
+        crate::realtime::written_to(core, [c.id.as_str()]);
     }
     store::find_by_id(&client, c, &id)
         .await

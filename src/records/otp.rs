@@ -333,7 +333,7 @@ async fn use_otp(core: &Core, mut record: AuthRecord, otp: Value) -> Result<Auth
             )
             .await
             .map_err(db_error)?;
-        crate::realtime::written(core);
+        crate::realtime::written_to(core, [record.collection.id.as_str()]);
         record
             .values
             .insert(FIELD_VERIFIED.into(), Value::Bool(true));

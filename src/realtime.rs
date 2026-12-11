@@ -92,6 +92,11 @@ impl Action {
 }
 
 /// Announces a change of collections or settings to all instances.
+/// The notice that data changed where no event says (a `TRUNCATE`, SQL the console ran): the
+/// other instances drop every cached total. It's sent with `changed`, which instances before
+/// 2.8 drop them on (and which only wakes the reader since).
+pub(crate) const COUNTS_STALE: &str = "counts";
+
 pub async fn notify(client: &impl GenericClient, what: &str) -> Result<(), tokio_postgres::Error> {
     client
         .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &what])
@@ -271,10 +276,22 @@ impl Default for Hub {
 }
 
 /// Something was written through this instance's connections (which don't NOTIFY from the
-/// triggers): totals are stale, new events are to be read here, and the other instances are
-/// told, once for all the writes of the next few milliseconds.
+/// triggers), where nothing says: every total is stale, new events are to be read here, and
+/// the other instances are told, once for all the writes of the next few milliseconds.
 pub fn written(core: &Core) {
     core.counts.changed();
+    wake(core);
+}
+
+/// [`written`], of the collections with these ids only: the totals of the others stay.
+pub fn written_to<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>) {
+    for id in collections {
+        core.counts.changed_in(id);
+    }
+    wake(core);
+}
+
+fn wake(core: &Core) {
     core.realtime.poll.notify_one();
     core.realtime.dispatch.notify_one();
     core.realtime.announce.notify_one();
@@ -1524,23 +1541,26 @@ const ANNOUNCE_EVERY: Duration = Duration::from_millis(5);
 /// transaction can take its event's id before its own id, so ids can't stand in for them.) The
 /// next snapshot is taken by the same statement, so nothing committed in between is missed or
 /// read twice.
-async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i64>)> {
+///
+/// With them, the ids of the collections they're of.
+async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i64>, Vec<String>)> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
     let row = client
         .query_one(
-            "SELECT pg_current_snapshot()::text, coalesce((
-                 SELECT array_agg(n.id ORDER BY n.id) FROM (
-                     SELECT e.id FROM _slonbase.events e
-                     WHERE e.xid >= pg_snapshot_xmax($1::text::pg_snapshot)
-                     UNION
-                     SELECT e.id FROM _slonbase.events e
-                     WHERE e.xid = ANY(ARRAY(SELECT pg_snapshot_xip($1::text::pg_snapshot)))
-                 ) n
-             ), '{}')",
+            "WITH n AS (
+                 SELECT e.id, e.collection_id FROM _slonbase.events e
+                 WHERE e.xid >= pg_snapshot_xmax($1::text::pg_snapshot)
+                 UNION
+                 SELECT e.id, e.collection_id FROM _slonbase.events e
+                 WHERE e.xid = ANY(ARRAY(SELECT pg_snapshot_xip($1::text::pg_snapshot)))
+             )
+             SELECT pg_current_snapshot()::text,
+                    coalesce((SELECT array_agg(id ORDER BY id) FROM n), '{}'),
+                    coalesce((SELECT array_agg(DISTINCT collection_id) FROM n), '{}')",
             &[&since],
         )
         .await?;
-    Ok((row.get(0), row.get(1)))
+    Ok((row.get(0), row.get(1), row.get(2)))
 }
 
 /// Reads new events whenever woken, and otherwise every [`POLL_EVERY`], backing off to
@@ -1555,18 +1575,22 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
             let wake = core.realtime.poll.clone();
             let result = match &since {
                 // from now on: what happened before is older than any subscription
-                None => current_snapshot(&core).await.map(|s| (s, Vec::new())),
+                None => current_snapshot(&core)
+                    .await
+                    .map(|s| (s, Vec::new(), Vec::new())),
                 Some(since) => events_since(&core, since).await,
             };
             match result {
-                Ok((next, ids)) => {
+                Ok((next, ids, collections)) => {
                     since = Some(next);
                     if ids.is_empty() {
                         every = (every * 2).min(POLL_IDLE);
                     } else {
                         every = POLL_EVERY;
-                        // (written elsewhere, perhaps without a notice: totals are stale)
-                        core.counts.changed();
+                        // (written elsewhere, perhaps without a notice: those totals are stale)
+                        for id in &collections {
+                            core.counts.changed_in(id);
+                        }
                         for id in ids {
                             let _ = delivery.send(id).await;
                         }
@@ -1984,10 +2008,14 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                         let Some(core) = weak.upgrade() else { return };
                                         let payload = notification.payload();
                                         // something was written (`event:` from instances before 1.7): read it
+                                        // (the events say which totals are stale)
                                         if payload.starts_with("event:") || payload == "changed" {
-                                            core.counts.changed();
                                             core.realtime.poll.notify_one();
                 core.realtime.dispatch.notify_one();
+                                        }
+                                        // data changed where no event says (a TRUNCATE): every total
+                                        if payload == COUNTS_STALE {
+                                            core.counts.changed();
                                         }
                                         if payload == "collections" {
                                             reload_collections(&core).await;

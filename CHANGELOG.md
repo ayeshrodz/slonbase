@@ -10,6 +10,14 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **A write keeps the cached list totals of the other collections (#236).** A list's total
+  was counted again after any write to any collection, so a busy collection (sessions, events)
+  had every other list count all its rows on each request. Each collection now has its own
+  generation, and a total is dropped by the writes to the collections it reads: its own, and
+  those its rule and filter join. Changes that don't say where (SQL run by a hook or the SQL
+  console, truncates, imports, restores, collection changes) still drop them all. Instances
+  before this one keep dropping every total on any write.
+
 - **A warning when the SQL console's role can be switched back (#217).** With
   `server.sql_console_role` set, `server.sql_console_writes` on and no `server.sql_console_url`,
   a script run in the console can undo the role with `RESET ROLE` or `set_config('role', ...)`.

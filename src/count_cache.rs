@@ -4,11 +4,16 @@
 //!
 //! An entry is keyed by the count's exact SQL and parameter values, so it's only ever served
 //! for the same filter, rule and caller (rules put the caller's id, and anything else they
-//! read, in the parameters). It holds while the data generation it was counted at is current:
-//! the generation moves on every change of any collection's data, from any instance or
-//! program (the realtime triggers' notifications), with this instance's own writes counted at
-//! commit, and on truncates, restores and imports. The generation is read before counting, so
-//! a write committed during the count leaves the entry stale rather than wrong. As a safety net
+//! read, in the parameters). It holds while the generations it was counted at are current: the
+//! one of each collection the count reads (its own, and those its rule and filter join), and
+//! the one of all data.
+//!
+//! A collection's generation moves on every change of its data that names it: this instance's
+//! own writes at commit, and the events the realtime triggers record for every write, from any
+//! instance or program, as the reader here reads them. The generation of all data moves on
+//! changes that don't say where they were: SQL a hook or the SQL console ran, truncates,
+//! restores, imports and collection changes. The generations are read before counting, so a
+//! write committed during the count leaves the entry stale rather than wrong. As a safety net
 //! for changes nothing reports, entries also expire after [`TTL`]. Never cached: counts over
 //! view collections (their queries may read any table) and SQL that depends on the request's
 //! time (`@now`, `strftime()`).
@@ -25,27 +30,62 @@ const MAX_ENTRIES: usize = 4096;
 /// Longer keys (SQL and parameters) aren't cached.
 const MAX_KEY: usize = 8 << 10;
 
+/// The generations a count was made at: of all data, and of each collection it reads (in the
+/// order of [`Entry::collections`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    all: u64,
+    collections: Vec<u64>,
+}
+
 struct Entry {
-    generation: u64,
+    /// The ids of the collections the count reads.
+    collections: Vec<String>,
+    stamp: Stamp,
     at: Instant,
     count: i64,
 }
 
 #[derive(Default)]
 pub struct CountCache {
+    /// The generation of all data.
     generation: AtomicU64,
+    /// The generation of each collection's data, by id (0 until it changes).
+    collections: Mutex<HashMap<String, u64>>,
     entries: Mutex<HashMap<String, Entry>>,
 }
 
 impl CountCache {
-    /// The current data generation, read before counting (see the module docs).
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+    /// The current generations of a count over `collections` (ids), read before counting
+    /// (see the module docs).
+    pub fn stamp(&self, collections: &[String]) -> Stamp {
+        // (all data's first: a change of both, read between the two, leaves the stamp old)
+        let all = self.generation.load(Ordering::Acquire);
+        let generations = self.collections.lock().expect("count cache lock");
+        Stamp {
+            all,
+            collections: collections
+                .iter()
+                .map(|id| generations.get(id).copied().unwrap_or(0))
+                .collect(),
+        }
     }
 
-    /// Records that data changed: every entry becomes stale.
+    /// Records that data changed where nothing says: every entry becomes stale.
     pub fn changed(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Records that the data of the collection `id` changed: the entries that read it become
+    /// stale.
+    pub fn changed_in(&self, id: &str) {
+        let mut generations = self.collections.lock().expect("count cache lock");
+        match generations.get_mut(id) {
+            Some(generation) => *generation += 1,
+            None => {
+                generations.insert(id.to_string(), 1);
+            }
+        }
     }
 
     /// The key of a count: its SQL and its parameters, unambiguously (a parameter can't
@@ -67,24 +107,26 @@ impl CountCache {
         (key.len() <= MAX_KEY).then_some(key)
     }
 
+    fn current(&self, entry: &Entry) -> bool {
+        entry.at.elapsed() < TTL && entry.stamp == self.stamp(&entry.collections)
+    }
+
     pub fn get(&self, key: &str) -> Option<i64> {
-        let generation = self.generation();
         let entries = self.entries.lock().expect("count cache lock");
         entries
             .get(key)
-            .filter(|e| e.generation == generation && e.at.elapsed() < TTL)
+            .filter(|e| self.current(e))
             .map(|e| e.count)
     }
 
-    /// Keeps a count made at `generation` (read before the count ran).
-    pub fn put(&self, key: String, generation: u64, count: i64) {
-        if generation != self.generation() {
+    /// Keeps a count over `collections` made at `stamp` (read before the count ran).
+    pub fn put(&self, key: String, collections: Vec<String>, stamp: Stamp, count: i64) {
+        if stamp != self.stamp(&collections) {
             return;
         }
         let mut entries = self.entries.lock().expect("count cache lock");
         if entries.len() >= MAX_ENTRIES {
-            let current = self.generation();
-            entries.retain(|_, e| e.generation == current && e.at.elapsed() < TTL);
+            entries.retain(|_, e| self.current(e));
             if entries.len() >= MAX_ENTRIES {
                 entries.clear();
             }
@@ -92,7 +134,8 @@ impl CountCache {
         entries.insert(
             key,
             Entry {
-                generation,
+                collections,
+                stamp,
                 at: Instant::now(),
                 count,
             },
@@ -104,27 +147,55 @@ impl CountCache {
 mod tests {
     use super::*;
 
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn put(cache: &CountCache, key: &str, collections: &[&str], count: i64) {
+        let collections = ids(collections);
+        let stamp = cache.stamp(&collections);
+        cache.put(key.to_string(), collections, stamp, count);
+    }
+
     #[test]
     fn served_until_data_changes() {
         let cache = CountCache::default();
         let key = CountCache::key("SELECT count(*)", &[Some("a".into())]).unwrap();
         assert_eq!(cache.get(&key), None);
-        let generation = cache.generation();
-        cache.put(key.clone(), generation, 42);
+        put(&cache, &key, &["c1"], 42);
         assert_eq!(cache.get(&key), Some(42));
         cache.changed();
         assert_eq!(cache.get(&key), None);
     }
 
     #[test]
+    fn a_change_drops_only_the_counts_that_read_its_collection() {
+        let cache = CountCache::default();
+        put(&cache, "own", &["c1"], 1);
+        put(&cache, "joined", &["c2", "c1"], 2);
+        put(&cache, "other", &["c3"], 3);
+        cache.changed_in("c1");
+        assert_eq!(cache.get("own"), None);
+        assert_eq!(cache.get("joined"), None);
+        assert_eq!(cache.get("other"), Some(3));
+        cache.changed_in("c3");
+        assert_eq!(cache.get("other"), None);
+    }
+
+    #[test]
     fn a_count_overtaken_by_a_write_isnt_kept() {
         let cache = CountCache::default();
-        let key = CountCache::key("q", &[]).unwrap();
-        let generation = cache.generation();
-        // a write commits while the count runs
-        cache.changed();
-        cache.put(key.clone(), generation, 1);
-        assert_eq!(cache.get(&key), None);
+        for change in [
+            CountCache::changed as fn(&CountCache),
+            |cache: &CountCache| cache.changed_in("c1"),
+        ] {
+            let collections = ids(&["c1"]);
+            let stamp = cache.stamp(&collections);
+            // a write commits while the count runs
+            change(&cache);
+            cache.put("q".into(), collections, stamp, 1);
+            assert_eq!(cache.get("q"), None);
+        }
     }
 
     #[test]
@@ -143,7 +214,7 @@ mod tests {
     fn bounded() {
         let cache = CountCache::default();
         for i in 0..MAX_ENTRIES + 10 {
-            cache.put(format!("k{i}"), cache.generation(), 1);
+            put(&cache, &format!("k{i}"), &["c1"], 1);
         }
         assert!(cache.entries.lock().unwrap().len() <= MAX_ENTRIES);
     }

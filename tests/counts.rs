@@ -206,3 +206,108 @@ async fn cached_totals_stay_exact() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// A write to one collection keeps the cached totals of the others, and drops those of the
+/// lists whose rule reads it. (Rows inserted with the realtime triggers off are changes nothing
+/// reports, so a total that doesn't count them is one served from the cache.)
+#[tokio::test]
+async fn a_write_drops_only_the_totals_that_read_its_collection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let admin = Some(admin.as_str());
+    let create = |body: Value| call(&app, admin, "POST", "/api/collections", Some(body));
+    let (status, res) = create(json!({
+        "name": "notes", "fields": [{ "name": "title", "type": "text" }],
+        "listRule": "", "createRule": "",
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, others) = create(json!({
+        "name": "others", "fields": [{ "name": "title", "type": "text" }],
+        "listRule": "", "createRule": "", "updateRule": "",
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{others}");
+    let (status, res) = create(json!({
+        "name": "linked",
+        "fields": [{ "name": "rel", "type": "relation", "collectionId": others["id"], "maxSelect": 1 }],
+        "listRule": "rel.title = 'x'",
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let list_total = |name: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, res) = call(
+                &app,
+                None,
+                "GET",
+                &format!("/api/collections/{name}/records?perPage=1"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+            res["totalItems"].as_i64().unwrap()
+        }
+    };
+    let (status, other) = call(
+        &app,
+        None,
+        "POST",
+        "/api/collections/others/records",
+        Some(json!({ "title": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let client = tdb.pool().get().await.unwrap();
+    let silently = |sql: String| {
+        let client = &client;
+        async move {
+            client
+                .batch_execute(&format!(
+                    "BEGIN; SET LOCAL slonbase.realtime = off; {sql}; COMMIT"
+                ))
+                .await
+                .unwrap();
+        }
+    };
+
+    assert_eq!(list_total("notes").await, 0);
+    assert_eq!(list_total("linked").await, 0);
+    silently("INSERT INTO slonbase.notes (id, title) VALUES ('silent000000001', 'n')".into()).await;
+    silently(format!(
+        "INSERT INTO slonbase.linked (id, rel) VALUES ('silent000000002', '{}')",
+        other["id"].as_str().unwrap()
+    ))
+    .await;
+    assert_eq!(list_total("notes").await, 0, "served from the cache");
+    assert_eq!(list_total("linked").await, 0, "served from the cache");
+
+    // a write to `others`: the notes' total stays cached, the one whose rule reads `others` goes
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/collections/others/records",
+        Some(json!({ "title": "y" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(list_total("linked").await, 1, "the rule reads `others`");
+    assert_eq!(list_total("notes").await, 0, "`notes` didn't change");
+
+    // and a write to `notes` drops its own
+    let (status, res) = call(
+        &app,
+        None,
+        "POST",
+        "/api/collections/notes/records",
+        Some(json!({ "title": "m" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(list_total("notes").await, 2);
+    tdb.drop_db().await;
+}
