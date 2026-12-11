@@ -59,6 +59,14 @@ changes, listed in its **Upgrading** section.
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
 
+### Security
+
+- **`lettre` updated to 0.11.26**, which fixes RUSTSEC-2026-0665 to -0669. The ones that reach
+  slonbase's email (the message builder and the SMTP transport): line breaks in SMTP command
+  arguments could inject SMTP commands, CR and LF in custom header names could inject headers, and
+  converting line endings took quadratic time. The other two (`FileTransport::read`, and MIME
+  boundaries on wasm32) are in parts slonbase doesn't build. The dependency audit in CI flags them.
+
 ## [2.8.0-rc.1] - 2026-12-09
 
 **PostgreSQL 15 or newer, and `runInTransaction` that keeps its promise.** The first candidate of 2.8.0: slonbase no longer starts against PostgreSQL 14, `$app.runInTransaction` in a hook commits its writes together or rolls them all back, and a project on a PostgreSQL 14 database is refused with the reason.
