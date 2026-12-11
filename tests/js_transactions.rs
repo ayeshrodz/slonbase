@@ -2851,3 +2851,81 @@ async fn a_record_made_again_with_the_id_of_a_deleted_one_keeps_its_file() {
     let stored = stored_files(&dir);
     assert_eq!(stored, [name.to_string()], "the new record names {name}");
 }
+
+/// A create that stores files holds its record's file lock until it commits, also when it would
+/// otherwise run without a transaction (a superuser, no create rule, no hook): a removal of a
+/// deleted record's files that takes the lock after it sees its row (#300).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_with_files_holds_the_record_lock_until_it_commits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = app_with(&tdb, "", 1, 0, 0, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "name": "papers",
+            "fields": [
+                { "name": "note", "type": "text" },
+                { "name": "doc", "type": "file", "maxSelect": 1 },
+            ],
+        }),
+    )
+    .await;
+    let bearer = format!("Bearer {token}");
+    let (_, papers) = request(
+        &app,
+        "GET",
+        "/api/collections/papers",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    let id = "lockedpaper0001";
+    let key = format!("slonbase.files:{}/{id}", papers["id"].as_str().unwrap());
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let lock = "SELECT pg_advisory_lock(hashtextextended($1, 0))";
+    let unlock = "SELECT pg_advisory_unlock(hashtextextended($1, 0))";
+    client.execute(lock, &[&key]).await.unwrap();
+    let made = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move { create_paper(&app, &bearer, id, "new", "new.txt").await }
+    });
+    // the create waits for the lock
+    let waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+    while client
+        .query_one(waiting, &[])
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+        == 0
+    {
+        assert!(!made.is_finished(), "{:?}", made.await);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    client.execute(unlock, &[&key]).await.unwrap();
+    client.execute(lock, &[&key]).await.unwrap();
+    // (read at once, as the removal does: an API request would be slow enough to see it anyway)
+    let there: i64 = client
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM {} WHERE id = $1",
+                slonbase::collections::schema::table_ref("papers")
+            ),
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client.execute(unlock, &[&key]).await.unwrap();
+    let (status, res) = made.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        there, 1,
+        "the lock was let go before the record was committed"
+    );
+}

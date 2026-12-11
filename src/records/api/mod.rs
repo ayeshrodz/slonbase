@@ -324,7 +324,11 @@ pub(crate) async fn create_request(
             let mut effects = FileEffects::default();
             let outcome = async {
                 let mut client = pooled(ctx.core).await?;
-                if creates_without_transaction(ctx.core, &e.collection, &e.auth) {
+                // (a create that stores files holds its record's file lock until it commits:
+                // see `files::lock_record_files`)
+                if uploads.is_empty()
+                    && creates_without_transaction(ctx.core, &e.collection, &e.auth)
+                {
                     // one statement (after any reads): BEGIN and COMMIT would only add round
                     // trips
                     return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)

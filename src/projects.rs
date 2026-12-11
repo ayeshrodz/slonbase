@@ -80,10 +80,10 @@ impl Project {
     }
 }
 
-/// The projects of the main installation.
 /// How long a restart waits for the new app to be ready by default (milliseconds).
 const RESTART_WAIT_MS: u64 = 30_000;
 
+/// The projects of the main installation.
 pub struct Projects {
     root: Weak<App>,
     projects: RwLock<HashMap<String, Arc<Project>>>,
@@ -275,12 +275,7 @@ impl Projects {
                 }
                 _ => {
                     let project = start(&root, row).await?;
-                    let app = project.app.clone();
-                    tokio::spawn(async move {
-                        if let Err(err) = app.bootstrap().await {
-                            tracing::error!(project = app.project().unwrap_or_default(), error = %format!("{err:#}"), "failed to start a project");
-                        }
-                    });
+                    project.app.spawn_bootstrap();
                     self.insert(project);
                 }
             }
@@ -304,18 +299,15 @@ impl Projects {
         {
             // in a task of its own: a start that takes longer than the wait goes on (dropped, it
             // would leave the project starting for good)
-            let app = project.app.clone();
-            let mut bootstrap = tokio::spawn(async move {
-                if let Err(err) = app.bootstrap().await {
-                    tracing::error!(project = app.project().unwrap_or_default(), error = %format!("{err:#}"), "failed to start a project");
-                }
-            });
+            let mut bootstrap = project.app.spawn_bootstrap();
             let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
             if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
                 tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
             }
         }
         self.insert(project);
+        // (the old app's own start, if it never ended, has nothing left to start)
+        old.app.stop_bootstrap();
         if let Mode::Ready { core } = old.app.mode() {
             // the old app's database listener closes now, not when it next wakes (its connection
             // counts against the server's), and realtime clients reconnect, to the new app
@@ -342,6 +334,7 @@ impl Projects {
     fn stop(&self, name: &str) {
         let removed = self.projects.write().expect("projects lock").remove(name);
         if let Some(project) = removed {
+            project.app.stop_bootstrap();
             if let Mode::Ready { core } = project.app.mode() {
                 core.realtime.disconnect_all();
                 core.realtime.stop_listening();

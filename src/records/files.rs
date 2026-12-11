@@ -741,6 +741,12 @@ async fn remove_deleted_one(
         .iter()
         .filter(|f| matches!(f.kind, FieldKind::File(_)))
         .collect();
+    let prefix = record_prefix(collection_id, record_id);
+    let storage = core.storage();
+    // (no file field: no record names a file of its own, nothing to keep)
+    if wanted.is_empty() {
+        return storage.delete_prefix(&prefix).await;
+    }
     let mut client = core
         .db()
         .get()
@@ -748,10 +754,8 @@ async fn remove_deleted_one(
         .map_err(crate::db::describe_pool_error)?;
     let tx = client.transaction().await?;
     lock_record_files(&tx, collection_id, record_id).await?;
-    let row = if wanted.is_empty() {
-        None
-    } else {
-        tx.query_opt(
+    let row = tx
+        .query_opt(
             &format!(
                 "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = $1::text",
                 store::select_list(&wanted),
@@ -759,8 +763,7 @@ async fn remove_deleted_one(
             ),
             &[&record_id],
         )
-        .await?
-    };
+        .await?;
     let mut keep = Vec::new();
     if let Some(row) = &row {
         let values = store::row_values(&wanted, row);
@@ -778,8 +781,6 @@ async fn remove_deleted_one(
             );
         }
     }
-    let prefix = record_prefix(collection_id, record_id);
-    let storage = core.storage();
     if keep.is_empty() {
         storage.delete_prefix(&prefix).await?;
     } else {
