@@ -204,7 +204,7 @@ A save in the transaction runs the database calls of its model hooks (`onRecordC
 so they see its uncommitted rows and don't wait for the locks it holds; the handlers that run
 after a save succeeded (`onRecordAfterCreateSuccess`, ...) run once the transaction commits. A
 call that waits for a lock another request holds keeps its connection while it waits: set
-`database.statement_timeout` (0, no limit, by default) so that it fails at some point, and
+`database.statement_timeout` (30 seconds by default) so that it fails at some point, and
 `hooks.db_wait_seconds` to bound every database call of a transaction, the handlers it runs
 included. Past it the call throws, the transaction is rolled back, and the calls after it throw
 too. A call that fails and is caught leaves nothing behind: its writes are undone, and so are the
@@ -300,8 +300,9 @@ functions.
 - **Limits:** a handler's own code may run for `hooks.timeout_seconds` (no limit by default;
   60 is a sensible value). What
   it waits for is not counted: `e.next()`, a query, an HTTP request and `sleep` have limits of
-  their own (set `database.statement_timeout` so a query that waits for a lock can't hold a
-  runtime indefinitely). One that runs longer is stopped and its request fails.
+  their own (`database.statement_timeout`, 30 seconds by default, ends a query that waits for a
+  lock, so it can't hold a runtime indefinitely). One that runs longer is stopped and its request
+  fails.
   A cron job has an hour, a function run as an automation's step five minutes. Each runtime may
   use `hooks.memory_limit_mb` of memory (no limit by default; 128 is a sensible value). A
   runtime whose handler was stopped,
