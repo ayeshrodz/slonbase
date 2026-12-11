@@ -43,7 +43,10 @@ if command -v apt-get >/dev/null 2>&1; then
         || fail "the package recommends: $(dpkg-deb -f "$V1" Recommends)"
     # a distribution whose PostgreSQL is older than 15 (Ubuntu 22.04): the installer stops before
     # it installs anything, and there is nothing more to run here
-    candidate=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
+    # read as the installer reads it (pg_candidate): without an epoch ("1:16+257" is 16)
+    candidate=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *//p')
+    candidate=${candidate#*:}
+    candidate=${candidate%%[!0-9]*}
     if [ "${candidate:-0}" -lt 15 ]; then
         step "A00. this system's PostgreSQL is $candidate: the installer installs nothing"
         if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=a@example.com installer >/tmp/a00.log 2>&1; then
