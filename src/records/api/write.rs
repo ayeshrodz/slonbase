@@ -807,18 +807,24 @@ pub(super) async fn delete_checked(
     let hook = &hooks.on_record_delete_execute;
     execute_hook(ctx.core, hook, c, current.clone(), |_| async move {
         let mut walk = DeleteWalk::start(tx, ctx.registry, &c.id, &[id.to_string()]).await?;
-        delete_with_references(
-            ctx.core,
-            tx,
-            ctx.registry,
-            c.clone(),
-            id.to_string(),
-            0,
-            &mut walk,
-        )
-        .await?;
-        walk.finish(tx, ctx.registry).await?;
+        let walked = async {
+            delete_with_references(
+                ctx.core,
+                tx,
+                ctx.registry,
+                c.clone(),
+                id.to_string(),
+                0,
+                &mut walk,
+            )
+            .await?;
+            walk.finish(tx, ctx.registry).await
+        }
+        .await;
+        // also when the delete is refused: what it changed is rolled back, and the after-error
+        // hooks are told (FileEffects::settle); only a delete that went through removes files
         effects.changes.append(&mut walk.changes);
+        walked?;
         effects.deleted_records.extend(walk.visited);
         Ok(((), current))
     })

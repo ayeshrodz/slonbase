@@ -11,7 +11,7 @@ pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// One delete (or truncate) as it walks the records it removes: started by [`DeleteWalk::start`],
 /// passed through [`delete_with_references`], and ended by [`DeleteWalk::finish`].
 pub(super) struct DeleteWalk {
-    /// What the delete's cascades remove, by collection id (empty when no relation has a minimum).
+    /// What the delete's cascades remove, by collection id (empty when no relation is left for them).
     removed: HashMap<String, HashSet<String>>,
     /// The ids dropped from a relation (collection id, field name) whose records the cascades
     /// remove: what is left of those references when the walk is done is cleared then.
@@ -168,7 +168,7 @@ impl DeleteWalk {
     /// removes by following the cascade relations alone, the records themselves included. The
     /// minimums of the other relations are judged against what is left after that, not against rows
     /// the walk below just hasn't reached yet. Stops at the cascade depth limit: the walk is the one
-    /// that reports it. Nothing is read when no relation has a minimum. Nothing is locked: a record
+    /// that reports it. Nothing is read without cascade relations. Nothing is locked: a record
     /// that another request moves out of the cascade meanwhile is handled by [`DeleteWalk::finish`].
     pub(super) async fn start(
         tx: &Transaction<'_>,
@@ -182,13 +182,14 @@ impl DeleteWalk {
             visited: HashSet::new(),
             changes: Vec::new(),
         };
-        let any_minimum = registry.all().iter().any(|c| {
-            c.fields.iter().any(|f| match &f.kind {
-                FieldKind::Relation(o) => !o.cascade_delete && needed(f, o) > 0,
-                _ => false,
-            })
+        // only a relation that doesn't cascade is left for the records that go (and it is only read
+        // through the cascade relations, so a schema without them reads nothing here either)
+        let any_reference = registry.all().iter().any(|c| {
+            c.fields
+                .iter()
+                .any(|f| matches!(&f.kind, FieldKind::Relation(o) if !o.cascade_delete))
         });
-        if !any_minimum {
+        if !any_reference {
             return Ok(walk(HashMap::new()));
         }
         let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
@@ -344,10 +345,11 @@ pub(super) fn delete_with_references<'b>(
 
             // A record that goes too (it refers to itself, or the cascades remove it, whichever
             // of them the walk reaches first) doesn't count against a minimum, and it is not
-            // touched here: its delete hook may still save it, from a transaction of its own.
-            // What is left of it when the walk is done is handled then (DeleteWalk::finish).
+            // touched here, through any of its relations (an optional one would lock it as well):
+            // its delete hook may still save it, from a transaction of its own. What is left of
+            // it when the walk is done is handled then (DeleteWalk::finish).
             let mut going = Vec::new();
-            if needed(field, options) > 0 && (other.id == c.id || walk.removes_any(&other.id)) {
+            if other.id == c.id || walk.removes_any(&other.id) {
                 for row in tx
                     .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
                     .await

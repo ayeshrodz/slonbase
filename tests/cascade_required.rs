@@ -867,3 +867,177 @@ async fn a_delete_hook_of_a_cascaded_record_may_save_that_record() {
     assert_eq!(total(&app, &token, "bs").await, 0);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_delete_hook_may_save_a_record_that_also_has_an_optional_relation_the_cascade_removes() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // as above, and the c also refers to the b through an optional relation: the delete must not
+    // hold the c through that one either when the c's hook saves it
+    let (ext, seen) = saving_hook("cs");
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(&app, &token, plain("pbc_hkox0000001", "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_hkob0000001",
+            "bs",
+            vec![relation(
+                "x",
+                "pbc_hkox0000001",
+                json!({ "cascadeDelete": true }),
+            )],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_hkoc0000001",
+            "cs",
+            vec![
+                relation("x", "pbc_hkox0000001", json!({ "cascadeDelete": true })),
+                relation("b", "pbc_hkob0000001", json!({ "required": true })),
+                relation("also", "pbc_hkob0000001", json!({})),
+                json!({ "name": "note", "type": "text" }),
+            ],
+        ),
+    )
+    .await;
+    let x = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x })).await;
+    record(&app, &token, "cs", json!({ "x": x, "b": b, "also": b })).await;
+    let (status, res) =
+        delete_within(&app, &token, &format!("/api/collections/xs/records/{x}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let seen = seen.lock().unwrap().take().expect("the hook didn't run");
+    assert_eq!(seen["also"], b.as_str(), "{seen:?}");
+    assert_eq!(total(&app, &token, "cs").await, 0);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_refused_delete_reports_the_cascaded_deletes_it_undid() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // deleting a person deletes their cards first, then a crew that requires the person refuses
+    // it: the rollback undoes the cards' deletes too, and their after-delete-error hooks say so
+    let failed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut ext = slonbase::Extensions::default();
+    let keep = failed.clone();
+    ext.hooks
+        .on_record_after_delete_error
+        .add(&["cards"], move |e, next| {
+            let keep = keep.clone();
+            async move {
+                let id = e.record["id"].as_str().unwrap_or_default().to_string();
+                keep.lock().unwrap().push(id);
+                next.run(e).await
+            }
+        });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(&app, &token, plain("pbc_errp0000001", "persons", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_errc0000001",
+            "cards",
+            vec![relation(
+                "person",
+                "pbc_errp0000001",
+                json!({ "cascadeDelete": true }),
+            )],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_errw0000001",
+            "crews",
+            vec![relation(
+                "person",
+                "pbc_errp0000001",
+                json!({ "required": true }),
+            )],
+        ),
+    )
+    .await;
+    let person = record(&app, &token, "persons", json!({})).await;
+    let card = record(&app, &token, "cards", json!({ "person": person })).await;
+    record(&app, &token, "crews", json!({ "person": person })).await;
+    let (status, res) = delete_within(
+        &app,
+        &token,
+        &format!("/api/collections/persons/records/{person}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(total(&app, &token, "cards").await, 1);
+    // the hooks run in the background once the transaction is rolled back
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !failed.lock().unwrap().contains(&card) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the card's after-delete-error hook didn't run: {:?}",
+            failed.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_delete_hook_may_save_a_record_whose_optional_relation_the_cascade_removes() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // no relation needs anything here: the c only refers to the b through an optional relation,
+    // and its hook saves it while the delete goes on
+    let (ext, seen) = saving_hook("cs");
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(&app, &token, plain("pbc_hkpx0000001", "xs", vec![])).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_hkpb0000001",
+            "bs",
+            vec![relation(
+                "x",
+                "pbc_hkpx0000001",
+                json!({ "cascadeDelete": true }),
+            )],
+        ),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_hkpc0000001",
+            "cs",
+            vec![
+                relation("x", "pbc_hkpx0000001", json!({ "cascadeDelete": true })),
+                relation("b", "pbc_hkpb0000001", json!({})),
+                json!({ "name": "note", "type": "text" }),
+            ],
+        ),
+    )
+    .await;
+    let x = record(&app, &token, "xs", json!({})).await;
+    let b = record(&app, &token, "bs", json!({ "x": x })).await;
+    record(&app, &token, "cs", json!({ "x": x, "b": b })).await;
+    let (status, res) =
+        delete_within(&app, &token, &format!("/api/collections/xs/records/{x}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert!(seen.lock().unwrap().is_some(), "the hook didn't run");
+    assert_eq!(total(&app, &token, "cs").await, 0);
+    tdb.drop_db().await;
+}
