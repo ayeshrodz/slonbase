@@ -224,28 +224,36 @@ pub const COUNTED_REQUESTS: &str =
 /// last 24 hours exactly).
 pub async fn counted_requests_by_period(
     client: &deadpool_postgres::Object,
-    seconds: i32,
-    n: usize,
+    seconds: u32,
+    n: u32,
 ) -> anyhow::Result<Vec<i64>> {
-    let rows = client
-        .query(
-            &format!(
-                "SELECT floor(extract(epoch FROM now() - created)::float8 / $1::float8)::int AS ago, count(*)
-                 FROM _slonbase.logs
-                 WHERE created > now() - ($1::float8 * $2::float8) * interval '1 second' AND {COUNTED_REQUESTS}
-                 GROUP BY 1"
-            ),
-            &[&f64::from(seconds), &(n as f64)],
+    let entries = format!(
+        "(SELECT extract(epoch FROM now() - created)::float8 AS age,
+                 coalesce({COUNTED_REQUESTS}, false) AS counted
+          FROM _slonbase.logs WHERE created > now() - interval '{} seconds') entries",
+        u64::from(seconds) * u64::from(n)
+    );
+    let row = client
+        .query_one(
+            &format!("SELECT {}", period_series_sql(&entries, seconds, n)),
+            &[],
         )
         .await?;
-    let mut counts = vec![0i64; n];
-    for row in rows {
-        let ago: i32 = row.get(0);
-        if (0..n as i32).contains(&ago) {
-            counts[n - 1 - ago as usize] = row.get(1);
-        }
-    }
-    Ok(counts)
+    Ok(row.get(0))
+}
+
+/// SQL for [`counted_requests_by_period`]'s series (a `bigint[]`, oldest first) of the rows of
+/// `entries`, a relation with `age` (seconds since the entry) and `counted`: the command
+/// center's overview reads several from one pass over the logs.
+pub fn period_series_sql(entries: &str, seconds: u32, n: u32) -> String {
+    format!(
+        "(SELECT array_agg(coalesce(b.n, 0) ORDER BY g DESC)
+          FROM generate_series(0, {last}) g
+          LEFT JOIN (SELECT floor(age / {seconds})::int AS ago, count(*) AS n FROM {entries}
+                     WHERE counted AND age < {window} GROUP BY 1) b ON b.ago = g)",
+        last = n.saturating_sub(1),
+        window = u64::from(seconds) * u64::from(n),
+    )
 }
 
 /// Whether a request was made by a page of the dashboard: its `Referer` is a page of the

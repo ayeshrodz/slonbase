@@ -246,3 +246,116 @@ async fn a_connection_without_tls_reports_no_key_exchange() {
     drop((app, pool));
     tdb.drop_db().await;
 }
+
+/// The command center's traffic figures, counted from the logs of the last 24 hours: requests by
+/// minute and by hour (rolling, oldest first), errors, and the latency of the counted requests.
+#[tokio::test]
+async fn the_overview_traffic_is_counted_from_the_logs() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let client = tdb.pool().get().await.unwrap();
+    // only these entries count: the sign-in of `ready_app` is written (logs are written in
+    // batches) before the table is emptied
+    let signed_in =
+        "SELECT count(*) FROM _slonbase.logs WHERE data->>'url' LIKE '%auth-with-password%'";
+    let mut written = false;
+    for _ in 0..200 {
+        if client
+            .query_one(signed_in, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            > 0
+        {
+            written = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        written,
+        "the sign-in's log entry wasn't written within 10 s"
+    );
+    client
+        .batch_execute("DELETE FROM _slonbase.logs")
+        .await
+        .unwrap();
+    let entries: [(&str, i64, i32, serde_json::Value); 8] = [
+        (
+            "tr0000000000001",
+            30,
+            0,
+            json!({ "type": "request", "status": 200, "execTime": 50 }),
+        ),
+        (
+            "tr0000000000002",
+            90,
+            0,
+            json!({ "type": "request", "status": 200, "execTime": 150 }),
+        ),
+        (
+            "tr0000000000003",
+            9_000,
+            0,
+            json!({ "type": "request", "status": 200 }),
+        ),
+        (
+            "tr0000000000004",
+            19_800,
+            8,
+            json!({ "type": "request", "status": 500 }),
+        ),
+        (
+            "tr0000000000005",
+            84_600,
+            0,
+            json!({ "type": "request", "status": 200 }),
+        ),
+        // not counted: older than a day, the dashboard's own, not a request
+        (
+            "tr0000000000006",
+            90_000,
+            0,
+            json!({ "type": "request", "status": 200 }),
+        ),
+        (
+            "tr0000000000007",
+            10,
+            0,
+            json!({ "type": "request", "status": 200, "dashboard": true }),
+        ),
+        ("tr0000000000008", 10_800, 8, json!({ "type": "job" })),
+    ];
+    for (id, ago, level, data) in &entries {
+        client
+            .execute(
+                "INSERT INTO _slonbase.logs (id, created, level, message, data)
+                 VALUES ($1, now() - $2::bigint * interval '1 second', $3, '', $4)",
+                &[id, ago, level, data],
+            )
+            .await
+            .unwrap();
+    }
+    let (status, overview) = request(&app, "GET", "/api/projects/overview", &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{overview}");
+    let traffic = &overview["items"][0]["traffic"];
+    let mut per_minute = vec![0; 60];
+    per_minute[59] = 1;
+    per_minute[58] = 1;
+    let mut per_hour = vec![0; 24];
+    per_hour[23] = 2;
+    per_hour[21] = 1;
+    per_hour[18] = 1;
+    per_hour[0] = 1;
+    assert_eq!(traffic["perMinute"], json!(per_minute), "{traffic}");
+    assert_eq!(traffic["perHour"], json!(per_hour), "{traffic}");
+    assert_eq!(traffic["requests"], 5, "{traffic}");
+    assert_eq!(traffic["errors"], 2, "{traffic}");
+    assert_eq!(traffic["avgMs"], 100.0, "{traffic}");
+    assert_eq!(traffic["p95Ms"], 145.0, "{traffic}");
+    tdb.drop_db().await;
+}

@@ -104,27 +104,41 @@ async fn snapshot(core: &Arc<Core>) -> anyhow::Result<Value> {
         .await?;
     let (records, estimated) = count_records(&client).await?;
     // the last 24 hours of requests: counts, server errors (as the Health page counts them),
-    // and latency, of the requests the server answered (not the dashboard's own calls)
+    // latency, and the requests by minute and by hour, of the requests the server answered (not
+    // the dashboard's own calls); in one pass over the logs, whose rows are reduced to what the
+    // figures read before they're kept for the three of them. The buckets are rolling, as in
+    // `logs::counted_requests_by_period` (the same SQL), oldest first.
     let traffic = client
         .query_one(
             &format!(
-                "WITH l AS (
-                    SELECT level, data,
-                           CASE WHEN data->>'execTime' ~ '^[0-9]{{1,15}}(\\.[0-9]{{1,15}})?$' THEN (data->>'execTime')::float8 END AS ms
+                "WITH recent AS MATERIALIZED (
+                    SELECT level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
+                               OR CASE WHEN data->>'status' ~ '^[0-9]{{1,9}}$' THEN (data->>'status')::int >= 500 END)
+                               AS error,
+                           CASE WHEN data->>'execTime' ~ '^[0-9]{{1,15}}(\\.[0-9]{{1,15}})?$' THEN (data->>'execTime')::float8 END AS ms,
+                           coalesce({counted}, false) AS counted,
+                           extract(epoch FROM now() - created)::float8 AS age
                     FROM _slonbase.logs WHERE created > now() - interval '24 hours'
+                 ),
+                 totals AS (
+                    SELECT count(*) FILTER (WHERE error) AS errors,
+                           COALESCE(avg(ms) FILTER (WHERE counted), 0)::float8 AS avg_ms,
+                           COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) FILTER (WHERE counted), 0)::float8 AS p95_ms
+                    FROM recent
                  )
-                 SELECT count(*) FILTER (WHERE level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
-                            OR CASE WHEN data->>'status' ~ '^[0-9]{{1,9}}$' THEN (data->>'status')::int >= 500 END)),
-                        COALESCE(avg(ms) FILTER (WHERE {counted}), 0)::float8,
-                        COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) FILTER (WHERE {counted}), 0)::float8
-                 FROM l",
-                counted = crate::logs::COUNTED_REQUESTS
+                 SELECT t.errors, t.avg_ms, t.p95_ms,
+                        {per_minute},
+                        {per_hour}
+                 FROM totals t",
+                counted = crate::logs::COUNTED_REQUESTS,
+                per_minute = crate::logs::period_series_sql("recent", 60, 60),
+                per_hour = crate::logs::period_series_sql("recent", 3600, 24),
             ),
             &[],
         )
         .await?;
-    let per_minute = crate::logs::counted_requests_by_period(&client, 60, 60).await?;
-    let per_hour = crate::logs::counted_requests_by_period(&client, 3600, 24).await?;
+    let per_minute: Vec<i64> = traffic.get(3);
+    let per_hour: Vec<i64> = traffic.get(4);
     drop(client);
     let pool = core.db().status();
     let settings = core.settings();
