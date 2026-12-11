@@ -2056,19 +2056,8 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                                 tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
                                             }
                                         }
-                                        if let Ok(client) = core.db().get().await {
-                                            let _ = client
-                                                .batch_execute(&format!(
-                                                    "{}
-                                     DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
-                                     DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
-                                     DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
-                                     DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
-                                     DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-                                     DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';",
-                                                    crate::events::prune_sql(EVENT_RETENTION_SECS)
-                                                ))
-                                                .await;
+                                        if let Err(err) = prune_expired(&core).await {
+                                            tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
                                         }
                                     }
                                 }
@@ -2112,6 +2101,33 @@ mod tests {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
     }
+}
+
+/// Deletes what has expired: the rows of instances that stopped, realtime forwards, rate limits,
+/// sent-mail marks, one-time passwords, MFA sessions and realtime events.
+pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    // (a backlog of a day of events may take a while)
+    let tx = client.transaction().await?;
+    tx.batch_execute(&format!(
+            "{};
+             {}
+             DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
+             DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
+             DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
+             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
+             DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
+             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';",
+            crate::db::NO_STATEMENT_TIMEOUT,
+            crate::events::prune_sql(EVENT_RETENTION_SECS)
+        ))
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

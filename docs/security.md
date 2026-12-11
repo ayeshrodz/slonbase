@@ -252,9 +252,12 @@ Found by reviews, and what they mean in practice:
   you want browsers to refuse the rest.
 - **A query time limit.** A view that is slow to read, or a heavy filter, would run until it ends
   and hold a pooled connection meanwhile: `database.statement_timeout` ends a statement after 30
-  seconds by default. The work that takes as long as the data is large is exempt: migrations,
-  schema changes (index builds), imports, backups, restores and emptying a collection. Set it to
-  `0` for no limit, or higher if a view legitimately reads for longer.
+  seconds by default, answered `503`. The work that takes as long as the data is large is exempt:
+  migrations (JavaScript ones too), schema changes (index builds), imports, backups, restores,
+  emptying a collection and the hourly cleanups. A wait for a lock counts too: while a schema
+  change rebuilds a table, a request that reads it fails after 30 seconds instead of waiting
+  for the change to end. Set it to `0` for no limit, or higher if a view legitimately reads for
+  longer. Behind PgBouncer it needs setting on the role (see [scaling](scaling.md)).
 - **Projects need `CREATEDB`** on the main installation's PostgreSQL role. Connect existing
   databases instead (`databaseUrl`) if you want a role without it.
 

@@ -220,7 +220,8 @@ pub async fn heal_views_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<()
             continue;
         }
         let tx = client.transaction().await?;
-        tx.batch_execute(crate::db::UNBOUNDED).await?;
+        // rebuilding a view may wait for the schema lock behind a long change
+        tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
         tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
             .await?;
         let mut view = view.as_ref().clone();
@@ -341,7 +342,7 @@ pub async fn apply_all_with(
     let mut client = pool.get().await.map_err(describe_pool_error)?;
     let tx = client.transaction().await?;
     // a schema change may build an index on, or rewrite, a large table
-    tx.batch_execute(crate::db::UNBOUNDED).await?;
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
     let applied = apply_in_with(&tx, changes, key).await?;
     tx.commit().await?;
     Ok(applied)

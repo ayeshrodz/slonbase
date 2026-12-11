@@ -94,7 +94,7 @@ sql_console = false
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
 max_connections = 16
-# statement_timeout = 30   # seconds (the default; 0: no limit); ends a statement that runs longer (migrations, schema changes, imports and backups are exempt)
+# statement_timeout = 30   # seconds (the default; 0: no limit); ends a statement that runs, or waits for a lock, longer (migrations, schema changes, imports, backups and the hourly cleanups are exempt; behind PgBouncer see scaling.md)
 # job_connections = 2      # of max_connections, reserved for jobs while they run (0: none)
 # ca_file = "/etc/ssl/certs/rds-global-bundle.pem"
 

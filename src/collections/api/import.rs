@@ -309,7 +309,7 @@ pub(super) async fn import_locked(
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
     // the import's schema changes may build indexes on large tables
-    tx.batch_execute(crate::db::UNBOUNDED)
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
     // a request's new view queries run as the console's role, when one is set, in the import's

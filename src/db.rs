@@ -93,10 +93,27 @@ fn require_post_quantum(
 }
 
 /// Lifts `database.statement_timeout` for the rest of a transaction, for the work a superuser or
-/// the server starts that takes as long as the data is large: migrations, schema changes (an
-/// index build), imports, backups and restores, and emptying a collection. The bound is for
-/// the requests that serve clients (a heavy filter), and it stays on everywhere else.
-pub const UNBOUNDED: &str = "SET LOCAL statement_timeout = 0";
+/// the server starts that takes as long as the data is large: migrations (JavaScript ones too),
+/// schema changes (an index build), imports, backups and restores, emptying a collection, and the
+/// hourly cleanups. The bound is for the requests that serve clients (a heavy filter), and it
+/// stays on everywhere else.
+pub const NO_STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = 0";
+
+/// The statement timeout the server applies to `pool`'s connections, in milliseconds, when it
+/// isn't `configured` (seconds): a pooler that ignores the `options` startup parameter, such as
+/// PgBouncer with `ignore_startup_parameters = options`, drops the one slonbase sends.
+pub async fn statement_timeout_dropped(pool: &Pool, configured: u64) -> Result<Option<u64>> {
+    let client = pool.get().await.map_err(describe_pool_error)?;
+    let applied: String = client
+        .query_one(
+            "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let applied: u64 = applied.parse()?;
+    Ok((applied != configured * 1000).then_some(applied))
+}
 
 /// Builds a connection pool. Connections are opened lazily,
 /// so call [`check_server`] to verify the database is reachable.

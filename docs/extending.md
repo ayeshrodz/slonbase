@@ -300,8 +300,9 @@ functions.
 - **Limits:** a handler's own code may run for `hooks.timeout_seconds` (no limit by default;
   60 is a sensible value). What
   it waits for is not counted: `e.next()`, a query, an HTTP request and `sleep` have limits of
-  their own (set `database.statement_timeout` so a query that waits for a lock can't hold a
-  runtime indefinitely). One that runs longer is stopped and its request fails.
+  their own (`database.statement_timeout`, 30 seconds by default, ends a query that waits for a
+  lock, so it can't hold a runtime indefinitely). One that runs longer is stopped and its request
+  fails.
   A cron job has an hour, a function run as an automation's step five minutes. Each runtime may
   use `hooks.memory_limit_mb` of memory (no limit by default; 128 is a sensible value). A
   runtime whose handler was stopped,

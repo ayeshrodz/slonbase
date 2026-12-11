@@ -829,6 +829,10 @@ async fn run_one(
     let started = tx
         .run(move |tx, _| {
             Box::pin(async move {
+                // a migration may build an index on, or rewrite, a large table
+                tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
+                    .await
+                    .map_err(db_error)?;
                 tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATIONS_LOCK_KEY])
                     .await
                     .map_err(db_error)?;

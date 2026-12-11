@@ -402,7 +402,7 @@ pub struct DatabaseConfig {
     /// Seconds after which PostgreSQL ends a statement of slonbase's connections (0: never; 30
     /// by default). It bounds a slow view or a heavy filter that would otherwise hold a pooled
     /// connection; migrations, schema changes, imports, backups, restores and emptying a
-    /// collection are exempt (see [`crate::db::UNBOUNDED`]).
+    /// collection are exempt (see [`crate::db::NO_STATEMENT_TIMEOUT`]).
     pub statement_timeout: u64,
     /// Extra PEM CA bundle to trust for TLS connections (e.g. a managed provider's CA).
     #[serde(skip_serializing_if = "Option::is_none")]

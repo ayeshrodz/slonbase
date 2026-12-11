@@ -188,23 +188,25 @@ async fn write(pool: &Pool, batch: &[Entry]) -> anyhow::Result<()> {
 
 /// Deletes entries older than `max_days`.
 pub async fn cleanup(pool: &Pool, max_days: u32, max_rows: u32) -> anyhow::Result<()> {
-    let client = pool.get().await.map_err(crate::db::describe_pool_error)?;
-    client
-        .execute(
-            "DELETE FROM _slonbase.logs WHERE created < now() - $1::int * interval '1 day'",
-            &[&(max_days.max(1) as i32)],
-        )
-        .await?;
+    let mut client = pool.get().await.map_err(crate::db::describe_pool_error)?;
+    let tx = client.transaction().await?;
+    // the first cleanup after `max_days` is set may delete millions of entries
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
+    tx.execute(
+        "DELETE FROM _slonbase.logs WHERE created < now() - $1::int * interval '1 day'",
+        &[&(max_days.max(1) as i32)],
+    )
+    .await?;
     if max_rows > 0 {
         // the newest `max_rows` stay
-        client
-            .execute(
-                "DELETE FROM _slonbase.logs WHERE created < (
+        tx.execute(
+            "DELETE FROM _slonbase.logs WHERE created < (
                      SELECT created FROM _slonbase.logs ORDER BY created DESC OFFSET $1 LIMIT 1)",
-                &[&(i64::from(max_rows) - 1)],
-            )
-            .await?;
+            &[&(i64::from(max_rows) - 1)],
+        )
+        .await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 

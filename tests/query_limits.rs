@@ -1,11 +1,42 @@
 //! How long a query may run: slonbase's connections end a statement after
 //! `database.statement_timeout` (30 seconds unless set), so a client's heavy filter can't hold a
-//! pooled connection for good, while migrations, backups and restores are not bounded.
-//! See `setup_flow.rs` for how to point the tests at a database.
+//! pooled connection for good, while the work that takes as long as the data is large is not
+//! bounded. See `setup_flow.rs` for how to point the tests at a database.
+//!
+//! A lock wait counts toward the timeout, so a table locked for longer than it stands in for a
+//! statement that runs that long.
 
 mod common;
 
+use std::time::Duration;
+
+use axum::http::StatusCode;
 use common::*;
+use serde_json::json;
+
+/// A configuration that ends a statement after one second.
+const ONE_SECOND: &str = "[database]\nstatement_timeout = 1\n";
+
+/// Locks `table` from a connection of its own until `held` has passed.
+async fn lock_for(tdb: &TestDb, table: &str, held: Duration) -> tokio::task::JoinHandle<()> {
+    let (mut client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (locked, is_locked) = tokio::sync::oneshot::channel();
+    let table = table.to_string();
+    let holder = tokio::spawn(async move {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+            .await
+            .unwrap();
+        locked.send(()).unwrap();
+        tokio::time::sleep(held).await;
+        tx.commit().await.unwrap();
+    });
+    is_locked.await.unwrap();
+    holder
+}
 
 #[tokio::test]
 async fn a_statement_is_bounded_by_default() {
@@ -20,5 +51,107 @@ async fn a_statement_is_bounded_by_default() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "30s");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn the_timeout_dropped_on_the_way_is_found() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    assert_eq!(
+        slonbase::db::statement_timeout_dropped(&core.pool, 30)
+            .await
+            .unwrap(),
+        None
+    );
+    // a pooler that ignores the `options` startup parameter: no timeout reaches the server
+    let cfg = slonbase::config::DatabaseConfig {
+        statement_timeout: 0,
+        ..Default::default()
+    };
+    let pooled = slonbase::db::connect(&tdb.url, &cfg).unwrap();
+    assert_eq!(
+        slonbase::db::statement_timeout_dropped(&pooled, 30)
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    tdb.drop_db().await;
+}
+
+/// A statement the timeout ends is answered as such, not as an error of the server's.
+#[tokio::test]
+async fn a_statement_that_runs_too_long_is_answered_503() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_with_file(&tdb, &format!("[server]\nsql_console = true\n{ONE_SECOND}")).await;
+    let auth = format!("Bearer {token}");
+    let (status, view) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &[("authorization", auth.as_str())],
+        Some(json!({
+            "name": "slow", "type": "view",
+            "viewQuery": "SELECT 'a' AS id, pg_sleep(5)::text AS c",
+            "listRule": ""
+        })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {view}");
+    let (status, res) = request(&app, "GET", "/api/collections/slow/records", &[], None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    assert_eq!(
+        res["message"],
+        "The database took too long to answer this request."
+    );
+    tdb.drop_db().await;
+}
+
+/// The hourly cleanups delete whatever has piled up, however long that takes.
+#[tokio::test]
+async fn the_cleanups_are_not_bounded() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app_with_file(&tdb, ONE_SECOND).await;
+    let core = app.core().unwrap();
+    let held = lock_for(&tdb, "_slonbase.logs", Duration::from_millis(2500)).await;
+    slonbase::logs::cleanup(&core.pool, 1, 10).await.unwrap();
+    held.await.unwrap();
+    let held = lock_for(&tdb, "_slonbase.otps", Duration::from_millis(2500)).await;
+    slonbase::realtime::prune_expired(&core).await.unwrap();
+    held.await.unwrap();
+    tdb.drop_db().await;
+}
+
+/// A JavaScript migration may build an index on a large table.
+#[cfg(feature = "js")]
+#[tokio::test]
+async fn a_javascript_migration_is_not_bounded() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app_with_file(&tdb, ONE_SECOND).await;
+    let core = app.core().unwrap();
+    let migrations = tempfile::tempdir().unwrap();
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        migrations.path().join("1_slow.js"),
+        r#"migrate((app) => { app.db().newQuery("SELECT pg_sleep(2)").execute(); })"#,
+    )
+    .unwrap();
+    slonbase::js::migrate::up(&core, migrations.path(), hooks.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        slonbase::js::migrate::applied(&core).await.unwrap(),
+        ["1_slow.js"]
+    );
     tdb.drop_db().await;
 }

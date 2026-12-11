@@ -255,7 +255,7 @@ async fn copy_records(
     // a bulk load: no realtime events for the imported rows, and as long as the table is large
     tx.batch_execute(&format!(
         "SET LOCAL slonbase.realtime = off; {}",
-        crate::db::UNBOUNDED
+        crate::db::NO_STATEMENT_TIMEOUT
     ))
     .await?;
     let columns: Vec<String> = present.iter().map(|f| quote_ident(&f.name)).collect();

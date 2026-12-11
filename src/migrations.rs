@@ -165,7 +165,7 @@ async fn run_list(pool: &Pool, migrations: &[Migration]) -> Result<Vec<i32>> {
     let mut client = pool.get().await.map_err(describe_pool_error)?;
     let tx = client.transaction().await?;
     // a migration may rewrite a large table
-    tx.batch_execute(crate::db::UNBOUNDED).await?;
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
 
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;

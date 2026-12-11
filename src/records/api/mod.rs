@@ -565,7 +565,7 @@ pub async fn truncate(
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
     let tx = client.transaction().await.map_err(db_error)?;
     // every row of the collection is locked and deleted, however many there are
-    tx.batch_execute(crate::db::UNBOUNDED)
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await
         .map_err(db_error)?;
     let ids: Vec<String> = tx
