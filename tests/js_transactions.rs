@@ -2896,7 +2896,9 @@ async fn a_create_with_files_holds_the_record_lock_until_it_commits() {
         async move { create_paper(&app, &bearer, id, "new", "new.txt").await }
     });
     // the create waits for the lock
-    let waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+    // (in this test's database: the tests running beside it take advisory locks of their own)
+    let waiting = "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                   WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database()";
     while client
         .query_one(waiting, &[])
         .await
