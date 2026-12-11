@@ -564,6 +564,10 @@ pub async fn truncate(
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
     let tx = client.transaction().await.map_err(db_error)?;
+    // every row of the collection is locked and deleted, however many there are
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
+        .await
+        .map_err(db_error)?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),

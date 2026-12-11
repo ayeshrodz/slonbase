@@ -159,6 +159,11 @@ works behind **PgBouncer in transaction mode** (1.21 or newer) when you do two t
   hook transaction that passed `hooks.db_wait_seconds` is ended: the pooler may be full, by the
   very requests that wait for it.
 
+slonbase sends `database.statement_timeout` as a startup option, which PgBouncer drops with that
+setting. Set it on slonbase's role instead, so it still applies (slonbase warns at startup when it
+doesn't): `ALTER ROLE slonbase SET statement_timeout = '30s';`. The work that slonbase exempts
+lifts it in its own transaction either way.
+
 ```sh
 SLONBASE_DATABASE_URL='postgres://app:secret@pgbouncer:6432/slonbase' \
 SLONBASE_DATABASE_LISTEN_URL='postgres://app:secret@db:5432/slonbase' \

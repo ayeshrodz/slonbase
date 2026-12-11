@@ -195,7 +195,8 @@ reasoned, not demonstrated.
 A view that takes long to read (a test used `pg_sleep`) ran for its whole duration, twice per list
 (the page and the count), holding pooled connections. New `database.statement_timeout` (seconds,
 off by default, backups exempt) ends it; the test took 40 s without it and 3 s with 1 s set.
-It's off by default so that long migrations and index builds aren't cut.
+It's off by default so that long migrations and index builds aren't cut. (Since #220 it is 30
+seconds by default, and that work lifts it in its own transaction.)
 
 ### Checked and found sound
 

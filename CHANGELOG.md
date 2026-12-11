@@ -25,6 +25,18 @@ changes, listed in its **Upgrading** section.
   the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
   versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
   15+ now.
+- **A statement ends after 30 seconds by default (#220).** `database.statement_timeout` was `0`
+  (no limit), so a client's heavy filter (two `@collection` lookups without conditions of their
+  own, on large tables) could hold a pooled connection, and the database's CPU, until it ended.
+  It is now `30`. Migrations (JavaScript ones too), schema changes (index builds, also those a
+  hook makes in `$app.runInTransaction`, whose other statements stay bounded), imports of a
+  schema or of PocketBase data, backups, restores, emptying a collection and the hourly cleanups
+  are exempt. A request whose statement is ended is answered `503` ("The database took too long
+  to answer this request.") and logged as a warning, not as an internal error. A wait for a lock
+  counts toward the limit. Set it to `0` to keep no limit, or higher if a view of yours reads for
+  longer. Behind PgBouncer, which drops the startup option that carries it, set it on the role;
+  slonbase warns at startup when the database doesn't apply it. The startup warning about a
+  timeout of `0` named milliseconds; it is in seconds (#305).
 - **The installer installs a local package file without its recommended packages on Debian and
   Ubuntu.** A `.deb` given with `SLONBASE_PACKAGE` brought in the packages it recommends, so on
   Ubuntu 22.04 PostgreSQL 14; the installer installs PostgreSQL itself, when it is wanted.
@@ -82,6 +94,23 @@ changes, listed in its **Upgrading** section.
 - **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
+- **Dashboard dialogs (#309).** Closing a confirmation opened over another dialog no longer lets
+  the page behind it scroll, and Escape closes only the dialog on top (it closed both); confirming
+  plays the dialog's exit animation instead of removing it at once; a copy button whose clipboard access the browser refuses (plain `http`, or permission
+  denied) says so instead of showing "Copied"; each open dialog is labelled by its own title for
+  screen readers (two open ones shared one id); and a menu or popover closed by an outside click
+  runs its latest handler, not the one of an earlier render.
+- **Request limits and maintenance mode (#307).** A record update with uploads (`PATCH`, multipart)
+  now waits its turn among the heavy writes, as a create always did. A batch is held to its own
+  limit, `batch.maxBodySize`, and no longer cut off at `security.maxUploadMb` when that is smaller.
+  During maintenance, a superuser's API key gets through as a sign-in does, the superusers
+  collection is recognised by a percent-encoded name too, and a superuser's credentials are checked
+  once per request instead of twice. A `413` for a request that is too large and the maintenance
+  `503` are now logged with their error message, like other refusals.
+- **Projects and the fleet overview answer `401` without credentials (#308).** They answered `403`,
+  unlike every other endpoint that needs a superuser. A viewer is also recognised by the stored
+  role when a request's role wasn't resolved on the way in, so what a viewer isn't shown stays
+  hidden.
 - **Deleting a record no longer fails on a minimum that the same delete resolves (#253).** A relation with
   a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
   another cascade of that delete removed the referring record anyway, so the result depended on

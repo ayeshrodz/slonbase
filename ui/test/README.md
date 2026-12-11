@@ -12,6 +12,13 @@ settings), in light and dark:
   the pixels differing (`UI_MAX_DIFF`) fails it, and the screenshot and a diff image go to `out/` (CI uploads
   them). Moving parts (animations, the live dot) are hidden; the overview is checked by axe only.
 
+Then, once, it drives the shared overlays and hooks (`app/lib/ui.js`, `app/lib/core.js`) in the
+page:
+
+- **Components:** a confirmation over an open modal (its exit animation, its answer, Escape
+  closing only the top one, the page's scroll lock), a copy button whose clipboard refuses, the
+  title that labels each dialog, and `useClickOutside` running the latest handler.
+
 ```sh
 cd ui/test && npm ci && npx playwright install chromium
 DATABASE_URL='postgres://...an empty database...' ./run.sh            # check
