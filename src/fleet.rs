@@ -20,14 +20,6 @@ use crate::extract::JsonObject;
 /// How long one installation's numbers may take before the overview answers without them.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(4);
 
-fn require_superuser(auth: &RequestAuth) -> Result<(), ApiError> {
-    if auth.is_superuser() {
-        Ok(())
-    } else {
-        Err(ApiError::superusers_only())
-    }
-}
-
 /// Tables up to this many rows (PostgreSQL's estimate) are counted exactly; larger ones are
 /// taken at the estimate, so a large installation doesn't scan its tables every few seconds.
 const EXACT_COUNT_LIMIT: f32 = 200_000.0;
@@ -215,8 +207,8 @@ pub(crate) async fn overview(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
-    app.core()?;
+    auth.require_superuser()?;
+    let core = app.core()?;
     let main_url = app
         .config()
         .effective
@@ -254,7 +246,7 @@ pub(crate) async fn overview(
     let mut installations = futures_util::future::join_all(pending).await;
     // a viewer sees what runs and how it does, not the servers, databases, roles and mail host
     // behind it (as in `GET /api/settings`)
-    if crate::roles::is_viewer(&auth) {
+    if crate::roles::is_viewer(&core, &auth) {
         for item in &mut installations {
             redact_for_viewer(item);
         }
@@ -300,10 +292,10 @@ pub(crate) async fn settings(
     auth: RequestAuth,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
     let core = project_core(&app, &name)?;
     // a viewer sees what is on, not the infrastructure behind it (as in `GET /api/settings`)
-    Ok(Json(if crate::roles::is_viewer(&auth) {
+    Ok(Json(if crate::roles::is_viewer(&core, &auth) {
         core.settings().viewer_json()
     } else {
         core.settings().public_json()
@@ -318,7 +310,7 @@ pub(crate) async fn update_settings(
     Path(name): Path<String>,
     JsonObject(body): JsonObject,
 ) -> Result<Json<Value>, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
     let core = project_core(&app, &name)?;
     let patch = Map::from_iter(body);
     // a key can't move a project's mail either (its superuser's password reset goes by mail)
@@ -335,7 +327,7 @@ pub(crate) async fn restart(
     auth: RequestAuth,
     Path(name): Path<String>,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    require_superuser(&auth)?;
+    auth.require_superuser()?;
     if app.projects.get(&name).is_none() {
         return Err(ApiError::not_found());
     }
