@@ -8,6 +8,8 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.6.3] - 2026-12-12
+
 ### Security
 
 - **Access rules and account recovery (GHSA-r642-rwxx-37wj).** The fixes below, up to the
@@ -1769,7 +1771,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.6.3...HEAD
+[2.6.3]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/ayeshrodz/slonbase/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/ayeshrodz/slonbase/compare/v2.5.3...v2.6.0
