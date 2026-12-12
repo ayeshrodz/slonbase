@@ -5,6 +5,8 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -368,5 +370,57 @@ async fn a_snapshot_read_before_a_restore_is_corrected_by_the_next_refresh() {
     assert!(core.refresh_settings().await);
     assert_eq!(core.settings().meta.app_name, "restored");
     assert_eq!(core.settings().revision, 1);
+    tdb.drop_db().await;
+}
+
+/// How often `onSettingsReload` ran, once the runs started in the background have had time to
+/// finish.
+async fn settled(runs: &AtomicUsize) -> usize {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    runs.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn settings_reload_hooks_run_once_for_each_change() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let runs = Arc::new(AtomicUsize::new(0));
+    let mut ext = slonbase::Extensions::default();
+    let counted = runs.clone();
+    ext.hooks.on_settings_reload.add(&[], move |e, next| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        next.run(e)
+    });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let core = app.core().unwrap();
+    let start = settled(&runs).await;
+    let rename = json!({ "meta": { "appName": "Renamed" } });
+
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", Some(rename.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(settled(&runs).await - start, 1, "one run for one change");
+
+    // the periodic read finds nothing new
+    assert!(core.refresh_settings().await);
+    assert_eq!(settled(&runs).await - start, 1, "no run without a change");
+
+    // a save runs them, as in PocketBase, even when it changes nothing
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", Some(rename)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(settled(&runs).await - start, 2, "one run for one save");
+
+    // another instance restored a backup with other settings, then read them again
+    db(&tdb)
+        .await
+        .batch_execute(
+            "UPDATE _slonbase.params SET value = jsonb_set(value, '{appName}', '\"restored\"')
+             WHERE key = 'settings:meta';",
+        )
+        .await
+        .unwrap();
+    core.reload_after_restore().await.unwrap();
+    core.reload_after_restore().await.unwrap();
+    assert_eq!(settled(&runs).await - start, 3, "one run for the restore");
     tdb.drop_db().await;
 }

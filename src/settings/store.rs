@@ -153,7 +153,7 @@ where
     // there first has read this change or a later one; when the cache holds a newer one than
     // a change just committed has, the settings are read again, which also notices a database
     // that went back to an earlier state)
-    if !core.publish_settings(next.clone()) {
+    if !core.publish_and_reload(next.clone()) {
         crate::realtime::keep_reloading_settings(core);
     }
     if watching_changed {
@@ -198,16 +198,20 @@ pub(crate) async fn apply_patch(
     core: &Arc<Core>,
     body: Map<String, Value>,
 ) -> Result<Settings, ApiError> {
-    let mut kept_before = None;
+    let mut before = None;
     let settings = modify(core, |current| {
-        kept_before = Some(current.backups.cron_max_keep);
+        before = Some((current.revision, current.backups.cron_max_keep));
         prepare_patch(current, body)
     })
     .await?;
-    reloaded(core);
+    // a save that changed nothing runs the hooks too, as in PocketBase; one that changed
+    // something ran them when it was published
+    if before.is_some_and(|(revision, _)| revision == settings.revision) {
+        reloaded(core);
+    }
     // changing how many automatic backups to keep applies at once, not at the next backup (and
     // only then: listing the backups, maybe in S3, isn't for every change of the settings)
-    if kept_before.is_some_and(|before| before != settings.backups.cron_max_keep) {
+    if before.is_some_and(|(_, kept)| kept != settings.backups.cron_max_keep) {
         let core = core.clone();
         tokio::spawn(async move {
             if let Err(err) = crate::backups::prune_automatic(&core).await {

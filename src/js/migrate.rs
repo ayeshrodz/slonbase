@@ -1054,7 +1054,7 @@ async fn conclude(
         // (against what the transaction read, not the cache, which a reload may have updated)
         let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
         // (as after a change made through the API)
-        if !core.publish_settings(settings) {
+        if !core.publish_and_reload(settings) {
             crate::realtime::keep_reloading_settings(core);
         }
         if prune {
@@ -1067,7 +1067,6 @@ async fn conclude(
             });
         }
         core.realtime.dispatch.notify_one();
-        crate::settings::reloaded(core);
     }
     // row changes reach the realtime triggers, a TRUNCATE doesn't
     if truncated && committed {

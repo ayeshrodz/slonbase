@@ -60,7 +60,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `onFileDownloadRequest` | A file download (can be limited to collections): `e.record`, `e.fileField`, `e.servedPath` (a storage key), `e.servedName`, `e.thumbError`. Change what's served, throw, or answer yourself. |
 | `onFileTokenRequest` | A protected-file token request (can be limited to the caller's collection): `e.record` (the caller), `e.token` |
 | `onSettingsListRequest`, `onSettingsUpdateRequest` | The settings API: `e.settings` (secrets masked); `e.oldSettings` and `e.newSettings` (what's saved, validated like the request) |
-| `onSettingsReload` | After the settings changed (here, on another instance, after a restore) and once at startup, in the background: `e.settings` |
+| `onSettingsReload` | After the settings changed (here, on another instance, after a restore), once for each change on each instance, and once at startup, in the background: `e.settings` |
 | `onBackupCreate`, `onBackupRestore` | Every backup (the API, automatic backups, `$app.createBackup`) and restore: `e.name` can be changed; `e.exclude` is accepted but ignored (backups always hold the database and the files). Throw to cancel. |
 | `onCollectionsListRequest` | The collections list (superusers): `e.collections` (`Collection` objects, the same array as `e.result.items`), `e.result` (the page) |
 | `onCollectionViewRequest`, `onCollectionDeleteRequest` | One collection: `e.collection` |
