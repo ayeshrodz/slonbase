@@ -70,6 +70,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
+  index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
+  pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
+  connection. The index is now parsed, with the space read as whitespace.
 - **A hook transaction that times out in a nested save answers the timeout (#303).** When a
   model hook's own `$app.save` inside `$app.runInTransaction` ran out of `hooks.db_wait_seconds`
   before the outer save did, the outer save failed on the transaction the timeout had just ended,
@@ -89,6 +93,8 @@ changes, listed in its **Upgrading** section.
   session is ended through it, or through `database.url` when its role may not end it. A
   `listen_url` that isn't a usable URL now stops the start with an error, where the listener
   only logged it and retried.
+- **A file token sent under a percent-encoded key is kept out of the request log (#323).**
+  `?%74oken=...` was served like `?token=...`, and logged with the token in clear.
 - **A project restart that takes longer than 30 seconds goes on starting (#304).** The restart
   waited for the new app's start for 30 seconds and then dropped it, so a project whose start was
   slow (a long migration, a database that answered late) stayed "starting" (503) until the next
