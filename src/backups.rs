@@ -833,7 +833,6 @@ pub async fn restore_with(
             .take()
             .unwrap_or(BackupError::Api(err))
     })?;
-    crate::settings::reloaded(core);
     Ok(())
 }
 
@@ -841,7 +840,7 @@ pub async fn restore_with(
 const RESTORE_IN_HOOK: &str = "A backup can't be restored from a collection hook.";
 
 async fn restore_unhooked(
-    core: &Core,
+    core: &Arc<Core>,
     name: &str,
     identity: RestoreIdentity,
 ) -> Result<(), BackupError> {
@@ -861,7 +860,7 @@ async fn restore_unhooked(
 }
 
 async fn restore_locked(
-    core: &Core,
+    core: &Arc<Core>,
     name: &str,
     source: &Storage,
     identity: RestoreIdentity,
@@ -923,7 +922,7 @@ async fn restore_locked(
     }
     // collections created after the backup's version (e.g. new system collections)
     crate::collections::system::ensure_with(&core.pool, core.secrets_key()).await?;
-    core.reload_after_restore().await?;
+    core.reload_and_notify_hooks().await?;
     tracing::info!(backup = %name, elapsed = ?started.elapsed(), "restored a backup");
     Ok(())
 }

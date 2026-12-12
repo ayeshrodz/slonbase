@@ -1696,8 +1696,7 @@ pub(crate) async fn reload_settings(core: &Arc<Core>) -> bool {
     };
     match load().await {
         Ok(settings) => {
-            if core.publish_settings(settings) {
-                crate::settings::reloaded(core);
+            if core.publish_and_reload(settings) {
                 return true;
             }
             // older than what the cache holds: nearly always a read that a newer change
@@ -1724,9 +1723,7 @@ pub(crate) async fn reload_settings(core: &Arc<Core>) -> bool {
                     }
                 }
                 Ok(fresh) => {
-                    if core.publish_settings(fresh) {
-                        crate::settings::reloaded(core);
-                    }
+                    core.publish_and_reload(fresh);
                     true
                 }
                 Err(err) => failed(err),
@@ -2027,7 +2024,7 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                             }
                                         } else if payload == "restored" {
                                             // another instance restored a backup
-                                            if let Err(err) = core.reload_after_restore().await {
+                                            if let Err(err) = core.reload_and_notify_hooks().await {
                                                 tracing::error!(error = %format!("{err:#}"), "failed to reload after a restore");
                                             }
                                         } else if let Some(data) = payload.strip_prefix("oauth2:") {
