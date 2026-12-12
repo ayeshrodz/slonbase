@@ -22,10 +22,50 @@ use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::datetime;
 
+/// Where a rule is checked, as `@request.context` names it (PocketBase's names).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RequestContext {
+    /// A request that is none of the others.
+    #[default]
+    Default,
+    /// The records of an `expand`.
+    Expand,
+    /// A realtime event.
+    Realtime,
+    /// The download of a protected file.
+    ProtectedFile,
+    /// A request of a batch.
+    Batch,
+    /// An OAuth2 sign-in, and the sign-up it makes.
+    OAuth2,
+    /// A one-time password sign-in.
+    Otp,
+    /// A password sign-in.
+    Password,
+}
+
+impl RequestContext {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Expand => "expand",
+            Self::Realtime => "realtime",
+            Self::ProtectedFile => "protectedFile",
+            Self::Batch => "batch",
+            Self::OAuth2 => "oauth2",
+            Self::Otp => "otp",
+            Self::Password => "password",
+        }
+    }
+}
+
 /// Request data available to rules as `@request.*`.
 #[derive(Debug, Clone)]
 pub struct RequestInfo {
     pub method: String,
+    /// What the rule is being checked for (`@request.context`).
+    pub context: RequestContext,
     /// The authenticated caller, `None` for guests.
     pub auth: Option<AuthInfo>,
     pub query: HashMap<String, String>,
@@ -42,6 +82,7 @@ impl RequestInfo {
     pub fn new(method: &str) -> Self {
         Self {
             method: method.to_string(),
+            context: RequestContext::Default,
             auth: None,
             query: HashMap::new(),
             headers: HashMap::new(),
@@ -1177,7 +1218,7 @@ impl Compiler<'_, '_> {
 
         let val = match (section, key) {
             ("method", None) => Val::Lit(Lit::Text(req.method.clone())),
-            ("context", None) => Val::Lit(Lit::Text("default".into())),
+            ("context", None) => Val::Lit(Lit::Text(req.context.as_str().into())),
             ("auth", Some(key)) if key.contains('.') => return self.auth_path(key, modifier),
             ("auth", Some(key)) => {
                 match &req.auth {

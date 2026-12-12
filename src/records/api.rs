@@ -5,6 +5,8 @@
 //! filter; view/update/delete answer 404 for records the rule hides; create checks the rule
 //! against the inserted row inside the transaction and rolls back on failure.
 
+use crate::records::oauth2_api::remove_links;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -17,7 +19,9 @@ use axum::response::{IntoResponse, Response};
 use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value, json};
 
-use super::access::{email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql};
+use super::access::{
+    drop_hidden_input, email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql,
+};
 use super::expand;
 use super::files::{self, RecordBody};
 use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
@@ -26,7 +30,8 @@ use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::indexes::Index;
 use crate::collections::model::{
-    Collection, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED, FieldKind, RuleAction,
+    Collection, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED, Field, FieldKind,
+    RuleAction,
 };
 use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
@@ -34,7 +39,9 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, Scope, compile_sort, quote_ident, to_sql};
+use crate::filter::{
+    Params, RequestContext, RequestInfo, Scope, compile_sort, quote_ident, to_sql,
+};
 use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
 use crate::realtime::Action;
 use crate::validation::Errors;
@@ -121,6 +128,138 @@ async fn expand_records(
         request,
     };
     expand::apply(&ctx, c.clone(), records, &tree).await
+}
+
+/// The request as create and update rules see it: every field of `current` the body or an
+/// upload sets stands in `@request.body` under its own name, in the form it will be stored in
+/// (as PocketBase has it). A rule about `tags` so covers `tags+` and a file sent for it, and a
+/// rule about a number sees one, not the string that was sent.
+fn rule_request<'a>(
+    c: &Collection,
+    current: &Values,
+    request: &'a RequestInfo,
+    uploads: &[files::Upload],
+    is_create: bool,
+) -> Cow<'a, RequestInfo> {
+    let touched: Vec<&str> = c
+        .fields
+        .iter()
+        // (a password or token key is never set this way, and its hash is no input)
+        .filter(|f| !f.is_secret())
+        .map(|f| f.name.as_str())
+        .filter(|name| {
+            request
+                .body
+                .keys()
+                .any(|key| key == name || values::modified_field(key) == Some(name))
+                || uploads.iter().any(|upload| {
+                    upload.key == *name || values::modified_field(&upload.key) == Some(name)
+                })
+        })
+        .collect();
+    if touched.is_empty() {
+        return Cow::Borrowed(request);
+    }
+    // what is wrong with the input is reported by the write itself
+    let mut errors = Errors::new();
+    let mut after = current.clone();
+    values::apply_body(c, &mut after, &request.body, is_create, &mut errors);
+    files::apply(
+        c,
+        &mut after,
+        current,
+        &request.body,
+        uploads.to_vec(),
+        i64::MAX,
+        &mut errors,
+    );
+    let mut seen = request.clone();
+    seen.body
+        .retain(|key, _| values::modified_field(key).is_none());
+    for name in touched {
+        if let Some(value) = after.remove(name) {
+            seen.body.insert(name.to_string(), value);
+        }
+    }
+    Cow::Owned(seen)
+}
+
+/// The stored record `id`, if the caller's rule for `action` allows it (404 otherwise), and
+/// the request as the rules see it. `lock` is the row lock of the write to come.
+#[allow(clippy::too_many_arguments)]
+async fn allowed_record<'a>(
+    client: &impl TextQuery,
+    c: &Collection,
+    fields: &[&Field],
+    id: &str,
+    action: RuleAction,
+    auth: &RequestAuth,
+    request: &'a RequestInfo,
+    uploads: &[files::Upload],
+    lock: bool,
+) -> Result<(Values, Cow<'a, RequestInfo>), ApiError> {
+    let mut params = Params::default();
+    let id_param = params.push(id.to_string());
+    let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
+    let lock = if lock {
+        format!(" FOR UPDATE OF {ALIAS}")
+    } else {
+        String::new()
+    };
+    let select = |where_sql: &str| {
+        format!(
+            "SELECT {} FROM {} {ALIAS} WHERE {where_sql}{lock}",
+            select_list(fields),
+            table_ref(&c.name)
+        )
+    };
+
+    // what a modifier, an upload or a list of file names comes to depends on the stored record:
+    // read it first
+    let by_record = action == RuleAction::Update
+        && (!uploads.is_empty()
+            || request.body.keys().any(|key| {
+                values::modified_field(key).is_some()
+                    || c.fields
+                        .iter()
+                        .any(|f| f.name == *key && matches!(f.kind, FieldKind::File(_)))
+            }));
+    if by_record {
+        let row = client
+            .query_text_opt(&select(&where_sql), &params)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(ApiError::not_found)?;
+        let current = row_values(fields, &row);
+        let seen = rule_request(c, &current, request, uploads, false);
+        if let Some(rule) = rule_sql(c, action, auth, &seen, &mut params)? {
+            let check = format!(
+                "SELECT 1 FROM {} {ALIAS} WHERE {where_sql} AND {rule}",
+                table_ref(&c.name)
+            );
+            client
+                .query_text_opt(&check, &params)
+                .await
+                .map_err(db_error)?
+                .ok_or_else(ApiError::not_found)?;
+        }
+        return Ok((current, seen));
+    }
+
+    // plain values come to the same whatever is stored
+    let seen = match action {
+        RuleAction::Update => rule_request(c, &Values::new(), request, &[], false),
+        _ => Cow::Borrowed(request),
+    };
+    if let Some(rule) = rule_sql(c, action, auth, &seen, &mut params)? {
+        where_sql = format!("{where_sql} AND {rule}");
+    }
+    let row = client
+        .query_text_opt(&select(&where_sql), &params)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok((row_values(fields, &row), seen))
 }
 
 /// Runs the [`Hooks::on_record_enrich`] handlers on records of `c` about to be sent to a
@@ -878,6 +1017,7 @@ async fn create_checked<C: TextQuery + GenericClient>(
     if c.is_auth() && !auth.is_superuser() && !manage_all {
         body.remove(FIELD_VERIFIED);
     }
+    let seen = rule_request(c, &values::defaults(c), request, &uploads, true);
     let record = hook_record(c, values::defaults(c), &body);
     model_hook(ctx, &core.hooks.on_record_create, c, record, &mut body).await?;
 
@@ -906,6 +1046,10 @@ async fn create_checked<C: TextQuery + GenericClient>(
     files::write(core, &file_plan).await?;
     effects.written.extend(file_plan.new);
 
+    let ctx = &WriteContext {
+        request: &seen,
+        ..*ctx
+    };
     let given = hook_view(c, &values);
     let hook = &core.hooks.on_record_create_execute;
     let (record, values) = execute_hook(ctx.core, hook, c, given.clone(), |returned| async move {
@@ -999,45 +1143,37 @@ async fn update_checked(
     let failed = "Failed to update record.";
 
     // the rule is checked against the current record (with @request.body available)
-    let mut params = Params::default();
-    let id_param = params.push(id.to_string());
-    let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
-    if let Some(rule) = rule_sql(c, RuleAction::Update, auth, request, &mut params)? {
-        where_sql = format!("{where_sql} AND {rule}");
-    }
-
     let stored = all_fields(c);
     if core.hooks.on_record_update.has_handlers(Some(c)) {
         // read without the row lock, so a handler writing through the record service
         // can't wait on this transaction
-        let row = tx
-            .query_text_opt(
-                &format!(
-                    "SELECT {} FROM {} {ALIAS} WHERE {where_sql}",
-                    select_list(&stored),
-                    table_ref(&c.name)
-                ),
-                &params,
-            )
-            .await
-            .map_err(db_error)?
-            .ok_or_else(ApiError::not_found)?;
-        let record = hook_record(c, row_values(&stored, &row), &body);
+        let (current, _) = allowed_record(
+            tx,
+            c,
+            &stored,
+            id,
+            RuleAction::Update,
+            auth,
+            request,
+            &uploads,
+            false,
+        )
+        .await?;
+        let record = hook_record(c, current, &body);
         model_hook(ctx, &core.hooks.on_record_update, c, record, &mut body).await?;
     }
-    let current = tx
-        .query_text_opt(
-            &format!(
-                "SELECT {} FROM {} {ALIAS} WHERE {where_sql} FOR UPDATE OF {ALIAS}",
-                select_list(&stored),
-                table_ref(&c.name)
-            ),
-            &params,
-        )
-        .await
-        .map_err(db_error)?
-        .ok_or_else(ApiError::not_found)?;
-    let mut values = row_values(&stored, &current);
+    let (mut values, seen) = allowed_record(
+        tx,
+        c,
+        &stored,
+        id,
+        RuleAction::Update,
+        auth,
+        request,
+        &uploads,
+        true,
+    )
+    .await?;
     let original = values.clone();
     let mut errors = Errors::new();
 
@@ -1048,7 +1184,7 @@ async fn update_checked(
             auth.is_superuser() || {
                 let mut manage_params = Params::default();
                 let id_param = manage_params.push(id.to_string());
-                match manage_rule_sql(c, request, &mut manage_params)? {
+                match manage_rule_sql(c, &seen, &mut manage_params)? {
                 None => false,
                 Some(rule) => tx
                     .query_text_opt(&format!(
@@ -1137,6 +1273,16 @@ async fn update_checked(
     let hook = &core.hooks.on_record_update_execute;
     let (record, values) = execute_hook(ctx.core, hook, c, given.clone(), |returned| async move {
         apply_execute_changes(c, &mut values, &given, returned, false, failed)?;
+        // marked verified here: see `oauth2_api::before_verifying`
+        let verified = |values: &Values| values.get(FIELD_VERIFIED) == Some(&Value::Bool(true));
+        if c.is_auth()
+            && !verified(&original)
+            && verified(&values)
+            && remove_links(tx, c, id, None).await.map_err(db_error)?
+            && values.get(FIELD_TOKEN_KEY) == original.get(FIELD_TOKEN_KEY)
+        {
+            apply_secrets(c, &mut values, &Changes::default(), true).await?;
+        }
         let record = update_record(ctx, tx, c, id, &values, failed).await?;
         let written = hook_view(c, &values);
         Ok(((record, values), written))
@@ -1306,9 +1452,10 @@ async fn current_for_hook(
     action: RuleAction,
     auth: &RequestAuth,
     request: &RequestInfo,
+    uploads: &[files::Upload],
 ) -> Result<Values, ApiError> {
     let client = pooled(core).await?;
-    current_in(&client, c, id, action, auth, request).await
+    current_in(&client, c, id, action, auth, request, uploads).await
 }
 
 /// The record a hook sees for an update or delete request, read with `client` (a batch's
@@ -1320,27 +1467,14 @@ pub(crate) async fn current_in(
     action: RuleAction,
     auth: &RequestAuth,
     request: &RequestInfo,
+    uploads: &[files::Upload],
 ) -> Result<Values, ApiError> {
-    let mut params = Params::default();
-    let id_param = params.push(id.to_string());
-    let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
-    if let Some(rule) = rule_sql(c, action, auth, request, &mut params)? {
-        where_sql = format!("{where_sql} AND {rule}");
-    }
     let fields = visible_fields(c, true);
-    let row = client
-        .query_text_opt(
-            &format!(
-                "SELECT {} FROM {} {ALIAS} WHERE {where_sql} LIMIT 1",
-                select_list(&fields),
-                table_ref(&c.name)
-            ),
-            &params,
-        )
-        .await
-        .map_err(db_error)?
-        .ok_or_else(ApiError::not_found)?;
-    Ok(row_values(&fields, &row))
+    let (record, _) = allowed_record(
+        client, c, &fields, id, action, auth, request, uploads, false,
+    )
+    .await?;
+    Ok(record)
 }
 
 pub(crate) fn into_map(record: Value) -> Map<String, Value> {
@@ -1381,14 +1515,31 @@ pub async fn create(
     method: Method,
     headers: HeaderMap,
     auth: RequestAuth,
-    input: RecordBody,
+    mut input: RecordBody,
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
-    let e = create_request(&core, &collection, &query, &method, &headers, auth, input).await?;
+    if !auth.is_superuser() {
+        if let Some(c) = core.registry().get(&collection) {
+            drop_hidden_input(c, &mut input.data, &mut input.uploads);
+        }
+    }
+    let context = RequestContext::Default;
+    let e = create_request(
+        &core,
+        &collection,
+        &query,
+        &method,
+        &headers,
+        auth,
+        context,
+        input,
+    )
+    .await?;
     record_response(&core, e, &query).await
 }
 
 /// Creates a record as a create request does, request hooks included.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_request(
     core: &Arc<Core>,
     collection: &str,
@@ -1396,20 +1547,17 @@ pub(crate) async fn create_request(
     method: &Method,
     headers: &HeaderMap,
     auth: RequestAuth,
+    context: RequestContext,
     mut input: RecordBody,
 ) -> Result<RecordRequestEvent, ApiError> {
     let registry = core.registry();
     let c = find_collection(&registry, collection)?;
     ensure_allowed(&c, RuleAction::Create, &auth)?;
     input.normalize_form_values(&c);
-    let request = Arc::new(request_info(
-        method,
-        query,
-        headers,
-        Some(&input.data),
-        &auth,
-        &registry,
-    ));
+    values::resolve_autogenerate(&c, &mut input.data);
+    let mut request = request_info(method, query, headers, Some(&input.data), &auth, &registry);
+    request.context = context;
+    let request = Arc::new(request);
     let e = RecordRequestEvent {
         core: core.clone(),
         collection: c.clone(),
@@ -1479,7 +1627,11 @@ pub async fn update(
     let core = app.core()?;
     let registry = core.registry();
     let c = find_collection(&registry, &collection)?;
+    if !auth.is_superuser() {
+        drop_hidden_input(&c, &mut input.data, &mut input.uploads);
+    }
     input.normalize_form_values(&c);
+    values::resolve_autogenerate(&c, &mut input.data);
     let request = Arc::new(request_info(
         &method,
         &query,
@@ -1492,7 +1644,16 @@ pub async fn update(
     // hooks see the current record with the submitted data applied
     let (record, current) = if hook.has_handlers(Some(&c)) {
         ensure_allowed(&c, RuleAction::Update, &auth)?;
-        let current = current_for_hook(&core, &c, &id, RuleAction::Update, &auth, &request).await?;
+        let current = current_for_hook(
+            &core,
+            &c,
+            &id,
+            RuleAction::Update,
+            &auth,
+            &request,
+            &input.uploads,
+        )
+        .await?;
         let mut record = current.clone();
         record.extend(input.data);
         (record, Some(current))
@@ -1557,7 +1718,7 @@ pub async fn delete(
     let hook = &core.hooks.on_record_delete_request;
     let record = if hook.has_handlers(Some(&c)) {
         ensure_allowed(&c, RuleAction::Delete, &auth)?;
-        current_for_hook(&core, &c, &id, RuleAction::Delete, &auth, &request).await?
+        current_for_hook(&core, &c, &id, RuleAction::Delete, &auth, &request, &[]).await?
     } else {
         Map::new()
     };

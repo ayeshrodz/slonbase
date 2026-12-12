@@ -285,6 +285,14 @@ async fn otp_and_mfa() {
     assert_eq!(res["record"]["email"], "a@example.com");
     assert_eq!(res["record"]["verified"], true, "the OTP proves the email");
     assert!(res["token"].is_string());
+    // verifying this way replaced the password: set it again for the MFA sign-ins below
+    let uri = format!(
+        "/api/collections/users/records/{}",
+        res["record"]["id"].as_str().unwrap()
+    );
+    let body = json!({ "password": "password123", "passwordConfirm": "password123" });
+    let (status, patched) = env.admin("PATCH", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
     // single use
     let (status, _) = env
         .call(
@@ -1712,5 +1720,685 @@ async fn auth_emails_are_throttled_per_account() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{res}");
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn oauth2_create_data_cannot_set_hidden_fields() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let (provider, url) = Provider::start().await;
+    users_collection(
+        &env,
+        json!({
+            "fields": [
+                { "name": "nickname", "type": "text", "hidden": true },
+                { "name": "plan", "type": "text", "hidden": true }
+            ],
+            "oauth2": {
+                "enabled": true,
+                "providers": [{
+                    "name": "oidc", "clientId": "client-1", "clientSecret": "s3cret",
+                    "authURL": format!("{url}/authorize"),
+                    "tokenURL": format!("{url}/token"),
+                    "userInfoURL": format!("{url}/userinfo"),
+                }],
+                "mappedFields": { "name": "nickname" },
+            },
+        }),
+    )
+    .await;
+    provider.set_user(
+        "cy",
+        json!({ "sub": "p-cy", "email": "cy@example.com", "email_verified": true, "name": "Cy" }),
+    );
+    let forged = json!({ "createData": { "plan": "pro", "nickname": "Forged" } });
+    let (status, res) = oauth2(&env, None, "cy", forged).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let id = res["record"]["id"].as_str().unwrap();
+    let uri = format!("/api/collections/users/records/{id}");
+    let stored = env.ok(Some(&env.admin.clone()), "GET", &uri, None).await;
+    assert_eq!(stored["plan"], "");
+    // what the provider maps to a hidden field is the server's to set
+    assert_eq!(stored["nickname"], "Cy");
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn oauth2_and_otp_sign_ins_are_their_own_contexts() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let (provider, url) = Provider::start().await;
+    users_collection(
+        &env,
+        json!({
+            "createRule": "@request.context = \"oauth2\"",
+            "authRule": "@request.context = \"oauth2\"",
+            "otp": { "enabled": true, "length": 6, "duration": 300 },
+            "oauth2": {
+                "enabled": true,
+                "providers": [{
+                    "name": "oidc", "clientId": "client-1", "clientSecret": "s3cret",
+                    "authURL": format!("{url}/authorize"),
+                    "tokenURL": format!("{url}/token"),
+                    "userInfoURL": format!("{url}/userinfo"),
+                }],
+            },
+        }),
+    )
+    .await;
+    provider.set_user(
+        "cy",
+        json!({ "sub": "p-cy", "email": "cy@example.com", "email_verified": true }),
+    );
+    // the create rule and the auth rule both see the OAuth2 sign-in
+    let (status, res) = oauth2(&env, None, "cy", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // an OTP sign-in of the same account is another context
+    let (otp_id, code) = request_otp(&env, "cy@example.com").await;
+    let (status, res) = env
+        .call(
+            None,
+            "POST",
+            "/api/collections/users/auth-with-otp",
+            Some(json!({ "otpId": otp_id, "password": code })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    let users = env.admin.clone();
+    env.ok(
+        Some(&users),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "authRule": "@request.context = \"otp\"" })),
+    )
+    .await;
+    let (otp_id, code) = request_otp(&env, "cy@example.com").await;
+    env.ok(
+        None,
+        "POST",
+        "/api/collections/users/auth-with-otp",
+        Some(json!({ "otpId": otp_id, "password": code })),
+    )
+    .await;
+    env.finish().await;
+}
+
+/// A `users` collection with every way of proving an email, and the mock provider.
+async fn recoverable_users(env: &Env) -> Provider {
+    let (provider, url) = Provider::start().await;
+    users_collection(
+        env,
+        json!({
+            "otp": { "enabled": true, "length": 6, "duration": 300 },
+            "oauth2": {
+                "enabled": true,
+                "providers": [{
+                    "name": "oidc", "clientId": "client-1", "clientSecret": "s3cret",
+                    "authURL": format!("{url}/authorize"),
+                    "tokenURL": format!("{url}/token"),
+                    "userInfoURL": format!("{url}/userinfo"),
+                }],
+            },
+        }),
+    )
+    .await;
+    provider
+}
+
+/// Asks for a `kind` email to `to` and returns the token of its link.
+async fn mailed_token(env: &Env, auth: Option<&str>, kind: &str, body: Value, to: &str) -> String {
+    let skip = env.mail_count();
+    let uri = format!("/api/collections/users/request-{kind}");
+    env.ok(auth, "POST", &uri, Some(body)).await;
+    link_token(&env.mail_after(skip, to).await.html)
+}
+
+async fn confirm(env: &Env, kind: &str, body: Value) {
+    let uri = format!("/api/collections/users/confirm-{kind}");
+    env.ok(None, "POST", &uri, Some(body)).await;
+}
+
+async fn links_of(env: &Env, record_id: &str, provider_id: &str) -> i64 {
+    env.count(&format!(
+        r#"SELECT count(*) FROM slonbase."_externalAuths"
+           WHERE "recordRef" = '{record_id}' AND "providerId" = '{provider_id}'"#
+    ))
+    .await
+}
+
+/// Someone signs up with another's email and links their own provider account to it. However
+/// the record then gets verified, that account must not stay a way in.
+#[tokio::test]
+async fn links_made_on_an_unverified_account_end_with_its_verification() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let provider = recoverable_users(&env).await;
+    let password = "password-123";
+
+    for way in [
+        "password reset",
+        "verification",
+        "otp",
+        "oauth2",
+        "email change",
+        "superuser",
+    ] {
+        let tag = way.replace(' ', "-");
+        let email = format!("{tag}@example.com");
+        let id = env.signup(&email, password).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, res) = env
+            .login(json!({ "identity": email, "password": password }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let attacker = res["token"].as_str().unwrap().to_string();
+        let mallory = format!("mallory-{tag}");
+        provider.set_user(
+            &mallory,
+            json!({ "sub": mallory, "email": format!("{mallory}@example.com"),
+                    "email_verified": true }),
+        );
+        let (status, res) = oauth2(&env, Some(&attacker), &mallory, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        assert_eq!(res["record"]["id"], id.as_str(), "{res}");
+        assert_eq!(links_of(&env, &id, &mallory).await, 1, "{way}");
+
+        // the owner of the address comes along (or someone vouches for the account)
+        let mut owner_token = None;
+        match way {
+            "password reset" => {
+                let body = json!({ "email": email });
+                let token = mailed_token(&env, None, "password-reset", body, &email).await;
+                let body = json!({
+                    "token": token, "password": "password-456",
+                    "passwordConfirm": "password-456"
+                });
+                confirm(&env, "password-reset", body).await;
+            }
+            "verification" => {
+                let body = json!({ "email": email });
+                let token = mailed_token(&env, None, "verification", body, &email).await;
+                confirm(&env, "verification", json!({ "token": token })).await;
+            }
+            "otp" => {
+                let (otp_id, code) = request_otp(&env, &email).await;
+                let body = json!({ "otpId": otp_id, "password": code });
+                let uri = "/api/collections/users/auth-with-otp";
+                let res = env.ok(None, "POST", uri, Some(body)).await;
+                owner_token = res["token"].as_str().map(String::from);
+            }
+            "oauth2" => {
+                let owner = format!("owner-{tag}");
+                provider.set_user(
+                    &owner,
+                    json!({ "sub": owner, "email": email, "email_verified": true }),
+                );
+                let (status, res) = oauth2(&env, None, &owner, json!({})).await;
+                assert_eq!(status, StatusCode::OK, "{res}");
+                assert_eq!(res["record"]["id"], id.as_str(), "{res}");
+                assert_eq!(links_of(&env, &id, &owner).await, 1, "{way}");
+                owner_token = res["token"].as_str().map(String::from);
+            }
+            "email change" => {
+                let new = format!("new-{email}");
+                let body = json!({ "newEmail": new });
+                let token = mailed_token(&env, Some(&attacker), "email-change", body, &new).await;
+                let body = json!({ "token": token, "password": password });
+                confirm(&env, "email-change", body).await;
+            }
+            _ => {
+                let uri = format!("/api/collections/users/records/{id}");
+                let (status, res) = env
+                    .admin("PATCH", &uri, Some(json!({ "verified": true })))
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{res}");
+            }
+        }
+        assert_eq!(links_of(&env, &id, &mallory).await, 0, "{way}");
+
+        let uri = format!("/api/collections/users/records/{id}");
+        let (status, _) = env.call(Some(&attacker), "GET", &uri, None).await;
+        assert_ne!(status, StatusCode::OK, "{way}: the old session lives on");
+        // the provider account now stands for itself
+        let (status, res) = oauth2(&env, None, &mallory, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{way}: {res}");
+        assert_ne!(res["record"]["id"], id.as_str(), "{way}: {res}");
+        // and the sign-in that proved the address gave a session that works
+        if let Some(token) = owner_token {
+            env.ok(Some(&token), "GET", &uri, None).await;
+        }
+    }
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_verified_account_keeps_its_links() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let provider = recoverable_users(&env).await;
+    let email = "eve@example.com";
+    let id = env.signup(email, "password-123").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let token = mailed_token(&env, None, "verification", json!({ "email": email }), email).await;
+    confirm(&env, "verification", json!({ "token": token })).await;
+    let (_, res) = env
+        .login(json!({ "identity": email, "password": "password-123" }))
+        .await;
+    let session = res["token"].as_str().unwrap().to_string();
+    provider.set_user(
+        "eve",
+        json!({ "sub": "p-eve", "email": "other@example.com", "email_verified": true }),
+    );
+    let (status, res) = oauth2(&env, Some(&session), "eve", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // a superuser's save of a record that is verified already
+    let uri = format!("/api/collections/users/records/{id}");
+    let (status, res) = env
+        .admin("PATCH", &uri, Some(json!({ "verified": true })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    env.ok(Some(&session), "GET", &uri, None).await;
+
+    let token = mailed_token(
+        &env,
+        None,
+        "password-reset",
+        json!({ "email": email }),
+        email,
+    )
+    .await;
+    let body = json!({
+        "token": token, "password": "password-456", "passwordConfirm": "password-456"
+    });
+    confirm(&env, "password-reset", body).await;
+    assert_eq!(links_of(&env, &id, "p-eve").await, 1);
+    env.finish().await;
+}
+
+/// Signs up `email` with a password somebody else chose, then signs in with a one-time
+/// password, as the owner of the address would. Returns the status of a sign-in with the old
+/// password afterwards.
+async fn password_after_otp(env: &Env, email: &str) -> StatusCode {
+    env.signup(email, "chosen-by-another").await;
+    let (otp_id, code) = request_otp(env, email).await;
+    let body = json!({ "otpId": otp_id, "password": code });
+    let uri = "/api/collections/users/auth-with-otp";
+    env.call(None, "POST", uri, Some(body)).await;
+    env.login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await
+        .0
+}
+
+/// Someone signs up with another's email and a password of their own. A one-time password
+/// sign-in proves who owns the address, so that password must not stay a way in.
+#[tokio::test]
+async fn a_password_set_before_verification_does_not_survive_an_otp_sign_in() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    let email = "victim@example.com";
+    env.signup(email, "chosen-by-another").await;
+    let (_, res) = env
+        .login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await;
+    let attacker = res["token"].as_str().unwrap().to_string();
+    let id = res["record"]["id"].as_str().unwrap().to_string();
+
+    let (otp_id, code) = request_otp(&env, email).await;
+    let body = json!({ "otpId": otp_id, "password": code });
+    let res = env
+        .ok(
+            None,
+            "POST",
+            "/api/collections/users/auth-with-otp",
+            Some(body),
+        )
+        .await;
+    let owner = res["token"].as_str().unwrap().to_string();
+
+    let (status, res) = env
+        .login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let uri = format!("/api/collections/users/records/{id}");
+    let (status, _) = env.call(Some(&attacker), "GET", &uri, None).await;
+    assert_ne!(status, StatusCode::OK, "the old session lives on");
+    env.ok(Some(&owner), "GET", &uri, None).await;
+
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_verified_account_and_an_mfa_one_keep_their_password_after_an_otp_sign_in() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    let email = "owner@example.com";
+    env.signup(email, "chosen-by-another").await;
+    let token = mailed_token(&env, None, "verification", json!({ "email": email }), email).await;
+    confirm(&env, "verification", json!({ "token": token })).await;
+    let (otp_id, code) = request_otp(&env, email).await;
+    let body = json!({ "otpId": otp_id, "password": code });
+    env.ok(
+        None,
+        "POST",
+        "/api/collections/users/auth-with-otp",
+        Some(body),
+    )
+    .await;
+    let (status, res) = env
+        .login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // with MFA, the password alone signs nobody in (as PocketBase)
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "mfa": { "enabled": true, "duration": 600 } })),
+    )
+    .await;
+    assert_eq!(
+        password_after_otp(&env, "mfa@example.com").await,
+        StatusCode::UNAUTHORIZED
+    );
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn verifying_replaces_a_password_that_is_switched_off() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    let admin = env.admin.clone();
+    let set_password_auth = async |enabled: bool| {
+        let body = json!({ "passwordAuth": { "enabled": enabled, "identityFields": ["email"] } });
+        env.ok(Some(&admin), "PATCH", "/api/collections/users", Some(body))
+            .await;
+    };
+    set_password_auth(false).await;
+    let email = "victim@example.com";
+    env.signup(email, "chosen-by-another").await;
+    let token = mailed_token(&env, None, "verification", json!({ "email": email }), email).await;
+    confirm(&env, "verification", json!({ "token": token })).await;
+
+    set_password_auth(true).await;
+    let (status, res) = env
+        .login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_superuser_keeps_their_password_after_an_otp_sign_in() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let admin = env.admin.clone();
+    env.ok(
+        Some(&admin),
+        "PATCH",
+        "/api/collections/_superusers",
+        Some(json!({ "otp": { "enabled": true, "length": 6, "duration": 300 } })),
+    )
+    .await;
+    let email = "second@example.com";
+    env.ok(
+        Some(&admin),
+        "POST",
+        "/api/collections/_superusers/records",
+        Some(json!({
+            "email": email, "password": "password-123", "passwordConfirm": "password-123"
+        })),
+    )
+    .await;
+    let skip = env.mail_count();
+    let res = env
+        .ok(
+            None,
+            "POST",
+            "/api/collections/_superusers/request-otp",
+            Some(json!({ "email": email })),
+        )
+        .await;
+    let code = otp_from_mail(&env.mail_after(skip, email).await.html);
+    let body = json!({ "otpId": res["otpId"], "password": code });
+    let uri = "/api/collections/_superusers/auth-with-otp";
+    env.ok(None, "POST", uri, Some(body)).await;
+    env.ok(
+        None,
+        "POST",
+        "/api/collections/_superusers/auth-with-password",
+        Some(json!({ "identity": email, "password": "password-123" })),
+    )
+    .await;
+    env.finish().await;
+}
+
+/// Starts an OAuth2 sign-in with `token` but holds its body back until the sender fires, as a
+/// slow client can: the session is checked when the request arrives.
+fn held_oauth2(
+    env: &Env,
+    token: &str,
+    user: &str,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<StatusCode>,
+) {
+    let body = json!({
+        "provider": "oidc", "code": format!("code-{user}"),
+        "codeVerifier": "verifier", "redirectURL": "http://localhost/callback"
+    })
+    .to_string();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let stream = futures_util::stream::once(async move {
+        released.await.ok();
+        Ok::<_, std::io::Error>(bytes::Bytes::from(body))
+    });
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/api/collections/users/auth-with-oauth2")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from_stream(stream))
+        .unwrap();
+    let peer: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
+    let router = server::router(env.app.clone());
+    let answer = tokio::spawn(async move { router.oneshot(request).await.unwrap().status() });
+    (release, answer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_opened_before_recovery_links_nothing_afterwards() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let provider = recoverable_users(&env).await;
+    let email = "victim@example.com";
+    env.signup(email, "chosen-by-another").await;
+    let (_, res) = env
+        .login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await;
+    let session = res["token"].as_str().unwrap().to_string();
+    let id = res["record"]["id"].as_str().unwrap().to_string();
+    provider.set_user(
+        "eve",
+        json!({ "sub": "p-eve", "email": "eve@example.com", "email_verified": true }),
+    );
+    let (release, answer) = held_oauth2(&env, &session, "eve");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let token = mailed_token(
+        &env,
+        None,
+        "password-reset",
+        json!({ "email": email }),
+        email,
+    )
+    .await;
+    let body =
+        json!({ "token": token, "password": "owner-pass-1", "passwordConfirm": "owner-pass-1" });
+    confirm(&env, "password-reset", body).await;
+    release.send(()).unwrap();
+    assert_eq!(answer.await.unwrap(), StatusCode::UNAUTHORIZED);
+    assert_eq!(links_of(&env, &id, "p-eve").await, 0);
+    env.finish().await;
+}
+
+/// With MFA the password stays, but no session from before the address was proven does, even
+/// when the provider link that made it is already gone.
+#[tokio::test]
+async fn a_one_time_password_sign_in_that_verifies_ends_older_sessions() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "mfa": { "enabled": true, "duration": 600 } })),
+    )
+    .await;
+    let email = "victim@example.com";
+    env.signup(email, "chosen-by-another").await;
+    let (otp_id, code) = request_otp(&env, "victim@example.com").await;
+    // whoever signed up got a session before MFA applied to them
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "mfa": { "enabled": false, "duration": 600 } })),
+    )
+    .await;
+    let (_, res) = env
+        .login(json!({ "identity": email, "password": "chosen-by-another" }))
+        .await;
+    let session = res["token"].as_str().unwrap().to_string();
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "mfa": { "enabled": true, "duration": 600 } })),
+    )
+    .await;
+
+    let body = json!({ "otpId": otp_id, "password": code });
+    env.call(
+        None,
+        "POST",
+        "/api/collections/users/auth-with-otp",
+        Some(body),
+    )
+    .await;
+    let uri = "/api/collections/users/auth-refresh";
+    let (status, res) = env.call(Some(&session), "POST", uri, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{res}");
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_password_mfa_does_not_cover_is_replaced_by_an_otp_sign_in() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "mfa": { "enabled": true, "duration": 600, "rule": "role = 'admin'" } })),
+    )
+    .await;
+    assert_eq!(
+        password_after_otp(&env, "plain@example.com").await,
+        StatusCode::BAD_REQUEST
+    );
+    env.finish().await;
+}
+
+/// Someone who has just signed in with the password as the first factor knows it: under an MFA
+/// rule too, their one-time password as the second factor leaves it as it is.
+#[tokio::test]
+async fn a_password_used_as_the_first_factor_survives_the_otp_second_factor() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "mfa": { "enabled": true, "duration": 600, "rule": "email != ''" } })),
+    )
+    .await;
+    let email = "owner@example.com";
+    env.signup(email, "chosen-by-me").await;
+    let password = json!({ "identity": email, "password": "chosen-by-me" });
+    let (status, res) = env.login(password.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{res}");
+    let (otp_id, code) = request_otp(&env, email).await;
+    let body = json!({ "otpId": otp_id, "password": code, "mfaId": res["mfaId"] });
+    env.ok(
+        None,
+        "POST",
+        "/api/collections/users/auth-with-otp",
+        Some(body),
+    )
+    .await;
+    let (status, res) = env.login(password).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{res}");
+    assert!(res["mfaId"].is_string(), "{res}");
+    env.finish().await;
+}
+
+/// The mapped fields of the settings are matched to the collection's in any case.
+#[tokio::test]
+async fn oauth2_fills_a_mapped_field_configured_in_another_case() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let provider = recoverable_users(&env).await;
+    let uri = "/api/collections/users";
+    let users = env.ok(Some(&env.admin.clone()), "GET", uri, None).await;
+    let mut config = users["oauth2"].clone();
+    config["mappedFields"] = json!({ "name": "Name" });
+    for p in config["providers"].as_array_mut().unwrap() {
+        p["clientSecret"] = json!("s3cret");
+    }
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        uri,
+        Some(json!({ "oauth2": config })),
+    )
+    .await;
+    provider.set_user(
+        "bob",
+        json!({ "sub": "p-bob", "name": "Bob", "email": "bob@example.com", "email_verified": true }),
+    );
+    let (status, res) = oauth2(&env, None, "bob", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["name"], "Bob", "{res}");
     env.finish().await;
 }

@@ -15,8 +15,10 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, extract};
 use bytes::Bytes;
+use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value, json};
 
+use super::access::drop_hidden_input;
 use super::api;
 use super::auth_api::{
     METHOD_OAUTH2, auth_collection, auth_rule_allows, body_str, db_error, find_by_email,
@@ -37,7 +39,7 @@ use crate::core::Core;
 use crate::datetime;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
-use crate::filter::quote_ident;
+use crate::filter::{RequestContext, quote_ident};
 use crate::oauth2::{AuthUser, Provider};
 use crate::validation::Errors;
 use crate::{ids, realtime};
@@ -92,7 +94,7 @@ pub async fn auth_with_oauth2(
             format!("Provider with name {provider_name:?} is missing or is not enabled."),
         );
     }
-    let create_data = match body.get("createData") {
+    let mut create_data = match body.get("createData") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(data)) => data.clone(),
         Some(_) => {
@@ -107,6 +109,10 @@ pub async fn auth_with_oauth2(
         ));
     }
     let provider = provider.expect("checked above");
+    // the client's own input only: what hooks and the provider add is the server's to set
+    if !ctx.auth.is_superuser() {
+        drop_hidden_input(&c, &mut create_data, &mut Vec::new());
+    }
 
     let token = provider
         .exchange(code, verifier, redirect_url)
@@ -163,7 +169,7 @@ pub async fn auth_with_oauth2(
     }
 
     let is_new = found.is_none();
-    let ctx = ctx.with_body(&body);
+    let ctx = ctx.in_context(RequestContext::OAuth2).with_body(&body);
     let e = ctx.event(
         &core,
         &c,
@@ -190,16 +196,25 @@ pub async fn auth_with_oauth2(
             };
             let (core, c) = (e.core.clone(), e.collection.clone());
             let is_new_record = e.record.is_none();
-            let values = match e.record.clone() {
+            let (values, session) = match e.record.clone() {
                 Some(record) => {
-                    let is_signed_in = signed_in.as_ref().is_some_and(|r| r.id() == record.id());
-                    update_existing(&core, &c, record.values, &user, is_signed_in).await?
+                    // the key of the session asking, when it is this record's
+                    let session = signed_in
+                        .as_ref()
+                        .filter(|r| r.id() == record.id())
+                        .map(|r| r.token_key().to_string());
+                    let keep = (provider.name.as_str(), user.id.as_str());
+                    update_existing(&core, &c, record.values, &user, session, keep).await?
                 }
-                None => create(&app, &core, &c, &provider, create_data, &user).await?,
+                None => {
+                    let values = create(&app, &core, &c, &provider, create_data, &user).await?;
+                    (values, None)
+                }
             };
             let record_id = str_of(&values, "id").to_string();
             if linked_to.as_deref() != Some(record_id.as_str()) {
-                if let Err(err) = link(&core, &c, &provider, &user, &record_id).await {
+                let session = session.as_deref();
+                if let Err(err) = link(&core, &c, &provider, &user, &record_id, session).await {
                     // a record made for this sign-in must not outlive its failure (two
                     // sign-ins of the same new account racing: the loser's record is removed)
                     if is_new_record {
@@ -224,7 +239,7 @@ pub async fn auth_with_oauth2(
                 values,
                 refreshable: true,
             };
-            if !auth_rule_allows(&core, &record, &ctx.method).await? {
+            if !auth_rule_allows(&core, &record, &ctx).await? {
                 return Err(ApiError::forbidden(
                     "The request doesn't satisfy the collection requirements to authenticate.",
                 ));
@@ -246,6 +261,122 @@ pub async fn auth_with_oauth2(
     .await
 }
 
+/// Removes the provider accounts linked to an auth record, all but `keep` (a provider and the
+/// account's id there). Returns whether there were any.
+pub(crate) async fn remove_links(
+    client: &impl GenericClient,
+    c: &Collection,
+    record_id: &str,
+    keep: Option<(&str, &str)>,
+) -> Result<bool, tokio_postgres::Error> {
+    let (provider, provider_id) = keep.unzip();
+    let removed = client
+        .execute(
+            &format!(
+                r#"DELETE FROM {EXTERNAL_AUTHS_TABLE}
+                   WHERE "collectionRef" = $1 AND "recordRef" = $2
+                     AND (provider = $3::text AND "providerId" = $4::text) IS NOT TRUE"#
+            ),
+            &[&c.id, &record_id, &provider, &provider_id],
+        )
+        .await?;
+    Ok(removed > 0)
+}
+
+/// To run in the transaction that marks an auth record verified, before it does. Whoever
+/// linked a provider account while the record was unverified may not own its email, so those
+/// links are removed (all but `keep`) and, if there were any, the record is signed out
+/// everywhere, as PocketBase does. Returns the record's new token key in that case.
+pub(super) async fn before_verifying(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    record_id: &str,
+    keep: Option<(&str, &str)>,
+) -> Result<Option<String>, ApiError> {
+    let unverified = lock_unverified(tx, c, record_id).await?;
+    if !unverified
+        || !remove_links(tx, c, record_id, keep)
+            .await
+            .map_err(db_error)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(rotate_token_key(tx, c, record_id).await?))
+}
+
+/// Gives an auth record a new token key, which signs it out everywhere. Returns the key.
+pub(super) async fn rotate_token_key(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    record_id: &str,
+) -> Result<String, ApiError> {
+    let token_key = new_token_key();
+    tx.execute(
+        &format!(
+            "UPDATE {} SET {} = $2::text WHERE id = $1::text",
+            table_ref(&c.name),
+            quote_ident(FIELD_TOKEN_KEY)
+        ),
+        &[&record_id, &token_key],
+    )
+    .await
+    .map_err(db_error)?;
+    Ok(token_key)
+}
+
+/// Locks the record's row for the transaction and returns whether it is still unverified.
+pub(super) async fn lock_unverified(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    record_id: &str,
+) -> Result<bool, ApiError> {
+    let row = tx
+        .query_opt(
+            &format!(
+                "SELECT 1 FROM {} WHERE id = $1::text AND {} IS NOT TRUE FOR UPDATE",
+                table_ref(&c.name),
+                quote_ident(FIELD_VERIFIED)
+            ),
+            &[&record_id],
+        )
+        .await
+        .map_err(db_error)?;
+    Ok(row.is_some())
+}
+
+/// Locks the record's row and requires `session` to still be its token key. The request's
+/// session was checked when it arrived, and the account may have been recovered since: nothing
+/// lasting may be done for it then.
+async fn require_session(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    record_id: &str,
+    session: &str,
+) -> Result<(), ApiError> {
+    let row = tx
+        .query_opt(
+            &format!(
+                "SELECT {} FROM {} WHERE id = $1::text FOR UPDATE",
+                quote_ident(FIELD_TOKEN_KEY),
+                table_ref(&c.name)
+            ),
+            &[&record_id],
+        )
+        .await
+        .map_err(db_error)?;
+    if row.map(|r| r.get::<_, String>(0)).as_deref() != Some(session) {
+        return Err(ApiError::unauthorized(
+            "The request requires valid record authorization token.",
+        ));
+    }
+    Ok(())
+}
+
+/// Tells the cached totals that provider links were removed.
+pub(super) fn links_removed(core: &Core) {
+    crate::realtime::written(core);
+}
+
 /// Links the provider's account to the record; fails when it's linked to another one.
 async fn link(
     core: &Core,
@@ -253,26 +384,30 @@ async fn link(
     provider: &Provider,
     user: &AuthUser,
     record_id: &str,
+    session: Option<&str>,
 ) -> Result<(), ApiError> {
-    let client = core.pool.get().await.map_err(pool_error)?;
-    client
-        .execute(
-            &format!(
-                r#"INSERT INTO {EXTERNAL_AUTHS_TABLE}
+    let mut client = core.pool.get().await.map_err(pool_error)?;
+    let tx = client.transaction().await.map_err(db_error)?;
+    if let Some(session) = session {
+        require_session(&tx, c, record_id, session).await?;
+    }
+    tx.execute(
+        &format!(
+            r#"INSERT INTO {EXTERNAL_AUTHS_TABLE}
                        (id, "collectionRef", "recordRef", provider, "providerId", created, updated)
                    VALUES ($1, $2, $3, $4, $5, now(), now()) ON CONFLICT DO NOTHING"#
-            ),
-            &[
-                &ids::random_id(ids::DEFAULT_ID_LENGTH),
-                &c.id,
-                &record_id,
-                &provider.name,
-                &user.id,
-            ],
-        )
-        .await
-        .map_err(db_error)?;
-    let owner: Option<String> = client
+        ),
+        &[
+            &ids::random_id(ids::DEFAULT_ID_LENGTH),
+            &c.id,
+            &record_id,
+            &provider.name,
+            &user.id,
+        ],
+    )
+    .await
+    .map_err(db_error)?;
+    let owner: Option<String> = tx
         .query_opt(
             &format!(
                 r#"SELECT "recordRef" FROM {EXTERNAL_AUTHS_TABLE}
@@ -289,6 +424,7 @@ async fn link(
             provider.display_name
         )));
     }
+    tx.commit().await.map_err(db_error)?;
     Ok(())
 }
 
@@ -300,8 +436,9 @@ async fn update_existing(
     c: &Collection,
     values: Values,
     user: &AuthUser,
-    is_signed_in: bool,
-) -> Result<Values, ApiError> {
+    mut session: Option<String>,
+    signing_in_with: (&str, &str),
+) -> Result<(Values, Option<String>), ApiError> {
     let id = str_of(&values, "id").to_string();
     let email = str_of(&values, FIELD_EMAIL).to_string();
     let verified = values
@@ -311,7 +448,7 @@ async fn update_existing(
     let mut sets: Vec<(&str, Value)> = Vec::new();
 
     if !user.email.is_empty() && !verified && email.eq_ignore_ascii_case(&user.email) {
-        if !is_signed_in {
+        if session.is_none() {
             let field = c
                 .field(FIELD_PASSWORD)
                 .expect("auth collections have a password");
@@ -328,11 +465,11 @@ async fn update_existing(
         sets.push((FIELD_VERIFIED, Value::Bool(true)));
     }
     if sets.is_empty() {
-        return Ok(values);
+        return Ok((values, session));
     }
     sets.dedup_by(|a, b| a.0 == b.0);
 
-    let client = core.pool.get().await.map_err(pool_error)?;
+    let mut client = core.pool.get().await.map_err(pool_error)?;
     let mut assignments = Vec::new();
     let mut texts: Vec<String> = vec![id.clone()];
     for (column, value) in &sets {
@@ -347,29 +484,42 @@ async fn update_existing(
     }
     let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
         texts.iter().map(|t| t as _).collect();
-    client
-        .execute(
-            &format!(
-                "UPDATE {} SET {} WHERE id = $1::text",
-                table_ref(&c.name),
-                assignments.join(", ")
-            ),
-            &params,
-        )
-        .await
-        .map_err(|e| {
-            if e.as_db_error().map(|d| d.code())
-                == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
-            {
-                ApiError::bad_request("The provider's email is already used by another record.")
-            } else {
-                db_error(e)
-            }
-        })?;
-    store::find_by_id(&client, c, &id)
+    // (every change made here marks the record verified)
+    let tx = client.transaction().await.map_err(db_error)?;
+    if let Some(session) = &session {
+        require_session(&tx, c, &id, session).await?;
+    }
+    let unlinked = before_verifying(&tx, c, &id, Some(signing_in_with)).await?;
+    tx.execute(
+        &format!(
+            "UPDATE {} SET {} WHERE id = $1::text",
+            table_ref(&c.name),
+            assignments.join(", ")
+        ),
+        &params,
+    )
+    .await
+    .map_err(|e| {
+        if e.as_db_error().map(|d| d.code())
+            == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+        {
+            ApiError::bad_request("The provider's email is already used by another record.")
+        } else {
+            db_error(e)
+        }
+    })?;
+    tx.commit().await.map_err(db_error)?;
+    if unlinked.is_some() {
+        links_removed(core);
+    }
+    crate::realtime::written(core);
+    let values = store::find_by_id(&client, c, &id)
         .await
         .map_err(db_error)?
-        .ok_or_else(ApiError::not_found)
+        .ok_or_else(ApiError::not_found)?;
+    // the session stands, under the new key if this sign-in made one
+    session = session.map(|current| unlinked.unwrap_or(current));
+    Ok((values, session))
 }
 
 /// Creates a record for a new provider account, through the records API as a guest
@@ -392,14 +542,17 @@ async fn create(
         data.insert("passwordConfirm".into(), Value::String(password));
     }
     let mapped = &options.oauth2.mapped_fields;
+    // (the settings may spell a field in another case; a body's keys must not)
+    let named = |name: &str| c.field(name).map_or(name, |f| &f.name).to_string();
     let mut uploads = Vec::new();
     for (field_name, value) in [
         (&mapped.id, &user.id),
         (&mapped.name, &user.name),
         (&mapped.username, &user.username),
     ] {
-        if !field_name.is_empty() && !value.is_empty() && !data.contains_key(field_name) {
-            data.insert(field_name.clone(), Value::String(value.clone()));
+        let field_name = named(field_name);
+        if !field_name.is_empty() && !value.is_empty() && !data.contains_key(&field_name) {
+            data.insert(field_name, Value::String(value.clone()));
         }
     }
     let avatar_field = c
@@ -428,6 +581,7 @@ async fn create(
         &Method::POST,
         &HeaderMap::new(),
         RequestAuth::default(),
+        RequestContext::OAuth2,
         RecordBody {
             data,
             uploads,

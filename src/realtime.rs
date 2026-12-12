@@ -36,7 +36,7 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
-use crate::filter::{Params, RequestInfo, Scope, quote_ident, to_sql};
+use crate::filter::{Params, RequestContext, RequestInfo, Scope, quote_ident, to_sql};
 use crate::hooks::{self, DataEvent};
 use crate::records::access::{email_visible_sql, rule_sql};
 use crate::records::store::{ALIAS, record_json, visible_fields};
@@ -1046,6 +1046,7 @@ fn send(core: &Core, messages: Vec<(Target, Message)>) {
 /// The request a subscription's events are checked and expanded as.
 fn target_request(core: &Core, target: &Target) -> RequestInfo {
     let mut request = RequestInfo::new("GET");
+    request.context = RequestContext::Realtime;
     request.registry = Some(core.registry());
     request.auth = target.auth.info();
     request.query = target.topic.query.clone();

@@ -28,6 +28,7 @@ use crate::collections::model::{Collection, RuleAction};
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
+use crate::filter::RequestContext;
 use crate::hooks::{DataEvent, RecordRequestEvent};
 
 /// The default and maximum body size (PocketBase's default).
@@ -391,12 +392,16 @@ async fn run_request(
         query,
         headers,
         mut body,
-        uploads,
+        mut uploads,
     } = request;
+    if !auth.is_superuser() {
+        crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
+    }
     if from_form {
         // multipart batches carry JSON field values as text
         form_values(&c, &mut body);
     }
+    crate::records::values::resolve_autogenerate(&c, &mut body);
     // an upsert updates the record with the body's id, if it exists
     let action = match action {
         Action::Upsert => {
@@ -425,14 +430,10 @@ async fn run_request(
         }
         other => other,
     };
-    let request = Arc::new(super::api::request_info(
-        &method,
-        &query,
-        &headers,
-        Some(&body),
-        auth,
-        registry,
-    ));
+    let mut request =
+        super::api::request_info(&method, &query, &headers, Some(&body), auth, registry);
+    request.context = RequestContext::Batch;
+    let request = Arc::new(request);
     let hooks = &core.hooks;
     let (hook, rule) = match &action {
         Action::Create => (&hooks.on_record_create_request, RuleAction::Create),
@@ -450,10 +451,11 @@ async fn run_request(
         Some(id) if hook.has_handlers(Some(&c)) => {
             super::api::ensure_allowed(&c, rule, auth)?;
             let (c, id, auth, request) = (c.clone(), id.clone(), auth.clone(), request.clone());
+            let uploads = uploads.clone();
             let found = tx
                 .run(move |tx, _| {
                     Box::pin(async move {
-                        super::api::current_in(tx, &c, &id, rule, &auth, &request).await
+                        super::api::current_in(tx, &c, &id, rule, &auth, &request, &uploads).await
                     })
                 })
                 .await?;

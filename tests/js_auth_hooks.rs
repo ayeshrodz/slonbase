@@ -174,6 +174,16 @@ async fn auth_request_hooks() {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{res}");
+        // verified, so that the OTP sign-in below leaves the password and sessions as they are
+        let uri = format!(
+            "/api/collections/members/records/{}",
+            res["id"].as_str().unwrap()
+        );
+        let bearer = format!("Bearer {admin}");
+        let headers = [("authorization", bearer.as_str())];
+        let body = json!({ "verified": true });
+        let (status, res) = request(&env.app, "PATCH", &uri, &headers, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
     }
     let sign_in = |identity: &str| {
         let body = json!({ "identity": identity, "password": "password-123" });

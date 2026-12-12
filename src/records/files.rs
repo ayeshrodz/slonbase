@@ -31,7 +31,7 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo};
+use crate::filter::{Params, RequestContext, RequestInfo};
 use crate::hooks::DataEvent;
 use crate::validation::Errors;
 
@@ -737,6 +737,7 @@ pub async fn serve(
             auth = RequestAuth::default();
         }
         let mut request = RequestInfo::new("GET");
+        request.context = RequestContext::ProtectedFile;
         request.auth = auth.info();
         request.registry = Some(core.registry());
         let mut params = Params::default();

@@ -1359,7 +1359,7 @@
       headers: Object.assign({}, info.headers || {}),
       body: clone(info.body || {}),
       auth,
-      context: "default",
+      context: info.context || "default",
     });
     const state = () => ({ record: e.record.publicExport(), unhide: Array.from(e.record._unhidden) });
     e.next = () => {
