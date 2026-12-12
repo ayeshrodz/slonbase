@@ -27,7 +27,7 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, quote_ident};
+use crate::filter::{Params, RequestContext, RequestInfo, quote_ident};
 
 /// Maximum nesting of expanded relations (same as PocketBase).
 pub const MAX_DEPTH: usize = 6;
@@ -401,14 +401,19 @@ async fn fetch(
     action: RuleAction,
     condition: impl FnOnce(&mut Params) -> String,
 ) -> Result<Vec<Value>, ApiError> {
+    // rules, and the enrich hooks, see these records as expanded ones
+    let request = RequestInfo {
+        context: RequestContext::Expand,
+        ..ctx.request.clone()
+    };
     let mut params = Params::default();
     let mut where_sql = condition(&mut params);
-    match rule_sql(c, action, ctx.auth, ctx.request, &mut params) {
+    match rule_sql(c, action, ctx.auth, &request, &mut params) {
         Ok(Some(rule)) => where_sql = format!("{where_sql} AND {rule}"),
         Ok(None) => {}
         Err(_) => return Ok(vec![]), // superusers only
     }
-    let email_visible = email_visible_sql(c, ctx.auth, ctx.request, &mut params)?;
+    let email_visible = email_visible_sql(c, ctx.auth, &request, &mut params)?;
     let fields = visible_fields(c, ctx.auth.is_superuser());
     let sql = format!(
         "SELECT {} FROM {} {ALIAS} WHERE {where_sql} ORDER BY {} LIMIT {MAX_RELATED}",
@@ -430,7 +435,7 @@ async fn fetch(
         .iter()
         .map(|row| output_record(c, &fields, row, &email_visible))
         .collect();
-    super::api::enrich(ctx.core, ctx.request, c, &mut records).await?;
+    super::api::enrich(ctx.core, &request, c, &mut records).await?;
     Ok(records)
 }
 

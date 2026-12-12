@@ -132,7 +132,11 @@ Two rule semantics catch people out, and slonbase keeps PocketBase's for compati
 
 - An `updateRule` is checked against the record **before** the update, with the request's body
   as `@request.body`. A rule that must constrain the **new** value has to say so, for example
-  `@request.auth.id = id && @request.body.role:isset = false`.
+  `@request.auth.id = id && @request.body.role:isset = false`. In create and update rules, every
+  field the body or an upload sets is in `@request.body` under its own name, in the form it will be
+  stored in, whether it came as a plain value, a modifier (`role:autogenerate`, `credits+`,
+  `+tags`) or a file, so one condition covers every way of setting it. (A new file's name there carries
+  another random suffix than the stored one.)
 - An empty rule is open to everyone; leave a rule `null` to keep it to superusers.
 
 ## Post-quantum readiness

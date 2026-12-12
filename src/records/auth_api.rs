@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use deadpool_postgres::Transaction;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::auth_hooks::{self, Ctx};
+use super::oauth2_api::{before_verifying, links_removed, lock_unverified};
 use super::store::{self, ALIAS, record_json, visible_fields};
 use super::values::{self, Values};
 use crate::app::App;
@@ -28,7 +30,7 @@ use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
-use crate::filter::{Params, RequestInfo, Scope, quote_ident, to_sql};
+use crate::filter::{Params, RequestContext, RequestInfo, Scope, quote_ident, to_sql};
 use crate::hooks::AuthRequestEvent;
 use crate::ip::Client;
 use crate::mail;
@@ -137,13 +139,13 @@ pub(super) fn self_json(c: &Collection, values: &Values) -> Value {
 pub(super) async fn auth_rule_allows(
     core: &Core,
     record: &AuthRecord,
-    method: &Method,
+    ctx: &Ctx,
 ) -> Result<bool, ApiError> {
     let rule = record
         .collection
         .auth_options()
         .and_then(|a| a.auth_rule.clone());
-    record_matches(core, record, rule.as_deref(), method).await
+    record_matches(core, record, rule.as_deref(), ctx).await
 }
 
 /// Whether a record matches a rule (`None`: no record does, `""`: every record does).
@@ -151,7 +153,7 @@ async fn record_matches(
     core: &Core,
     record: &AuthRecord,
     rule: Option<&str>,
-    method: &Method,
+    ctx: &Ctx,
 ) -> Result<bool, ApiError> {
     let c = &record.collection;
     let rule = match rule {
@@ -159,7 +161,8 @@ async fn record_matches(
         Some(rule) if rule.trim().is_empty() => return Ok(true),
         Some(rule) => rule,
     };
-    let mut request = RequestInfo::new(method.as_str());
+    let mut request = RequestInfo::new(ctx.method.as_str());
+    request.context = ctx.request.context;
     request.auth = Some(record.info());
     request.registry = Some(core.registry());
     let scope = Scope {
@@ -193,6 +196,44 @@ pub(super) const METHOD_PASSWORD: &str = "password";
 pub(super) const METHOD_OTP: &str = "otp";
 pub(super) const METHOD_OAUTH2: &str = "oauth2";
 
+/// The hash of a password nobody knows, for [`replace_password`]. Made before the row it is
+/// for gets locked, hashing being slow.
+pub(super) async fn unknown_password(c: &Collection) -> Result<String, ApiError> {
+    let field = c
+        .field(FIELD_PASSWORD)
+        .expect("auth collections have a password");
+    values::hash_password(field, crate::ids::random_secret(24))
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// Gives a record that is being verified a password nobody knows, which also signs it out
+/// everywhere: whoever set the old one may not own the email, as PocketBase assumes. Superusers
+/// are left alone, their accounts being made by superusers. Returns the new token key.
+pub(super) async fn replace_password(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    record_id: &str,
+    hash: &str,
+) -> Result<Option<String>, ApiError> {
+    if c.is_superusers() {
+        return Ok(None);
+    }
+    let token_key = new_token_key();
+    tx.execute(
+        &format!(
+            "UPDATE {} SET {} = $2::text, {} = $3::text WHERE id = $1::text",
+            table_ref(&c.name),
+            quote_ident(FIELD_PASSWORD),
+            quote_ident(FIELD_TOKEN_KEY)
+        ),
+        &[&record_id, &hash, &token_key],
+    )
+    .await
+    .map_err(db_error)?;
+    Ok(Some(token_key))
+}
+
 /// The MFA step of a sign-in made with `method`: when the collection requires MFA for the
 /// record, the first sign-in answers `401 {"mfaId"}` (returned here), and the sign-in with
 /// another method that sends that `mfaId` passes (`None`).
@@ -200,12 +241,12 @@ pub(super) async fn check_mfa(
     core: &Core,
     record: &AuthRecord,
     method: &str,
-    http_method: &Method,
-    mfa_id: &str,
+    ctx: &Ctx,
 ) -> Result<Option<Response>, ApiError> {
+    let mfa_id = ctx.mfa_id.as_str();
     let c = &record.collection;
     let mfa = &c.auth_options().expect("auth collection").mfa;
-    if !mfa.enabled || !record_matches(core, record, Some(&mfa.rule), http_method).await? {
+    if !mfa.enabled || !record_matches(core, record, Some(&mfa.rule), ctx).await? {
         return Ok(None);
     }
     let client = core.db().get().await.map_err(pool_error)?;
@@ -607,7 +648,7 @@ pub async fn auth_with_password(
     };
     crate::guard::check_lockout(&core, &c.id, &lockout_identity, ip).await?;
 
-    let ctx = ctx.with_body(&body);
+    let ctx = ctx.in_context(RequestContext::Password).with_body(&body);
     let record = found.map(|values| AuthRecord {
         collection: c.clone(),
         values,
@@ -641,7 +682,7 @@ pub async fn auth_with_password(
             let Some(record) = e.record.clone().filter(|_| valid) else {
                 return Err(failed());
             };
-            if !auth_rule_allows(&e.core, &record, &ctx.method).await? {
+            if !auth_rule_allows(&e.core, &record, &ctx).await? {
                 return Err(failed());
             }
             rehash_in_background(
@@ -694,7 +735,7 @@ pub async fn auth_refresh(
         e,
         move |e| async move {
             let record = auth_hooks::record_of(&e)?;
-            if !auth_rule_allows(&e.core, &record, &ctx.method).await? {
+            if !auth_rule_allows(&e.core, &record, &ctx).await? {
                 return Err(ApiError::forbidden(
                     "The authenticated record is not allowed to sign in.",
                 ));
@@ -915,19 +956,35 @@ pub async fn confirm_verification(
         e,
         |mut e| async move {
             let record = auth_hooks::record_of(&e)?;
-            let client = e.core.db().get().await.map_err(pool_error)?;
-            client
-                .execute(
-                    &format!(
-                        "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
-                        table_ref(&e.collection.name),
-                        quote_ident(FIELD_VERIFIED),
-                        touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
-                    ),
-                    &[&record.id()],
-                )
-                .await
-                .map_err(db_error)?;
+            // a password that is switched off now may be switched on later
+            let options = e.collection.auth_options().expect("auth collection");
+            let unknown = match options.password_auth.enabled {
+                true => None,
+                false => Some(unknown_password(&e.collection).await?),
+            };
+            let mut client = e.core.db().get().await.map_err(pool_error)?;
+            let tx = client.transaction().await.map_err(db_error)?;
+            let unlinked = before_verifying(&tx, &e.collection, record.id(), None).await?;
+            if let Some(hash) = unknown
+                && lock_unverified(&tx, &e.collection, record.id()).await?
+            {
+                replace_password(&tx, &e.collection, record.id(), &hash).await?;
+            }
+            tx.execute(
+                &format!(
+                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
+                    table_ref(&e.collection.name),
+                    quote_ident(FIELD_VERIFIED),
+                    touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
+                ),
+                &[&record.id()],
+            )
+            .await
+            .map_err(db_error)?;
+            tx.commit().await.map_err(db_error)?;
+            if unlinked.is_some() {
+                links_removed(&e.core);
+            }
             crate::realtime::written(&e.core);
             e.response = Some(no_content());
             Ok(e)
@@ -1034,23 +1091,28 @@ pub async fn confirm_password_reset(
             let hash = values::hash_password(field, password)
                 .await
                 .map_err(ApiError::internal)?;
-            let client = e.core.db().get().await.map_err(pool_error)?;
+            let mut client = e.core.db().get().await.map_err(pool_error)?;
+            let tx = client.transaction().await.map_err(db_error)?;
+            let unlinked = before_verifying(&tx, &e.collection, record.id(), None).await?;
             // a new token key signs out every session and makes the reset token
             // single-use; receiving the email also proves ownership of the address
-            client
-                .execute(
-                    &format!(
-                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
-                        table_ref(&e.collection.name),
-                        quote_ident(FIELD_PASSWORD),
-                        quote_ident(FIELD_TOKEN_KEY),
-                        quote_ident(FIELD_VERIFIED),
-                        touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
-                    ),
-                    &[&record.id(), &hash, &new_token_key()],
-                )
-                .await
-                .map_err(db_error)?;
+            tx.execute(
+                &format!(
+                    "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
+                    table_ref(&e.collection.name),
+                    quote_ident(FIELD_PASSWORD),
+                    quote_ident(FIELD_TOKEN_KEY),
+                    quote_ident(FIELD_VERIFIED),
+                    touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
+                ),
+                &[&record.id(), &hash, &new_token_key()],
+            )
+            .await
+            .map_err(db_error)?;
+            tx.commit().await.map_err(db_error)?;
+            if unlinked.is_some() {
+                links_removed(&e.core);
+            }
             crate::realtime::written(&e.core);
             e.response = Some(no_content());
             Ok(e)
@@ -1229,8 +1291,10 @@ pub async fn confirm_email_change(
         e,
         |mut e| async move {
             let record = auth_hooks::record_of(&e)?;
-            let client = e.core.db().get().await.map_err(pool_error)?;
-            let result = client
+            let mut client = e.core.db().get().await.map_err(pool_error)?;
+            let tx = client.transaction().await.map_err(db_error)?;
+            let unlinked = before_verifying(&tx, &e.collection, record.id(), None).await?;
+            let result = tx
                 .execute(
                     &format!(
                         "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
@@ -1262,6 +1326,11 @@ pub async fn confirm_email_change(
                 }
                 return Err(db_error(err));
             }
+            tx.commit().await.map_err(db_error)?;
+            if unlinked.is_some() {
+                links_removed(&e.core);
+            }
+            crate::realtime::written(&e.core);
             e.response = Some(no_content());
             Ok(e)
         },

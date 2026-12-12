@@ -68,6 +68,21 @@ routerAdd("GET", "/api/js/hello/{name}", (e) => {
 
 routerAdd("POST", "/api/js/echo", (e) => e.json(201, e.requestInfo().body), $apis.requireSuperuserAuth());
 routerAdd("GET", "/api/js/text", (e) => e.string(200, "plain"));
+routerAdd("GET", "/api/js/context", (e) => e.json(200, e.requestInfo().context));
+onRecordViewRequest((e) => {
+  e.record.set("context", e.requestInfo().context);
+  e.next();
+}, "logs");
+onRecordCreateRequest((e) => {
+  e.record.set("message", e.requestInfo().context);
+  e.next();
+}, "logs");
+onRecordEnrich((e) => {
+  if (e.requestInfo().context === "expand") {
+    e.record.set("message", "seen through expand");
+  }
+  e.next();
+}, "logs");
 routerAdd("GET", "/api/js/error", () => {
   throw new Error("boom");
 });
@@ -271,6 +286,53 @@ async fn js_hooks() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, res) = call(&app, admin, "POST", "/api/js/echo", Some(json!({ "a": 1 }))).await;
     assert_eq!((status, res), (StatusCode::CREATED, json!({ "a": 1 })));
+    // what hooks and routes see as the request's context
+    let (status, res) = call(&app, admin, "GET", "/api/js/context", None).await;
+    assert_eq!((status, res), (StatusCode::OK, json!("default")));
+    let entry = json!({ "message": "context" });
+    let (status, res) = call(
+        &app,
+        admin,
+        "POST",
+        "/api/collections/logs/records",
+        Some(entry),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let uri = format!(
+        "/api/collections/logs/records/{}",
+        res["id"].as_str().unwrap()
+    );
+    let (status, res) = call(&app, admin, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["context"], "default", "{res}");
+    // request hooks and enrich hooks are told what they run for
+    let log = res["id"].clone();
+    let (_, logs) = call(&app, admin, "GET", "/api/collections/logs", None).await;
+    let notes = json!({
+        "name": "notes",
+        "fields": [
+            { "name": "log", "type": "relation", "collectionId": logs["id"], "maxSelect": 1 }
+        ]
+    });
+    let (status, res) = call(&app, admin, "POST", "/api/collections", Some(notes)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let uri = "/api/collections/notes/records?expand=log";
+    let (status, res) = call(&app, admin, "POST", uri, Some(json!({ "log": log }))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        res["expand"]["log"]["message"], "seen through expand",
+        "{res}"
+    );
+    let settings = json!({ "batch": { "enabled": true, "maxRequests": 5 } });
+    let (status, res) = call(&app, admin, "PATCH", "/api/settings", Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let batch = json!({ "requests": [{
+        "method": "POST", "url": "/api/collections/logs/records", "body": { "message": "b" }
+    }] });
+    let (status, res) = call(&app, admin, "POST", "/api/batch", Some(batch)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res[0]["body"]["message"], "batch", "{res}");
     let (status, _, body) = raw_request(&app, "GET", "/api/js/text", &[], Vec::new()).await;
     assert_eq!(
         (status, body.as_slice()),

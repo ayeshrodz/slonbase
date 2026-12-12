@@ -7,6 +7,8 @@ tests stay in the suite.
 
 To report a problem, see the [security policy](../SECURITY.md).
 
+- [Access rules and account recovery (2.8)](#access-rules-and-account-recovery-28): what rules
+  see of a write, hidden fields, the request context, and accounts taken before they are verified.
 - [Automations, events and hook files (2.7)](#automations-events-and-hook-files-27): record
   triggers, signed webhooks, templates sent through the API, settings pages and limits of hook
   code.
@@ -21,6 +23,53 @@ To report a problem, see the [security policy](../SECURITY.md).
 - [The platform (1.1.0)](#the-platform-110): the data API, files, email, the dashboard and
   everything around them.
 - [Authentication (0.4.2)](#authentication-042): tokens and every way of signing in.
+
+## Access rules and account recovery (2.8)
+
+A review of what API rules are given to decide on, and of how an account passes to the owner of
+its email. The findings are published together as GHSA-r642-rwxx-37wj. Each was reproduced with a
+test before it was fixed.
+
+### 1. What a write sets got past `@request.body` (high)
+
+Create and update rules saw the body as the client sent it, while the write read it differently.
+`@request.body.role:isset = false` did not stop `role:autogenerate`, `Role`, `credits+` or a file
+upload, and a limit on a number did not stop the same number sent as a string. Spelling a field
+differently also got past the checks on `verified`, `email`, `password` and hidden fields. Keys
+now name fields exactly, and rules see each field set in the form it will be stored in, resolved
+against the row the write locks.
+
+### 2. Hidden fields could be written (medium)
+
+A create or update stored what a client other than a superuser sent for a hidden field. That input
+is now ignored wherever it enters. Hooks still set hidden fields.
+
+### 3. `@request.context` was always `default` (medium)
+
+A rule that excluded `realtime`, `expand` or `oauth2` never refused anything. The context is now
+set everywhere a rule is checked.
+
+### 4. OAuth2 links outlived an account's recovery (medium)
+
+Someone could sign up with another person's email, link their own provider account, and keep that
+sign-in after the owner recovered the account. A record that becomes verified now loses the links
+made before and, if it had any, is signed out everywhere. A sign-in request opened before the
+recovery could also link an account after it; the session is now checked again with the record
+locked.
+
+### 5. A password or session outlived a one-time-password sign-in (medium)
+
+The same setup left a password, or a session, working after the owner signed in with a one-time
+password. That sign-in now ends every session and replaces the password, unless MFA applies to
+every record or the password was its first factor, as does verifying by email link while password sign-in is off.
+
+### Left as advice
+
+- With password sign-in on, verifying by email link keeps the password and sessions, as
+  PocketBase does. An owner who did not sign up should not confirm a verification email, and can
+  take the account over with a password reset.
+- A request already under way when its session is revoked still completes, apart from linking an
+  OAuth2 account.
 
 ## Automations, events and hook files (2.7)
 

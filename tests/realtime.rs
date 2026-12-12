@@ -2056,3 +2056,46 @@ async fn a_client_cannot_get_around_the_expand_bound_with_more_topics() {
         assert!(data["record"].get("expand").is_none(), "{data}");
     }
 }
+
+#[tokio::test]
+async fn realtime_is_its_own_context() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    for (name, rule) in [
+        ("listed", "@request.context != \"realtime\""),
+        ("streamed", "@request.context = \"realtime\""),
+    ] {
+        let body = json!({ "name": name, "listRule": rule, "viewRule": rule });
+        let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let mut stream = Stream::open(&app).await;
+    let body = json!({
+        "clientId": stream.client_id, "subscriptions": ["listed/*", "streamed/*"]
+    });
+    let (status, res) = request(&app, "POST", "/api/realtime", &[], Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    for name in ["listed", "streamed"] {
+        let uri = format!("/api/collections/{name}/records");
+        let (status, res) = request(&app, "POST", &uri, &headers, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let (event, data) = stream.next(Duration::from_secs(5)).await.expect("an event");
+    assert_eq!(event, "streamed/*", "{data}");
+    assert!(stream.next(Duration::from_millis(700)).await.is_none());
+
+    // a plain request is the other way around
+    for (name, total) in [("listed", 1), ("streamed", 0)] {
+        let uri = format!("/api/collections/{name}/records");
+        let (status, res) = request(&app, "GET", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        assert_eq!(res["totalItems"], total, "{name}");
+    }
+
+    tdb.drop_db().await;
+}
