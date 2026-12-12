@@ -10,6 +10,16 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **Truncates and cascades that need nothing done record by record are one statement
+  (#237).** Truncating a collection deleted its records one by one, each with its own
+  statements and its full record kept in memory until the commit, and so did the cascade to
+  the records of a deleted parent. When no hook sees the deletes of a collection's records and
+  no relation refers to it, its records now go by one `DELETE` (an auth collection's sign-in
+  data by one statement per table), only their ids are kept, and a truncated collection with
+  no file field has its files' folder removed at once rather than per record. Each deleted
+  record still sends its realtime event. Collections with delete hooks or relations to them
+  are deleted record by record, as before.
+
 - **An update converts the row as it was once, in the realtime trigger (#310).** The trigger that
   writes realtime events converted the old row to JSON twice to tell a secret-only update, and
   once per column when it listed the changed columns for `record.updated` automations. It does it

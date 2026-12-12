@@ -572,6 +572,35 @@ pub async fn truncate(
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await
         .map_err(db_error)?;
+    // nothing to do record by record (no hook, no relation to the collection): one statement
+    if cascade::deleted_in_bulk(&core, &registry, &c) {
+        let ids: Vec<String> = tx
+            .query(
+                &format!("DELETE FROM {} RETURNING id", table_ref(&c.name)),
+                &[],
+            )
+            .await
+            .map_err(db_error)?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        if c.is_auth() {
+            cascade::delete_sign_in_data(&tx, &c.id, &ids).await?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
+        write::deleted_from(&core, &records);
+        if c.fields
+            .iter()
+            .any(|f| matches!(f.kind, FieldKind::File(_)))
+        {
+            files::remove_deleted(&core, &records).await;
+        } else if let Err(err) = core.storage().delete_prefix(&c.id).await {
+            // (no file field: no record names a file, so the collection's folder goes at once)
+            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+        }
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
@@ -588,6 +617,8 @@ pub async fn truncate(
     }
     walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
+    // (the cascades deleted in bulk report no change)
+    write::deleted_from(&core, &walk.visited);
     Hooks::committed(&core, walk.changes);
 
     files::remove_deleted(&core, &walk.visited).await;

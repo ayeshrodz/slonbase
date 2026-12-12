@@ -22,6 +22,45 @@ pub(super) struct DeleteWalk {
     pub(super) changes: Vec<Change>,
 }
 
+/// Whether the records of `c` can be deleted all at once, by one statement: no hook sees their
+/// deletes, and no relation refers to the collection (no cascade to follow, reference to drop
+/// or minimum to judge). Their changes aren't kept: nothing would read them.
+pub(super) fn deleted_in_bulk(core: &Core, registry: &Registry, c: &Collection) -> bool {
+    !core.hooks.see_deletes(c) && registry.references_to(&c.id).is_empty()
+}
+
+/// Deletes the records of the auth collection `collection_id` whose ids are `ids` have outside
+/// it: their OAuth2 links, one-time passwords, MFA and sign-in origins.
+pub(super) async fn delete_sign_in_data(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    ids: &[String],
+) -> Result<(), ApiError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        &format!(
+            r#"DELETE FROM {} WHERE "collectionRef" = $1 AND "recordRef" = ANY($2::text[])"#,
+            crate::collections::system::EXTERNAL_AUTHS_TABLE
+        ),
+        &[&collection_id, &ids],
+    )
+    .await
+    .map_err(db_error)?;
+    for table in ["otps", "mfas", "auth_origins"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM _slonbase.{table} WHERE collection_id = $1 AND record_id = ANY($2::text[])"
+            ),
+            &[&collection_id, &ids],
+        )
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}
+
 /// The error of a delete that a required relation, or one that needs a minimum number of records,
 /// refuses.
 fn blocked_error() -> ApiError {
@@ -280,6 +319,29 @@ pub(super) fn delete_with_references<'b>(
             let column = quote_ident(&field.name);
             let matches = refers_to(field, &column, "$1", false);
 
+            // records no hook sees and nothing refers to go by one statement (unless the walk is
+            // at its depth limit, which the walk below reports)
+            if options.cascade_delete
+                && depth < MAX_CASCADE_DEPTH
+                && deleted_in_bulk(core, registry, &other)
+            {
+                let ids: Vec<String> = tx
+                    .query(
+                        &format!("DELETE FROM {table} WHERE {matches} RETURNING id"),
+                        &[&id],
+                    )
+                    .await
+                    .map_err(db_error)?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                if other.is_auth() {
+                    delete_sign_in_data(tx, &other.id, &ids).await?;
+                }
+                walk.visited
+                    .extend(ids.into_iter().map(|ref_id| (other.id.clone(), ref_id)));
+                continue;
+            }
             if options.cascade_delete {
                 let rows = tx
                     .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
@@ -393,33 +455,7 @@ pub(super) fn delete_with_references<'b>(
                 values,
             });
             if c.is_auth() {
-                tx.execute(
-                    &format!(
-                        r#"DELETE FROM {} WHERE "collectionRef" = $1 AND "recordRef" = $2"#,
-                        crate::collections::system::EXTERNAL_AUTHS_TABLE
-                    ),
-                    &[&c.id, &id],
-                )
-                .await
-                .map_err(db_error)?;
-                tx.execute(
-                    "DELETE FROM _slonbase.otps WHERE collection_id = $1 AND record_id = $2",
-                    &[&c.id, &id],
-                )
-                .await
-                .map_err(db_error)?;
-                tx.execute(
-                    "DELETE FROM _slonbase.mfas WHERE collection_id = $1 AND record_id = $2",
-                    &[&c.id, &id],
-                )
-                .await
-                .map_err(db_error)?;
-                tx.execute(
-                    "DELETE FROM _slonbase.auth_origins WHERE collection_id = $1 AND record_id = $2",
-                    &[&c.id, &id],
-                )
-                .await
-                .map_err(db_error)?;
+                delete_sign_in_data(tx, &c.id, &[id]).await?;
             }
         }
         Ok(())
