@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ## [2.6.3] - 2026-12-12
 
+**Security fixes for access rules and account recovery.** This release fixes
+GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read them before upgrading.
+
 ### Security
 
 - **Access rules and account recovery (GHSA-r642-rwxx-37wj).** The fixes below, up to the
