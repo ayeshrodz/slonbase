@@ -2056,3 +2056,76 @@ async fn a_client_cannot_get_around_the_expand_bound_with_more_topics() {
         assert!(data["record"].get("expand").is_none(), "{data}");
     }
 }
+
+/// Delivery lags the commit: a topic subscribed in between doesn't get the earlier write, and a
+/// topic the client already had still does.
+#[tokio::test]
+async fn a_new_subscription_gets_nothing_written_before_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &headers,
+        Some(json!({ "name": "posts", "listRule": "", "viewRule": "", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let mut stream = Stream::open(&app).await;
+    let client_id = stream.client_id.clone();
+    let subscribe = async |topics: Value| {
+        let body = json!({ "clientId": client_id, "subscriptions": topics });
+        let (status, res) = request(&app, "POST", "/api/realtime", &[], Some(body)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    };
+    subscribe(json!(["posts/*"])).await;
+
+    let held = app.core().unwrap().realtime.hold_delivery().await;
+    let (status, post) = request(
+        &app,
+        "POST",
+        "/api/collections/posts/records",
+        &headers,
+        Some(json!({ "title": "before" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{post}");
+    let id = post["id"].as_str().unwrap().to_string();
+    subscribe(json!(["posts/*", format!("posts/{id}")])).await;
+    drop(held);
+
+    let (event, data) = stream.next(Duration::from_secs(5)).await.expect("an event");
+    assert_eq!(
+        (event.as_str(), &data["action"]),
+        ("posts/*", &json!("create"))
+    );
+    assert!(
+        stream.next(Duration::from_millis(700)).await.is_none(),
+        "the new topic got the earlier write"
+    );
+
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        &format!("/api/collections/posts/records/{id}"),
+        &headers,
+        Some(json!({ "title": "after" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        let (event, data) = stream.next(Duration::from_secs(5)).await.expect("an event");
+        assert_eq!(data["action"], "update");
+        events.push(event);
+    }
+    events.sort();
+    assert_eq!(events, ["posts/*".to_string(), format!("posts/{id}")]);
+    tdb.drop_db().await;
+}

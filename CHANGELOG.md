@@ -70,6 +70,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
+  index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
+  pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
+  connection. The index is now parsed, with the space read as whitespace.
 - **A hook transaction that times out in a nested save answers the timeout (#303).** When a
   model hook's own `$app.save` inside `$app.runInTransaction` ran out of `hooks.db_wait_seconds`
   before the outer save did, the outer save failed on the transaction the timeout had just ended,
@@ -90,6 +94,10 @@ changes, listed in its **Upgrading** section.
   restart. The start now runs in a task of its own and goes on after the wait (the project
   answers 503 until it is ready), and is stopped if the project is restarted again or deleted
   first. The old app's idle connections are also closed once the new one takes over.
+- **A realtime subscription gets no event from before it was made (#355).** Events are
+  delivered shortly after the commit, so a topic added in between received the earlier write.
+  A new topic now gets what commits after it was subscribed, as in PocketBase; topics the
+  client already had are unaffected.
 - **A record made again with the id of one just deleted keeps its files (#300).** The files of a
   deleted record are removed after the delete commits, except the ones a record there by then
   names. A create with the same id that stored its upload before that read and committed after it

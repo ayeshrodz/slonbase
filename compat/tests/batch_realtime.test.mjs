@@ -59,8 +59,10 @@ test("batch requests", async () => {
   assert.equal(three.status, 404, "the first request was rolled back");
 });
 
-test("realtime subscriptions", async () => {
+test("realtime subscriptions", async (t) => {
   const listener = client();
+  // (closed even when an assertion fails: an open connection would keep the run from ending)
+  t.after(() => listener.realtime.unsubscribe());
   const events = [];
   const unsubscribe = await listener.collection(tasks).subscribe("*", (e) => {
     events.push([e.action, e.record.title]);
@@ -97,10 +99,9 @@ test("realtime subscriptions", async () => {
   assert.deepEqual(filtered, ["finished"]);
   await stop();
   await stopFiltered();
-  listener.realtime.unsubscribe();
 });
 
-test("realtime events with expand", async () => {
+test("realtime events with expand", async (t) => {
   const people = uid("people");
   const notes = uid("notes");
   const peopleC = await pb.collections.create({
@@ -122,6 +123,7 @@ test("realtime events with expand", async () => {
   try {
     const ann = await pb.collection(people).create({ name: "Ann" });
     const listener = client();
+    t.after(() => listener.realtime.unsubscribe());
     const events = [];
     const stop = await listener
       .collection(notes)
@@ -131,7 +133,6 @@ test("realtime events with expand", async () => {
     assert.equal(events[0].text, "hello");
     assert.equal(events[0].expand?.owner?.name, "Ann", JSON.stringify(events[0]));
     await stop();
-    listener.realtime.unsubscribe();
   } finally {
     await pb.collections.delete(notes).catch(() => {});
     await pb.collections.delete(people).catch(() => {});
