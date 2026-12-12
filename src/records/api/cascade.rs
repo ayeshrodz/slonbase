@@ -29,8 +29,50 @@ pub(super) fn deleted_in_bulk(core: &Core, registry: &Registry, c: &Collection) 
     !core.hooks.see_deletes(c) && registry.references_to(&c.id).is_empty()
 }
 
-/// Deletes the records of the auth collection `collection_id` whose ids are `ids` have outside
-/// it: their OAuth2 links, one-time passwords, MFA and sign-in origins.
+/// Deletes in one statement the records of `c` that `condition` (with `params`) selects, and
+/// what they have outside the collection when it's an auth one. Returns their ids if `ids`, or
+/// if the sign-in data needs them.
+///
+/// The statement runs without the statement limit: it does what many short statements did
+/// (one per record, each with its realtime event), and is bounded by the records it deletes.
+pub(super) async fn delete_in_bulk(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    condition: &str,
+    params: &[&(dyn ToSql + Sync)],
+    ids: bool,
+) -> Result<Vec<String>, ApiError> {
+    let table = table_ref(&c.name);
+    let bound = crate::db::lift_statement_timeout(tx)
+        .await
+        .map_err(db_error)?;
+    let deleted: Vec<String> = if ids || c.is_auth() {
+        tx.query(
+            &format!("DELETE FROM {table} WHERE {condition} RETURNING id"),
+            params,
+        )
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+    } else {
+        tx.execute(&format!("DELETE FROM {table} WHERE {condition}"), params)
+            .await
+            .map_err(db_error)?;
+        Vec::new()
+    };
+    crate::db::restore_statement_timeout(tx, &bound)
+        .await
+        .map_err(db_error)?;
+    if c.is_auth() {
+        delete_sign_in_data(tx, &c.id, &deleted).await?;
+    }
+    Ok(deleted)
+}
+
+/// Deletes what the records `ids` of the auth collection `collection_id` have outside it: their
+/// OAuth2 links, one-time passwords, MFA and sign-in origins.
 pub(super) async fn delete_sign_in_data(
     tx: &Transaction<'_>,
     collection_id: &str,
@@ -325,19 +367,8 @@ pub(super) fn delete_with_references<'b>(
                 && depth < MAX_CASCADE_DEPTH
                 && deleted_in_bulk(core, registry, &other)
             {
-                let ids: Vec<String> = tx
-                    .query(
-                        &format!("DELETE FROM {table} WHERE {matches} RETURNING id"),
-                        &[&id],
-                    )
-                    .await
-                    .map_err(db_error)?
-                    .iter()
-                    .map(|row| row.get(0))
-                    .collect();
-                if other.is_auth() {
-                    delete_sign_in_data(tx, &other.id, &ids).await?;
-                }
+                // (their ids: the files and the totals of what the walk deleted are settled from them)
+                let ids = delete_in_bulk(tx, &other, &matches, &[&id], true).await?;
                 walk.visited
                     .extend(ids.into_iter().map(|ref_id| (other.id.clone(), ref_id)));
                 continue;

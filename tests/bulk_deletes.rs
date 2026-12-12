@@ -234,3 +234,213 @@ async fn a_cascade_to_records_nothing_else_refers_to_is_one_delete() {
     );
     tdb.drop_db().await;
 }
+
+/// A collection whose deletes a hook sees, or that a relation refers to, is still deleted record
+/// by record (the hook gets each record, and the references to it are dropped).
+#[tokio::test]
+async fn hooks_and_references_keep_the_record_by_record_delete() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    // (a truncate reports its records to the after-success hooks, which need each one)
+    ext.hooks
+        .on_record_after_delete_success
+        .add(&["hooked"], |e, next| async move { next.run(e).await });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let mut ids = Vec::new();
+    for body in [
+        json!({ "name": "hooked", "fields": [{ "name": "title", "type": "text" }] }),
+        json!({ "name": "tags", "fields": [{ "name": "title", "type": "text" }] }),
+    ] {
+        let (status, res) = call(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        ids.push(res["id"].clone());
+    }
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts",
+            "fields": [{ "name": "tag", "type": "relation", "collectionId": ids[1], "maxSelect": 1 }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO slonbase.hooked (id, title)
+             SELECT 'hooked' || lpad(g::text, 9, '0'), 'h' FROM generate_series(1, 5) g;
+             INSERT INTO slonbase.tags (id, title)
+             SELECT 'tag' || lpad(g::text, 12, '0'), 't' FROM generate_series(1, 5) g;
+             INSERT INTO slonbase.posts (id, tag) VALUES ('post00000000001', 'tag000000000001');",
+        )
+        .await
+        .unwrap();
+    count_deletes(&client, "hooked").await;
+    count_deletes(&client, "tags").await;
+
+    for name in ["hooked", "tags"] {
+        let (status, res) = call(
+            &app,
+            &token,
+            "DELETE",
+            &format!("/api/collections/{name}/truncate"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{name}: {res}");
+        assert_eq!(
+            deletes(&client, name).await,
+            5,
+            "{name}: one statement per record"
+        );
+    }
+    let tag: String = client
+        .query_one("SELECT tag FROM slonbase.posts", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(tag, "", "the reference to the deleted tag is dropped");
+    tdb.drop_db().await;
+}
+
+/// A cascade into an auth collection deleted in one statement takes the accounts' sign-in data
+/// with them.
+#[tokio::test]
+async fn a_cascade_into_accounts_takes_their_sign_in_data() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, teams) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "teams", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{teams}");
+    let (status, members) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "members", "type": "auth",
+            "fields": [{
+                "name": "team", "type": "relation", "collectionId": teams["id"],
+                "maxSelect": 1, "cascadeDelete": true,
+            }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{members}");
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO slonbase.teams (id, title) VALUES ('team00000000001', 'a');
+             INSERT INTO slonbase.members (id, email, password, \"tokenKey\", team)
+             SELECT 'member' || lpad(g::text, 9, '0'), 'm' || g || '@example.com', 'x', 'k' || g,
+                    'team00000000001'
+             FROM generate_series(1, 10) g;",
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO _slonbase.otps (id, collection_id, record_id, password_hash)
+             VALUES ('otp000000000001', $1, 'member000000003', 'x')",
+            &[&members["id"].as_str().unwrap()],
+        )
+        .await
+        .unwrap();
+    count_deletes(&client, "members").await;
+
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/teams/records/team00000000001",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(deletes(&client, "members").await, 1);
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM slonbase.members").await,
+        0
+    );
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM _slonbase.otps").await,
+        0
+    );
+    tdb.drop_db().await;
+}
+
+/// A cascade deleted in one statement isn't cut short by `database.statement_timeout`: the
+/// statement does what many short ones did.
+#[tokio::test]
+async fn a_long_cascade_in_one_statement_passes_the_statement_limit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_with_file(&tdb, "[database]\nstatement_timeout = 1\n").await;
+    let (status, posts) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{posts}");
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "comments",
+            "fields": [{
+                "name": "post", "type": "relation", "collectionId": posts["id"],
+                "maxSelect": 1, "cascadeDelete": true,
+            }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    // each comment takes 20 ms to delete: 75 of them, 1.5 s in all
+    client
+        .batch_execute(
+            "INSERT INTO slonbase.posts (id, title) VALUES ('post00000000001', 'a');
+             INSERT INTO slonbase.comments (id, post)
+             SELECT 'comment' || lpad(g::text, 8, '0'), 'post00000000001' FROM generate_series(1, 75) g;
+             CREATE FUNCTION public.slow() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN PERFORM pg_sleep(0.02); RETURN NULL; END $$;
+             CREATE TRIGGER slow AFTER DELETE ON slonbase.comments
+                 FOR EACH ROW EXECUTE FUNCTION public.slow();",
+        )
+        .await
+        .unwrap();
+
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/posts/records/post00000000001",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM slonbase.comments").await,
+        0
+    );
+    tdb.drop_db().await;
+}
