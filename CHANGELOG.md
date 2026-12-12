@@ -235,6 +235,10 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.0-rc.2] - 2026-12-12
 
+**Security fixes for access rules and account recovery.** The second candidate of 2.8.0 fixes
+GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read the Security section before
+upgrading.
+
 ### Changed
 
 - **Truncates and cascades that need nothing done record by record are one statement
