@@ -94,6 +94,10 @@ changes, listed in its **Upgrading** section.
   restart. The start now runs in a task of its own and goes on after the wait (the project
   answers 503 until it is ready), and is stopped if the project is restarted again or deleted
   first. The old app's idle connections are also closed once the new one takes over.
+- **What a backup or restore cut short by a crash left behind is removed (#322).** A killed
+  process left its scratch folder, with a full copy of the data, in the backups directory for
+  good. Such folders, and the files a restore staged beside the storage directory, are now
+  removed at startup and before the next backup or restore.
 - **A record made again with the id of one just deleted keeps its files (#300).** The files of a
   deleted record are removed after the delete commits, except the ones a record there by then
   names. A create with the same id that stored its upload before that read and committed after it
