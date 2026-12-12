@@ -252,15 +252,6 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
             res["totalItems"].as_i64().unwrap()
         }
     };
-    let (status, other) = call(
-        &app,
-        None,
-        "POST",
-        "/api/collections/others/records",
-        Some(json!({ "title": "x" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{other}");
     let client = tdb.pool().get().await.unwrap();
     let silently = |sql: String| {
         let client = &client;
@@ -274,15 +265,35 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
         }
     };
 
+    // (no event for this one: the poller would drop the totals that read `others` when it got
+    // to it, which may be late)
+    silently("INSERT INTO slonbase.others (id, title) VALUES ('silent000000003', 'x')".into())
+        .await;
+
+    // Creating the collections made the instance send itself notices, and one handled late drops
+    // every total. Notices are handled in order: once the total that this one drops is counted
+    // again, the earlier ones are behind.
     assert_eq!(list_total("notes").await, 0);
+    silently("INSERT INTO slonbase.notes (id, title) VALUES ('silent000000004', 'n')".into()).await;
+    client
+        .batch_execute("SELECT pg_notify('slonbase', 'counts')")
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if list_total("notes").await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(list_total("notes").await, 1);
     assert_eq!(list_total("linked").await, 0);
     silently("INSERT INTO slonbase.notes (id, title) VALUES ('silent000000001', 'n')".into()).await;
-    silently(format!(
-        "INSERT INTO slonbase.linked (id, rel) VALUES ('silent000000002', '{}')",
-        other["id"].as_str().unwrap()
-    ))
+    silently(
+        "INSERT INTO slonbase.linked (id, rel) VALUES ('silent000000002', 'silent000000003')"
+            .into(),
+    )
     .await;
-    assert_eq!(list_total("notes").await, 0, "served from the cache");
+    assert_eq!(list_total("notes").await, 1, "served from the cache");
     assert_eq!(list_total("linked").await, 0, "served from the cache");
 
     // a write to `others`: the notes' total stays cached, the one whose rule reads `others` goes
@@ -296,7 +307,7 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(list_total("linked").await, 1, "the rule reads `others`");
-    assert_eq!(list_total("notes").await, 0, "`notes` didn't change");
+    assert_eq!(list_total("notes").await, 1, "`notes` didn't change");
 
     // and a write to `notes` drops its own
     let (status, res) = call(
@@ -308,7 +319,7 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    assert_eq!(list_total("notes").await, 2);
+    assert_eq!(list_total("notes").await, 3);
     tdb.drop_db().await;
 }
 
