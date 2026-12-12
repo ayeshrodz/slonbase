@@ -88,6 +88,8 @@ changes, listed in its **Upgrading** section.
   session is ended through it, or through `database.url` when its role may not end it. A
   `listen_url` that isn't a usable URL now stops the start with an error, where the listener
   only logged it and retried.
+- **A file token sent under a percent-encoded key is kept out of the request log (#323).**
+  `?%74oken=...` was served like `?token=...`, and logged with the token in clear.
 - **A project restart that takes longer than 30 seconds goes on starting (#304).** The restart
   waited for the new app's start for 30 seconds and then dropped it, so a project whose start was
   slow (a long migration, a database that answered late) stayed "starting" (503) until the next
