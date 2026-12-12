@@ -101,6 +101,10 @@ changes, listed in its **Upgrading** section.
   restart. The start now runs in a task of its own and goes on after the wait (the project
   answers 503 until it is ready), and is stopped if the project is restarted again or deleted
   first. The old app's idle connections are also closed once the new one takes over.
+- **A realtime subscription gets no event from before it was made (#355).** Events are
+  delivered shortly after the commit, so a topic added in between received the earlier write.
+  A new topic now gets what commits after it was subscribed, as in PocketBase; topics the
+  client already had are unaffected.
 - **What a backup or restore cut short by a crash left behind is removed (#322).** A killed
   process left its scratch folder, with a full copy of the data, in the backups directory for
   good. Such folders, and the files a restore staged beside the storage directory, are now

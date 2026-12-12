@@ -116,6 +116,38 @@ struct Topic {
     record_id: Option<String>,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
+    /// What had committed when the client subscribed: its events aren't sent to this topic.
+    /// (The delivery of a write lags its commit, so a new topic would otherwise get it.)
+    since: Snapshot,
+}
+
+/// A `pg_snapshot` (`xmin:xmax:xip,...`): which transactions had committed when it was taken.
+/// The default one had seen none.
+#[derive(Debug, Clone, Default)]
+struct Snapshot {
+    xmax: u64,
+    /// The transactions below `xmax` that were still running.
+    running: Arc<[u64]>,
+}
+
+impl Snapshot {
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(':').skip(1);
+        let xmax = parts.next()?.parse().ok()?;
+        let running = parts
+            .next()?
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Some(Self { xmax, running })
+    }
+
+    /// Whether the committed transaction `xid` had committed when the snapshot was taken.
+    fn saw(&self, xid: u64) -> bool {
+        xid < self.xmax && !self.running.contains(&xid)
+    }
 }
 
 impl Topic {
@@ -166,6 +198,7 @@ impl Topic {
             record_id,
             query,
             headers,
+            since: Snapshot::default(),
         })
     }
 }
@@ -226,6 +259,8 @@ pub struct Hub {
     others: std::sync::atomic::AtomicUsize,
     /// Whether this instance told the others it started (so they count it right away).
     announced: std::sync::atomic::AtomicBool,
+    /// Held to keep events from being delivered (tests, see [`Hub::hold_delivery`]).
+    delivery_gate: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the poller reading new events (a write here, or a notice from elsewhere).
     poll: Arc<tokio::sync::Notify>,
     /// Wakes what turns changes into runs of automations (see [`crate::events`]).
@@ -263,6 +298,7 @@ impl Default for Hub {
             forwards: Mutex::default(),
             others: Default::default(),
             announced: Default::default(),
+            delivery_gate: Default::default(),
             poll: Default::default(),
             dispatch: Default::default(),
             announce: Default::default(),
@@ -395,6 +431,13 @@ impl Hub {
             2 => SyncState::Broken,
             _ => SyncState::Unknown,
         }
+    }
+
+    /// Keeps events from being delivered until the guard is dropped, so a test can act between a
+    /// write and its delivery.
+    #[doc(hidden)]
+    pub async fn hold_delivery(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.delivery_gate.clone().lock_owned().await
     }
 
     pub fn client_count(&self) -> usize {
@@ -1003,8 +1046,18 @@ async fn subscribe_here(
         core.hooks
             .on_realtime_subscribe_request
             .trigger(None, e, move |e| async move {
-                let topics = parse_topics(&e.data["subscriptions"])?;
+                let mut topics = parse_topics(&e.data["subscriptions"])?;
+                // (taken before the topics are set: what commits from here on is sent)
+                let now = match topics.is_empty() {
+                    true => Snapshot::default(),
+                    false => subscription_snapshot(&e.core).await?,
+                };
                 let mut subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+                // a topic the client already had goes on from when it was first made
+                for topic in &mut topics {
+                    let had = subscriptions.topics.iter().find(|t| t.raw == topic.raw);
+                    topic.since = had.map_or_else(|| now.clone(), |t| t.since.clone());
+                }
                 let authenticated = e.auth.superuser.is_some() || e.auth.record.is_some();
                 subscriptions.auth = authenticated.then(|| e.auth.clone());
                 subscriptions.topics = topics;
@@ -1022,6 +1075,12 @@ async fn subscribe_here(
     } else {
         StatusCode::OK.into_response()
     })
+}
+
+async fn subscription_snapshot(core: &Core) -> Result<Snapshot, ApiError> {
+    let text = current_snapshot(core).await.map_err(ApiError::internal)?;
+    Snapshot::parse(&text)
+        .ok_or_else(|| ApiError::internal(anyhow::anyhow!("unreadable snapshot {text:?}")))
 }
 
 /// Subscriptions (a list of topic strings) as topics, within the limits.
@@ -1089,6 +1148,7 @@ async fn prepare(
     collection_id: &str,
     action: Action,
     record: Values,
+    xid: u64,
 ) -> Vec<(Target, Message)> {
     let registry = core.registry();
     let Some(c) = registry.by_id(collection_id).cloned() else {
@@ -1108,7 +1168,7 @@ async fn prepare(
                 .get(&topic.collection)
                 .is_some_and(|t| t.id == c.id);
             let matches_record = topic.record_id.as_deref().is_none_or(|id| id == record_id);
-            if matches_collection && matches_record {
+            if matches_collection && matches_record && !topic.since.saw(xid) {
                 targets.push(Target {
                     client_id: client_id.clone(),
                     client: client.clone(),
@@ -1483,6 +1543,8 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
             if core.realtime.client_count() == 0 {
                 continue;
             }
+            let gate = core.realtime.delivery_gate.clone();
+            let _open = gate.lock().await;
             if let Err(err) = deliver_events(&core, &ids).await {
                 tracing::error!(error = %format!("{err:#}"), "failed to deliver events");
             }
@@ -1496,7 +1558,8 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
     let rows = client
         .query(
-            "SELECT collection_id, action, record FROM _slonbase.events WHERE id = ANY($1) ORDER BY id",
+            "SELECT collection_id, action, record, xid::text FROM _slonbase.events
+             WHERE id = ANY($1) ORDER BY id",
             &[&ids],
         )
         .await?;
@@ -1509,9 +1572,11 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
             let collection_id: String = row.get(0);
             let action: String = row.get(1);
             let record: Value = row.get(2);
+            // (unreadable never happens; the event would then be sent)
+            let xid: u64 = row.get::<_, String>(3).parse().unwrap_or(u64::MAX);
             match (Action::parse(&action), record) {
                 (Some(action), Value::Object(record)) => {
-                    prepare(core, &collection_id, action, record).await
+                    prepare(core, &collection_id, action, record, xid).await
                 }
                 _ => Vec::new(),
             }
@@ -2100,6 +2165,19 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_snapshot_saw_what_had_committed() {
+        let snapshot = super::Snapshot::parse("100:105:101,103").unwrap();
+        for seen in [3, 100, 102, 104] {
+            assert!(snapshot.saw(seen), "{seen}");
+        }
+        for unseen in [101, 103, 105, 200] {
+            assert!(!snapshot.saw(unseen), "{unseen}");
+        }
+        assert!(super::Snapshot::parse("7:7:").unwrap().saw(6));
+        assert!(!super::Snapshot::default().saw(1));
+    }
+
     use super::*;
 
     #[test]
