@@ -2024,7 +2024,7 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                             }
                                         } else if payload == "restored" {
                                             // another instance restored a backup
-                                            if let Err(err) = core.reload_after_restore().await {
+                                            if let Err(err) = core.reload_and_notify_hooks().await {
                                                 tracing::error!(error = %format!("{err:#}"), "failed to reload after a restore");
                                             }
                                         } else if let Some(data) = payload.strip_prefix("oauth2:") {

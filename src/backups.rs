@@ -808,7 +808,7 @@ async fn restore_locked(
     }
     // collections created after the backup's version (e.g. new system collections)
     crate::collections::system::ensure_with(&core.pool, core.secrets_key()).await?;
-    core.reload_after_restore().await?;
+    core.reload_and_notify_hooks().await?;
     tracing::info!(backup = %name, elapsed = ?started.elapsed(), "restored a backup");
     Ok(())
 }

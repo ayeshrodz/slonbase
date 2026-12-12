@@ -415,7 +415,21 @@ impl Core {
     /// Reloads everything a restored backup replaced: the auth secret (so tokens issued
     /// before the restore stop working), collections and settings. Realtime clients are
     /// disconnected, since their auth may no longer exist.
-    pub async fn reload_after_restore(self: &Arc<Self>) -> Result<()> {
+    pub async fn reload_after_restore(&self) -> Result<()> {
+        self.load_restored().await.map(|_| ())
+    }
+
+    /// [`Core::reload_after_restore`], running `onSettingsReload` if the restore changed the
+    /// settings. (The restoring instance also hears its own notice: the hooks run once.)
+    pub(crate) async fn reload_and_notify_hooks(self: &Arc<Self>) -> Result<()> {
+        if self.load_restored().await? {
+            crate::settings::reloaded(self);
+        }
+        Ok(())
+    }
+
+    /// Returns whether the restored settings differ from the ones held until now.
+    async fn load_restored(&self) -> Result<bool> {
         let client = self.db().get().await.map_err(describe_pool_error)?;
         // a backup made without the key comes back unencrypted
         if let Some(key) = self.secrets_key() {
@@ -428,13 +442,10 @@ impl Core {
         drop(client);
         *self.auth_secret.write().expect("secret lock") = Arc::new(secret.into_bytes());
         self.set_registry(registry);
-        // (the restoring instance also hears its own notice: the hooks run once)
-        if self.set_settings(settings) {
-            crate::settings::reloaded(self);
-        }
+        let changed = self.set_settings(settings);
         self.counts.changed();
         self.realtime.disconnect_all();
-        Ok(())
+        Ok(changed)
     }
 
     /// Records a change of data that the realtime triggers don't report (a `TRUNCATE`, say),

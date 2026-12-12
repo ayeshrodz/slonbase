@@ -410,17 +410,18 @@ async fn settings_reload_hooks_run_once_for_each_change() {
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(settled(&runs).await - start, 2, "one run for one save");
 
-    // another instance restored a backup with other settings, then read them again
+    // another instance restored a backup with other settings, and said so
     db(&tdb)
         .await
         .batch_execute(
             "UPDATE _slonbase.params SET value = jsonb_set(value, '{appName}', '\"restored\"')
-             WHERE key = 'settings:meta';",
+             WHERE key = 'settings:meta';
+             SELECT pg_notify('slonbase', 'restored');
+             SELECT pg_notify('slonbase', 'restored');",
         )
         .await
         .unwrap();
-    core.reload_after_restore().await.unwrap();
-    core.reload_after_restore().await.unwrap();
     assert_eq!(settled(&runs).await - start, 3, "one run for the restore");
+    assert_eq!(core.settings().meta.app_name, "restored");
     tdb.drop_db().await;
 }
