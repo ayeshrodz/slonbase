@@ -70,6 +70,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
+  index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
+  pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
+  connection. The index is now parsed, with the space read as whitespace.
 - **A hook transaction that times out in a nested save answers the timeout (#303).** When a
   model hook's own `$app.save` inside `$app.runInTransaction` ran out of `hooks.db_wait_seconds`
   before the outer save did, the outer save failed on the transaction the timeout had just ended,
