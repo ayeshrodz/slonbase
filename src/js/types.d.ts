@@ -265,6 +265,7 @@ declare namespace slonbase {
 
   interface RequestInfo {
     method: string;
+    context: string;
     query: { [name: string]: string };
     headers: { [name: string]: string };
     body: { [name: string]: any };

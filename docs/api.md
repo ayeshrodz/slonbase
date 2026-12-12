@@ -134,6 +134,11 @@ Collections are `base`, `auth` or `view`. Each base and auth collection is a rea
 in the `slonbase` schema (`TEXT`, `DOUBLE PRECISION`, `BOOLEAN`, `TIMESTAMPTZ`, `JSONB` columns),
 so other tools can query it directly.
 
+A `hidden` field is for superusers only: it is left out of the answers anyone else gets, and what
+they send for it when creating or updating a record is ignored. An auth record's `password` stays
+theirs to set.
+As in PocketBase, the keys of a body name fields exactly: `Title` is not `title`, and is ignored.
+
 **Field types** (every field also has a `name` and, as in PocketBase, `required`, `hidden`,
 `presentable` and the like where they apply):
 
@@ -194,6 +199,16 @@ OAuth2 accounts are records of `_externalAuths`, so both are managed with the
 records API (writing either is an owner's). System collections can't be renamed, deleted or
 truncated, and the last owner can't be deleted.
 
+A provider account linked to a record whose email isn't verified may belong to someone other than
+the owner of that email. So when the record becomes verified, by whichever means, the accounts
+linked before are removed and the record is signed out everywhere (an OAuth2 sign-in that verifies
+it keeps its own link).
+A one-time-password sign-in that verifies a record always signs it out everywhere, and replaces its
+password unless MFA applies to every record (enabled, with no rule) or the password was that
+sign-in's first factor. Under an MFA rule, a sign-in started with the one-time password needs a
+password reset before the password can be the second factor. Verifying by email link
+replaces the password while password sign-in is off.
+
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause.
 
@@ -229,7 +244,9 @@ Filters and rules share one small expression language:
 - `@request.*`: `@request.auth.*` (the signed-in record's fields, and relation paths from it:
   `@request.auth.team.owner = @request.auth.id`, `@request.auth.groups.name ?= 'editors'`),
   `@request.body.*`,
-  `@request.query.*`, `@request.headers.*` and `@request.method`;
+  `@request.query.*`, `@request.headers.*`, `@request.method` and `@request.context`, which is
+  what the rule is checked for: `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp`,
+  `password`, or `default` for anything else;
 - date macros, in UTC: `@now`, `@yesterday`, `@tomorrow`, `@todayStart`, `@todayEnd`,
   `@monthStart`, `@monthEnd`, `@yearStart`, `@yearEnd`; and numbers: `@second`, `@minute`,
   `@hour`, `@weekday` (0 is Sunday), `@day`, `@month`, `@year`;

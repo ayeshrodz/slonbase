@@ -11,20 +11,21 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::auth_api::{
-    METHOD_OTP, auth_collection, auth_rule_allows, body_str, db_error, find_by_email, pool_error,
-    with_response,
+    METHOD_OTP, METHOD_PASSWORD, auth_collection, auth_rule_allows, body_str, db_error,
+    find_by_email, pool_error, replace_password, unknown_password, with_response,
 };
 use super::auth_hooks::{self, Ctx};
+use super::oauth2_api::{before_verifying, links_removed, lock_unverified, rotate_token_key};
 use super::store;
 use super::values;
 use crate::app::App;
 use crate::auth::AuthRecord;
-use crate::collections::model::{Collection, FIELD_VERIFIED};
+use crate::collections::model::{Collection, FIELD_TOKEN_KEY, FIELD_VERIFIED};
 use crate::collections::schema::table_ref;
 use crate::core::Core;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
-use crate::filter::quote_ident;
+use crate::filter::{RequestContext, quote_ident};
 use crate::ids;
 use crate::mail;
 use crate::validation::Errors;
@@ -275,15 +276,15 @@ pub async fn auth_with_otp(
         "recordRef": record_id,
         "sentTo": sent_to,
     });
-    let ctx = ctx.with_body(&body);
+    let ctx = ctx.in_context(RequestContext::Otp).with_body(&body);
     let e = ctx.event(&core, &c, Some(record), auth_hooks::data([("otp", otp)]));
     auth_hooks::run(
         |h| &h.on_record_auth_with_otp_request,
         e,
         move |e| async move {
-            let record =
-                use_otp(&e.core, auth_hooks::record_of(&e)?, e.data["otp"].clone()).await?;
-            if !auth_rule_allows(&e.core, &record, &ctx.method).await? {
+            let (record, otp) = (auth_hooks::record_of(&e)?, e.data["otp"].clone());
+            let record = use_otp(&e.core, record, otp, &ctx.mfa_id).await?;
+            if !auth_rule_allows(&e.core, &record, &ctx).await? {
                 return Err(ApiError::forbidden(
                     "The request doesn't satisfy the collection requirements to authenticate.",
                 ));
@@ -297,11 +298,41 @@ pub async fn auth_with_otp(
     .await
 }
 
+/// Whether `mfa_id` is a running MFA sign-in of the record that began with its password.
+async fn passed_password(
+    client: &deadpool_postgres::Client,
+    record: &AuthRecord,
+    mfa_id: &str,
+    duration: i64,
+) -> Result<bool, ApiError> {
+    let row = client
+        .query_opt(
+            "SELECT 1 FROM _slonbase.mfas
+             WHERE id = $1 AND collection_id = $2 AND record_id = $3 AND method = $4
+               AND created > now() - $5::bigint * interval '1 second'",
+            &[
+                &mfa_id,
+                &record.collection.id,
+                &record.id(),
+                &METHOD_PASSWORD,
+                &duration,
+            ],
+        )
+        .await
+        .map_err(db_error)?;
+    Ok(row.is_some())
+}
+
 /// Uses up the event's OTP, and marks the record verified when the password was sent to
 /// its email (receiving it proves the address). Returns the record.
-async fn use_otp(core: &Core, mut record: AuthRecord, otp: Value) -> Result<AuthRecord, ApiError> {
+async fn use_otp(
+    core: &Core,
+    mut record: AuthRecord,
+    otp: Value,
+    mfa_id: &str,
+) -> Result<AuthRecord, ApiError> {
     let invalid = || ApiError::bad_request("Invalid or expired OTP.");
-    let client = core.db().get().await.map_err(pool_error)?;
+    let mut client = core.db().get().await.map_err(pool_error)?;
     // single use, also when two requests race
     if client
         .execute(
@@ -321,18 +352,56 @@ async fn use_otp(core: &Core, mut record: AuthRecord, otp: Value) -> Result<Auth
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !verified && !record.email().is_empty() && record.email().eq_ignore_ascii_case(sent_to) {
-        client
-            .execute(
-                &format!(
-                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
-                    table_ref(&record.collection.name),
-                    quote_ident(FIELD_VERIFIED),
-                    super::auth_api::touch(&record.collection, &[(FIELD_VERIFIED, "TRUE")])
-                ),
-                &[&record.id()],
-            )
-            .await
-            .map_err(db_error)?;
+        // the one-time password proves who owns the address. A password set before that may
+        // be someone else's, unless it can't sign in by itself: MFA for every record
+        let options = record.collection.auth_options().expect("auth collection");
+        // or it was just used as the first factor, by whoever now proves the address
+        let kept = options.mfa.enabled
+            && (options.mfa.rule.trim().is_empty()
+                || passed_password(&client, &record, mfa_id, options.mfa.duration).await?);
+        let unknown = if kept {
+            None
+        } else {
+            Some(unknown_password(&record.collection).await?)
+        };
+        let tx = client.transaction().await.map_err(db_error)?;
+        // (verified meanwhile: whoever did that has set the account straight)
+        if !lock_unverified(&tx, &record.collection, record.id()).await? {
+            return Ok(record);
+        }
+        let unlinked = before_verifying(&tx, &record.collection, record.id(), None).await?;
+        let replaced = match &unknown {
+            None => None,
+            Some(hash) => replace_password(&tx, &record.collection, record.id(), hash).await?,
+        };
+        // neither may a session from before, password replaced or not
+        let token_key = match replaced {
+            None if !record.collection.is_superusers() => {
+                Some(rotate_token_key(&tx, &record.collection, record.id()).await?)
+            }
+            replaced => replaced.or(unlinked.clone()),
+        };
+        tx.execute(
+            &format!(
+                "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
+                table_ref(&record.collection.name),
+                quote_ident(FIELD_VERIFIED),
+                super::auth_api::touch(&record.collection, &[(FIELD_VERIFIED, "TRUE")])
+            ),
+            &[&record.id()],
+        )
+        .await
+        .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        if unlinked.is_some() {
+            links_removed(core);
+        }
+        if let Some(token_key) = token_key {
+            // the token this sign-in answers with is made with the new key
+            record
+                .values
+                .insert(FIELD_TOKEN_KEY.into(), Value::String(token_key));
+        }
         crate::realtime::written_to(core, [record.collection.id.as_str()]);
         record
             .values

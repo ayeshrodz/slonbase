@@ -11,9 +11,10 @@ to the latest before reporting, if you can.
 |---|---|
 | 2.7.x | ✅ |
 | 2.6.x | ✅ until three months after the next minor (February 23, 2027) |
-| 2.5.x | ✅ until three months after the next minor (February 9, 2027) |
-| 2.4.x | ✅ until three months after the next minor (February 7, 2027) |
-| 2.3.x and older | ❌ |
+| 2.5.x and older | ❌ |
+
+2.5 and 2.4 ended early, on December 12, 2026. They don't get the fixes of GHSA-r642-rwxx-37wj:
+upgrade to 2.6.3 or later.
 
 When a new minor release comes out, the table above is updated in the same release, and so is
 `packaging/supported-lines.txt`, which decides the versions the apt and dnf repositories keep

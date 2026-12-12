@@ -87,5 +87,6 @@ The latest minor release gets security fixes. Each earlier minor release keeps g
 until three months after the next minor release came out, however many releases follow in that
 time: 2.4 is supported until three months after 2.5.0, even if 2.6.0 comes out sooner. Fixes for
 an older line are released as patch versions of that line (2.4.2), never with new features.
-There are no long-term support releases. See [the security policy](../SECURITY.md)
+There are no long-term support releases. 2.5 and 2.4 were ended early (see
+the security policy). See [the security policy](../SECURITY.md)
 for reporting a vulnerability.

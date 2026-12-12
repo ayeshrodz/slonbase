@@ -17,7 +17,7 @@ use crate::auth::{AuthRecord, RequestAuth};
 use crate::collections::model::Collection;
 use crate::core::Core;
 use crate::error::ApiError;
-use crate::filter::RequestInfo;
+use crate::filter::{RequestContext, RequestInfo};
 use crate::hooks::{AuthRequestEvent, Hook, Hooks};
 use crate::ip::Client;
 
@@ -64,6 +64,12 @@ impl FromRequestParts<Arc<App>> for Ctx {
 }
 
 impl Ctx {
+    /// Marks what kind of sign-in the request is (`@request.context`).
+    pub(crate) fn in_context(mut self, context: RequestContext) -> Self {
+        Arc::make_mut(&mut self.request).context = context;
+        self
+    }
+
     /// Adds the request's body (`@request.body`, and its `mfaId`).
     pub(crate) fn with_body(mut self, body: &Map<String, Value>) -> Self {
         Arc::make_mut(&mut self.request).body = body.clone();
@@ -154,9 +160,7 @@ pub(super) async fn respond(
             let record = record_of(&e)?;
             let method = e.str("authMethod").to_string();
             if !method.is_empty() {
-                if let Some(response) =
-                    check_mfa(&e.core, &record, &method, &ctx.method, &ctx.mfa_id).await?
-                {
+                if let Some(response) = check_mfa(&e.core, &record, &method, &ctx).await? {
                     e.response = Some(response);
                     return Ok(e);
                 }

@@ -27,6 +27,7 @@ use crate::collections::model::{Collection, RuleAction};
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
+use crate::filter::RequestContext;
 use crate::hooks::{DataEvent, RecordRequestEvent};
 
 /// The default and maximum body size (PocketBase's default).
@@ -488,20 +489,20 @@ async fn run_request(
         query,
         headers,
         mut body,
-        uploads,
+        mut uploads,
     } = request;
+    if !auth.is_superuser() {
+        crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
+    }
     if from_form {
         // multipart batches carry JSON field values as text
         form_values(&c, &mut body);
     }
-    let request = Arc::new(super::api::request_info(
-        &method,
-        &query,
-        &headers,
-        Some(&body),
-        auth,
-        registry,
-    ));
+    crate::records::values::resolve_autogenerate(&c, &mut body);
+    let mut request =
+        super::api::request_info(&method, &query, &headers, Some(&body), auth, registry);
+    request.context = RequestContext::Batch;
+    let request = Arc::new(request);
     // an upsert updates the record with the body's id, if it exists and the caller may update
     // it: a record they may not update looks like one that isn't there (a create, with its
     // own rule), so the upsert isn't a way to ask whether an id is taken
@@ -517,6 +518,7 @@ async fn run_request(
                 && {
                     let (c, id, auth, request) =
                         (c.clone(), id.clone(), auth.clone(), request.clone());
+                    let uploads = uploads.clone();
                     tx.run(move |tx, _| {
                         Box::pin(async move {
                             // only a record that isn't there, or that the rule hides, is a
@@ -528,6 +530,7 @@ async fn run_request(
                                 RuleAction::Update,
                                 &auth,
                                 &request,
+                                &uploads,
                             )
                             .await
                             {
@@ -564,10 +567,11 @@ async fn run_request(
         Some(id) if hook.has_handlers(Some(&c)) => {
             super::api::ensure_allowed(&c, rule, auth)?;
             let (c, id, auth, request) = (c.clone(), id.clone(), auth.clone(), request.clone());
+            let uploads = uploads.clone();
             let found = tx
                 .run(move |tx, _| {
                     Box::pin(async move {
-                        super::api::current_in(tx, &c, &id, rule, &auth, &request).await
+                        super::api::current_in(tx, &c, &id, rule, &auth, &request, &uploads).await
                     })
                 })
                 .await?;

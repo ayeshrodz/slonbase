@@ -1171,6 +1171,7 @@ fn record_json(c: &Collection, mut values: Map<String, Value>) -> Value {
 fn request_info_json(request: &RequestInfo) -> Value {
     json!({
         "method": request.method,
+        "context": request.context.as_str(),
         "query": request.query,
         "headers": request.headers,
         "body": request.body,
@@ -2012,6 +2013,7 @@ fn request_event_json(
         "auth": auth_json(auth),
         "requestInfo": {
             "method": parts.method.as_str(),
+            "context": crate::filter::RequestContext::Default.as_str(),
             "path": parts.uri.path(),
             "rawQuery": raw_query,
             "query": query,

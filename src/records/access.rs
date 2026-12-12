@@ -1,14 +1,15 @@
 //! Access checks shared by the records API and realtime: API rules, the manage rule,
 //! email visibility (the `fields` parameter is in [`crate::picker`]).
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use tokio_postgres::Row;
 
+use super::files::Upload;
 use super::store::{ALIAS, field_value, record_json, row_values, select_list};
 use crate::auth::RequestAuth;
 use crate::collections::model::{Collection, FIELD_EMAIL_VISIBILITY, RuleAction};
-use crate::collections::model::{FIELD_EMAIL, Field};
+use crate::collections::model::{FIELD_EMAIL, FIELD_PASSWORD, Field};
 use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo, Scope, quote_ident, to_sql};
 
@@ -85,6 +86,33 @@ pub fn email_visible_sql(
         parts.push(manage);
     }
     Ok(Some(format!("({})", parts.join(" OR "))))
+}
+
+/// Drops what a client that isn't a superuser sends for a hidden field, in any form (`plan`,
+/// `plan+`, `+plan`, `plan-`, `plan:autogenerate` or an upload): to app users these fields don't
+/// exist. An auth record's password stays theirs to set.
+pub(crate) fn drop_hidden_input(
+    c: &Collection,
+    body: &mut Map<String, Value>,
+    uploads: &mut Vec<Upload>,
+) {
+    let hidden: Vec<&str> = c
+        .fields
+        .iter()
+        .filter(|f| f.hidden && !(c.is_auth() && f.name == FIELD_PASSWORD))
+        .map(|f| f.name.as_str())
+        .collect();
+    let is_hidden = |key: &str| {
+        let name = key
+            .strip_prefix('+')
+            .or_else(|| key.strip_suffix('+'))
+            .or_else(|| key.strip_suffix('-'))
+            .or_else(|| key.strip_suffix(":autogenerate"))
+            .unwrap_or(key);
+        hidden.contains(&name)
+    };
+    body.retain(|key, _| !is_hidden(key));
+    uploads.retain(|upload| !is_hidden(&upload.key));
 }
 
 /// Select list for client responses: the visible fields, then the email visibility flag.

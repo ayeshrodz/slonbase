@@ -18,7 +18,9 @@ use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value, json};
 use tokio_postgres::types::ToSql;
 
-use super::access::{email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql};
+use super::access::{
+    drop_hidden_input, email_visible_sql, manage_rule_sql, output_record, output_select, rule_sql,
+};
 use super::expand;
 use super::files::{self, RecordBody};
 use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
@@ -35,7 +37,9 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, Scope, compile_sort, quote_ident, to_sql};
+use crate::filter::{
+    Params, RequestContext, RequestInfo, Scope, compile_sort, quote_ident, to_sql,
+};
 use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
 use crate::realtime::Action;
 use crate::validation::Errors;
@@ -273,14 +277,31 @@ pub async fn create(
     method: Method,
     headers: HeaderMap,
     auth: RequestAuth,
-    input: RecordBody,
+    mut input: RecordBody,
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
-    let e = create_request(&core, &collection, &query, &method, &headers, auth, input).await?;
+    if !auth.is_superuser() {
+        if let Some(c) = core.registry().get(&collection) {
+            drop_hidden_input(c, &mut input.data, &mut input.uploads);
+        }
+    }
+    let context = RequestContext::Default;
+    let e = create_request(
+        &core,
+        &collection,
+        &query,
+        &method,
+        &headers,
+        auth,
+        context,
+        input,
+    )
+    .await?;
     record_response(&core, e, &query, true).await
 }
 
 /// Creates a record as a create request does, request hooks included.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_request(
     core: &Arc<Core>,
     collection: &str,
@@ -288,20 +309,17 @@ pub(crate) async fn create_request(
     method: &Method,
     headers: &HeaderMap,
     auth: RequestAuth,
+    context: RequestContext,
     mut input: RecordBody,
 ) -> Result<RecordRequestEvent, ApiError> {
     let registry = core.registry();
     let c = find_collection(&registry, collection)?;
     ensure_allowed(&c, RuleAction::Create, &auth)?;
     input.normalize_form_values(&c);
-    let request = Arc::new(request_info(
-        method,
-        query,
-        headers,
-        Some(&input.data),
-        &auth,
-        &registry,
-    ));
+    values::resolve_autogenerate(&c, &mut input.data);
+    let mut request = request_info(method, query, headers, Some(&input.data), &auth, &registry);
+    request.context = context;
+    let request = Arc::new(request);
     let e = RecordRequestEvent {
         core: core.clone(),
         collection: c.clone(),
@@ -382,7 +400,11 @@ pub async fn update(
     let core = app.core()?;
     let registry = core.registry();
     let c = find_collection(&registry, &collection)?;
+    if !auth.is_superuser() {
+        drop_hidden_input(&c, &mut input.data, &mut input.uploads);
+    }
     input.normalize_form_values(&c);
+    values::resolve_autogenerate(&c, &mut input.data);
     let request = Arc::new(request_info(
         &method,
         &query,
@@ -395,7 +417,16 @@ pub async fn update(
     // hooks see the current record with the submitted data applied
     let (record, current) = if hook.has_handlers(Some(&c)) {
         ensure_allowed(&c, RuleAction::Update, &auth)?;
-        let current = current_for_hook(&core, &c, &id, RuleAction::Update, &auth, &request).await?;
+        let current = current_for_hook(
+            &core,
+            &c,
+            &id,
+            RuleAction::Update,
+            &auth,
+            &request,
+            &input.uploads,
+        )
+        .await?;
         let mut record = current.clone();
         record.extend(input.data);
         (record, Some(current))
@@ -460,7 +491,7 @@ pub async fn delete(
     let hook = &core.hooks.on_record_delete_request;
     let record = if hook.has_handlers(Some(&c)) {
         ensure_allowed(&c, RuleAction::Delete, &auth)?;
-        current_for_hook(&core, &c, &id, RuleAction::Delete, &auth, &request).await?
+        current_for_hook(&core, &c, &id, RuleAction::Delete, &auth, &request, &[]).await?
     } else {
         Map::new()
     };

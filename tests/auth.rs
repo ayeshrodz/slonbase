@@ -1373,8 +1373,9 @@ async fn filters_cant_read_hidden_fields_of_the_caller() {
     }
     let user = env.signup("user@example.com", "user-password").await;
     let token = env.token("user@example.com", "user-password").await;
+    // (the hidden field is the superuser's to write)
     env.ok(
-        Some(&token),
+        Some(&env.admin.clone()),
         "PATCH",
         &format!(
             "/api/collections/users/records/{}",
