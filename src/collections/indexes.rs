@@ -190,8 +190,10 @@ fn where_clause(raw: &str) -> Result<&str, String> {
                 let boundary = |j: usize| {
                     j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
                 };
-                if raw[i..].len() >= 5
-                    && raw[i..i + 5].eq_ignore_ascii_case("WHERE")
+                // (bytes: `i` can be inside a multi-byte character; a match is ASCII, so the
+                // slice after it is on a character boundary)
+                if bytes[i..].len() >= 5
+                    && bytes[i..i + 5].eq_ignore_ascii_case(b"WHERE")
                     && (i == 0 || boundary(i - 1))
                     && boundary(i + 5)
                 {
@@ -431,6 +433,19 @@ fn tokenize(raw: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_spaces_dont_break_a_partial_index() {
+        // (U+00A0 and U+3000 are whitespace, and more than one byte long)
+        for raw in [
+            "CREATE\u{a0}INDEX idx ON posts (title) WHERE title != ''",
+            "CREATE INDEX idx ON posts (title)\u{a0}WHERE\u{3000}title != ''",
+            "CREATE INDEX idx ON posts (title) WHERE title != 'é'",
+        ] {
+            let idx = Index::parse(raw).unwrap_or_else(|err| panic!("{raw:?}: {err}"));
+            assert!(idx.predicate.is_some(), "{raw:?}");
+        }
+    }
 
     #[test]
     fn parses_pocketbase_indexes() {
