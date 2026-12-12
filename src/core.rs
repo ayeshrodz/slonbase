@@ -441,8 +441,11 @@ impl Core {
         client: &impl deadpool_postgres::GenericClient,
     ) {
         crate::realtime::written(self);
-        if let Err(err) = crate::realtime::notify(client, "changed").await {
-            tracing::debug!(error = %err, "failed to tell the other instances about a data change");
+        for what in ["changed", crate::realtime::COUNTS_STALE] {
+            if let Err(err) = crate::realtime::notify(client, what).await {
+                tracing::debug!(error = %err, "failed to tell the other instances about a data change");
+                break;
+            }
         }
     }
 

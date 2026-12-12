@@ -928,7 +928,7 @@ pub async fn confirm_verification(
                 )
                 .await
                 .map_err(db_error)?;
-            crate::realtime::written(&e.core);
+            crate::realtime::written_to(&e.core, [e.collection.id.as_str()]);
             e.response = Some(no_content());
             Ok(e)
         },
@@ -1051,7 +1051,7 @@ pub async fn confirm_password_reset(
                 )
                 .await
                 .map_err(db_error)?;
-            crate::realtime::written(&e.core);
+            crate::realtime::written_to(&e.core, [e.collection.id.as_str()]);
             e.response = Some(no_content());
             Ok(e)
         },
@@ -1247,7 +1247,7 @@ pub async fn confirm_email_change(
                 )
                 .await;
             if result.is_ok() {
-                crate::realtime::written(&e.core);
+                crate::realtime::written_to(&e.core, [e.collection.id.as_str()]);
             }
             if let Err(err) = result {
                 if err.as_db_error().map(|d| d.code())

@@ -1191,13 +1191,17 @@ under load (`/proc` ticks per process), instruction profiles of the server (call
   depends on the collection (the auth record of a token) use deadpool's cache directly.
 - **List totals** (`count_cache`). `count(*)` visits every matching row (2.4 ms for 10,000,
   against 0.3 ms for the page itself), so totals are kept between requests: keyed by the exact
-  count SQL and parameters (the rule's, so the caller's id), valid while the data generation
-  they were counted at is current, and at most 5 s. The generation moves on every change any
-  instance or program makes (new outbox events read by the poller, and other instances'
-  `changed` notifications), at once on this instance's own commits (`Hooks::committed`), on collection changes, restores and imports,
-  and with a `changed` notification after SQL the triggers don't see (the SQL console, and
-  `TRUNCATE` from hooks). It's read before counting, so a write committed during the count
-  leaves the entry stale, not wrong. Not cached: view collections (their query may read any
+  count SQL and parameters (the rule's, so the caller's id), valid while the generations
+  they were counted at are current, and at most 5 s. Each collection has a generation, and an
+  entry holds those of the collections its SQL reads (its own, and those its rule and filter
+  join), so a busy collection doesn't drop the totals of the others. A collection's generation
+  moves on every change any instance or program makes to it (the new outbox events the poller
+  reads, which `changed` notifications wake it for), and at once on this instance's own
+  commits (`Hooks::committed`, auth updates). The generation of all data moves on changes that
+  don't say where: collection changes, restores and imports, SQL a hook ran in a transaction,
+  and SQL the triggers don't see (the SQL console, and `TRUNCATE` from hooks), which the other
+  instances hear of by a `counts` notification. They're read before counting, so a write
+  committed during the count leaves the entry stale, not wrong. Not cached: view collections (their query may read any
   table), counts touching a view, and SQL that depends on the request's time (`@now` and the
   other date macros, `strftime()`: `Params::time_dependent`). Bounded to 4,096 entries and 8 KiB
   keys.

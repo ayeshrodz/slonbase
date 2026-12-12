@@ -657,7 +657,16 @@ impl Hooks {
         if !changes.is_empty() {
             // here at once (the poller delivers the events); the other instances hear of it
             // through the announcer
-            crate::realtime::written(core);
+            // (a deleted account's OAuth2 links go with it, with no change of their own)
+            let links = changes
+                .iter()
+                .any(|c| c.action == crate::realtime::Action::Delete && c.collection.is_auth());
+            crate::realtime::written_to(
+                core,
+                changes.iter().map(|c| c.collection.id.as_str()).chain(
+                    links.then_some(crate::collections::system::EXTERNAL_AUTHS_COLLECTION_ID),
+                ),
+            );
         }
         let hooks = core.hooks.clone();
         let changes: Vec<Change> = changes

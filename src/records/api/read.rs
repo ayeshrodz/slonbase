@@ -86,7 +86,17 @@ pub async fn list(
             .any(|v| v.is_view() && where_sql.contains(&table_ref(&v.name))))
     .then(|| crate::count_cache::CountCache::key(&count_sql, &count_params.0))
     .flatten();
-    let generation = core.counts.generation();
+    // the collections the count reads: its own, and the ones its rule and filter join
+    let read = std::iter::once(c.id.clone())
+        .chain(
+            registry
+                .all()
+                .iter()
+                .filter(|o| o.id != c.id && where_sql.contains(&table_ref(&o.name)))
+                .map(|o| o.id.clone()),
+        )
+        .collect::<Vec<_>>();
+    let stamp = core.counts.stamp(&read);
     let cached = count_key.as_deref().and_then(|key| core.counts.get(key));
 
     let client = core
@@ -118,7 +128,7 @@ pub async fn list(
             .map_err(db_error)?;
             let total = count.get::<_, i64>(0);
             if let Some(key) = count_key {
-                core.counts.put(key, generation, total);
+                core.counts.put(key, read, stamp, total);
             }
             (rows, total)
         }
