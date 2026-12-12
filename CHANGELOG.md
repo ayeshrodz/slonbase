@@ -70,17 +70,16 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- **`onSettingsReload` runs once for each change (#320).** The instance that saved the
-  settings ran the hooks twice, the second time on hearing its own notice, and every instance
-  ran them again each minute when it read the settings anew. They now run when the settings
-  differ from the ones held, and after a save through the instance.
-
 - **A hook transaction that times out in a nested save answers the timeout (#303).** When a
   model hook's own `$app.save` inside `$app.runInTransaction` ran out of `hooks.db_wait_seconds`
   before the outer save did, the outer save failed on the transaction the timeout had just ended,
   and the call answered a generic 500 instead of the error that names `hooks.db_wait_seconds`.
   A call that fails after a timeout ended its transaction now answers that timeout.
 
+- **`onSettingsReload` runs once for each change (#320).** The instance that saved the
+  settings ran the hooks twice, the second time on hearing its own notice, and every instance
+  ran them again each minute when it read the settings anew. They now run when the settings
+  differ from the ones held, and after a save through the instance.
 - **A hook transaction that timed out behind PgBouncer is ended through the direct connection
   (#301).** When a `$app.runInTransaction` passed `hooks.db_wait_seconds`, its session was ended
   from a new connection to `database.url`. Behind a full pooler, often the reason the transaction
