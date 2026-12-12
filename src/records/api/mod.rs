@@ -536,6 +536,22 @@ fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> Api
 
 /// `DELETE /api/collections/{collection}/truncate` (superusers): deletes every record,
 /// with the same cascades, realtime events and file cleanup as deleting them one by one.
+/// A truncate that nothing has to see record by record ([`cascade::deleted_in_bulk`]): one
+/// statement, then the deleted records' files (only theirs: a record written meanwhile, to a
+/// file field added on another instance, keeps its own).
+async fn truncate_in_bulk(
+    core: &Arc<Core>,
+    tx: Transaction<'_>,
+    c: &Collection,
+) -> Result<Response, ApiError> {
+    let ids = cascade::delete_in_bulk(&tx, c, "true", &[]).await?;
+    tx.commit().await.map_err(db_error)?;
+    write::deleted_from(core, [c.id.as_str()]);
+    let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
+    files::remove_deleted(core, &records).await;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 pub async fn truncate(
     State(app): State<Arc<App>>,
     Path(collection): Path<String>,
@@ -572,6 +588,10 @@ pub async fn truncate(
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await
         .map_err(db_error)?;
+    // nothing to do record by record (no hook, no relation to the collection): one statement
+    if cascade::deleted_in_bulk(&core, &registry, &c) {
+        return truncate_in_bulk(&core, tx, &c).await;
+    }
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
@@ -588,6 +608,8 @@ pub async fn truncate(
     }
     walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
+    // (the cascades deleted in bulk report no change)
+    write::deleted_from(&core, walk.visited.iter().map(|(c, _)| c.as_str()));
     Hooks::committed(&core, walk.changes);
 
     files::remove_deleted(&core, &walk.visited).await;

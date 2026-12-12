@@ -155,6 +155,10 @@ impl FileEffects {
                 Err(err)
             }
             Ok(value) => {
+                if !self.deleted_records.is_empty() {
+                    // (cascades deleted in bulk report no change)
+                    deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
+                }
                 for (collection_id, record_id, names) in &self.replaced {
                     files::remove_replaced(core, collection_id, record_id, names).await;
                 }
@@ -173,6 +177,22 @@ impl FileEffects {
             }
         }
     }
+}
+
+/// Drops the cached totals of the collections (ids) records were deleted from, and of the
+/// OAuth2 links, which go with the accounts.
+pub(super) fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>) {
+    let registry = core.registry();
+    let collections: std::collections::BTreeSet<&str> = collections.into_iter().collect();
+    let links = collections
+        .iter()
+        .any(|id| registry.get(id).is_some_and(|c| c.is_auth()));
+    crate::realtime::written_to(
+        core,
+        collections
+            .into_iter()
+            .chain(links.then_some(crate::collections::system::EXTERNAL_AUTHS_COLLECTION_ID)),
+    );
 }
 
 pub(super) async fn transaction(

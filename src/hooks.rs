@@ -757,6 +757,16 @@ impl Hooks {
         });
     }
 
+    /// Whether a hook sees the deletes of `c`'s records (before, while or after they run, or
+    /// when they fail).
+    pub(crate) fn see_deletes(&self, c: &Collection) -> bool {
+        use crate::realtime::Action;
+        self.on_record_delete.has_handlers(Some(c))
+            || self.on_record_delete_execute.has_handlers(Some(c))
+            || self.after_hook(Action::Delete).has_handlers(Some(c))
+            || self.error_hook(Action::Delete).has_handlers(Some(c))
+    }
+
     fn error_hook(&self, action: crate::realtime::Action) -> &Hook<RecordErrorEvent> {
         use crate::realtime::Action;
         match action {
