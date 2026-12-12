@@ -305,7 +305,8 @@ impl LogContext {
 /// out of the request log.
 const SECRET_PARAMS: &[&str] = &["token", "code", "state"];
 
-/// The URL as logged: secret query values replaced.
+/// The URL as logged: secret query values replaced. Keys are decoded before they are compared,
+/// as the query extractor does: `%74oken` carries a token too.
 fn redact_url(url: &str) -> String {
     let Some((path, query)) = url.split_once('?') else {
         return url.to_string();
@@ -313,7 +314,11 @@ fn redact_url(url: &str) -> String {
     let query: Vec<String> = query
         .split('&')
         .map(|pair| match pair.split_once('=') {
-            Some((key, value)) if !value.is_empty() && SECRET_PARAMS.contains(&key) => {
+            Some((key, value))
+                if !value.is_empty()
+                    && form_urlencoded::parse(key.as_bytes())
+                        .any(|(name, _)| SECRET_PARAMS.contains(&name.as_ref())) =>
+            {
                 format!("{key}=REDACTED")
             }
             _ => pair.to_string(),
@@ -775,6 +780,12 @@ mod tests {
             super::redact_url("/api/oauth2-redirect?code=abc&state=xyz"),
             "/api/oauth2-redirect?code=REDACTED&state=REDACTED"
         );
+        // keys are compared as the query extractor reads them
+        assert_eq!(
+            super::redact_url("/api/files/c/r/a.png?%74oken=eyJhbGci.x.y&to%6Ben=z"),
+            "/api/files/c/r/a.png?%74oken=REDACTED&to%6Ben=REDACTED"
+        );
+        assert_eq!(super::redact_url("/x?+token=a&t=%74"), "/x?+token=a&t=%74");
         assert_eq!(super::redact_url("/api/health"), "/api/health");
         assert_eq!(super::redact_url("/x?token="), "/x?token=");
     }

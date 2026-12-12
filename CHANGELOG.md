@@ -88,6 +88,8 @@ changes, listed in its **Upgrading** section.
   session is ended through it, or through `database.url` when its role may not end it. A
   `listen_url` that isn't a usable URL now stops the start with an error, where the listener
   only logged it and retried.
+- **A file token sent under a percent-encoded key is kept out of the request log (#323).**
+  `?%74oken=...` was served like `?token=...`, and logged with the token in clear.
 - **A project restart that takes longer than 30 seconds goes on starting (#304).** The restart
   waited for the new app's start for 30 seconds and then dropped it, so a project whose start was
   slow (a long migration, a database that answered late) stayed "starting" (503) until the next
@@ -98,6 +100,10 @@ changes, listed in its **Upgrading** section.
   delivered shortly after the commit, so a topic added in between received the earlier write.
   A new topic now gets what commits after it was subscribed, as in PocketBase; topics the
   client already had are unaffected.
+- **What a backup or restore cut short by a crash left behind is removed (#322).** A killed
+  process left its scratch folder, with a full copy of the data, in the backups directory for
+  good. Such folders, and the files a restore staged beside the storage directory, are now
+  removed at startup and before the next backup or restore.
 - **A record made again with the id of one just deleted keeps its files (#300).** The files of a
   deleted record are removed after the delete commits, except the ones a record there by then
   names. A create with the same id that stored its upload before that read and committed after it

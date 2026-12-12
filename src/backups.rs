@@ -121,14 +121,22 @@ pub fn storage(core: &Core) -> Storage {
     }
 }
 
-/// A scratch directory next to the backups, removed when dropped.
+/// The scratch folders of a backup or a restore, which hold the backup lock while they use them.
+const SCRATCH_PREFIX: &str = ".tmp-";
+/// The scratch folders of uploads, which don't.
+const UPLOAD_PREFIX: &str = ".upload-";
+/// How long an upload's folder has to go untouched before it counts as left behind.
+const UPLOAD_ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// A scratch directory next to the backups, removed when dropped (not when the process is
+/// killed: [`remove_leftovers`] does that later).
 struct TempDir(PathBuf);
 
 impl TempDir {
-    async fn new(core: &Core) -> Result<Self> {
+    async fn new(core: &Core, prefix: &str) -> Result<Self> {
         let path = core
             .backups_dir
-            .join(format!(".tmp-{}", crate::ids::random_id(12)));
+            .join(format!("{prefix}{}", crate::ids::random_id(12)));
         tokio::fs::create_dir_all(&path)
             .await
             .with_context(|| format!("failed to create {}", path.display()))?;
@@ -204,6 +212,110 @@ async fn lock(core: &Core) -> Result<Locks<'_>, BackupError> {
 }
 
 // ---------------------------------------------------------------------------
+// leftovers
+
+/// The scratch folders a backup, a restore or an upload left behind: it was cut short without
+/// running its cleanup (the process was killed). Those of a backup or restore are only left
+/// over when nothing holds the backup lock.
+async fn leftovers(core: &Core) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (path, name) in folders(&core.backups_dir).await {
+        if name.starts_with(SCRATCH_PREFIX)
+            || (name.starts_with(UPLOAD_PREFIX) && abandoned(&path).await)
+        {
+            found.push(path);
+        }
+    }
+    // the files a restore put beside the storage directory and never swapped in. (Not the
+    // `-before-restore-` folder: after a crash between the two renames of the swap it holds
+    // the only copy of the files.)
+    let storage = core.local_storage_path();
+    if let Some(parent) = storage.parent() {
+        let prefix = beside_prefix(storage, "restoring");
+        let staged = folders(parent).await.into_iter();
+        found.extend(
+            staged
+                .filter(|(_, name)| name.starts_with(&prefix))
+                .map(|(path, _)| path),
+        );
+    }
+    found
+}
+
+/// The folders in `dir`, with their names (none if it can't be read).
+async fn folders(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return found;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_type().await.is_ok_and(|t| t.is_dir()) {
+            if let Ok(name) = entry.file_name().into_string() {
+                found.push((entry.path(), name));
+            }
+        }
+    }
+    found
+}
+
+/// Whether nothing in an upload's folder was written for [`UPLOAD_ABANDONED_AFTER`]. (A folder
+/// that can't be read is kept.)
+async fn abandoned(folder: &Path) -> bool {
+    let mut paths = vec![folder.to_path_buf()];
+    let Ok(mut entries) = tokio::fs::read_dir(folder).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        paths.push(entry.path());
+    }
+    for path in paths {
+        let age = tokio::fs::metadata(&path)
+            .await
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
+        if age.is_none_or(|age| age < UPLOAD_ABANDONED_AFTER) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Removes the [`leftovers`]. Only with the backup lock held: it keeps off the folders a
+/// backup or restore is using, here or on another instance that shares the directory.
+async fn remove_leftovers(core: &Core) {
+    for path in leftovers(core).await {
+        match tokio::fs::remove_dir_all(&path).await {
+            Ok(()) => tracing::info!(
+                path = %path.display(),
+                "removed what an interrupted backup or restore left behind"
+            ),
+            Err(err) => tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to remove what an interrupted backup or restore left behind"
+            ),
+        }
+    }
+}
+
+/// [`remove_leftovers`] when the server starts. The lock is only taken when there is something
+/// to remove; while a backup or restore holds it, that one removes them.
+pub(crate) async fn remove_leftovers_at_start(core: &Core) {
+    if leftovers(core).await.is_empty() {
+        return;
+    }
+    match lock(core).await {
+        Ok(locks) => {
+            remove_leftovers(core).await;
+            locks.release().await;
+        }
+        Err(BackupError::Busy) => {}
+        Err(err) => tracing::warn!(error = %err, "failed to lock for removing leftovers"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // creating
 
 async fn copy_out(tx: &Transaction<'_>, sql: &str, path: &Path) -> Result<()> {
@@ -270,6 +382,7 @@ async fn create_unhooked(core: &Core, name: &str) -> Result<(), BackupError> {
         )));
     }
     let locks = lock(core).await?;
+    remove_leftovers(core).await;
     let result = create_locked(core, name, &target).await;
     locks.release().await;
     result.map_err(BackupError::Other)
@@ -277,7 +390,7 @@ async fn create_unhooked(core: &Core, name: &str) -> Result<(), BackupError> {
 
 async fn create_locked(core: &Core, name: &str, target: &Storage) -> Result<()> {
     let started = std::time::Instant::now();
-    let tmp = TempDir::new(core).await?;
+    let tmp = TempDir::new(core, SCRATCH_PREFIX).await?;
     tokio::fs::create_dir_all(tmp.0.join("db")).await?;
 
     let mut client = core
@@ -741,6 +854,7 @@ async fn restore_unhooked(
     }
     let source = storage(core);
     let locks = lock(core).await?;
+    remove_leftovers(core).await;
     let result = restore_locked(core, name, &source, identity).await;
     locks.release().await;
     result
@@ -753,7 +867,7 @@ async fn restore_locked(
     identity: RestoreIdentity,
 ) -> Result<(), BackupError> {
     let started = std::time::Instant::now();
-    let tmp = TempDir::new(core).await?;
+    let tmp = TempDir::new(core, SCRATCH_PREFIX).await?;
     let archive = tmp.0.join("archive.zip");
     {
         let object = source
@@ -973,7 +1087,18 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     Ok(())
 }
 
-/// Swaps the local storage directory for the restored files.
+/// The start of the names of the folders [`beside`] makes for `what`.
+fn beside_prefix(target: &Path, what: &str) -> String {
+    let name = target.file_name().and_then(|n| n.to_str());
+    format!(".{}-{what}-", name.unwrap_or("storage"))
+}
+
+/// A new name next to `target` (on the same file system), for a restore to move files to.
+fn beside(target: &Path, what: &str) -> PathBuf {
+    let id = crate::ids::random_id(8);
+    target.with_file_name(format!("{}{id}", beside_prefix(target, what)))
+}
+
 /// Puts the restored files beside the storage directory (same file system), ready to be swapped
 /// in: renamed when possible, else copied.
 async fn stage_local_files(core: &Core, restored: &Path) -> Result<PathBuf> {
@@ -981,14 +1106,7 @@ async fn stage_local_files(core: &Core, restored: &Path) -> Result<PathBuf> {
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let staged = target.with_file_name(format!(
-        ".{}-restoring-{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("storage"),
-        crate::ids::random_id(8)
-    ));
+    let staged = beside(&target, "restoring");
     if !tokio::fs::try_exists(restored).await? {
         tokio::fs::create_dir_all(&staged).await?;
         return Ok(staged);
@@ -1024,14 +1142,7 @@ async fn swap_in_local_files(core: &Core, restored: &Path) -> Result<()> {
 /// back, so a failed restore never leaves the installation without its files.
 async fn swap_dirs(target: &Path, restored: &Path) -> Result<()> {
     let target = target.to_path_buf();
-    let old = target.with_file_name(format!(
-        ".{}-before-restore-{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("storage"),
-        crate::ids::random_id(8)
-    ));
+    let old = beside(&target, "before-restore");
     let had_files = tokio::fs::try_exists(&target).await?;
     if had_files {
         tokio::fs::rename(&target, &old)
@@ -1296,7 +1407,9 @@ pub async fn upload(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let tmp = TempDir::new(&core).await.map_err(ApiError::internal)?;
+    let tmp = TempDir::new(&core, UPLOAD_PREFIX)
+        .await
+        .map_err(ApiError::internal)?;
     let path = tmp.0.join("upload.zip");
     let mut name = None;
     while let Some(mut field) = multipart
