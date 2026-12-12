@@ -1108,3 +1108,77 @@ async fn a_crafted_backup_is_refused_before_anything_is_replaced() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// What a killed backup, restore or upload leaves behind, as folders with a file in them.
+fn leave_behind(dir: &std::path::Path, names: &[&str]) -> Vec<std::path::PathBuf> {
+    let leave = |name: &&str| {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("data"), b"x").unwrap();
+        folder
+    };
+    names.iter().map(leave).collect()
+}
+
+/// Dates a folder and its file a week back.
+fn age(folder: &std::path::Path) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    for path in [folder.join("data"), folder.to_path_buf()] {
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(then).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn leftover_scratch_folders_are_removed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let backups = dir.path().join("backups");
+    let crashed = |n: u32| {
+        let mut left = leave_behind(&backups, &[&format!(".tmp-crashed{n}")]);
+        left.extend(leave_behind(
+            dir.path(),
+            &[&format!(".storage-restoring-{n}")],
+        ));
+        left
+    };
+
+    // the next backup removes them
+    let left = crashed(1);
+    let kept = leave_behind(dir.path(), &[".storage-before-restore-1"]);
+    let uploads = leave_behind(&backups, &[".upload-running", ".upload-crashed"]);
+    age(&uploads[1]);
+    let auth = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/backups",
+        &[("authorization", auth.as_str())],
+        Some(json!({ "name": "after.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    for folder in left.iter().chain([&uploads[1]]) {
+        assert!(!folder.exists(), "{}", folder.display());
+    }
+    // an upload that may still be running, and the only copy of files a swap may have left
+    assert!(uploads[0].exists());
+    assert!(kept[0].exists());
+
+    // and so does the next start
+    let left = crashed(2);
+    let restarted = new_app(&dir.path().join("config.toml"), Some(tdb.url.clone()));
+    restarted.bootstrap().await.unwrap();
+    for _ in 0..200 {
+        if left.iter().all(|folder| !folder.exists()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    for folder in &left {
+        assert!(!folder.exists(), "{}", folder.display());
+    }
+    tdb.drop_db().await;
+}

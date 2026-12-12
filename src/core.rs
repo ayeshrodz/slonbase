@@ -218,6 +218,8 @@ impl Core {
             crate::logs::capture_app_logs(&core.logs);
         }
         realtime::spawn_listener(&core, url.to_string(), config.database.clone());
+        let swept = core.clone();
+        tokio::spawn(async move { crate::backups::remove_leftovers_at_start(&swept).await });
         core.hooks.ready(&core).await;
         crate::settings::reloaded(&core);
         // the stored templates and automations are checked against today's rules, and what is
