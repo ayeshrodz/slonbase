@@ -7,11 +7,15 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use common::*;
 use slonbase::app::App;
+use slonbase::server;
 
 async fn call(
     app: &Arc<App>,
@@ -207,6 +211,45 @@ async fn cached_totals_stay_exact() {
     tdb.drop_db().await;
 }
 
+/// Waits until the instance has handled the notices sent so far. Creating a collection makes it
+/// send itself one, and reloading on it drops every cached total, so one still on its way would
+/// drop what a test just cached. Notices are handled in order, and an `oauth2:` one is passed on
+/// to the realtime client it names, touching no total: when it arrives, the earlier ones are
+/// behind.
+async fn notices_handled(app: &Arc<App>, database: &tokio_postgres::Client) {
+    let open = Request::get("/api/realtime").body(Body::empty()).unwrap();
+    let response = server::router(app.clone()).oneshot(open).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body();
+    let mut received = String::new();
+    while !received.contains("\n\n") {
+        let frame = stream.frame().await.expect("PB_CONNECT").unwrap();
+        received.push_str(&String::from_utf8_lossy(frame.data_ref().unwrap()));
+    }
+    let data = received.lines().find_map(|l| l.strip_prefix("data:"));
+    let connected: Value = serde_json::from_str(data.unwrap()).unwrap();
+    let id = connected["clientId"].as_str().unwrap();
+    let body = json!({ "clientId": id, "subscriptions": ["@oauth2"] });
+    let (status, res) = call(app, None, "POST", "/api/realtime", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    let notice = format!("oauth2:{}", json!({ "state": id }));
+    // (sent again until it arrives: one sent before the instance listens is lost)
+    for _ in 0..100 {
+        database
+            .execute("SELECT pg_notify('slonbase', $1)", &[&notice])
+            .await
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_millis(100), stream.frame()).await;
+        if let Ok(Some(Ok(frame))) = next {
+            if String::from_utf8_lossy(frame.data_ref().unwrap()).contains("@oauth2") {
+                return;
+            }
+        }
+    }
+    panic!("the instance handled no notice");
+}
+
 /// A write to one collection keeps the cached totals of the others, and drops those of the
 /// lists whose rule reads it. (Rows inserted with the realtime triggers off are changes nothing
 /// reports, so a total that doesn't count them is one served from the cache.)
@@ -252,15 +295,6 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
             res["totalItems"].as_i64().unwrap()
         }
     };
-    let (status, other) = call(
-        &app,
-        None,
-        "POST",
-        "/api/collections/others/records",
-        Some(json!({ "title": "x" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{other}");
     let client = tdb.pool().get().await.unwrap();
     let silently = |sql: String| {
         let client = &client;
@@ -274,13 +308,19 @@ async fn a_write_drops_only_the_totals_that_read_its_collection() {
         }
     };
 
+    // (no event for this record: the poller would drop the totals that read `others` when it
+    // got to it, which may be late)
+    silently("INSERT INTO slonbase.others (id, title) VALUES ('silent000000003', 'x')".into())
+        .await;
+    notices_handled(&app, &client).await;
+
     assert_eq!(list_total("notes").await, 0);
     assert_eq!(list_total("linked").await, 0);
     silently("INSERT INTO slonbase.notes (id, title) VALUES ('silent000000001', 'n')".into()).await;
-    silently(format!(
-        "INSERT INTO slonbase.linked (id, rel) VALUES ('silent000000002', '{}')",
-        other["id"].as_str().unwrap()
-    ))
+    silently(
+        "INSERT INTO slonbase.linked (id, rel) VALUES ('silent000000002', 'silent000000003')"
+            .into(),
+    )
     .await;
     assert_eq!(list_total("notes").await, 0, "served from the cache");
     assert_eq!(list_total("linked").await, 0, "served from the cache");
