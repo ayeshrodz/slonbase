@@ -444,3 +444,53 @@ async fn a_long_cascade_in_one_statement_passes_the_statement_limit() {
     );
     tdb.drop_db().await;
 }
+
+/// A truncate in one statement removes the folders of the records it deleted, not the whole
+/// collection's: a record written after it (to a field added meanwhile, maybe on another
+/// instance) keeps its files.
+#[tokio::test]
+async fn a_bulk_truncate_removes_only_the_deleted_records_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let (status, notes) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "notes", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{notes}");
+    let id = notes["id"].as_str().unwrap();
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("INSERT INTO slonbase.notes (id, title) VALUES ('note00000000001', 'a')")
+        .await
+        .unwrap();
+    let root = dir.path().join("storage").join(id);
+    for record in ["note00000000001", "note00000000002"] {
+        std::fs::create_dir_all(root.join(record)).unwrap();
+        std::fs::write(root.join(record).join("a.txt"), b"x").unwrap();
+    }
+
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/notes/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert!(
+        !root.join("note00000000001").exists(),
+        "the deleted record's files go"
+    );
+    assert!(
+        root.join("note00000000002/a.txt").exists(),
+        "a record the truncate didn't delete keeps its files"
+    );
+    tdb.drop_db().await;
+}

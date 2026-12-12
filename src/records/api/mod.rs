@@ -537,30 +537,18 @@ fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> Api
 /// `DELETE /api/collections/{collection}/truncate` (superusers): deletes every record,
 /// with the same cascades, realtime events and file cleanup as deleting them one by one.
 /// A truncate that nothing has to see record by record ([`cascade::deleted_in_bulk`]): one
-/// statement, then the files.
+/// statement, then the deleted records' files (only theirs: a record written meanwhile, to a
+/// file field added on another instance, keeps its own).
 async fn truncate_in_bulk(
     core: &Arc<Core>,
     tx: Transaction<'_>,
     c: &Collection,
 ) -> Result<Response, ApiError> {
-    let has_files = |c: &Collection| {
-        c.fields
-            .iter()
-            .any(|f| matches!(f.kind, FieldKind::File(_)))
-    };
-    let ids = cascade::delete_in_bulk(&tx, c, "true", &[], has_files(c)).await?;
+    let ids = cascade::delete_in_bulk(&tx, c, "true", &[]).await?;
     tx.commit().await.map_err(db_error)?;
     write::deleted_from(core, [c.id.as_str()]);
-    // (the collection as it is now: one that was given a file field meanwhile may have a new
-    // record's file in its folder)
-    let now = core.registry().get(&c.id).cloned();
-    if now.as_deref().is_some_and(has_files) || has_files(c) {
-        let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
-        files::remove_deleted(core, &records).await;
-    } else if let Err(err) = core.storage().delete_prefix(&c.id).await {
-        // (no file field: no record names a file, so the collection's folder goes at once)
-        tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
-    }
+    let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
+    files::remove_deleted(core, &records).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
