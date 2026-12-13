@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Upsert by a unique key (#343).** `PUT /api/collections/{collection}/records` updates or
+  creates a record, on its own as in a batch, and `?onConflict=sku` matches by the fields of a
+  unique index rather than by `id`, under the update or create rule and hooks.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas

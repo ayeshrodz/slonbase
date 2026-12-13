@@ -1,0 +1,174 @@
+//! What an upsert matches on: the record's `id`, or with `?onConflict=` the fields of a
+//! unique index (`sku`, `email`, `externalId`).
+//!
+//! The record found by them is updated, and one is created when there is none, as an update or
+//! a create request would: their rules, hooks and events. An upsert by key holds a
+//! transaction lock on the key, so two of the same key don't both create.
+
+use serde_json::{Map, Value};
+
+use crate::collections::indexes::{Expression, Index, Pred};
+use crate::collections::model::{Collection, Field, Storage};
+use crate::error::ApiError;
+use crate::filter::{Params, quote_ident};
+
+/// The first of the two numbers of an upsert's advisory lock ("upsr").
+const LOCK_SPACE: i32 = 0x7570_7372;
+
+/// The fields an upsert matches on, and whether each ignores case.
+pub struct ConflictKey<'a> {
+    fields: Vec<(&'a Field, bool)>,
+}
+
+/// The values of a [`ConflictKey`] in one request's body.
+pub struct KeyValues {
+    /// What the lock is on: the collection and the values.
+    lock: String,
+    condition: String,
+    params: Params,
+}
+
+fn refused(message: impl Into<String>) -> ApiError {
+    ApiError::bad_request(message)
+}
+
+impl<'a> ConflictKey<'a> {
+    /// `raw` is the `onConflict` parameter: field names separated by commas.
+    pub fn parse(c: &'a Collection, raw: &str, superuser: bool) -> Result<Self, ApiError> {
+        let mut fields: Vec<&Field> = Vec::new();
+        for name in raw.split(',').map(str::trim) {
+            let field = c
+                .field(name)
+                .filter(|f| !f.is_secret() && (!f.hidden || superuser))
+                .filter(|f| matches!(f.storage(), Storage::Text | Storage::Number))
+                .ok_or_else(|| {
+                    refused(format!("onConflict: {name:?} isn't a field to match on."))
+                })?;
+            if !fields.iter().any(|f| f.name == field.name) {
+                fields.push(field);
+            }
+        }
+        if let [field] = fields.as_slice()
+            && field.is_primary_key()
+        {
+            return Ok(Self {
+                fields: vec![(field, false)],
+            });
+        }
+        c.indexes
+            .iter()
+            .filter_map(|raw| Index::parse(raw).ok())
+            .find_map(|index| covered(&index, &fields))
+            .map(|fields| Self { fields })
+            .ok_or_else(|| {
+                refused(format!(
+                    "onConflict: {raw:?} needs a unique index on exactly those fields."
+                ))
+            })
+    }
+
+    /// The key's values in `body`, each of which must be there and not empty.
+    pub fn values(&self, c: &Collection, body: &Map<String, Value>) -> Result<KeyValues, ApiError> {
+        let mut params = Params::default();
+        let mut conditions = Vec::new();
+        let mut seen = vec![c.id.clone()];
+        for (field, nocase) in &self.fields {
+            let value = body.get(&field.name);
+            let value = match (field.storage(), value) {
+                (Storage::Text, Some(Value::String(s))) if !s.is_empty() => Some(s.clone()),
+                (Storage::Number, Some(Value::Number(n))) => Some(n.to_string()),
+                (Storage::Number, Some(Value::String(s))) => s
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| n.to_string()),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                refused(format!(
+                    "onConflict: the body needs a value for {:?}.",
+                    field.name
+                ))
+            })?;
+            seen.push(if *nocase {
+                value.to_lowercase()
+            } else {
+                value.clone()
+            });
+            let column = quote_ident(&field.name);
+            let param = params.push(value);
+            conditions.push(match (field.storage(), nocase) {
+                (Storage::Number, _) => format!("{column} = ({param})::double precision"),
+                (_, true) => format!("lower({column}) = lower({param})"),
+                (_, false) => format!("{column} = {param}"),
+            });
+        }
+        Ok(KeyValues {
+            lock: Value::from(seen).to_string(),
+            condition: conditions.join(" AND "),
+            params,
+        })
+    }
+}
+
+/// The index's fields (and whether each ignores case), if it is a unique index that says no
+/// two records have the same values of exactly `fields`.
+fn covered<'a>(index: &Index, fields: &[&'a Field]) -> Option<Vec<(&'a Field, bool)>> {
+    if !index.unique || index.columns.len() != fields.len() {
+        return None;
+    }
+    let found = index
+        .columns
+        .iter()
+        .map(|column| {
+            let lower = match column.expression {
+                Expression::Column => column.nocase,
+                Expression::Lower => true,
+                _ => return None,
+            };
+            fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(&column.name))
+                .map(|f| (*f, lower))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // a partial index only tells of the rows it covers: one that leaves out empty values of
+    // the key is enough, as an upsert's values aren't empty
+    let skips_empty = |predicate: &[Pred]| {
+        matches!(predicate, [Pred::Column(c), Pred::Op("!=" | "<>"), Pred::Text(t)]
+            if t.is_empty() && fields.iter().any(|f| f.name.eq_ignore_ascii_case(c)))
+    };
+    index
+        .predicate
+        .as_deref()
+        .is_none_or(skips_empty)
+        .then_some(found)
+}
+
+impl KeyValues {
+    /// The id of the record with these values, if there is one. Holds the key's lock until the
+    /// transaction ends.
+    pub async fn find(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        c: &Collection,
+    ) -> Result<Option<String>, ApiError> {
+        let internal = |e: tokio_postgres::Error| ApiError::internal(e.into());
+        tx.execute(
+            "SELECT pg_advisory_xact_lock($1, hashtext($2))",
+            &[&LOCK_SPACE, &self.lock],
+        )
+        .await
+        .map_err(internal)?;
+        let sql = format!(
+            "SELECT \"id\" FROM {} WHERE {} LIMIT 1",
+            crate::collections::schema::table_ref(&c.name),
+            self.condition
+        );
+        let row = tx
+            .query_typed(&sql, &self.params.typed())
+            .await
+            .map_err(internal)?;
+        Ok(row.first().map(|r| r.get(0)))
+    }
+}

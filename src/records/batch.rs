@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -21,6 +21,7 @@ use super::txtask::TxHandle;
 
 use super::api::{WriteContext, create_in, delete_in, update_in};
 use super::files::{RecordBody, Upload};
+use super::upsert::ConflictKey;
 use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::model::{Collection, RuleAction};
@@ -57,6 +58,8 @@ struct SubRequest {
     headers: HeaderMap,
     body: Map<String, Value>,
     uploads: Vec<Upload>,
+    /// `batch` for a batch's requests, `default` for an upsert on its own.
+    context: RequestContext,
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -176,6 +179,7 @@ fn parse(
         headers,
         body,
         uploads: own_uploads,
+        context: RequestContext::Batch,
     })
 }
 
@@ -363,71 +367,19 @@ async fn run_batch(
         requests.push(request);
     }
 
-    let (tx, effects, worker) = TxHandle::start(core);
-
-    // a batch that deletes superusers takes the owners lock before anything else it does, so
-    // it never holds a row another change to the owners waits for while it waits for the
-    // lock, and the wait for it (up to 30 seconds, and then a conflict) is not under the
-    // batch's own timeout
-    let deletes_superusers = requests
-        .iter()
-        .any(|r| matches!(r.action, Action::Delete(_)) && r.collection.is_superusers());
-    let locked = if deletes_superusers {
-        tx.run(|tx, _| Box::pin(async move { crate::roles::lock_owners_in(tx).await }))
-            .await
-    } else {
-        Ok(())
-    };
-
-    let timeout = Duration::from_secs(timeout_secs.max(1));
-    let outcome = match locked {
-        Err(e) => Err(e),
-        Ok(()) => {
-            let run = async {
-                let mut done = Vec::with_capacity(requests.len());
-                for (i, request) in requests.into_iter().enumerate() {
-                    let item = run_request(core, &registry, auth, &tx, request, from_form)
-                        .await
-                        .map_err(|e| failed_at(i, e))?;
-                    done.push(item);
-                }
-                Ok(done)
-            };
-            match tokio::time::timeout(timeout, run).await {
-                Ok(outcome) => outcome,
-                Err(_) => Err(ApiError::bad_request(
-                    "Batch transaction failed: the batch took too long.",
-                )),
-            }
-        }
-    };
-    // the commit isn't under the timeout: once it is sent, its outcome is awaited (a batch
-    // that committed is never reported as timed out, and the lock above is held until then)
-    let outcome = match outcome {
-        Ok(done) => {
-            async {
-                tx.commit().await?;
-                Ok(done)
-            }
-            .await
-        }
-        Err(e) => Err(e),
-    };
-    let commit = tx.commit_watch();
-    // without a commit, the transaction rolls back when its task ends
-    drop(tx);
-    if outcome.is_err() {
-        worker.abort();
-    }
-    let _ = worker.await;
-    // (COMMIT was sent and no answer came: the records may be committed, so the files they
-    // refer to stay, and nothing is announced as failed)
-    let outcome = match outcome {
-        Err(err) if commit.lost() => return Err(err),
-        other => other,
-    };
-    let effects = std::mem::take(&mut *effects.lock().await);
-    let done = effects.settle(core, outcome).await?;
+    let done = transact(
+        core,
+        &registry,
+        auth,
+        requests,
+        from_form,
+        Some(Duration::from_secs(timeout_secs.max(1))),
+    )
+    .await
+    .map_err(|failed| match *failed {
+        (Some(index), e) => failed_at(index, e),
+        (None, e) => e,
+    })?;
 
     let mut results = Vec::with_capacity(done.len());
     for Done {
@@ -465,6 +417,140 @@ async fn run_batch(
     Ok(Value::Array(results))
 }
 
+/// Runs requests in one transaction: all of them apply, or none does. An error says which
+/// request it is of, if it is of one.
+async fn transact(
+    core: &Arc<Core>,
+    registry: &Arc<Registry>,
+    auth: &RequestAuth,
+    requests: Vec<SubRequest>,
+    from_form: bool,
+    timeout: Option<Duration>,
+) -> Result<Vec<Done>, Box<(Option<usize>, ApiError)>> {
+    let (tx, effects, worker) = TxHandle::start(core);
+
+    // a batch that deletes superusers takes the owners lock before anything else it does, so
+    // it never holds a row another change to the owners waits for while it waits for the
+    // lock, and the wait for it (up to 30 seconds, and then a conflict) is not under the
+    // batch's own timeout
+    let deletes_superusers = requests
+        .iter()
+        .any(|r| matches!(r.action, Action::Delete(_)) && r.collection.is_superusers());
+    let locked = if deletes_superusers {
+        tx.run(|tx, _| Box::pin(async move { crate::roles::lock_owners_in(tx).await }))
+            .await
+    } else {
+        Ok(())
+    };
+
+    let outcome = match locked {
+        Err(e) => Err(Box::new((None, e))),
+        Ok(()) => {
+            let run = async {
+                let mut done = Vec::with_capacity(requests.len());
+                for (i, request) in requests.into_iter().enumerate() {
+                    let item = run_request(core, registry, auth, &tx, request, from_form)
+                        .await
+                        .map_err(|e| Box::new((Some(i), e)))?;
+                    done.push(item);
+                }
+                Ok(done)
+            };
+            match timeout {
+                None => run.await,
+                Some(timeout) => tokio::time::timeout(timeout, run)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(Box::new((
+                            None,
+                            ApiError::bad_request(
+                                "Batch transaction failed: the batch took too long.",
+                            ),
+                        )))
+                    }),
+            }
+        }
+    };
+    // the commit isn't under the timeout: once it is sent, its outcome is awaited (a batch
+    // that committed is never reported as timed out, and the lock above is held until then)
+    let outcome = match outcome {
+        Ok(done) => {
+            async {
+                tx.commit().await.map_err(|e| Box::new((None, e)))?;
+                Ok(done)
+            }
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    let commit = tx.commit_watch();
+    // without a commit, the transaction rolls back when its task ends
+    drop(tx);
+    if outcome.is_err() {
+        worker.abort();
+    }
+    let _ = worker.await;
+    // (COMMIT was sent and no answer came: the records may be committed, so the files they
+    // refer to stay, and nothing is announced as failed)
+    let outcome = match outcome {
+        Err(err) if commit.lost() => return Err(err),
+        other => other,
+    };
+    // (which request failed is kept aside while the effects are settled)
+    let mut failed = None;
+    let outcome = outcome.map_err(|e| {
+        let (index, e) = *e;
+        failed = index;
+        e
+    });
+    let effects = std::mem::take(&mut *effects.lock().await);
+    effects
+        .settle(core, outcome)
+        .await
+        .map_err(|e| Box::new((failed, e)))
+}
+
+/// `PUT /api/collections/{collection}/records`: a batch's upsert on its own.
+pub async fn upsert(
+    State(app): State<Arc<App>>,
+    Path(collection): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    mut input: RecordBody,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let registry = core.registry();
+    let c = super::api::find_collection(&registry, &collection)?;
+    input.normalize_form_values(&c);
+    let RecordBody {
+        data,
+        uploads,
+        _budget,
+        ..
+    } = input;
+    let request = SubRequest {
+        method,
+        collection: c,
+        action: Action::Upsert,
+        query,
+        headers,
+        body: data,
+        uploads,
+        context: RequestContext::Default,
+    };
+    let done = transact(&core, &registry, &auth, vec![request], false, None)
+        .await
+        .map_err(|failed| failed.1)?;
+    let Some(Done { query, event, .. }) = done.into_iter().next() else {
+        return Err(ApiError::internal(anyhow::anyhow!(
+            "the upsert did nothing"
+        )));
+    };
+    super::api::record_response(&core, event, &query, true).await
+}
+
 /// A request of the batch that went through.
 struct Done {
     query: HashMap<String, String>,
@@ -490,6 +576,7 @@ async fn run_request(
         headers,
         mut body,
         mut uploads,
+        context,
     } = request;
     if !auth.is_superuser() {
         crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
@@ -501,18 +588,32 @@ async fn run_request(
     crate::records::values::resolve_autogenerate(&c, &mut body);
     let mut request =
         super::api::request_info(&method, &query, &headers, Some(&body), auth, registry);
-    request.context = RequestContext::Batch;
+    request.context = context;
     let request = Arc::new(request);
-    // an upsert updates the record with the body's id, if it exists and the caller may update
-    // it: a record they may not update looks like one that isn't there (a create, with its
-    // own rule), so the upsert isn't a way to ask whether an id is taken
+    // an upsert updates the record with the body's id (or `onConflict` fields), if it exists
+    // and the caller may update it: a record they may not update looks like one that isn't
+    // there (a create, with its own rule), so the upsert isn't a way to ask what is there
     let action = match action {
         Action::Upsert => {
-            let id = body
+            let key = match query.get("onConflict") {
+                Some(raw) => {
+                    let key = ConflictKey::parse(&c, raw, auth.is_superuser())?;
+                    Some(key.values(&c, &body)?)
+                }
+                None => None,
+            };
+            let mut id = body
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            if let Some(key) = key {
+                let c = c.clone();
+                let found = tx
+                    .run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
+                    .await?;
+                id = found.unwrap_or_default();
+            }
             let exists = !id.is_empty()
                 && super::api::ensure_allowed(&c, RuleAction::Update, auth).is_ok()
                 && {
@@ -543,6 +644,10 @@ async fn run_request(
                     .await?
                 };
             if exists {
+                // the record keeps its id, whatever one the body came with
+                if query.contains_key("onConflict") {
+                    body.remove("id");
+                }
                 Action::Update(id)
             } else {
                 Action::Create

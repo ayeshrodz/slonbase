@@ -71,6 +71,8 @@ fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
     match (method.as_str(), rest) {
         ("GET", ["records"]) => &["list"],
         ("POST", ["records"]) => &["create"],
+        // an upsert does one or the other: limits of both apply to it
+        ("PUT", ["records"]) => &["create", "update"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],
         ("DELETE", ["records", _]) => &["delete"],
@@ -713,7 +715,10 @@ fn not_allowed() -> Response {
 /// collection's file fields (a larger one is read and dropped: it fails its field's check).
 /// A collection without file fields holds no file at all.
 fn set_upload_cap(request: &mut Request, path: &str, registry: &Registry, default_max_size: i64) {
-    if !matches!(*request.method(), Method::POST | Method::PATCH) {
+    if !matches!(
+        *request.method(),
+        Method::POST | Method::PATCH | Method::PUT
+    ) {
         return;
     }
     let mut segments = path.trim_matches('/').split('/');
@@ -956,6 +961,14 @@ mod tests {
         let file = key(&Method::GET, "/api/files/posts/r1/a.png");
         assert_eq!(file, key(&Method::GET, "/api/files/posts/r2/b.png"));
         assert_ne!(file, view);
+    }
+
+    #[test]
+    fn an_upsert_is_limited_as_a_create_and_an_update() {
+        assert_eq!(
+            collection_tags(&Method::PUT, &["records"]),
+            ["create", "update"]
+        );
     }
 
     #[test]
