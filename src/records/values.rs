@@ -13,6 +13,7 @@ use regex::Regex;
 use serde_json::{Map, Number, Value};
 
 use crate::collections::model::{AUTOGENERATE_UUIDV7, Collection, Field, FieldKind, Storage};
+use crate::records::decimal;
 use crate::validation::Errors;
 use crate::{datetime, ids};
 
@@ -29,7 +30,8 @@ pub fn default_value(field: &Field) -> Value {
     }
     match field.storage() {
         Storage::Text | Storage::Date => Value::String(String::new()),
-        Storage::Number => Value::from(0),
+        Storage::Number | Storage::Integer => Value::from(0),
+        Storage::Decimal => Value::String(decimal::format(0, field.scale())),
         Storage::Bool => Value::Bool(false),
         Storage::Multi => Value::Array(vec![]),
         Storage::Json => Value::Null,
@@ -211,6 +213,16 @@ pub fn apply_body(
                     a - b
                 })
             }
+            (Modifier::Append | Modifier::Remove, Storage::Integer | Storage::Decimal) => {
+                let added = matches!(modifier, Modifier::Append);
+                match exact_sum(field, &current, &incoming, added) {
+                    Ok(sum) => sum,
+                    Err(message) => {
+                        errors.add(&field.name, "validation_not_a_number", message);
+                        continue;
+                    }
+                }
+            }
             _ => {
                 errors.invalid(&field.name, "This modifier is not supported for the field.");
                 continue;
@@ -219,6 +231,60 @@ pub fn apply_body(
         values.insert(field.name.clone(), next);
     }
     changes
+}
+
+const TOO_LARGE: &str = "The number is too large for the field.";
+
+/// The value of an exact field from its units of `10^-scale`, if the column holds it.
+fn exact_value(field: &Field, units: i128) -> Result<Value, String> {
+    let FieldKind::Number(o) = &field.kind else {
+        return Err("Must be a number.".into());
+    };
+    if field.storage() == Storage::Integer {
+        return i64::try_from(units)
+            .map(Value::from)
+            .map_err(|_| TOO_LARGE.to_string());
+    }
+    if units.unsigned_abs() >= 10u128.pow(o.precision.min(decimal::MAX_PRECISION)) {
+        return Err(TOO_LARGE.to_string());
+    }
+    Ok(Value::String(decimal::format(units, o.scale)))
+}
+
+/// `current + change` (or `-`) of an exact field, without a float in between.
+fn exact_sum(field: &Field, current: &Value, change: &Value, add: bool) -> Result<Value, String> {
+    let units = |value: &Value| {
+        let text = match value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        decimal::parse(&text, field.scale()).map_err(|_| TOO_LARGE.to_string())
+    };
+    let (a, b) = (units(current)?, units(change)?);
+    let sum = if add {
+        a.checked_add(b)
+    } else {
+        a.checked_sub(b)
+    };
+    exact_value(field, sum.ok_or(TOO_LARGE)?)
+}
+
+/// A number value as a float, for the bounds, which are floats (exact values are text).
+fn approximate(value: &Value) -> f64 {
+    match value {
+        Value::String(s) => s.parse().unwrap_or(0.0),
+        other => other.as_f64().unwrap_or(0.0),
+    }
+}
+
+/// Whether a number value has digits after its point.
+fn has_fraction(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s
+            .split_once('.')
+            .is_some_and(|(_, after)| after.bytes().any(|b| b != b'0')),
+        other => other.as_f64().is_some_and(|n| n.fract() != 0.0),
+    }
 }
 
 /// Converts loosely typed input into the field's normalized JSON form.
@@ -257,6 +323,30 @@ pub fn normalize(field: &Field, raw: &Value) -> Result<Value, String> {
                 return Err("Must be a finite number.".into());
             }
             Ok(number(n))
+        }
+        Storage::Integer | Storage::Decimal => {
+            let text = match raw {
+                Value::Null => "0".to_string(),
+                Value::String(s) if s.trim().is_empty() => "0".to_string(),
+                Value::String(s) => s.clone(),
+                // (integers keep every digit; a JSON number with a point is a float already,
+                // whose shortest form is what was written unless it was very long)
+                Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN).to_string(),
+                Value::Bool(b) => u8::from(*b).to_string(),
+                _ => return Err("Must be a number.".into()),
+            };
+            let units = decimal::parse(&text, field.scale()).map_err(|problem| match problem {
+                decimal::Problem::NotANumber => "Must be a number.".to_string(),
+                decimal::Problem::TooManyDecimals if field.scale() == 0 => {
+                    "Decimal numbers are not allowed.".to_string()
+                }
+                decimal::Problem::TooManyDecimals => {
+                    format!("Must have at most {} decimals.", field.scale())
+                }
+                decimal::Problem::TooLarge => TOO_LARGE.to_string(),
+            })?;
+            exact_value(field, units)
         }
         Storage::Bool => match raw {
             Value::Null => Ok(Value::Bool(false)),
@@ -541,11 +631,11 @@ pub(crate) fn validate_value(field: &Field, value: &Value) -> Result<(), Failure
             Ok(())
         }
         FieldKind::Number(o) => {
-            let n = value.as_f64().unwrap_or(0.0);
+            let n = approximate(value);
             if n == 0.0 {
                 return if o.required { Err(required()) } else { Ok(()) };
             }
-            if o.only_int && n.fract() != 0.0 {
+            if o.only_int && has_fraction(value) {
                 return Err(fail(
                     "validation_only_int_constraint",
                     "Decimal numbers are not allowed.",
@@ -722,6 +812,8 @@ pub fn sql_cast(field: &Field) -> &'static str {
     match field.storage() {
         Storage::Text => "",
         Storage::Number => "::double precision",
+        Storage::Integer => "::bigint",
+        Storage::Decimal => "::numeric",
         Storage::Bool => "::boolean",
         Storage::Date => "::timestamptz",
         Storage::Multi | Storage::Json => "::jsonb",
@@ -733,6 +825,8 @@ pub fn to_param(field: &Field, value: &Value) -> Option<String> {
     match field.storage() {
         Storage::Text => Some(value.as_str().unwrap_or_default().to_string()),
         Storage::Number => Some(value.as_f64().unwrap_or(0.0).to_string()),
+        Storage::Integer => Some(value.as_i64().unwrap_or(0).to_string()),
+        Storage::Decimal => Some(value.as_str().unwrap_or("0").to_string()),
         Storage::Bool => Some(value.as_bool().unwrap_or(false).to_string()),
         Storage::Date => value.as_str().filter(|s| !s.is_empty()).map(str::to_string),
         Storage::Multi => Some(

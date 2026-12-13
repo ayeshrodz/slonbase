@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Exact numbers (#348).** A number field with `storage: "bigint"` or `"decimal"` keeps every
+  digit; decimals are strings in JSON, and input that wouldn't fit is refused.
 - **Time-ordered ids (#348).** A text field with `autogenerate: "uuidv7"` fills empty values
   with UUIDv7, so ids sort by creation.
 - **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,

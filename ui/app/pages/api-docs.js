@@ -7,7 +7,7 @@ import { BASE } from "../lib/api.js";
 function sample(field) {
   switch (field.type) {
     case "number":
-      return 42;
+      return field.storage === "decimal" ? (0).toFixed(field.scale) : 42;
     case "bool":
       return true;
     case "email":

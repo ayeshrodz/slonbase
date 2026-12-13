@@ -6,6 +6,7 @@ use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
 use crate::filter::{Params, RequestInfo, Scope, to_sql};
+use crate::records::decimal;
 use crate::validation::Errors;
 use crate::{datetime, ids};
 
@@ -565,6 +566,17 @@ fn prepare_fields(
 
         // existing fields keep their type
         if let Some(previous) = old.and_then(|o| o.field_by_id(&field.id)) {
+            if let (FieldKind::Number(before), FieldKind::Number(after)) =
+                (&previous.kind, &field.kind)
+            {
+                if before.storage != after.storage {
+                    errors.invalid(path("storage"), "Can't be changed for an existing field.");
+                } else if before.scale != after.scale {
+                    errors.invalid(path("scale"), "Can't be changed for an existing field.");
+                } else if after.precision < before.precision {
+                    errors.invalid(path("precision"), "Can't be lowered for an existing field.");
+                }
+            }
             if previous.type_name() != field.type_name() {
                 errors.invalid(
                     path("type"),
@@ -668,6 +680,26 @@ fn validate_options(
             }
             if o.min.is_some_and(|v| !v.is_finite()) || o.max.is_some_and(|v| !v.is_finite()) {
                 errors.invalid(path("min"), "Must be a finite number.");
+            }
+            match o.storage.as_str() {
+                STORAGE_DECIMAL => {
+                    if !(1..=decimal::MAX_PRECISION).contains(&o.precision) {
+                        errors.invalid(
+                            path("precision"),
+                            format!("Must be from 1 to {}.", decimal::MAX_PRECISION),
+                        );
+                    } else if o.scale > o.precision {
+                        errors.invalid(path("scale"), "Must not be more than the precision.");
+                    }
+                }
+                "" | STORAGE_BIGINT => {
+                    for (key, set) in [("precision", o.precision), ("scale", o.scale)] {
+                        if set != 0 {
+                            errors.invalid(path(key), "Only a decimal has it.");
+                        }
+                    }
+                }
+                _ => errors.invalid(path("storage"), "Must be \"bigint\", \"decimal\" or empty."),
             }
         }
         FieldKind::Email(o) | FieldKind::Url(o) => {

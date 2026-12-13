@@ -229,6 +229,8 @@ pub fn quote_ident(name: &str) -> String {
 enum Ty {
     Text,
     Number,
+    /// `bigint` and `numeric` columns, whose values a float would round.
+    Exact,
     Bool,
     Date,
     /// Text that may hold anything (JSON values); compared as a number when needed.
@@ -613,6 +615,10 @@ impl Compiler<'_, '_> {
                     (x, y) if x == y => (a, b, if x == Ty::Dyn { Ty::Text } else { x }),
                     (Ty::Number, Ty::Dyn) => (a, to_num(&b), Ty::Number),
                     (Ty::Dyn, Ty::Number) => (to_num(&a), b, Ty::Number),
+                    (Ty::Exact, Ty::Number) => (a, format!("({b})::numeric"), Ty::Exact),
+                    (Ty::Number, Ty::Exact) => (format!("({a})::numeric"), b, Ty::Exact),
+                    (Ty::Exact, Ty::Dyn) => (a, format!("({})::numeric", to_num(&b)), Ty::Exact),
+                    (Ty::Dyn, Ty::Exact) => (format!("({})::numeric", to_num(&a)), b, Ty::Exact),
                     _ => (scalar_text(&a, ta), scalar_text(&b, tb), Ty::Text),
                 })
             }
@@ -905,6 +911,9 @@ impl Compiler<'_, '_> {
                 ..
             } => Ok(sql),
             Val::Scalar {
+                sql, ty: Ty::Exact, ..
+            } => Ok(format!("({sql})::double precision")),
+            Val::Scalar {
                 sql, ty: Ty::Dyn, ..
             } => Ok(to_num(&sql)),
             _ => fail(format!("{function}() arguments must be numbers")),
@@ -1084,6 +1093,11 @@ impl Compiler<'_, '_> {
                 ty: Ty::Text,
                 nullable: false,
             },
+            Storage::Integer | Storage::Decimal => Val::Scalar {
+                sql: column,
+                ty: Ty::Exact,
+                nullable: false,
+            },
             Storage::Number => Val::Scalar {
                 sql: column,
                 ty: Ty::Number,
@@ -1248,6 +1262,7 @@ impl Compiler<'_, '_> {
                 }
                 Storage::Text => (column, Ty::Text),
                 Storage::Number => (column, Ty::Number),
+                Storage::Integer | Storage::Decimal => (column, Ty::Exact),
                 Storage::Bool => (column, Ty::Bool),
                 Storage::Date => (column, Ty::Date),
                 Storage::Json => (format!("({column} #>> '{{}}')"), Ty::Dyn),
@@ -1354,7 +1369,19 @@ impl Compiler<'_, '_> {
                     }
                     _ => {}
                 }
-                json_val(value)
+                match value {
+                    Some(Value::String(text)) if key == first && self.submits_exact(first) => {
+                        match self.lit_as(&Lit::Text(text.clone()), Ty::Exact) {
+                            Some(sql) => Val::Scalar {
+                                sql,
+                                ty: Ty::Exact,
+                                nullable: false,
+                            },
+                            None => json_val(value),
+                        }
+                    }
+                    _ => json_val(value),
+                }
             }
             _ => return fail(format!("unknown request field @request.{path}")),
         };
@@ -1450,6 +1477,15 @@ impl Compiler<'_, '_> {
         }
     }
 
+    /// Whether the collection's `name` is a number stored exactly, so that a submitted
+    /// `"10.5"` is compared as a number.
+    fn submits_exact(&self, name: &str) -> bool {
+        self.scope
+            .collection
+            .field(name)
+            .is_some_and(|f| matches!(f.storage(), Storage::Integer | Storage::Decimal))
+    }
+
     fn macro_value(&mut self, name: &str) -> Result<Val, CompileError> {
         self.params.mark_time_dependent();
         let now = self.scope.request.now;
@@ -1520,6 +1556,22 @@ fn convert(lit: &Lit, ty: Ty) -> Option<Converted> {
                 Lit::Date(_) => return None,
             };
             Some(Converted::Param(n.to_string(), "::double precision"))
+        }
+        // as text, so that nothing is rounded: an integer as a bigint, which a bigint column
+        // can use its index for
+        Ty::Exact => {
+            let text = match lit {
+                Lit::Num(n) => n.to_string(),
+                Lit::Text(s) => s.trim().to_string(),
+                Lit::Bool(b) => u8::from(*b).to_string(),
+                Lit::Date(_) => return None,
+            };
+            if text.parse::<i64>().is_ok() {
+                return Some(Converted::Param(text, "::bigint"));
+            }
+            let decimal = text.bytes().all(|b| b"0123456789.+-eE".contains(&b))
+                && text.parse::<f64>().is_ok_and(f64::is_finite);
+            decimal.then_some(Converted::Param(text, "::numeric"))
         }
         Ty::Bool => {
             let b = match lit {
@@ -1735,7 +1787,7 @@ fn lit_text(lit: &Lit) -> String {
 fn scalar_text(sql: &str, ty: Ty) -> String {
     match ty {
         Ty::Text | Ty::Dyn => sql.to_string(),
-        Ty::Number | Ty::Bool => format!("({sql})::text"),
+        Ty::Number | Ty::Exact | Ty::Bool => format!("({sql})::text"),
         Ty::Date => datetime::sql_format(sql),
     }
 }

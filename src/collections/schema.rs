@@ -1,7 +1,9 @@
 //! DDL for collection tables, which live in the `slonbase` schema.
 
 use super::indexes::Index;
-use super::model::{CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, Storage};
+use super::model::{
+    CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
+};
 use crate::filter::quote_ident;
 
 /// Schema holding the user collection tables.
@@ -222,6 +224,24 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
             alter.push(format!(
                 "ALTER COLUMN {} TYPE TEXT COLLATE {collation}",
                 quote_ident(&field.name)
+            ));
+        }
+    }
+
+    // a decimal with more digits (the only change its type allows)
+    for field in &new.fields {
+        let Some(old_field) = old.field_by_id(&field.id) else {
+            continue;
+        };
+        if let (FieldKind::Number(before), FieldKind::Number(after)) =
+            (&old_field.kind, &field.kind)
+            && before.precision != after.precision
+        {
+            alter.push(format!(
+                "ALTER COLUMN {} TYPE NUMERIC({}, {})",
+                quote_ident(&field.name),
+                after.precision,
+                after.scale
             ));
         }
     }

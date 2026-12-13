@@ -1,5 +1,7 @@
 //! Collection and field definitions, (de)serialized in PocketBase's JSON format.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -538,6 +540,25 @@ pub struct NumberOptions {
     pub max: Option<f64>,
     pub only_int: bool,
     pub required: bool,
+    /// `""` (a float, as in PocketBase), [`STORAGE_BIGINT`] or [`STORAGE_DECIMAL`]. Fixed
+    /// once the field exists. (This and the two below are left out when unset.)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub storage: String,
+    /// The digits of a `decimal` value, in all.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub precision: u32,
+    /// The digits after the point of a `decimal` value.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub scale: u32,
+}
+
+/// The [`NumberOptions::storage`] of 64-bit integers.
+pub const STORAGE_BIGINT: &str = "bigint";
+/// The [`NumberOptions::storage`] of exact decimals (`NUMERIC(precision, scale)`).
+pub const STORAGE_DECIMAL: &str = "decimal";
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -603,6 +624,10 @@ pub enum Storage {
     Text,
     /// `DOUBLE PRECISION NOT NULL DEFAULT 0`
     Number,
+    /// A `bigint` number field.
+    Integer,
+    /// A `decimal` number field, read and written as text.
+    Decimal,
     /// `BOOLEAN NOT NULL DEFAULT FALSE`
     Bool,
     /// `TIMESTAMPTZ`, NULL when empty
@@ -653,7 +678,11 @@ impl Field {
             | FieldKind::Email(_)
             | FieldKind::Url(_)
             | FieldKind::Password(_) => Storage::Text,
-            FieldKind::Number(_) => Storage::Number,
+            FieldKind::Number(o) => match o.storage.as_str() {
+                STORAGE_BIGINT => Storage::Integer,
+                STORAGE_DECIMAL => Storage::Decimal,
+                _ => Storage::Number,
+            },
             FieldKind::Bool(_) => Storage::Bool,
             FieldKind::Date(_) | FieldKind::Autodate(_) => Storage::Date,
             FieldKind::Select(_) | FieldKind::Relation(_) | FieldKind::File(_) => {
@@ -673,26 +702,42 @@ impl Field {
         matches!(&self.kind, FieldKind::Text(o) if o.case_insensitive)
     }
 
-    pub fn column_type(&self) -> &'static str {
+    /// The scale of a `decimal` field (0 for any other).
+    pub fn scale(&self) -> u32 {
+        match &self.kind {
+            FieldKind::Number(o) => o.scale,
+            _ => 0,
+        }
+    }
+
+    pub fn column_type(&self) -> Cow<'static, str> {
         if self.is_primary_key() {
-            return "TEXT PRIMARY KEY";
+            return "TEXT PRIMARY KEY".into();
         }
         if self.is_case_insensitive() {
-            return "TEXT COLLATE _slonbase.case_insensitive NOT NULL DEFAULT ''";
+            return "TEXT COLLATE _slonbase.case_insensitive NOT NULL DEFAULT ''".into();
+        }
+        if let FieldKind::Number(o) = &self.kind
+            && self.storage() == Storage::Decimal
+        {
+            return format!("NUMERIC({}, {}) NOT NULL DEFAULT 0", o.precision, o.scale).into();
         }
         if matches!(self.kind, FieldKind::GeoPoint(_)) {
-            return r#"JSONB NOT NULL DEFAULT '{"lon":0,"lat":0}'"#;
+            return r#"JSONB NOT NULL DEFAULT '{"lon":0,"lat":0}'"#.into();
         }
         // autodate values are set by slonbase (like PocketBase, an update-only
         // autodate field stays empty on create), so they have no default
         match self.storage() {
             Storage::Text => "TEXT NOT NULL DEFAULT ''",
             Storage::Number => "DOUBLE PRECISION NOT NULL DEFAULT 0",
+            Storage::Integer => "BIGINT NOT NULL DEFAULT 0",
+            Storage::Decimal => unreachable!("handled above"),
             Storage::Bool => "BOOLEAN NOT NULL DEFAULT FALSE",
             Storage::Date => "TIMESTAMPTZ",
             Storage::Multi => "JSONB NOT NULL DEFAULT '[]'",
             Storage::Json => "JSONB",
         }
+        .into()
     }
 
     pub fn required(&self) -> bool {

@@ -85,8 +85,15 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
       return html`<div class="grid-2">${n("maxSize", "Max size (bytes)", "0 for the default")}
         <div class="field"><span class="label">URLs</span><${Switch} checked=${field.convertURLs} onChange=${(v) => set({ convertURLs: v })} label="Convert to relative" /></div></div>`;
     case "number":
-      return html`<div class="grid-3">${n("min", "Min", "", { nullable: true, step: "any" })}${n("max", "Max", "", { nullable: true, step: "any" })}
-        <div class="field"><span class="label">Integers</span><${Switch} checked=${field.onlyInt} onChange=${(v) => set({ onlyInt: v })} label="Only integers" /></div></div>`;
+      return html`<div class="stack"><div class="grid-3">${n("min", "Min", "", { nullable: true, step: "any" })}${n("max", "Max", "", { nullable: true, step: "any" })}
+        <div class="field"><span class="label">Integers</span><${Switch} checked=${field.onlyInt} onChange=${(v) => set({ onlyInt: v })} label="Only integers" /></div></div>
+      <div class="grid-3">
+        <${Field} label="Storage" help="Fixed once the field is saved" error=${errs.storage}>
+          <${Select} value=${field.storage || ""} options=${[{ value: "", label: "Float" }, { value: "bigint", label: "64-bit integer" }, { value: "decimal", label: "Exact decimal" }]}
+            onChange=${(v) => set(v === "decimal" ? { storage: v, precision: 18, scale: 2 } : { storage: v, precision: 0, scale: 0 })} />
+        </${Field}>
+        ${field.storage === "decimal" && html`${n("precision", "Digits", "In all, up to 36")}${n("scale", "Decimals", "After the point")}`}
+      </div></div>`;
     case "email":
     case "url":
       return html`<div class="grid-2">${l("onlyDomains", "Only domains", "Comma separated", "example.com")}${l("exceptDomains", "Except domains", "Comma separated")}</div>`;
