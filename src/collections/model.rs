@@ -503,7 +503,16 @@ pub struct TextOptions {
     pub autogenerate_pattern: String,
     pub required: bool,
     pub primary_key: bool,
+    /// Compared, sorted and kept unique without regard to case (see [`CASE_COLLATION`]).
+    /// (Left out when off: PocketBase has no such option.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub case_insensitive: bool,
 }
+
+/// The collation of case-insensitive text fields: ICU's root locale comparing letters and
+/// their accents but not their case. Non-deterministic, so that PostgreSQL itself treats
+/// `Ann` and `ANN` as equal, in unique indexes too.
+pub const CASE_COLLATION: &str = "_slonbase.case_insensitive";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -652,9 +661,17 @@ impl Field {
     }
 
     /// The PostgreSQL column definition (without the name).
+    /// Whether the field ignores case (see [`TextOptions::case_insensitive`]).
+    pub fn is_case_insensitive(&self) -> bool {
+        matches!(&self.kind, FieldKind::Text(o) if o.case_insensitive)
+    }
+
     pub fn column_type(&self) -> &'static str {
         if self.is_primary_key() {
             return "TEXT PRIMARY KEY";
+        }
+        if self.is_case_insensitive() {
+            return "TEXT COLLATE _slonbase.case_insensitive NOT NULL DEFAULT ''";
         }
         if matches!(self.kind, FieldKind::GeoPoint(_)) {
             return r#"JSONB NOT NULL DEFAULT '{"lon":0,"lat":0}'"#;
@@ -792,6 +809,7 @@ pub fn default_id_field() -> Field {
             autogenerate_pattern: "[a-z0-9]{15}".into(),
             required: true,
             primary_key: true,
+            case_insensitive: false,
         }),
     }
 }

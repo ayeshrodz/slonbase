@@ -626,6 +626,9 @@ fn validate_options(
             if !o.pattern.is_empty() && regex::Regex::new(&o.pattern).is_err() {
                 errors.invalid(path("pattern"), "Invalid regular expression.");
             }
+            if o.case_insensitive && (o.primary_key || field.name == FIELD_TOKEN_KEY) {
+                errors.invalid(path("caseInsensitive"), "This field is compared as it is.");
+            }
             if !o.autogenerate_pattern.is_empty() {
                 check_autogenerate(field, path, errors);
             }

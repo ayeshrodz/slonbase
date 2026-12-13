@@ -212,6 +212,18 @@ replaces the password while password sign-in is off.
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
 
+### Case-insensitive text
+
+A `text` field with `"caseInsensitive": true` ignores case everywhere, because PostgreSQL itself
+compares it that way (with an ICU non-deterministic collation): `=`, `!=`, ordering comparisons,
+sorting, unique indexes, sign-in by it and SQL. `Ann` and `ANN` can't both be in a unique field;
+accents still differ. `~` ignores case on every text field as before, though a trigram index on a
+case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its official packages
+and images are).
+
+Turning the option on rewrites the column and rebuilds its indexes; it is refused while a unique
+index covers values that differ only in case.
+
 ### Indexes
 
 ```text

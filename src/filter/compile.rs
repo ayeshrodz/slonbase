@@ -193,6 +193,8 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
         params,
         aliases: 0,
         lookups: Vec::new(),
+        ignoring_case: Vec::new(),
+        loose_text: false,
     };
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
@@ -269,6 +271,10 @@ struct Compiler<'a, 'p> {
     aliases: usize,
     /// `@collection` lookups: (collection name, alias) -> (SQL alias, table, join condition)
     lookups: Vec<(String, String, String, String)>,
+    /// The case-insensitive columns read, whose order comparisons keep their collation.
+    ignoring_case: Vec<String>,
+    /// Whether some text read may have a non-deterministic collation, which `LIKE` can't use.
+    loose_text: bool,
 }
 
 impl Compiler<'_, '_> {
@@ -322,6 +328,8 @@ impl Compiler<'_, '_> {
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
             lookups: Vec::new(),
+            ignoring_case: Vec::new(),
+            loose_text: false,
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -380,6 +388,8 @@ impl Compiler<'_, '_> {
             params: &mut *self.params,
             aliases: self.aliases,
             lookups: Vec::new(),
+            ignoring_case: Vec::new(),
+            loose_text: false,
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -522,8 +532,13 @@ impl Compiler<'_, '_> {
             Op::Gte => ">=",
             Op::Like | Op::NotLike => unreachable!(),
         };
-        // byte order for text (like SQLite), independent of the database collation
-        let collate = if ty == Ty::Text && !matches!(op, Op::Eq | Op::Neq) {
+        // byte order for text (like SQLite), independent of the database collation; a
+        // case-insensitive field is ordered by its own
+        let ignores_case = self
+            .ignoring_case
+            .iter()
+            .any(|column| l.contains(column) || r.contains(column));
+        let collate = if ty == Ty::Text && !matches!(op, Op::Eq | Op::Neq) && !ignores_case {
             " COLLATE \"C\""
         } else {
             ""
@@ -552,7 +567,12 @@ impl Compiler<'_, '_> {
             Val::Null => self.params.push("%"),
             v => format!("('%' || {} || '%')", self.as_text(v)?),
         };
-        let like = format!("({left} ILIKE {pattern} ESCAPE '\\')");
+        // (ILIKE ignores case by itself, and refuses the collation of a field that does)
+        let like = if self.loose_text {
+            format!("(({left}) COLLATE \"default\" ILIKE {pattern} ESCAPE '\\')")
+        } else {
+            format!("({left} ILIKE {pattern} ESCAPE '\\')")
+        };
         Ok(if op == Op::Like {
             like
         } else {
@@ -974,6 +994,18 @@ impl Compiler<'_, '_> {
         self.field_value_in(&collection, &sql_alias, path, modifier)
     }
 
+    /// Notes how the text of a column compares.
+    fn read_text(&mut self, collection: &Collection, field: &Field, column: &str) {
+        if field.is_case_insensitive() {
+            self.ignoring_case.push(column.to_string());
+            self.loose_text = true;
+        }
+        // (a view's columns have the collations of what it selects from)
+        if collection.is_view() {
+            self.loose_text = true;
+        }
+    }
+
     fn field_value(&mut self, path: &str, modifier: Option<&str>) -> Result<Val, CompileError> {
         let (collection, alias) = (self.scope.collection, self.scope.alias);
         self.field_value_in(collection, alias, path, modifier)
@@ -996,6 +1028,7 @@ impl Compiler<'_, '_> {
         };
         let column = format!("{base_alias}.{}", quote_ident(&field.name));
         let column = self.visible_column(collection, base_alias, field, column);
+        self.read_text(collection, field, &column);
 
         if !rest.is_empty() {
             return match field.kind {
@@ -1147,6 +1180,7 @@ impl Compiler<'_, '_> {
             };
             let column = format!("{alias}.{}", quote_ident(&field.name));
             let column = self.visible_column(&collection, &alias, &field, column);
+            self.read_text(&collection, &field, &column);
 
             if !last {
                 match &field.kind {
