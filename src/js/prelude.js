@@ -1068,6 +1068,13 @@
       return result;
     },
     db: () => dbBuilder,
+    // publishes to the subscribers of `custom/<topic>`, in the transaction there is
+    publish: (topic, data) => {
+      new Query("SELECT _slonbase.publish({:topic}, {:data}::jsonb)", {
+        topic: String(topic),
+        data: JSON.stringify(data === undefined ? null : data),
+      }).execute();
+    },
     recordQuery,
     settings: () => settingsModel(call("settings")),
     // the context argument of PocketBase's signature is accepted and ignored

@@ -1143,6 +1143,84 @@ struct Target {
 }
 
 /// The messages of a change for every subscriber allowed to see it (sent with [`send`]).
+/// A published message for the subscribers of its topic who may receive it.
+async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<(Target, Message)> {
+    let Some(name) = message.get("topic").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let path = format!("{}{name}", crate::topics::PREFIX);
+    let mut targets = Vec::new();
+    for (client_id, client) in core.realtime.snapshot() {
+        let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        for topic in &subscriptions.topics {
+            let topic_path = topic
+                .raw
+                .split_once('?')
+                .map_or(topic.raw.as_str(), |p| p.0);
+            if topic_path == path && !topic.since.saw(xid) {
+                targets.push(Target {
+                    client_id: client_id.clone(),
+                    client: client.clone(),
+                    auth: subscriptions.auth.clone().unwrap_or_default(),
+                    topic: topic.clone(),
+                });
+            }
+        }
+    }
+    drop_ended_sessions(core, &mut targets).await;
+    let data = message.get("data").unwrap_or(&Value::Null).to_string();
+    let settings = core.settings();
+    let found = crate::topics::rule_for(&settings.realtime.topics, name);
+    let mut messages = Vec::new();
+    for target in targets {
+        let allowed = target.auth.is_superuser()
+            || match found {
+                Some((topic, matched)) => match &topic.rule {
+                    None => false,
+                    Some(rule) if rule.trim().is_empty() => true,
+                    Some(rule) => may_receive(core, rule, name, matched, &target)
+                        .await
+                        .unwrap_or_else(|err| {
+                            tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
+                            false
+                        }),
+                },
+                None => false,
+            };
+        if allowed {
+            let message = Message {
+                event: target.topic.raw.clone(),
+                data: data.clone(),
+            };
+            messages.push((target, message));
+        }
+    }
+    messages
+}
+
+/// Whether a topic's rule holds for a subscriber. The rule reads the topic as
+/// `@request.query.topic`, and what its `*` stood for as `@request.query.match` (whatever the
+/// subscription's own options say).
+async fn may_receive(
+    core: &Core,
+    rule: &str,
+    name: &str,
+    matched: &str,
+    target: &Target,
+) -> anyhow::Result<bool> {
+    let mut request = target_request(core, target);
+    request.query.insert("topic".into(), name.into());
+    request.query.insert("match".into(), matched.into());
+    let mut params = Params::default();
+    let condition = crate::topics::condition(rule, &request, &mut params)
+        .map_err(|e| anyhow::anyhow!("invalid stored topic rule: {e}"))?;
+    let client = core.db().get().await.map_err(db::describe_pool_error)?;
+    let row = client
+        .query_text_opt(&format!("SELECT 1 WHERE {condition}"), &params)
+        .await?;
+    Ok(row.is_some())
+}
+
 async fn prepare(
     core: &Arc<Core>,
     collection_id: &str,
@@ -1575,6 +1653,12 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
             let record: Value = row.get(2);
             // (unreadable never happens; the event would then be sent)
             let xid: u64 = row.get::<_, String>(3).parse().unwrap_or(u64::MAX);
+            if collection_id == crate::topics::EVENTS_COLLECTION {
+                return match record {
+                    Value::Object(message) => prepare_published(core, &message, xid).await,
+                    _ => Vec::new(),
+                };
+            }
             match (Action::parse(&action), record) {
                 (Some(action), Value::Object(record)) => {
                     prepare(core, &collection_id, action, record, xid).await

@@ -94,6 +94,7 @@ pub const SECTIONS: &[Section] = &[
     ),
     section("mailLayout", "Layout of emails"),
     section("files", "File tokens and thumbnails"),
+    section("realtime", "Custom realtime topics"),
     Section {
         private: true,
         ..section("superuserRoles", "Roles of the team")
@@ -156,6 +157,8 @@ pub struct Settings {
     /// The HTML around every email's body (a slonbase setting).
     pub mail_layout: MailLayout,
     pub files: Files,
+    /// Custom realtime topics (a slonbase setting; see [`crate::topics`]).
+    pub realtime: Realtime,
     /// Superusers' roles by id (none: owner). Changed with `/api/team`, never sent by
     /// `/api/settings` nor changed by it.
     pub superuser_roles: std::collections::BTreeMap<String, String>,
@@ -169,6 +172,22 @@ pub struct Settings {
     /// The values of the settings pages hook files declare (`settingsAdd`), by page. Only
     /// `/api/extensions/settings` shows and changes them.
     pub extensions: std::collections::BTreeMap<String, Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Realtime {
+    /// Who may receive what is published to each custom topic.
+    pub topics: Vec<TopicRule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TopicRule {
+    /// A topic's name, or the start of names followed by `*`.
+    pub name: String,
+    /// As the API rules say it (`None`: superusers only).
+    pub rule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

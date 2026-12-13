@@ -128,6 +128,40 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Custom realtime topics
+
+Besides record changes, clients can receive messages on topics of your own: subscribe to
+`custom/<name>` (with the SDKs, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish
+from SQL or a hook:
+
+```sql
+SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
+```
+
+```js
+$app.publish("room-1", { typing: "ann" })
+```
+
+A message is sent when the transaction that published it commits, to the subscribers on every
+instance, and not at all if it is rolled back. A name is up to 100 letters, digits, `_`, `.`,
+`:` or `-`, and a message at most 64 KiB of JSON. Messages are not kept for clients that are not
+connected.
+
+Who receives a topic is set in **Settings → Security → Realtime topics**, or by the settings API:
+
+```json
+{ "realtime": { "topics": [
+  { "name": "news", "rule": "" },
+  { "name": "user-*", "rule": "@request.auth.id = @request.query.match" }
+] } }
+```
+
+A rule works as an API rule, checked for each message: `""` lets anyone in, `null` nobody but
+superusers, and so does leaving a topic unlisted. It can read `@request.auth.*`,
+`@collection.*`, `@request.query.topic` (the name) and `@request.query.match` (what a final `*`
+stood for); the closest entry applies. Clients publish through a route of your own in a hook,
+which decides who may send what.
+
 ## Record history
 
 A collection with `history` keeps what each record held before and after every change, and who

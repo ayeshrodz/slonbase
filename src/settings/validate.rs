@@ -185,6 +185,17 @@ pub(super) fn validate(s: &Settings) -> Errors {
             );
         }
     }
+    for (i, topic) in s.realtime.topics.iter().enumerate() {
+        let key = format!("realtime.topics.{i}.name");
+        if !crate::topics::valid_pattern(&topic.name) {
+            errors.invalid(
+                key,
+                "Up to 100 letters, digits, _ . : or -, with an optional * at the end.",
+            );
+        } else if s.realtime.topics[..i].iter().any(|t| t.name == topic.name) {
+            errors.invalid(key, "The topic is listed twice.");
+        }
+    }
     for (i, header) in s.trusted_proxy.headers.iter().enumerate() {
         if axum::http::HeaderName::from_bytes(header.trim().as_bytes()).is_err() {
             errors.invalid(format!("trustedProxy.headers.{i}"), "Invalid header name.");

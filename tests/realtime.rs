@@ -2172,3 +2172,108 @@ async fn realtime_is_its_own_context() {
 
     tdb.drop_db().await;
 }
+
+/// A new user of the `users` collection: its id and token.
+async fn signed_up(app: &Arc<App>, admin: &str, email: &str) -> (String, String) {
+    let body = json!({ "email": email, "password": "secret1234", "passwordConfirm": "secret1234" });
+    let uri = "/api/collections/users/records";
+    let made = as_admin(app, admin, "POST", uri, Some(body)).await;
+    let body = json!({ "identity": email, "password": "secret1234" });
+    let uri = "/api/collections/users/auth-with-password";
+    let (status, res) = request(app, "POST", uri, &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let id = made["id"].as_str().unwrap().to_string();
+    (id, res["token"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn custom_topics_reach_those_their_rule_lets_in() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let topics = json!({ "realtime": { "topics": [
+        { "name": "news", "rule": "" },
+        { "name": "members", "rule": "@request.auth.id != \"\"" },
+        { "name": "user-*", "rule": "@request.auth.id = @request.query.match" },
+    ] } });
+    as_admin(&app, &admin, "PATCH", "/api/settings", Some(topics)).await;
+    let users = json!({ "name": "users", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let (ann, ann_token) = signed_up(&app, &admin, "ann@example.com").await;
+
+    let mut guest = Stream::open(&app).await;
+    let mut user = Stream::open(&app).await;
+    let mut boss = Stream::open(&app).await;
+    let own = format!("custom/user-{ann}");
+    // an option of the client's can't stand in for what the rule reads
+    let spoofed = topic_with_options(&own, json!({ "query": { "match": "", "topic": "news" } }));
+    subscribe(
+        &app,
+        None,
+        &guest.client_id,
+        &["custom/news", "custom/members", &spoofed],
+    )
+    .await;
+    let all = [
+        "custom/news",
+        "custom/members",
+        "custom/unlisted",
+        own.as_str(),
+    ];
+    subscribe(&app, Some(&ann_token), &user.client_id, &all).await;
+    subscribe(&app, Some(&admin), &boss.client_id, &["custom/unlisted"]).await;
+
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    let publish = async |topic: &str, data: Value| {
+        client
+            .execute("SELECT _slonbase.publish($1, $2)", &[&topic, &data])
+            .await
+            .unwrap();
+    };
+    publish("news", json!({ "n": 1 })).await;
+    assert_eq!(
+        guest.expect().await,
+        ("custom/news".into(), json!({ "n": 1 }))
+    );
+    assert_eq!(
+        user.expect().await,
+        ("custom/news".into(), json!({ "n": 1 }))
+    );
+    publish("members", json!("hi")).await;
+    assert_eq!(user.expect().await, ("custom/members".into(), json!("hi")));
+    publish(&format!("user-{ann}"), json!(2)).await;
+    assert_eq!(user.expect().await, (own.clone(), json!(2)));
+    publish("unlisted", json!(3)).await;
+    assert_eq!(boss.expect().await, ("custom/unlisted".into(), json!(3)));
+    guest.expect_none().await;
+    user.expect_none().await;
+
+    // nothing is sent for what is rolled back, and a bad topic is refused
+    client
+        .batch_execute("BEGIN; SELECT _slonbase.publish('news', '1'); ROLLBACK")
+        .await
+        .unwrap();
+    assert!(
+        client
+            .execute("SELECT _slonbase.publish('a/b')", &[])
+            .await
+            .is_err()
+    );
+    guest.expect_none().await;
+
+    let auth = format!("Bearer {admin}");
+    let headers = [("authorization", auth.as_str())];
+    for topics in [
+        json!([{ "name": "a/b" }]),
+        json!([{ "name": "a" }, { "name": "a" }]),
+        json!([{ "name": "a", "rule": "nope = 1" }]),
+    ] {
+        let body = json!({ "realtime": { "topics": topics } });
+        let (status, res) = request(&app, "PATCH", "/api/settings", &headers, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    }
+    drop(client);
+    tdb.drop_db().await;
+}

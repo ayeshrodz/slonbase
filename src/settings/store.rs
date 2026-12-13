@@ -198,6 +198,7 @@ pub(crate) async fn apply_patch(
     core: &Arc<Core>,
     body: Map<String, Value>,
 ) -> Result<Settings, ApiError> {
+    check_topic_rules(&core.registry(), &body)?;
     let mut before = None;
     let settings = modify(core, |current| {
         before = Some((current.revision, current.backups.cron_max_keep));
@@ -220,6 +221,37 @@ pub(crate) async fn apply_patch(
         });
     }
     Ok(settings)
+}
+
+/// Refuses a patch with a topic rule that doesn't read: it would let nobody in.
+fn check_topic_rules(
+    registry: &crate::collections::store::Registry,
+    patch: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    let topics = patch
+        .get("realtime")
+        .and_then(|r| r.get("topics"))
+        .and_then(Value::as_array);
+    let mut errors = Errors::new();
+    for (i, topic) in topics.into_iter().flatten().enumerate() {
+        let rule = topic
+            .get("rule")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(wrong) = crate::topics::check_rule(rule, registry) {
+            errors.invalid(
+                format!("realtime.topics.{i}.rule"),
+                format!("Invalid rule: {wrong}."),
+            );
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(ApiError::invalid_data(
+            "An error occurred while saving the new settings.",
+            &errors,
+        )),
+    }
 }
 
 /// Runs the `on_settings_reload` handlers (in the background) after the settings changed.

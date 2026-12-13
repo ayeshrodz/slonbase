@@ -84,6 +84,7 @@ pub mod superusers;
 pub mod templates;
 pub mod templating;
 pub mod tls;
+pub mod topics;
 pub mod ui;
 pub mod validation;
 pub mod warnings;
