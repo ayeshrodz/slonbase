@@ -363,6 +363,10 @@ async fn run_batch(
         requests.push(request);
     }
 
+    // (before the transaction takes its connection)
+    let turn =
+        super::api::password_turn(core, requests.iter().map(|r| (&*r.collection, &r.body))).await;
+
     let (tx, effects, worker) = TxHandle::start(core);
 
     // a batch that deletes superusers takes the owners lock before anything else it does, so
@@ -420,6 +424,8 @@ async fn run_batch(
         worker.abort();
     }
     let _ = worker.await;
+    // (before the after-success hooks, which may write themselves)
+    drop(turn);
     // (COMMIT was sent and no answer came: the records may be committed, so the files they
     // refer to stay, and nothing is announced as failed)
     let outcome = match outcome {

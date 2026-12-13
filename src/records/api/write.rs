@@ -32,6 +32,28 @@ pub(super) fn check_password_confirm(
     }
 }
 
+/// A turn to write a password, when one of `bodies` sets one: taken before any connection, and
+/// kept until the write is committed (see `Core::password_writes`). Writes made from inside
+/// another one (by a hook) don't ask for one, as they already hold a connection.
+pub(crate) async fn password_turn<'a, 'b>(
+    core: &'a Core,
+    bodies: impl IntoIterator<Item = (&'b Collection, &'b Map<String, Value>)>,
+) -> Option<tokio::sync::SemaphorePermit<'a>> {
+    let sets_password = bodies.into_iter().any(|(c, body)| {
+        c.fields.iter().any(|f| {
+            matches!(f.kind, FieldKind::Password(_))
+                && body
+                    .get(&f.name)
+                    .and_then(Value::as_str)
+                    .is_some_and(|plain| !plain.is_empty())
+        })
+    });
+    if !sets_password {
+        return None;
+    }
+    core.password_writes.acquire().await.ok()
+}
+
 /// Hashes the changed passwords into `values` and rotates the token key when needed.
 pub(super) async fn apply_secrets(
     c: &Collection,

@@ -70,6 +70,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
+  password held its connection while it waited for a CPU to hash it. Such writes, batches
+  included, now hold at most half of the pool; the others wait without a connection.
 - **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
   index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
   pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
