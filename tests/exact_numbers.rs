@@ -208,3 +208,37 @@ async fn the_storage_is_fixed_and_views_keep_it() {
     made(&app, &token, RECORDS, body).await;
     tdb.drop_db().await;
 }
+
+/// What the change trigger records is what realtime events and automations are given.
+#[tokio::test]
+async fn change_events_keep_every_digit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    made(&app, &token, "/api/collections", accounts()).await;
+    let body = json!({ "count": BIG, "balance": "123456789012345678.91" });
+    let a = made(&app, &token, RECORDS, body).await;
+    let uri = format!("{RECORDS}/{}", a["id"].as_str().unwrap());
+    let body = json!({ "balance": "7.5" });
+    let (status, res) = admin(&app, &token, "PATCH", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    let events: Vec<Value> = client
+        .query(
+            "SELECT record FROM _slonbase.events WHERE record ? 'balance' ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["balance"], "123456789012345678.91");
+    assert_eq!(events[0]["count"], json!(BIG));
+    assert_eq!(events[1]["balance"], "7.50");
+    tdb.drop_db().await;
+}
