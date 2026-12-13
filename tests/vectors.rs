@@ -76,7 +76,8 @@ async fn vectors_are_stored_searched_and_indexed() {
     let Some(tdb) = database().await else {
         return;
     };
-    let (app, token, _dir) = ready_app(&tdb).await;
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
     ok(&app, &token, "POST", "/api/collections", docs()).await;
     let mut made = Value::Null;
     for (title, embedding) in [
@@ -148,6 +149,17 @@ async fn vectors_are_stored_searched_and_indexed() {
         "{saved}"
     );
     assert_eq!(titles(&app, &nearest).await[..3], ["near", "middle", "far"]);
+
+    // a view shows them as the table does
+    let view = json!({ "name": "v", "type": "view", "listRule": "",
+        "viewQuery": "SELECT id, title, embedding FROM docs" });
+    ok(&app, &token, "POST", "/api/collections", view).await;
+    let uri = format!("/api/collections/v/records?{nearest}");
+    let (status, res) = call(&app, "", "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["items"][0]["embedding"], json!([1, 0, 0]), "{res}");
+    let (status, res) = call(&app, &token, "DELETE", "/api/collections/v", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
 
     // another metric: the index follows it
     let mut fields = saved["fields"].clone();
