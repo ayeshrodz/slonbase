@@ -244,7 +244,11 @@ for (const theme of ["light", "dark"]) {
     await page.waitForFunction(() => /\d/.test(document.querySelector(".hero-total").textContent), null, { timeout: 15000 });
     const requests = Number((await page.locator(".hero-total").innerText()).replace(/\D/g, "") || 0);
     if (!(requests > 0)) failures.push(`overview in Asia/Kolkata: ${requests} requests in the last 24 hours, the seeding made some`);
+    // the list shows "Load more", not a page count: counting every matching log on each load
+    // takes the server longer as the logs grow
+    const listed = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/logs", { timeout: 15000 });
     await page.goto(`${base}/_/#/logs`);
+    if (new URL((await listed).url()).searchParams.get("skipTotal") !== "1") failures.push("logs: the list asks the server to count every matching log");
     await page.waitForSelector(".bars", { timeout: 15000 });
     const entries = Number((await page.locator(".bars").locator("xpath=..").locator("b").first().innerText()).replace(/\D/g, "") || 0);
     if (!(entries > 0)) failures.push(`logs in Asia/Kolkata: ${entries} entries in the last 48 hours, the seeding made some`);
