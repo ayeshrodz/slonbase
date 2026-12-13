@@ -1,6 +1,7 @@
 //! The `sort` query parameter: `-created,title,@random`.
 
-use super::compile::{CompileError, Params, Scope, quote_ident, sort_value};
+use super::compile::{CompileError, Params, Scope, quote_ident, search_rank, sort_value};
+use super::parser::Expr;
 use crate::collections::model::{FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
 
 const MAX_SORT_FIELDS: usize = 8;
@@ -9,11 +10,13 @@ const MAX_SORT_FIELDS: usize = 8;
 /// pagination is stable even when the sorted values repeat.
 ///
 /// A dotted name (`meta.price`, `author.name`) sorts by a path, and may add parameters for the
-/// rules of the collections it goes through.
+/// rules of the collections it goes through. `@rank` orders by how well a record matches the
+/// `fts()` calls of `filter`.
 pub fn compile_sort(
     raw: &str,
     scope: &Scope,
     params: &mut Params,
+    filter: Option<&Expr>,
 ) -> Result<Vec<String>, CompileError> {
     let (collection, alias, allow_hidden) = (scope.collection, scope.alias, scope.allow_hidden);
     let mut items = Vec::new();
@@ -31,6 +34,14 @@ pub fn compile_sort(
         };
         let item = match name {
             "@random" => "random()".to_string(),
+            "@rank" => {
+                let Some(filter) = filter else {
+                    return Err(CompileError(
+                        "sorting by @rank needs an fts() in the filter".into(),
+                    ));
+                };
+                format!("{} {direction}", search_rank(scope, params, filter)?)
+            }
             "@rowid" => {
                 by_row = true;
                 format!(
@@ -92,7 +103,7 @@ mod tests {
             request: &request,
             allow_hidden,
         };
-        compile_sort(raw, &scope, &mut Params::default())
+        compile_sort(raw, &scope, &mut Params::default(), None)
     }
 
     #[test]

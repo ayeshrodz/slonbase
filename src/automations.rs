@@ -291,9 +291,18 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
                         allow_hidden: true,
                     };
                     let mut params = crate::filter::Params::default();
-                    if let Err(err) =
-                        crate::filter::compile_sort(text(c, "sort"), &scope, &mut params)
-                    {
+                    let filled: Map<String, Value> = c
+                        .get("params")
+                        .and_then(Value::as_object)
+                        .map(|p| p.keys().map(|k| (k.clone(), json!(""))).collect())
+                        .unwrap_or_default();
+                    let filter = crate::filter::parse_with_params(text(c, "filter"), &filled).ok();
+                    if let Err(err) = crate::filter::compile_sort(
+                        text(c, "sort"),
+                        &scope,
+                        &mut params,
+                        filter.as_ref(),
+                    ) {
                         errors.invalid("config.sort", format!("Invalid sort: {err}."));
                     }
                 }

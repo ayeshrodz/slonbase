@@ -15,6 +15,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use serde_json::Value;
 
 use super::parser::{Cmp, Expr, Op, Operand};
+use crate::collections::indexes::{Expression, Index, search_vector};
 use crate::collections::model::{
     Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Field, FieldKind, Storage,
 };
@@ -197,6 +198,33 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
     };
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
+}
+
+/// What `sort=@rank` orders by: how well each record matches the `fts()` calls of the
+/// filter.
+pub(super) fn search_rank(
+    scope: &Scope,
+    params: &mut Params,
+    filter: &Expr,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        scope,
+        params,
+        aliases: 0,
+        lookups: Vec::new(),
+        json_values: false,
+    };
+    let ranks = super::calls(filter, "fts")
+        .into_iter()
+        .map(|args| {
+            let (vector, query) = compiler.search(args)?;
+            Ok(format!("ts_rank_cd({vector}, {query})"))
+        })
+        .collect::<Result<Vec<_>, CompileError>>()?;
+    if ranks.is_empty() {
+        return fail("sorting by @rank needs an fts() in the filter");
+    }
+    Ok(format!("({})", ranks.join(" + ")))
 }
 
 /// What a dotted `sort` field (`meta.price`, `author.name`) orders by: a scalar, read with the
@@ -431,10 +459,10 @@ impl Compiler<'_, '_> {
         self.compare(left, cmp.op, cmp.any, right)
     }
 
-    /// `jsonContains(...) = true` and the like: the condition itself, which an index can
+    /// `fts(...) = true`, `jsonContains(...) = true` and the like: the condition itself, which an index can
     /// serve, rather than a boolean compared with another.
     fn condition_cmp(&mut self, cmp: &Cmp) -> Result<Option<String>, CompileError> {
-        let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if name == "jsonContains" || name == "jsonPath");
+        let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if matches!(name.as_str(), "fts" | "jsonContains" | "jsonPath"));
         let (call, other) = match (&cmp.left, &cmp.right) {
             (call, other) | (other, call) if is_condition(call) => (call, other),
             _ => return Ok(None),
@@ -456,6 +484,52 @@ impl Compiler<'_, '_> {
             // a missing path is unknown, which counts as not matching
             format!("({sql} IS NOT TRUE)")
         }))
+    }
+
+    /// The `tsvector` and `tsquery` of an `fts('title,body', 'words')` call, over the
+    /// collection's full-text index of those fields.
+    fn search(&mut self, args: &[Operand]) -> Result<(String, String), CompileError> {
+        let [Operand::Text(fields), Operand::Text(words)] = args else {
+            return fail("fts() takes 2 arguments: the fields, like 'title,body', and the words");
+        };
+        let collection = self.scope.collection;
+        let mut wanted: Vec<String> = fields.split(',').map(|f| f.trim().to_lowercase()).collect();
+        wanted.sort_unstable();
+        let found = collection
+            .indexes
+            .iter()
+            .filter_map(|raw| Index::parse(raw).ok())
+            .find_map(|index| {
+                let item = index.columns.into_iter().next()?;
+                let Expression::Search { language, rest } = item.expression else {
+                    return None;
+                };
+                let columns: Vec<String> = std::iter::once(item.name).chain(rest).collect();
+                let mut names: Vec<String> = columns.iter().map(|c| c.to_lowercase()).collect();
+                names.sort_unstable();
+                (names == wanted).then_some((language, columns))
+            });
+        let usable = |name: &String| {
+            collection
+                .field(name)
+                .is_some_and(|f| !f.is_secret() && (!f.hidden || self.scope.allow_hidden))
+        };
+        // (one message, so that it doesn't say which hidden fields are indexed)
+        let Some((language, columns)) = found.filter(|(_, columns)| columns.iter().all(usable))
+        else {
+            return fail(format!(
+                "fts() needs a full-text index on the fields {fields:?}"
+            ));
+        };
+        let columns: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{}.{}", self.scope.alias, quote_ident(c)))
+            .collect();
+        let words = self.params.push(words.clone());
+        Ok((
+            search_vector(&language, &columns),
+            format!("websearch_to_tsquery('{language}'::regconfig, {words})"),
+        ))
     }
 
     /// The JSONB value a `json*()` function works on: a JSON field or a path in one, or a
@@ -864,6 +938,10 @@ impl Compiler<'_, '_> {
                     ty: Ty::Number,
                     nullable: false,
                 })
+            }
+            "fts" => {
+                let (vector, query) = self.search(args)?;
+                Ok(condition(format!("(({vector}) @@ {query})")))
             }
             "jsonContains" => self.json_contains(args),
             "jsonPath" => self.json_path(args),

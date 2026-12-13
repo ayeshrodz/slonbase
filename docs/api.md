@@ -223,6 +223,7 @@ CREATE [UNIQUE] INDEX name ON collection [USING method] (item, ...) [INCLUDE (fi
 |---|---|
 | `method` | `btree` (the default), `gin`, `gist`, `brin` or `hash` |
 | `item` | a field, `lower(field)`, `(field->>'key')` or `JSON_EXTRACT(field, '$.a.b')`, then optionally `COLLATE NOCASE`, an operator class and `ASC` or `DESC` |
+| full text | `fts('english', title, body)`, the only item of a `gin` index |
 | operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops` |
 | `condition` | fields compared with literals, combined with `AND`, `OR`, `NOT` and parentheses |
 
@@ -247,6 +248,34 @@ field with one signs in with any case, as in PocketBase. (slonbase folds every l
 PocketBase folds ASCII only.)
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
+
+### Full-text search
+
+Declare a full-text index over text and editor fields, in the collection's `indexes`:
+
+```text
+CREATE INDEX posts_search ON posts USING gin (fts('english', title, body))
+```
+
+The first argument is a PostgreSQL
+[text search configuration](https://www.postgresql.org/docs/current/textsearch-configuration.html)
+(`english`, `french`, `simple` and so on), which decides how words are stemmed and which are too
+common to count. Then filter and rank:
+
+```text
+filter=fts('title,body', 'quick -brown "fox jumps"') = true
+sort=-@rank
+```
+
+`fts()` names the fields of an index, in any order. The words are read as a
+[web search](https://www.postgresql.org/docs/current/textsearch-controls.html#TEXTSEARCH-PARSING-QUERIES):
+quotes for a phrase, `or`, and `-` to exclude; any text is accepted, and none matches nothing.
+`@rank` orders by how well a record matches the filter's `fts()` calls, where words of the
+fields listed first in the index weigh more. It is computed for every match, so keep it for
+searches that don't match most of a large table.
+
+Rules can search too, and apply to searches as to any request. A hidden field can be searched
+by superusers only, and an auth collection's `email` can't be indexed.
 
 ## Sign-in
 
@@ -294,6 +323,8 @@ Filters and rules share one small expression language:
   up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25`;
+- `fts(fields, words)`: full-text search, e.g. `fts('title,body', 'quick fox') = true`
+  (see [Full-text search](#full-text-search));
 - `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.
   `jsonContains(meta, '{"tags":["new"]}') = true`;
 - `jsonPath(field, path)`: the [SQL/JSON path](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-SQLJSON-PATH)
@@ -312,7 +343,7 @@ A rule of `null` allows superusers only, and `""` allows anyone. Filters are com
 parameterized SQL, so PostgreSQL's planner and your indexes do the work.
 
 **Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
-It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
+`@rank` orders by [full-text](#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
 relation path to one value (`author.name`, seen through the related collection's list rule as in
 a filter). Records with nothing at the path come first ascending.
 

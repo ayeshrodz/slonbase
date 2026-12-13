@@ -656,7 +656,7 @@ pub async fn list(
     };
     // (the count below takes only the filter's parameters)
     let mut sort_params = params.clone();
-    let order = compile_sort(&sort, &scope, &mut sort_params).map_err(bad_filter)?;
+    let order = compile_sort(&sort, &scope, &mut sort_params, None).map_err(bad_filter)?;
 
     let client = core
         .db()

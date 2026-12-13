@@ -10,6 +10,10 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Full-text search (#337).** An index declared as
+  `USING gin (fts('english', title, body))` is searched with `fts('title,body', 'words')` in
+  filters and rules, with stemming and web-search syntax, and `sort=-@rank` orders the matches
+  by relevance.
 - **JSON filter functions, and sorting by paths (#341).** Filters and rules take
   `jsonContains()`, `jsonPath()` and `jsonType()`, and a GIN index on the field serves the first
   two. `sort` takes paths in JSON fields (`meta.price`), relation paths to one value

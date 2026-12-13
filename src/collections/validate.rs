@@ -939,6 +939,23 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
         _ => {}
     }
     item.name = field.name.clone();
+    if let Expression::Search { rest, .. } = &mut item.expression {
+        for name in std::iter::once(&mut item.name).chain(rest.iter_mut()) {
+            let field = c
+                .field(name)
+                .ok_or_else(|| format!("Unknown column {name:?}."))?;
+            // (a search would tell a hidden email apart: see `emailVisibility`)
+            if field.storage() != Storage::Text
+                || field.is_secret()
+                || (c.is_auth() && field.name == FIELD_EMAIL)
+            {
+                return Err(format!(
+                    "fts() takes text fields ({name:?} can't be searched)."
+                ));
+            }
+            *name = field.name.clone();
+        }
+    }
     Ok(())
 }
 

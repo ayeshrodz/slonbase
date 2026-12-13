@@ -63,6 +63,10 @@ pub async fn list(
             allow_hidden: superuser,
         },
         &mut params,
+        query
+            .get("filter")
+            .and_then(|f| crate::filter::parse(f).ok())
+            .as_ref(),
     )
     .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}.")))?;
 
