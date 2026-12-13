@@ -159,6 +159,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "record_change_old_once",
         sql: include_str!("../migrations/0028_record_change_old_once.sql"),
     },
+    Migration {
+        version: 29,
+        name: "record_change_decimals",
+        sql: include_str!("../migrations/0029_record_change_decimals.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.
