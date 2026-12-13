@@ -178,9 +178,28 @@ pub fn drop(c: &Collection) -> Vec<String> {
     vec![format!("DROP TABLE {}", table_ref(&c.name))]
 }
 
+/// Whether two view collections are the same in PostgreSQL.
+fn same_view(old: &Collection, new: &Collection) -> bool {
+    let columns = |c: &Collection| {
+        c.fields
+            .iter()
+            .map(|f| (f.name.clone(), f.storage()))
+            .collect::<Vec<_>>()
+    };
+    old.name == new.name
+        && old.view_query == new.view_query
+        && old.indexes == new.indexes
+        && columns(old) == columns(new)
+}
+
 /// Statements turning the `old` table into the `new` one. Fields are matched by id.
 pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     if new.is_view() {
+        // a materialized view is filled again when it is made again: not for a change of
+        // its rules alone
+        if old.materialized && new.materialized && same_view(old, new) {
+            return Vec::new();
+        }
         // views are recreated (their columns may change)
         let mut statements = super::view::drop(old);
         statements.extend(super::view::create(new));

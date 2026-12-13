@@ -128,6 +128,24 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Materialized views
+
+A view collection with `"materialized": true` keeps the rows of its query instead of running it
+on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute:
+
+```json
+{ "name": "totals", "type": "view", "materialized": true, "refreshCron": "*/15 * * * *",
+  "viewQuery": "SELECT min(id) AS id, shop, sum(amount) AS total FROM sales GROUP BY shop" }
+```
+
+- The rows are as of the last refresh: on the `refreshCron` schedule (one instance runs it), and
+  by `POST /api/collections/{collection}/refresh` (superusers). Reads go on during a refresh and
+  see the old rows until it is done.
+- Ids must be unique. Such a view can have [indexes](#indexes); rules work as for any view, and
+  like views it sends no realtime events.
+- It is filled again when it is made again: when its query or indexes change, when any
+  collection's fields change, and after a backup is restored. A slow query makes those slow.
+
 ## Aggregates
 
 `GET /api/collections/{collection}/aggregate` counts and adds up the records a caller could

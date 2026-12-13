@@ -1064,7 +1064,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
             .into());
         }
     }
-    for c in create_order {
+    for c in &create_order {
         for statement in schema::create(c) {
             tx.batch_execute(&statement).await?;
         }
@@ -1084,6 +1084,12 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         )
         .await
         .with_context(|| format!("failed to restore the {} collection", table.table))?;
+    }
+    // materialized views were made over empty tables
+    for c in create_order.iter().filter(|c| c.materialized) {
+        tx.batch_execute(&format!("REFRESH MATERIALIZED VIEW {}", table_ref(&c.name)))
+            .await
+            .with_context(|| format!("failed to fill the {} view", c.name))?;
     }
     // other instances reload when this commits
     crate::realtime::notify(&tx, "restored").await?;

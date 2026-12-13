@@ -56,6 +56,7 @@ pub mod jobs;
 pub mod js;
 pub mod logs;
 pub mod mail;
+pub mod matviews;
 pub mod metrics;
 pub mod migrations;
 pub mod nest;

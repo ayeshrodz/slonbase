@@ -413,19 +413,38 @@ pub const SEARCH_PATH: &str = "SET LOCAL search_path = slonbase, public";
 
 pub fn create(c: &Collection) -> Vec<String> {
     let columns: Vec<String> = c.fields.iter().map(cast).collect();
-    vec![
+    let table = table_ref(&c.name);
+    let mut statements = vec![
         SEARCH_PATH.to_string(),
         format!(
-            "CREATE VIEW {} AS SELECT {} FROM ({}) _q",
-            table_ref(&c.name),
+            "CREATE {}VIEW {table} AS SELECT {} FROM ({}) _q",
+            if c.materialized { "MATERIALIZED " } else { "" },
             columns.join(", "),
             normalized(c.view_query.as_deref().unwrap_or_default())
         ),
-    ]
+    ];
+    if c.materialized {
+        // ids are unique in any collection, and a refresh that doesn't block readers needs it
+        statements.push(format!(
+            "CREATE UNIQUE INDEX {} ON {table} (\"id\")",
+            quote_ident(&format!("_matview_{}", c.id))
+        ));
+        statements.extend(
+            c.indexes
+                .iter()
+                .filter_map(|raw| super::indexes::Index::parse(raw).ok())
+                .map(|index| index.to_postgres_sql(&table)),
+        );
+    }
+    statements
 }
 
 pub fn drop(c: &Collection) -> Vec<String> {
-    vec![format!("DROP VIEW IF EXISTS {}", table_ref(&c.name))]
+    let materialized = if c.materialized { "MATERIALIZED " } else { "" };
+    vec![format!(
+        "DROP {materialized}VIEW IF EXISTS {}",
+        table_ref(&c.name)
+    )]
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ import { html, useState, useEffect, useMemo, useStore, navigate, route, cx, lazy
 import { api, enc } from "../lib/api.js";
 import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
-import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, TextArea, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
+import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, TextArea, Switch, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
 import { DataOverview, groupCollections } from "./collections.js";
 import { Records } from "./records.js";
 import { Schema } from "./schema.js";
@@ -222,7 +222,7 @@ const TABS = (c, locked) =>
     !locked && { id: "schema", label: "Schema", icon: "columns", badge: c.fields.filter((f) => !f.system).length },
     !locked && { id: "rules", label: "API rules", icon: "shield" },
     !locked && c.type === "auth" && { id: "auth", label: "Sign-in", icon: "key" },
-    !locked && c.type !== "view" && { id: "indexes", label: "Indexes", icon: "zap", badge: c.indexes.length },
+    !locked && (c.type !== "view" || c.materialized) && { id: "indexes", label: "Indexes", icon: "zap", badge: c.indexes.length },
     { id: "api", label: "API", icon: "code" },
     !locked && { id: "settings", label: "Settings", icon: "settings" },
   ].filter(Boolean);
@@ -262,6 +262,14 @@ function CollectionSettings({ draft, setDraft, collection }) {
       toast.error(err);
     }
   };
+  const refreshView = async () => {
+    try {
+      await api.post(`/api/collections/${enc(collection.id)}/refresh`);
+      toast("The view has been refreshed.");
+    } catch (err) {
+      toast.error(err);
+    }
+  };
   const duplicate = async () => {
     const copy = clone(collection);
     delete copy.id;
@@ -296,6 +304,14 @@ function CollectionSettings({ draft, setDraft, collection }) {
         <${TextArea} code rows=${8} value=${draft.viewQuery || ""} onInput=${(v) => setDraft({ ...draft, viewQuery: v })} />
         <span class="help small muted">Return an <code>id</code> column. Collections are tables by their names, e.g. <code>FROM posts</code>.</span>
         <${ViewPreview} query=${draft.viewQuery || ""} />
+        <${Switch} checked=${draft.materialized} onChange=${(v) => setDraft({ ...draft, materialized: v })} label="Materialized: keep the rows until refreshed" />
+        ${draft.materialized &&
+        html`<div class="row wrap" style="align-items:flex-end;gap:12px">
+          <${Field} label="Refresh schedule" help="A cron expression, e.g. */15 * * * *. Empty: only when you ask.">
+            <${Input} class="mono" value=${draft.refreshCron || ""} onInput=${(v) => setDraft({ ...draft, refreshCron: v })} placeholder="@hourly" />
+          </${Field}>
+          ${collection.materialized && html`<${Button} icon="refresh" onClick=${refreshView}>Refresh now</${Button}>`}
+        </div>`}
       </div>
     </div>`}
     ${!collection.system &&

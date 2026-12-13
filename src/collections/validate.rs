@@ -118,8 +118,13 @@ fn prepare_inner(
         c.create_rule = None;
         c.update_rule = None;
         c.delete_rule = None;
-        if !c.indexes.is_empty() {
-            errors.invalid("indexes", "View collections can't have indexes.");
+        if !c.materialized && !c.indexes.is_empty() {
+            errors.invalid("indexes", "Only materialized views can have indexes.");
+        }
+        if !c.refresh_cron.trim().is_empty()
+            && crate::cron::Schedule::parse(&c.refresh_cron).is_none()
+        {
+            errors.invalid("refreshCron", "Invalid cron expression.");
         }
     } else {
         c.view_query = None;

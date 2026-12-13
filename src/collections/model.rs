@@ -31,6 +31,10 @@ pub struct Collection {
     pub auth: Option<AuthOptions>,
     /// The `SELECT` of view collections.
     pub view_query: Option<String>,
+    /// A view collection whose rows are kept (`CREATE MATERIALIZED VIEW`) until refreshed.
+    pub materialized: bool,
+    /// When a materialized view is refreshed, as a cron expression (empty: only on demand).
+    pub refresh_cron: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +84,20 @@ impl TryFrom<RawCollection> for Collection {
             ),
             _ => None,
         };
+        let is_view = raw.kind == CollectionKind::View;
+        let materialized = is_view
+            && raw
+                .extra
+                .get("materialized")
+                .and_then(Value::as_bool)
+                .unwrap_or_default();
+        let refresh_cron = raw
+            .extra
+            .get("refreshCron")
+            .and_then(Value::as_str)
+            .filter(|_| materialized)
+            .unwrap_or_default()
+            .to_string();
         let auth = match raw.kind {
             CollectionKind::Auth => Some(serde_json::from_value(Value::Object(raw.extra))?),
             CollectionKind::Base | CollectionKind::View => None,
@@ -100,6 +118,8 @@ impl TryFrom<RawCollection> for Collection {
             updated: raw.updated,
             auth,
             view_query,
+            materialized,
+            refresh_cron,
         })
     }
 }
@@ -115,6 +135,9 @@ impl From<Collection> for RawCollection {
         };
         if let Some(query) = c.view_query {
             extra.insert("viewQuery".into(), Value::String(query));
+            // (always written for a view, so that an update can turn it off)
+            extra.insert("materialized".into(), Value::Bool(c.materialized));
+            extra.insert("refreshCron".into(), Value::String(c.refresh_cron));
         }
         Self {
             id: c.id,
