@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Vector fields (#340).** With pgvector, a `vector` field with `vectorDistance()` filters, a
+  `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
   week or month, with old partitions dropped after `retentionDays`.
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL

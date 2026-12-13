@@ -532,6 +532,29 @@ pub enum FieldKind {
     File(FileOptions),
     #[serde(rename = "geoPoint")]
     GeoPoint(GeoPointOptions),
+    Vector(VectorOptions),
+}
+
+/// An embedding: a list of numbers of a fixed length, or none (a slonbase field, kept in a
+/// column of the pgvector extension's type).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VectorOptions {
+    pub dimensions: u32,
+    /// What distance means: `cosine` (the default, also when empty), `l2` or `ip`.
+    pub metric: String,
+    pub required: bool,
+}
+
+impl VectorOptions {
+    /// The distance operator, and the index operator class that serves it.
+    pub fn operator(&self) -> (&'static str, &'static str) {
+        match self.metric.as_str() {
+            "l2" => ("<->", "vector_l2_ops"),
+            "ip" => ("<#>", "vector_ip_ops"),
+            _ => ("<=>", "vector_cosine_ops"),
+        }
+    }
 }
 
 /// A point as `{"lon": ..., "lat": ...}` (PocketBase's geoPoint field).
@@ -711,6 +734,8 @@ pub enum Storage {
     Multi,
     /// `JSONB`, any JSON value or NULL
     Json,
+    /// `vector(n)`, NULL when empty
+    Vector,
 }
 
 impl Field {
@@ -730,6 +755,7 @@ impl Field {
             FieldKind::Password(_) => "password",
             FieldKind::File(_) => "file",
             FieldKind::GeoPoint(_) => "geoPoint",
+            FieldKind::Vector(_) => "vector",
         }
     }
 
@@ -768,6 +794,7 @@ impl Field {
                 }
             }
             FieldKind::Json(_) | FieldKind::GeoPoint(_) => Storage::Json,
+            FieldKind::Vector(_) => Storage::Vector,
         }
     }
 
@@ -800,13 +827,16 @@ impl Field {
         if matches!(self.kind, FieldKind::GeoPoint(_)) {
             return r#"JSONB NOT NULL DEFAULT '{"lon":0,"lat":0}'"#.into();
         }
+        if let FieldKind::Vector(o) = &self.kind {
+            return format!("vector({})", o.dimensions).into();
+        }
         // autodate values are set by slonbase (like PocketBase, an update-only
         // autodate field stays empty on create), so they have no default
         match self.storage() {
             Storage::Text => "TEXT NOT NULL DEFAULT ''",
             Storage::Number => "DOUBLE PRECISION NOT NULL DEFAULT 0",
             Storage::Integer => "BIGINT NOT NULL DEFAULT 0",
-            Storage::Decimal => unreachable!("handled above"),
+            Storage::Decimal | Storage::Vector => unreachable!("handled above"),
             Storage::Bool => "BOOLEAN NOT NULL DEFAULT FALSE",
             Storage::Date => "TIMESTAMPTZ",
             Storage::Multi => "JSONB NOT NULL DEFAULT '[]'",
@@ -830,6 +860,7 @@ impl Field {
             FieldKind::Password(o) => o.required,
             FieldKind::File(o) => o.required,
             FieldKind::GeoPoint(o) => o.required,
+            FieldKind::Vector(o) => o.required,
         }
     }
 }

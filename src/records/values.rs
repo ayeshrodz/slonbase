@@ -34,7 +34,7 @@ pub fn default_value(field: &Field) -> Value {
         Storage::Decimal => Value::String(decimal::format(0, field.scale())),
         Storage::Bool => Value::Bool(false),
         Storage::Multi => Value::Array(vec![]),
-        Storage::Json => Value::Null,
+        Storage::Json | Storage::Vector => Value::Null,
     }
 }
 
@@ -395,6 +395,7 @@ pub fn normalize(field: &Field, raw: &Value) -> Result<Value, String> {
             ))
         }
         Storage::Json => Ok(raw.clone()),
+        Storage::Vector => coerce_vector(field, raw),
     }
 }
 
@@ -745,6 +746,13 @@ pub(crate) fn validate_value(field: &Field, value: &Value) -> Result<(), Failure
             }
             Ok(())
         }
+        FieldKind::Vector(o) => {
+            if o.required && value.is_null() {
+                Err(required())
+            } else {
+                Ok(())
+            }
+        }
         FieldKind::GeoPoint(o) => {
             let zero = value.get("lon").and_then(Value::as_f64) == Some(0.0)
                 && value.get("lat").and_then(Value::as_f64) == Some(0.0);
@@ -825,6 +833,7 @@ pub fn sql_cast(field: &Field) -> &'static str {
         Storage::Bool => "::boolean",
         Storage::Date => "::timestamptz",
         Storage::Multi | Storage::Json => "::jsonb",
+        Storage::Vector => "::vector",
     }
 }
 
@@ -840,10 +849,55 @@ pub fn to_param(field: &Field, value: &Value) -> Option<String> {
         Storage::Multi => Some(
             Value::Array(as_strings(value).into_iter().map(Value::String).collect()).to_string(),
         ),
-        Storage::Json => match value {
+        Storage::Json | Storage::Vector => match value {
             Value::Null => None,
             v => Some(v.to_string()),
         },
+    }
+}
+
+/// A list of as many numbers as the field has dimensions, or nothing. Forms and CSV files
+/// send it as JSON text.
+fn coerce_vector(field: &Field, raw: &Value) -> Result<Value, String> {
+    let FieldKind::Vector(o) = &field.kind else {
+        return Ok(Value::Null);
+    };
+    let parsed;
+    let value = match raw {
+        Value::String(text) if !text.trim().is_empty() => {
+            parsed = serde_json::from_str(text).map_err(|_| "Must be a list of numbers.")?;
+            &parsed
+        }
+        other => other,
+    };
+    let items = match value {
+        Value::Null | Value::String(_) => return Ok(Value::Null),
+        Value::Array(items) if items.is_empty() => return Ok(Value::Null),
+        Value::Array(items) => items,
+        _ => return Err("Must be a list of numbers.".into()),
+    };
+    // (pgvector keeps single precision: what fits no such number isn't one)
+    if !items
+        .iter()
+        .all(|n| n.as_f64().is_some_and(|n| (n as f32).is_finite()))
+    {
+        return Err("Must be a list of numbers.".into());
+    }
+    if items.len() != o.dimensions as usize {
+        return Err(format!("Must have {} numbers.", o.dimensions));
+    }
+    Ok(value.clone())
+}
+
+/// Turns the vectors of a row as the change triggers record it (PostgreSQL writes a `vector`
+/// to JSON as its text) into the lists the API sends.
+pub(crate) fn parse_vectors(c: &Collection, record: &mut Values) {
+    for field in c.fields.iter().filter(|f| f.storage() == Storage::Vector) {
+        if let Some(value) = record.get_mut(&field.name)
+            && let Some(list) = value.as_str().and_then(|t| serde_json::from_str(t).ok())
+        {
+            *value = list;
+        }
     }
 }
 

@@ -155,13 +155,20 @@ impl From<tokio_postgres::Error> for WriteError {
                 || *code == SqlState::DATATYPE_MISMATCH
                 || *code == SqlState::INVALID_DATETIME_FORMAT
                 || *code == SqlState::FEATURE_NOT_SUPPORTED
+                // e.g. more dimensions than a vector index takes
+                || *code == SqlState::PROGRAM_LIMIT_EXCEEDED
             {
                 return WriteError::Conflict(db.message().to_string());
             }
             // e.g. an index method without an operator class for the column's type, or an
             // operator class of an extension the database doesn't have
             if *code == SqlState::UNDEFINED_OBJECT || *code == SqlState::WRONG_OBJECT_TYPE {
-                let hint = if db.message().contains("_trgm_ops") {
+                let vector = ["vector", "hnsw", "ivfflat"]
+                    .iter()
+                    .any(|name| db.message().contains(&format!("\"{name}\" does not exist")));
+                let hint = if vector {
+                    "; it comes with the pgvector extension: run CREATE EXTENSION vector in this database"
+                } else if db.message().contains("_trgm_ops") {
                     "; it comes with the pg_trgm extension: run CREATE EXTENSION pg_trgm in this database"
                 } else {
                     ""

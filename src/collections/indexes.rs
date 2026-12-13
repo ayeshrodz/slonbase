@@ -20,16 +20,19 @@
 use crate::filter::quote_ident;
 
 /// The index methods (`USING`); the first is the default.
-pub const METHODS: [&str; 5] = ["btree", "gin", "gist", "brin", "hash"];
+pub const METHODS: [&str; 7] = ["btree", "gin", "gist", "brin", "hash", "hnsw", "ivfflat"];
 
 /// The operator classes an index item can name. The `trgm` ones come with the `pg_trgm`
 /// extension.
-pub const OPERATOR_CLASSES: [&str; 5] = [
+pub const OPERATOR_CLASSES: [&str; 8] = [
     "jsonb_ops",
     "jsonb_path_ops",
     "gin_trgm_ops",
     "gist_trgm_ops",
     "text_pattern_ops",
+    "vector_cosine_ops",
+    "vector_l2_ops",
+    "vector_ip_ops",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -345,6 +345,10 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
     case "relation":
       input = html`<${RelationInput} field=${field} value=${value} record=${record} onChange=${onChange} />`;
       break;
+    case "vector":
+      // embeddings come from a model, not from a keyboard
+      input = html`<${TextArea} class="mono small" rows=${3} value=${value && value.length ? JSON.stringify(value) : ""} readonly />`;
+      break;
     case "geoPoint":
       input = html`<${GeoInput} value=${value} onChange=${onChange} />`;
       break;

@@ -58,6 +58,7 @@ fn field_type(field: &crate::collections::model::Field) -> String {
             "{ lon: number; lat: number }".into()
         }
         (_, Storage::Json) => "any".into(),
+        (_, Storage::Vector) => "number[] | null".into(),
     }
 }
 

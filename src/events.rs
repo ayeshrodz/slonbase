@@ -391,7 +391,18 @@ pub(crate) async fn pass(core: &Arc<Core>) -> anyhow::Result<Pass> {
         .await?;
     let next: String = row.get(0);
     let events: Value = row.get(1);
-    let events = events.as_array().cloned().unwrap_or_default();
+    let mut events = events.as_array().cloned().unwrap_or_default();
+    let registry = core.registry();
+    for event in &mut events {
+        let c = event["collection_id"]
+            .as_str()
+            .and_then(|id| registry.by_id(id));
+        if let Some(c) = c
+            && let Some(record) = event["record"].as_object_mut()
+        {
+            crate::records::values::parse_vectors(c, record);
+        }
+    }
     if events.len() > MAX_PER_PASS {
         tracing::warn!(
             limit = MAX_PER_PASS,

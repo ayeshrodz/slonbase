@@ -133,6 +133,7 @@ export const FIELD_TYPES = [
   { type: "relation", tone: 7, icon: "relation", label: "Relation", hint: "Links to records of a collection" },
   { type: "json", tone: 2, icon: "braces", label: "JSON", hint: "Any JSON value" },
   { type: "geoPoint", tone: 3, icon: "pin", label: "Geo point", hint: "Longitude and latitude, filterable by distance" },
+  { type: "vector", tone: 6, icon: "sparkle", label: "Vector", hint: "An embedding, for similarity search (needs pgvector)" },
   { type: "password", tone: 5, icon: "asterisk", label: "Password", hint: "A hashed secret, never returned" },
 ];
 

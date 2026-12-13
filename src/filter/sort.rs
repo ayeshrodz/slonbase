@@ -1,7 +1,9 @@
 //! The `sort` query parameter: `-created,title,@random`.
 
 use super::compile::{CompileError, quote_ident};
-use crate::collections::model::{Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
+use crate::collections::model::{
+    Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, FieldKind, Storage,
+};
 
 const MAX_SORT_FIELDS: usize = 8;
 
@@ -15,7 +17,7 @@ pub fn compile_sort(
 ) -> Result<Vec<String>, CompileError> {
     let mut items = Vec::new();
     let mut by_row = false;
-    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+    for part in parts(raw) {
         if items.len() >= MAX_SORT_FIELDS {
             return Err(CompileError(format!(
                 "too many sort fields (the limit is {MAX_SORT_FIELDS})"
@@ -26,6 +28,15 @@ pub fn compile_sort(
             b'+' => ("ASC", &part[1..]),
             _ => ("ASC", part),
         };
+        if let Some(args) = name
+            .strip_prefix("@nearest(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            items.push(nearest(args, direction, collection, alias, allow_hidden)?);
+            // (nothing may follow in the ORDER BY for a vector index to serve it)
+            by_row = true;
+            continue;
+        }
         let item = match name {
             "@random" => "random()".to_string(),
             "@rowid" => {
@@ -40,6 +51,11 @@ pub fn compile_sort(
                     .field(name)
                     .filter(|f| !f.is_secret() && (!f.hidden || allow_hidden))
                     .ok_or_else(|| CompileError(format!("unknown sort field {name:?}")))?;
+                if field.storage() == Storage::Vector {
+                    return Err(CompileError(format!(
+                        "sort by @nearest({name},[...]), not by the vector field {name:?}"
+                    )));
+                }
                 if field.storage() == Storage::Json {
                     return Err(CompileError(format!(
                         "can't sort by the JSON field {name:?}"
@@ -66,6 +82,58 @@ pub fn compile_sort(
         ));
     }
     Ok(items)
+}
+
+/// The items of a sort parameter: split at the commas that aren't inside brackets.
+fn parts(raw: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    raw.split(move |c| {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        c == ',' && depth == 0
+    })
+    .map(str::trim)
+    .filter(|p| !p.is_empty())
+}
+
+/// A vector of `dimensions` numbers written as `[1,2,3]`, rewritten from the numbers read.
+pub fn vector_literal(text: &str, dimensions: u32) -> Result<String, CompileError> {
+    let numbers: Vec<f32> = serde_json::from_str(text.trim())
+        .map_err(|_| CompileError("expected a list of numbers such as [1,2,3]".into()))?;
+    if numbers.len() != dimensions as usize || !numbers.iter().all(|n| n.is_finite()) {
+        return Err(CompileError(format!("expected {dimensions} numbers")));
+    }
+    let numbers: Vec<String> = numbers.iter().map(f32::to_string).collect();
+    Ok(format!("[{}]", numbers.join(",")))
+}
+
+/// `@nearest(field,[...])`: the closest first (with `-`, the farthest).
+fn nearest(
+    args: &str,
+    direction: &str,
+    collection: &Collection,
+    alias: &str,
+    allow_hidden: bool,
+) -> Result<String, CompileError> {
+    let (name, vector) = args
+        .split_once(',')
+        .ok_or_else(|| CompileError("@nearest takes a vector field and a list".into()))?;
+    let field = collection
+        .field(name.trim())
+        .filter(|f| !f.hidden || allow_hidden);
+    let Some((column, FieldKind::Vector(o))) = field.map(|f| (&f.name, &f.kind)) else {
+        return Err(CompileError(format!("{name:?} is not a vector field")));
+    };
+    // (inline, as sort items take no parameters: it holds only numbers, rewritten here)
+    Ok(format!(
+        "{alias}.{} {} '{}'::vector {direction}",
+        quote_ident(column),
+        o.operator().0,
+        vector_literal(vector, o.dimensions)?
+    ))
 }
 
 #[cfg(test)]

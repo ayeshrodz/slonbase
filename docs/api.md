@@ -128,6 +128,32 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Vector fields
+
+With the [pgvector](https://github.com/pgvector/pgvector) extension in the database
+(`CREATE EXTENSION vector`), a `vector` field holds an embedding, a list of numbers of a fixed
+length, for similarity search:
+
+```json
+{ "name": "embedding", "type": "vector", "dimensions": 1536, "metric": "cosine" }
+```
+
+`metric` is what distance means: `cosine` (the default), `l2` (Euclidean) or `ip` (inner
+product, negated so that smaller is closer). `dimensions` can't change once saved. Records take
+and return a list of numbers, or `null`.
+
+- `vectorDistance(embedding, "[0.1,0.2,…]")` in filters and rules is the distance from a vector:
+  `filter=vectorDistance(embedding, "[…]") < 0.4`. With the SDKs,
+  `pb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
+- `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first. A long vector makes a long
+  URL: check your proxy's limit.
+- An index makes `@nearest` fast on many records:
+  `CREATE INDEX i ON docs USING hnsw (embedding)` (or `ivfflat`); the operator class follows the
+  metric. Such indexes are approximate, and with a rule or filter may return fewer results than
+  asked (see pgvector on iterative index scans).
+- Both take only fields of the collection itself, not of related records, and vector fields
+  can't be sorted or compared otherwise.
+
 ## Time series
 
 A base collection made with `timeSeries` is partitioned by one of its date fields, for events,
