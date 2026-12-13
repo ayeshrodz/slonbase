@@ -350,6 +350,62 @@ async fn backup_and_restore() {
     other_db.drop_db().await;
 }
 
+/// What a restore does with changes made to collection tables in SQL, as the docs say: tables
+/// are rebuilt from the collections, so the changes are gone, and an object of your own that
+/// depends on a table stops the restore before anything changes.
+#[tokio::test]
+async fn a_restore_rebuilds_tables_without_changes_made_in_sql() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let posts = json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(posts)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let db = tdb.pool().get().await.unwrap();
+    db.batch_execute(
+        "CREATE INDEX posts_title_lower ON slonbase.posts (lower(title));
+         ALTER TABLE slonbase.posts ADD CONSTRAINT titled CHECK (title <> 'x');
+         CREATE VIEW public.titles AS SELECT title FROM slonbase.posts;",
+    )
+    .await
+    .unwrap();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "raw.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let restore = "/api/backups/raw.zip/restore";
+    let added = async || -> i64 {
+        db.query_one(
+            "SELECT (SELECT count(*) FROM pg_indexes WHERE indexname = 'posts_title_lower')
+                  + (SELECT count(*) FROM pg_constraint WHERE conname = 'titled')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    };
+
+    let (status, res) = admin(&app, &token, "POST", restore, None).await;
+    assert_ne!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(added().await, 2, "nothing changed");
+
+    db.batch_execute("DROP VIEW public.titles").await.unwrap();
+    let (status, res) = admin(&app, &token, "POST", restore, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        added().await,
+        0,
+        "not part of the collection, so not rebuilt"
+    );
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn automatic_backups() {
     let Some(tdb) = TestDb::create().await else {
