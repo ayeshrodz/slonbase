@@ -21,6 +21,7 @@ use super::store::{self, ALIAS, record_json, visible_fields};
 use super::values::{self, Values};
 use crate::app::App;
 use crate::auth::{AuthRecord, TokenType, verify_record_token};
+use crate::collections::indexes::Index;
 use crate::collections::model::{
     Collection, EmailTemplate, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED,
 };
@@ -623,7 +624,13 @@ pub async fn auth_with_password(
     for name in fields {
         let Some(field) = c.field(name) else { continue };
         let column = format!("{ALIAS}.{}", quote_ident(&field.name));
-        let condition = if field.name == FIELD_EMAIL {
+        // (a unique index with COLLATE NOCASE makes the identity case-insensitive, as in
+        // PocketBase)
+        let nocase = c.indexes.iter().filter_map(|raw| Index::parse(raw).ok()).any(|i| {
+            i.unique
+                && matches!(i.columns.as_slice(), [only] if only.name == field.name && only.nocase)
+        });
+        let condition = if field.name == FIELD_EMAIL || nocase {
             format!("lower({column}) = lower($1::text)")
         } else {
             format!("{column} = $1::text")

@@ -1005,8 +1005,7 @@ impl Compiler<'_, '_> {
                             return fail(format!("invalid JSON path {path:?}"));
                         }
                     }
-                    let json_path = format!("{{{}}}", rest.join(","));
-                    let sql = format!("({column} #>> ({})::text[])", self.params.push(json_path));
+                    let sql = json_text(&column, &rest);
                     self.apply_modifier(
                         Val::Scalar {
                             sql,
@@ -1183,8 +1182,7 @@ impl Compiler<'_, '_> {
                         }) {
                             return fail("invalid JSON path");
                         }
-                        let path = self.params.push(format!("{{{}}}", keys.join(",")));
-                        break (format!("({column} #>> ({path})::text[])"), Ty::Dyn);
+                        break (json_text(&column, keys), Ty::Dyn);
                     }
                     // a related record's location: `venue.location.lon`
                     FieldKind::GeoPoint(_) => match &rest[i + 1..] {
@@ -1521,6 +1519,13 @@ fn link(alias: &str, relation_column: &str, multi: bool) -> String {
     } else {
         format!("{alias}.\"id\" = {relation_column}")
     }
+}
+
+/// The text at a JSON path. The path is written into the SQL, not bound, so that the planner
+/// can match it with an expression index (see [`crate::collections::indexes`]); its keys are
+/// letters, digits and `_` only, as the callers have checked.
+fn json_text(column: &str, keys: &[&str]) -> String {
+    format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
 }
 
 fn text_or_null(value: Option<&String>) -> Val {
@@ -1863,9 +1868,10 @@ mod tests {
         let (sql, params) = compile_str("meta.a.b = 5", false).unwrap();
         assert_eq!(
             sql,
-            r#"(_slonbase.to_num((t."meta" #>> ($1::text)::text[])) = ($2::text)::double precision)"#
+            r#"(_slonbase.to_num((t."meta" #>> '{a,b}'::text[])) = ($1::text)::double precision)"#
         );
-        assert_eq!(params[0].as_deref(), Some("{a,b}"));
+        // the path is in the SQL, so only the value is bound
+        assert_eq!(params, [Some("5".to_string())]);
         assert!(compile_str("meta.a-b = 1", false).is_err());
     }
 

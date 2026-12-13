@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::indexes::{Index, Pred};
+use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
 use crate::filter::{Params, RequestInfo, Scope, to_sql};
@@ -246,8 +246,12 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         .indexes
         .iter()
         .filter_map(|raw| Index::parse(raw).ok())
-        .filter(|i| i.unique && i.columns.len() == 1)
-        .map(|i| i.columns[0].0.to_ascii_lowercase())
+        .filter(|i| {
+            i.unique
+                && i.columns.len() == 1
+                && !matches!(i.columns[0].expression, Expression::Json(_))
+        })
+        .map(|i| i.columns[0].name.to_ascii_lowercase())
         .collect();
     if auth.password_auth.identity_fields.is_empty() && auth.password_auth.enabled {
         errors.add(
@@ -881,13 +885,16 @@ fn prepare_indexes(
                 }
             }
         }
-        for (column, _) in index.columns.iter_mut() {
+        let method = index.method;
+        for column in index.columns.iter_mut() {
+            if let Err(message) = check_index_column(c, method, column) {
+                errors.invalid(&path, message);
+                ok = false;
+            }
+        }
+        for column in index.include.iter_mut() {
             match c.field(column) {
-                Some(f) if f.storage() != Storage::Json => *column = f.name.clone(),
-                Some(_) => {
-                    errors.invalid(&path, format!("JSON fields can't be indexed ({column:?})."));
-                    ok = false;
-                }
+                Some(f) => *column = f.name.clone(),
                 None => {
                     errors.invalid(&path, format!("Unknown column {column:?}."));
                     ok = false;
@@ -902,6 +909,37 @@ fn prepare_indexes(
     if errors.iter().all(|(p, _)| !p.starts_with("indexes")) {
         c.indexes = canonical;
     }
+}
+
+/// Checks an index item against the column it reads, and gives it the field's own name. What
+/// PostgreSQL itself refuses (an operator class that doesn't fit the type, a method that
+/// can't have several columns) is reported when the index is built.
+fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> Result<(), String> {
+    let name = &item.name;
+    let field = c
+        .field(name)
+        .ok_or_else(|| format!("Unknown column {name:?}."))?;
+    let text = field.storage() == Storage::Text;
+    match &item.expression {
+        // a GIN index takes a whole JSON value (JSON fields and multi-value ones)
+        Expression::Column if field.storage() == Storage::Json && method != "gin" => {
+            return Err(format!(
+                "JSON fields can only be indexed with USING gin, or by a path ({name:?})."
+            ));
+        }
+        Expression::Json(_) if !matches!(field.kind, FieldKind::Json(_)) => {
+            return Err(format!("Only JSON fields have paths ({name:?})."));
+        }
+        Expression::Lower if !text => {
+            return Err(format!("lower() takes a text field ({name:?})."));
+        }
+        Expression::Column if item.nocase && !text => {
+            return Err(format!("COLLATE NOCASE takes a text field ({name:?})."));
+        }
+        _ => {}
+    }
+    item.name = field.name.clone();
+    Ok(())
 }
 
 /// An `autogeneratePattern` must be a pattern slonbase can generate from, and (checked on ten

@@ -1,19 +1,72 @@
 //! Collection indexes. PocketBase stores them as `CREATE INDEX` statements; slonbase accepts
-//! the same strings but only a safe subset: plain column lists, and partial indexes whose
-//! `WHERE` compares columns with literals (`=`, `!=`, `<`, ..., `IS [NOT] NULL`, combined with
-//! `AND`, `OR`, `NOT` and parentheses), like the ones PocketBase makes for auth collections.
-//! The SQL that runs is always regenerated from the parsed form with quoted identifiers.
+//! the same strings but only a safe subset:
+//!
+//! ```text
+//! CREATE [UNIQUE] INDEX name ON table [USING method] (item, ...) [INCLUDE (column, ...)]
+//!     [WHERE condition]
+//! item: column | lower(column) | (column->>'key') | JSON_EXTRACT(column, '$.key.key')
+//!       followed by [COLLATE NOCASE] [operator class] [ASC|DESC]
+//! ```
+//!
+//! The method is one of [`METHODS`] and the operator class one of [`OPERATOR_CLASSES`]. A
+//! condition compares columns with literals (`=`, `!=`, `<`, ..., `IS [NOT] NULL`, combined
+//! with `AND`, `OR`, `NOT` and parentheses), like the ones PocketBase makes for auth
+//! collections. The SQL that runs is always regenerated from the parsed form with quoted
+//! identifiers.
+//!
+//! An expression is written as filters compile to, so that they use the index: `lower(column)`
+//! for `field:lower` (and `COLLATE NOCASE`), `column #>> '{key}'` for a JSON path.
 
 use crate::filter::quote_ident;
+
+/// The index methods (`USING`); the first is the default.
+pub const METHODS: [&str; 5] = ["btree", "gin", "gist", "brin", "hash"];
+
+/// The operator classes an index item can name. The `trgm` ones come with the `pg_trgm`
+/// extension.
+pub const OPERATOR_CLASSES: [&str; 5] = [
+    "jsonb_ops",
+    "jsonb_path_ops",
+    "gin_trgm_ops",
+    "gist_trgm_ops",
+    "text_pattern_ops",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
     pub name: String,
     pub unique: bool,
-    /// Column names and whether they're sorted descending.
-    pub columns: Vec<(String, bool)>,
+    /// One of [`METHODS`].
+    pub method: &'static str,
+    pub columns: Vec<IndexColumn>,
+    /// Columns stored in the index without being part of its key.
+    pub include: Vec<String>,
     /// The condition of a partial index.
     pub predicate: Option<Vec<Pred>>,
+}
+
+/// One item of an index's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexColumn {
+    /// The column the item reads.
+    pub name: String,
+    pub expression: Expression,
+    /// `COLLATE NOCASE`: indexed as `lower(column)`.
+    pub nocase: bool,
+    /// One of [`OPERATOR_CLASSES`].
+    pub class: Option<&'static str>,
+    pub desc: bool,
+}
+
+/// What an index item computes from its column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expression {
+    /// The column itself.
+    Column,
+    /// `lower(column)`.
+    Lower,
+    /// The text at a path of a JSON column.
+    Json(Vec<String>),
 }
 
 /// A token of a partial index's condition.
@@ -68,43 +121,72 @@ impl Index {
         }
         // the table name is validated by the caller against the collection name
         identifier(next(&mut pos)).ok_or("invalid table name")?;
-        if next(&mut pos) != Some("(") {
+        let mut word = next(&mut pos);
+        let mut method = METHODS[0];
+        if is(word, "USING") {
+            let name = next(&mut pos).unwrap_or_default();
+            method = one_of(&METHODS, name)
+                .ok_or_else(|| format!("the index method must be one of {}", METHODS.join(", ")))?;
+            word = next(&mut pos);
+        }
+        if word != Some("(") {
             return Err("expected a column list".into());
         }
 
         let mut columns = Vec::new();
         loop {
-            let column = identifier(next(&mut pos)).ok_or("invalid column name")?;
-            let mut desc = false;
-            let mut word = next(&mut pos);
-            if is(word, "ASC") {
-                word = next(&mut pos);
-            } else if is(word, "DESC") {
-                desc = true;
-                word = next(&mut pos);
-            }
-            columns.push((column, desc));
-            match word {
-                Some(",") => continue,
+            columns.push(parse_column(&tokens, &mut pos)?);
+            match tokens.get(pos).map(String::as_str) {
+                Some(",") => pos += 1,
                 Some(")") => break,
-                Some(w) if w.eq_ignore_ascii_case("COLLATE") => {
-                    return Err("COLLATE is not supported in indexes".into());
-                }
-                _ => return Err("only plain column lists are supported in indexes".into()),
+                _ => return Err("unexpected text in the column list".into()),
             }
         }
-        let predicate = match next(&mut pos) {
-            None | Some(";") if pos >= tokens.len() => None,
+        pos += 1;
+
+        let next = |pos: &mut usize| -> Option<&str> {
+            let w = tokens.get(*pos).map(String::as_str);
+            *pos += 1;
+            w
+        };
+        let mut word = next(&mut pos);
+        let mut include = Vec::new();
+        if is(word, "INCLUDE") {
+            if next(&mut pos) != Some("(") {
+                return Err("expected the INCLUDE columns".into());
+            }
+            loop {
+                include.push(identifier(next(&mut pos)).ok_or("invalid column name")?);
+                match next(&mut pos) {
+                    Some(",") => continue,
+                    Some(")") => break,
+                    _ => return Err("unexpected text in INCLUDE".into()),
+                }
+            }
+            word = next(&mut pos);
+        }
+        let predicate = match word {
+            None => None,
+            Some(";") if pos >= tokens.len() => None,
             Some(w) if w.eq_ignore_ascii_case("WHERE") => {
                 Some(parse_predicate(where_clause(raw)?)?)
             }
             _ => return Err("unexpected text after the column list".into()),
         };
 
+        if unique && method != "btree" {
+            return Err("only btree indexes can be unique".into());
+        }
+        if method != "btree" && columns.iter().any(|c| c.desc) {
+            return Err("only btree indexes can be sorted descending".into());
+        }
+
         Ok(Self {
             name,
             unique,
+            method,
             columns,
+            include,
             predicate,
         })
     }
@@ -118,19 +200,49 @@ impl Index {
 
     /// The canonical PocketBase-style statement stored in the collection.
     pub fn to_pocketbase_sql(&self, table: &str) -> String {
+        let quote = |c: &str| format!("`{c}`");
         let columns: Vec<String> = self
             .columns
             .iter()
-            .map(|(c, desc)| format!("`{c}`{}", if *desc { " DESC" } else { "" }))
+            .map(|c| {
+                let name = quote(&c.name);
+                let item = match &c.expression {
+                    Expression::Column => name,
+                    Expression::Lower => format!("lower({name})"),
+                    Expression::Json(path) => match path.as_slice() {
+                        [key] => format!("({name}->>'{key}')"),
+                        keys => format!("JSON_EXTRACT({name}, '$.{}')", keys.join(".")),
+                    },
+                };
+                let nocase = if c.nocase { " COLLATE NOCASE" } else { "" };
+                format!("{item}{nocase}{}", c.options())
+            })
             .collect();
         format!(
-            "CREATE {}INDEX `{}` ON `{}` ({}){}",
+            "CREATE {}INDEX `{}` ON `{}` {}({}){}{}",
             if self.unique { "UNIQUE " } else { "" },
             self.name,
             table,
+            self.using(),
             columns.join(", "),
-            self.where_sql(|c| format!("`{c}`"))
+            self.include_sql(quote),
+            self.where_sql(quote)
         )
+    }
+
+    fn using(&self) -> String {
+        match self.method {
+            "btree" => String::new(),
+            method => format!("USING {method} "),
+        }
+    }
+
+    fn include_sql(&self, quote: impl Fn(&str) -> String) -> String {
+        if self.include.is_empty() {
+            return String::new();
+        }
+        let columns: Vec<String> = self.include.iter().map(|c| quote(c)).collect();
+        format!(" INCLUDE ({})", columns.join(", "))
     }
 
     /// ` WHERE ...` for a partial index (empty otherwise), with columns quoted by `quote`.
@@ -156,17 +268,143 @@ impl Index {
         let columns: Vec<String> = self
             .columns
             .iter()
-            .map(|(c, desc)| format!("{}{}", quote_ident(c), if *desc { " DESC" } else { "" }))
+            .map(|c| {
+                let name = quote_ident(&c.name);
+                // (the keys of a path are letters, digits and `_`: see `parse_column`)
+                let item = match &c.expression {
+                    Expression::Column if c.nocase => format!("lower({name})"),
+                    Expression::Column => name,
+                    Expression::Lower => format!("lower({name})"),
+                    Expression::Json(path) => {
+                        let text = format!("{name} #>> '{{{}}}'::text[]", path.join(","));
+                        if c.nocase {
+                            format!("lower({text})")
+                        } else {
+                            format!("({text})")
+                        }
+                    }
+                };
+                format!("{item}{}", c.options())
+            })
             .collect();
         format!(
-            "CREATE {}INDEX {} ON {} ({}){}",
+            "CREATE {}INDEX {} ON {} {}({}){}{}",
             if self.unique { "UNIQUE " } else { "" },
             quote_ident(&self.name),
             table_ref,
+            self.using(),
             columns.join(", "),
+            self.include_sql(quote_ident),
             self.where_sql(quote_ident)
         )
     }
+}
+
+impl IndexColumn {
+    /// The operator class and order, as they follow the item in both dialects.
+    fn options(&self) -> String {
+        let class = self.class.map(|c| format!(" {c}")).unwrap_or_default();
+        format!("{class}{}", if self.desc { " DESC" } else { "" })
+    }
+}
+
+/// The word of `list` that `word` is, in any case.
+fn one_of(list: &[&'static str], word: &str) -> Option<&'static str> {
+    list.iter().find(|w| w.eq_ignore_ascii_case(word)).copied()
+}
+
+/// One item of the column list, starting at `pos`.
+fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, String> {
+    let at = |i: usize| tokens.get(i).map(String::as_str);
+    let is = |i: usize, word: &str| at(i).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let column = |i: usize| identifier(at(i)).ok_or("invalid column name");
+    let string = |i: usize| at(i)?.strip_prefix('\'')?.strip_suffix('\'');
+    let expect = |i: usize, word: &str| {
+        if at(i) == Some(word) {
+            Ok(())
+        } else {
+            Err(format!("expected {word:?}"))
+        }
+    };
+    let keys = |path: &str, separator: char| -> Result<Vec<String>, String> {
+        let keys: Vec<String> = path.split(separator).map(str::to_string).collect();
+        let valid =
+            |k: &String| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if keys.iter().all(valid) {
+            Ok(keys)
+        } else {
+            Err("invalid JSON path".into())
+        }
+    };
+    // `column ->> 'key'`, with `i` at the column
+    let json = |i: usize| -> Result<(String, Expression), String> {
+        let name = column(i)?;
+        expect(i + 1, "->>")?;
+        let key = string(i + 2).ok_or("expected a quoted JSON key")?;
+        Ok((name, Expression::Json(keys(key, ',')?)))
+    };
+
+    let mut i = *pos;
+    let (name, expression) = if is(i, "lower") && at(i + 1) == Some("(") {
+        let name = column(i + 2)?;
+        expect(i + 3, ")")?;
+        i += 4;
+        (name, Expression::Lower)
+    } else if is(i, "JSON_EXTRACT") && at(i + 1) == Some("(") {
+        let name = column(i + 2)?;
+        expect(i + 3, ",")?;
+        let path = string(i + 4)
+            .and_then(|p| p.strip_prefix("$."))
+            .ok_or("expected a JSON path like '$.key'")?;
+        let path = keys(path, '.')?;
+        expect(i + 5, ")")?;
+        i += 6;
+        (name, Expression::Json(path))
+    } else if at(i) == Some("(") {
+        let found = json(i + 1)?;
+        expect(i + 4, ")")?;
+        i += 5;
+        found
+    } else if at(i + 1) == Some("->>") {
+        let found = json(i)?;
+        i += 3;
+        found
+    } else {
+        let name = column(i)?;
+        if at(i + 1) == Some("(") {
+            return Err("only lower() and JSON paths can be indexed".into());
+        }
+        i += 1;
+        (name, Expression::Column)
+    };
+
+    let mut nocase = false;
+    if is(i, "COLLATE") {
+        if !is(i + 1, "NOCASE") {
+            return Err("only COLLATE NOCASE is supported in indexes".into());
+        }
+        nocase = true;
+        i += 2;
+    }
+    let class = at(i).and_then(|w| one_of(&OPERATOR_CLASSES, w));
+    if class.is_some() {
+        i += 1;
+    }
+    let mut desc = false;
+    if is(i, "ASC") {
+        i += 1;
+    } else if is(i, "DESC") {
+        desc = true;
+        i += 1;
+    }
+    *pos = i;
+    Ok(IndexColumn {
+        name,
+        expression,
+        nocase,
+        class,
+        desc,
+    })
 }
 
 /// The text after the `WHERE` of an index statement (outside quoted identifiers).
@@ -402,7 +640,7 @@ fn tokenize(raw: &str) -> Result<Vec<String>, String> {
                 tokens.push(c.to_string());
                 i += 1;
             }
-            '"' | '`' | '[' => {
+            '"' | '`' | '[' | '\'' => {
                 let close = if c == '[' { ']' } else { c };
                 let start = i;
                 i += 1;
@@ -410,16 +648,21 @@ fn tokenize(raw: &str) -> Result<Vec<String>, String> {
                     i += 1;
                 }
                 if i >= chars.len() {
-                    return Err("unterminated quoted identifier".into());
+                    return Err("unterminated quoted identifier or string".into());
                 }
                 i += 1;
                 tokens.push(chars[start..i].iter().collect());
+            }
+            '-' if chars[i..].starts_with(&['-', '>', '>']) => {
+                tokens.push("->>".into());
+                i += 3;
             }
             _ => {
                 let start = i;
                 while i < chars.len()
                     && !chars[i].is_whitespace()
-                    && !matches!(chars[i], '(' | ')' | ',' | ';' | '"' | '`' | '[')
+                    && !matches!(chars[i], '(' | ')' | ',' | ';' | '"' | '`' | '[' | '\'')
+                    && !chars[i..].starts_with(&['-', '>', '>'])
                 {
                     i += 1;
                 }
@@ -455,7 +698,9 @@ mod tests {
             Index {
                 name: "idx_title".into(),
                 unique: true,
-                columns: vec![("title".into(), false)],
+                method: "btree",
+                columns: vec![plain("title", false)],
+                include: vec![],
                 predicate: None,
             }
         );
@@ -467,7 +712,7 @@ mod tests {
         assert!(!idx.unique);
         assert_eq!(
             idx.columns,
-            vec![("status".into(), false), ("created".into(), true)]
+            vec![plain("status", false), plain("created", true)]
         );
         assert_eq!(
             Index::table_of("CREATE INDEX x ON [posts] (a)").as_deref(),
@@ -491,8 +736,18 @@ mod tests {
             "DROP TABLE posts",
             "CREATE INDEX idx ON posts",
             "CREATE INDEX idx ON posts ()",
-            "CREATE INDEX idx ON posts (lower(title))",
-            "CREATE INDEX idx ON posts (title COLLATE NOCASE)",
+            "CREATE INDEX idx ON posts (upper(title))",
+            "CREATE INDEX idx ON posts (lower(title || 'x'))",
+            "CREATE INDEX idx ON posts (title COLLATE binary)",
+            "CREATE INDEX idx ON posts (title no_such_ops)",
+            "CREATE INDEX idx ON posts USING rum (title)",
+            "CREATE UNIQUE INDEX idx ON posts USING gin (title)",
+            "CREATE INDEX idx ON posts USING brin (title DESC)",
+            "CREATE INDEX idx ON posts (meta->>'a''b')",
+            "CREATE INDEX idx ON posts (meta->>'a}')",
+            "CREATE INDEX idx ON posts (meta->'a')",
+            "CREATE INDEX idx ON posts (JSON_EXTRACT(meta, 'a'))",
+            "CREATE INDEX idx ON posts (title) INCLUDE ()",
             "CREATE INDEX idx ON posts (title) WHERE lower(title) != ''",
             "CREATE INDEX idx ON posts (title) WHERE title != ''; DROP TABLE posts",
             "CREATE INDEX idx ON posts (title) WHERE title IN (SELECT 1)",
@@ -506,6 +761,69 @@ mod tests {
             "CREATE INDEX `unterminated ON posts (title)",
         ] {
             assert!(Index::parse(raw).is_err(), "{raw:?} should be rejected");
+        }
+    }
+
+    fn plain(name: &str, desc: bool) -> IndexColumn {
+        IndexColumn {
+            name: name.into(),
+            expression: Expression::Column,
+            nocase: false,
+            class: None,
+            desc,
+        }
+    }
+
+    #[test]
+    fn methods_classes_and_expressions() {
+        // (what is written, what is kept, what PostgreSQL runs after `ON t `)
+        for (raw, kept, sql) in [
+            (
+                "CREATE INDEX i ON posts using GIN (tags jsonb_path_ops)",
+                "CREATE INDEX `i` ON `posts` USING gin (`tags` jsonb_path_ops)",
+                "USING gin (\"tags\" jsonb_path_ops)",
+            ),
+            (
+                "CREATE INDEX i ON posts USING gin (title GIN_TRGM_OPS)",
+                "CREATE INDEX `i` ON `posts` USING gin (`title` gin_trgm_ops)",
+                "USING gin (\"title\" gin_trgm_ops)",
+            ),
+            (
+                "CREATE INDEX i ON posts USING btree (lower(title) DESC)",
+                "CREATE INDEX `i` ON `posts` (lower(`title`) DESC)",
+                "(lower(\"title\") DESC)",
+            ),
+            (
+                "CREATE UNIQUE INDEX i ON posts (title collate nocase)",
+                "CREATE UNIQUE INDEX `i` ON `posts` (`title` COLLATE NOCASE)",
+                "(lower(\"title\"))",
+            ),
+            (
+                "CREATE INDEX i ON posts (meta->>'sku', status)",
+                "CREATE INDEX `i` ON `posts` ((`meta`->>'sku'), `status`)",
+                "((\"meta\" #>> '{sku}'::text[]), \"status\")",
+            ),
+            (
+                "CREATE INDEX i ON posts (JSON_EXTRACT(\"meta\", '$.a.b'))",
+                "CREATE INDEX `i` ON `posts` (JSON_EXTRACT(`meta`, '$.a.b'))",
+                "((\"meta\" #>> '{a,b}'::text[]))",
+            ),
+            (
+                "CREATE INDEX i ON posts (status) INCLUDE (title) WHERE status != ''",
+                "CREATE INDEX `i` ON `posts` (`status`) INCLUDE (`title`) WHERE `status` <> ''",
+                "(\"status\") INCLUDE (\"title\") WHERE \"status\" <> ''",
+            ),
+            (
+                "CREATE INDEX i ON posts USING brin (created)",
+                "CREATE INDEX `i` ON `posts` USING brin (`created`)",
+                "USING brin (\"created\")",
+            ),
+        ] {
+            let idx = Index::parse(raw).unwrap_or_else(|err| panic!("{raw:?}: {err}"));
+            assert_eq!(idx.to_pocketbase_sql("posts"), kept, "{raw:?}");
+            assert_eq!(Index::parse(kept).unwrap(), idx, "{raw:?}: round trip");
+            let ran = idx.to_postgres_sql("t");
+            assert_eq!(ran.split_once(" ON t ").unwrap().1, sql, "{raw:?}");
         }
     }
 
