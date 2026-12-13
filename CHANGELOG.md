@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Record history (#346).** A collection with `history` keeps every change of its records, before
+  and after, with who made it, readable by rule and pruned after `retentionDays`.
 - **Materialized views (#347).** A view collection can keep its rows (`materialized`), refreshed
   on a cron schedule or on demand.
 - **Aggregates (#338).** `GET /api/collections/{collection}/aggregate` gives counts, sums,

@@ -262,6 +262,12 @@ function CollectionSettings({ draft, setDraft, collection }) {
       toast.error(err);
     }
   };
+  const setHistory = (history) => {
+    // (null turns it off; a collection that never had it is left without the key)
+    const next = { ...draft, history };
+    if (!history && !collection.history) delete next.history;
+    setDraft(next);
+  };
   const refreshView = async () => {
     try {
       await api.post(`/api/collections/${enc(collection.id)}/refresh`);
@@ -297,6 +303,23 @@ function CollectionSettings({ draft, setDraft, collection }) {
         <div class="row small muted">ID <code>${collection.id}</code><${CopyButton} text=${collection.id} /></div>
       </div>
     </div>
+    ${collection.type !== "view" &&
+    !collection.system &&
+    html`<div class="card">
+      <div class="card-head"><h3>History</h3><span class="small muted">What records held before and after each change, and who made it</span></div>
+      <div class="card-body stack">
+        <${Switch} checked=${!!draft.history} onChange=${(v) => setHistory(v ? { rule: null, retentionDays: 0 } : null)} label="Keep the history of changes" />
+        ${draft.history &&
+        html`<div class="row wrap" style="align-items:flex-start;gap:12px">
+          <${Field} label="Keep for (days)" help="0 keeps changes for good.">
+            <${Input} type="number" min="0" value=${draft.history.retentionDays} onInput=${(v) => setHistory({ ...draft.history, retentionDays: Number(v) || 0 })} />
+          </${Field}>
+          <${Field} label="Who else can read it" help="A rule applied to the record. Empty: only superusers.">
+            <${Input} class="mono" value=${draft.history.rule || ""} onInput=${(v) => setHistory({ ...draft.history, rule: v.trim() ? v : null })} placeholder="owner = @request.auth.id" />
+          </${Field}>
+        </div>`}
+      </div>
+    </div>`}
     ${collection.type === "view" &&
     html`<div class="card">
       <div class="card-head"><h3>View query</h3><span class="small muted">Fields are rebuilt from its columns when you save</span></div>

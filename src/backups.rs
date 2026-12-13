@@ -50,7 +50,13 @@ const BACKUP_LOCK_KEY: i64 = SCHEMA_LOCK_KEY + 1;
 /// System tables in backups; the others are rebuilt or short-lived.
 /// The applied migrations go with the collections they created; backups made before they
 /// existed (0.2 and older) leave the current list alone when restored.
-const SYSTEM_TABLES: &[&str] = &["collections", "params", "app_migrations", "assets"];
+const SYSTEM_TABLES: &[&str] = &[
+    "collections",
+    "params",
+    "app_migrations",
+    "assets",
+    "history",
+];
 /// Names of automatic backups start with this.
 pub const AUTO_PREFIX: &str = "auto_backup_";
 
@@ -954,7 +960,8 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;
     // no realtime events for the restored rows (instances reload after it)
-    tx.batch_execute("SET LOCAL slonbase.realtime = off")
+    // (nor history entries: the history itself is restored)
+    tx.batch_execute("SET LOCAL slonbase.realtime = off; SET LOCAL slonbase.history = off")
         .await?;
 
     let current = store::load_with(&tx, core.secrets_key()).await?;
@@ -968,7 +975,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     }
     tx.batch_execute(
         "DELETE FROM _slonbase.collections; DELETE FROM _slonbase.params;
-         TRUNCATE _slonbase.events, _slonbase.event_cursor, _slonbase.event_watchers, _slonbase.otps, _slonbase.mfas;",
+         TRUNCATE _slonbase.events, _slonbase.event_cursor, _slonbase.event_watchers, _slonbase.otps, _slonbase.mfas, _slonbase.history;",
     )
     .await?;
     if manifest
@@ -1011,6 +1018,12 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .await
         .with_context(|| format!("failed to restore _slonbase.{}", table.table))?;
     }
+    // the restored entries came with their ids: the next one comes after them
+    tx.batch_execute(
+        "SELECT setval(pg_get_serial_sequence('_slonbase.history', 'id'), max(id))
+         FROM _slonbase.history HAVING count(*) > 0",
+    )
+    .await?;
     // the restored secrets must open with this installation's key
     for row in tx
         .query("SELECT id, data FROM _slonbase.collections", &[])

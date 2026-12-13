@@ -381,6 +381,7 @@ impl FromRequestParts<Arc<App>> for RequestAuth {
             if let Some(context) = parts.extensions.get::<crate::logs::LogContext>() {
                 context.set_auth(&auth);
             }
+            crate::origin::signed_in(&auth);
             return Ok(auth);
         }
         let Some(token) = parts
@@ -398,6 +399,7 @@ impl FromRequestParts<Arc<App>> for RequestAuth {
         if let Some(context) = parts.extensions.get::<crate::logs::LogContext>() {
             context.set_auth(&auth);
         }
+        crate::origin::signed_in(&auth);
         Ok(auth)
     }
 }

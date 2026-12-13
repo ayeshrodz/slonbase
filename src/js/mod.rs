@@ -85,6 +85,8 @@ struct Job {
     limit: Option<std::time::Duration>,
     /// The chain of automations the handler runs for (see [`crate::origin`]).
     chain: Option<String>,
+    /// Who the request the handler serves signed in as.
+    actor: Option<String>,
     /// The collection change the handler runs inside (see [`crate::collections::lock`]).
     schema: Option<u64>,
     /// The transaction the handler's database calls run in (a model hook of a record saved in a
@@ -465,6 +467,7 @@ impl Pool {
                 uploads,
                 limit,
                 chain: crate::origin::current(),
+                actor: crate::origin::actor(),
                 schema: crate::collections::lock::current(),
                 tx: migrate::in_call(),
                 depth,
@@ -676,6 +679,7 @@ fn worker(
         native::set_uploads(job.uploads);
         limits.start(job.limit);
         crate::origin::set_thread(job.chain);
+        crate::origin::set_thread_actor(job.actor);
         crate::collections::lock::set_thread(job.schema);
         migrate::set_current(job.tx);
         crate::nest::set_thread(job.depth + 1);
@@ -701,6 +705,7 @@ fn worker(
         slot.borrow_mut().take();
         native::set_uploads(Vec::new());
         crate::origin::set_thread(None);
+        crate::origin::set_thread_actor(None);
         crate::collections::lock::set_thread(None);
         crate::nest::set_thread(0);
         // a handler stopped midway, or one that ran out of memory, leaves the runtime in a

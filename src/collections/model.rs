@@ -35,6 +35,18 @@ pub struct Collection {
     pub materialized: bool,
     /// When a materialized view is refreshed, as a cron expression (empty: only on demand).
     pub refresh_cron: String,
+    /// Set when the changes of its records are kept.
+    pub history: Option<HistoryOptions>,
+}
+
+/// The `history` option of a collection: its records' changes are kept.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HistoryOptions {
+    /// Who may read a record's history, as the API rules say it (`None`: superusers only).
+    pub rule: Option<String>,
+    /// How long changes are kept (0: for good).
+    pub retention_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +78,9 @@ pub struct RawCollection {
     pub created: String,
     #[serde(default)]
     pub updated: String,
+    /// Left out when off: PocketBase has no record history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryOptions>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -120,6 +135,7 @@ impl TryFrom<RawCollection> for Collection {
             view_query,
             materialized,
             refresh_cron,
+            history: raw.history,
         })
     }
 }
@@ -153,6 +169,7 @@ impl From<Collection> for RawCollection {
             delete_rule: c.delete_rule,
             created: c.created,
             updated: c.updated,
+            history: c.history,
             extra,
         }
     }

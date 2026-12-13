@@ -274,10 +274,18 @@ async fn apply_one(
         Change::Update { old, new } => schema::update(old, new),
         Change::Delete(c) => schema::drop(c),
     };
+    // what a change of the collection does to its rows is not a change of its records
+    tx.batch_execute("SET LOCAL slonbase.history = off").await?;
     for statement in &statements {
         tracing::debug!(%statement, "collection DDL");
         tx.batch_execute(statement).await?;
     }
+    if let Change::Update { old, new } = change
+        && let Some(statement) = schema::history_fields(old, new)
+    {
+        tx.batch_execute(&statement).await?;
+    }
+    tx.batch_execute("SET LOCAL slonbase.history = on").await?;
 
     match change {
         Change::Create(c) => insert_metadata_with(tx, c, key).await?,
@@ -291,6 +299,11 @@ async fn apply_one(
         Change::Delete(c) => {
             tx.execute("DELETE FROM _slonbase.collections WHERE id = $1", &[&c.id])
                 .await?;
+            tx.execute(
+                "DELETE FROM _slonbase.history WHERE collection_id = $1",
+                &[&c.id],
+            )
+            .await?;
             // OTPs and MFA sessions go with the collection (foreign keys); linked accounts
             // are rows of a collection
             tx.execute(

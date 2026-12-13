@@ -128,6 +128,39 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Record history
+
+A collection with `history` keeps what each record held before and after every change, and who
+made it:
+
+```json
+{ "history": { "rule": "owner = @request.auth.id", "retentionDays": 90 } }
+```
+
+`rule` says who besides superusers may read it (`null`: nobody else, `""`: anyone), applied to
+the record as it is now; `retentionDays` how long changes are kept (`0`: for good). Set
+`history` to `null` to stop recording. Views and system collections have none.
+
+`GET /api/collections/{collection}/records/{id}/history?page=1&perPage=30` answers like a list,
+newest first:
+
+```json
+{ "id": 12, "action": "update", "created": "2026-01-02 03:04:05.000Z",
+  "actor": { "type": "record", "collectionId": "_pb_users_auth_", "id": "a1b2c3d4e5f6g7h" },
+  "before": { "id": "…", "title": "one" }, "after": { "id": "…", "title": "two" } }
+```
+
+- Every write is recorded, however it is made (the API, hooks, a bulk import, another program on
+  the database), except what a change of the collection itself does and a restore. A change of
+  secrets only (a password reset) and a write that changes nothing are not.
+- `actor` is who the request was signed in as (`record`, `superuser` or `apiKey`), and `null`
+  when nobody was: an anonymous request, a confirmation link, a cron job, another program.
+- After a record is deleted, only superusers can read its history. Others see only the fields a
+  read would show them, and not which superuser or key made a change. They can't read it where
+  a record view or enrich hook could change what a read shows.
+- Renaming a field renames it in the history too, and removing one removes what it held.
+  Deleting the collection deletes its history. Backups include it.
+
 ## Materialized views
 
 A view collection with `"materialized": true` keeps the rows of its query instead of running it

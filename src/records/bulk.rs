@@ -581,6 +581,7 @@ pub async fn import<E: std::fmt::Display>(
         .await
         .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
     let tx = client.transaction().await.map_err(db_error)?;
+    crate::origin::mark(&tx).await.map_err(db_error)?;
     let realtime = if options.realtime {
         ""
     } else {

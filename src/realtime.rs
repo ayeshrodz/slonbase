@@ -2245,7 +2245,10 @@ pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
              DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
              DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
              DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';",
+             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
+             DELETE FROM _slonbase.history h USING _slonbase.collections c
+             WHERE h.collection_id = c.id AND (c.data->'history'->>'retentionDays')::int > 0
+               AND h.created < now() - make_interval(days => (c.data->'history'->>'retentionDays')::int);",
             crate::db::NO_STATEMENT_TIMEOUT,
             crate::events::prune_sql(EVENT_RETENTION_SECS)
         ))

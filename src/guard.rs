@@ -71,6 +71,7 @@ fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
     match (method.as_str(), rest) {
         // (totals over what a list shows: the same budget)
         ("GET", ["records"] | ["aggregate"]) => &["list"],
+        ("GET", ["records", _, "history"]) => &["view"],
         ("POST", ["records"]) => &["create"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],

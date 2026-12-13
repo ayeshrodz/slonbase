@@ -46,12 +46,14 @@ use crate::validation::Errors;
 
 mod aggregate;
 mod cascade;
+mod history;
 mod hooks;
 mod read;
 mod write;
 
 pub use aggregate::aggregate;
 use cascade::*;
+pub use history::history;
 use hooks::*;
 pub use read::*;
 pub(crate) use write::*;
@@ -388,7 +390,12 @@ fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) 
         && c.auth_options()
             .and_then(|a| a.manage_rule.as_deref())
             .is_some_and(|r| !r.trim().is_empty());
-    !rule_checked && !manager_checked && !core.hooks.on_record_create_execute.has_handlers(Some(c))
+    // (who made a change is told to the database for the transaction: history needs one)
+    let recorded = c.history.is_some() && crate::origin::actor().is_some();
+    !rule_checked
+        && !manager_checked
+        && !recorded
+        && !core.hooks.on_record_create_execute.has_handlers(Some(c))
 }
 
 /// `PATCH /api/collections/{collection}/records/{id}`
@@ -628,6 +635,7 @@ pub async fn truncate(
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
     let tx = client.transaction().await.map_err(db_error)?;
+    crate::origin::mark(&tx).await.map_err(db_error)?;
     // every row of the collection is locked and deleted, however many there are
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await

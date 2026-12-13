@@ -152,6 +152,8 @@ pub async fn update(
     // the dashboard sends the whole collection) isn't sent on: the save keeps the query stored
     // when it takes the schema lock, which an owner may have changed since (a change of the
     // rules doesn't put back the query it read, and needs no owner)
+    // `history` is left out when off, which the save would take for "keep what is stored"
+    let history_off = old.history.is_some() && submitted.get("history").is_none();
     let query_kept = old.is_view();
     let read_query = old.view_query.clone();
     request_hook(
@@ -166,6 +168,9 @@ pub async fn update(
                 && definition.get("viewQuery").and_then(Value::as_str) == read_query.as_deref()
             {
                 definition.remove("viewQuery");
+            }
+            if history_off && !definition.contains_key("history") {
+                definition.insert("history".into(), Value::Null);
             }
             let saved = update_collection(&e.core, &id, definition).await?;
             let json = to_json(&saved);

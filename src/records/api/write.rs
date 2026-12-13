@@ -202,7 +202,9 @@ pub(super) fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item 
 pub(super) async fn transaction(
     client: &mut deadpool_postgres::Client,
 ) -> Result<Transaction<'_>, ApiError> {
-    client.transaction().await.map_err(db_error)
+    let tx = client.transaction().await.map_err(db_error)?;
+    crate::origin::mark(&tx).await.map_err(db_error)?;
+    Ok(tx)
 }
 
 pub(super) async fn pooled(core: &Core) -> Result<deadpool_postgres::Client, ApiError> {

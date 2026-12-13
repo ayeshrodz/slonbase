@@ -831,6 +831,30 @@ fn validate_options(
     }
 }
 
+/// The longest history retention, in days (a hundred years).
+const MAX_RETENTION_DAYS: u32 = 36_500;
+
+fn validate_history(c: &Collection, scope: &Scope, errors: &mut Errors) {
+    let Some(history) = &c.history else {
+        return;
+    };
+    if c.is_view() || c.system {
+        errors.invalid("history", "View and system collections keep no history.");
+        return;
+    }
+    if history.retention_days > MAX_RETENTION_DAYS {
+        errors.invalid(
+            "history.retentionDays",
+            format!("Must be at most {MAX_RETENTION_DAYS}."),
+        );
+    }
+    if let Some(rule) = history.rule.as_deref().filter(|r| !r.trim().is_empty())
+        && let Err(e) = to_sql(rule, scope, &mut Params::default())
+    {
+        errors.invalid("history.rule", format!("Invalid rule: {e}."));
+    }
+}
+
 fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
     let mut request = RequestInfo::new("GET");
     request.registry = Some(std::sync::Arc::new(registry.clone()));
@@ -840,6 +864,7 @@ fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
         request: &request,
         allow_hidden: true,
     };
+    validate_history(c, &scope, errors);
     for action in RuleAction::ALL {
         // the superusers' own rules stay null (superusers only): anything else would let a
         // request create, list or change superuser accounts
