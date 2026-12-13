@@ -400,7 +400,7 @@ pub(crate) async fn pass(core: &Arc<Core>) -> anyhow::Result<Pass> {
         if let Some(c) = c
             && let Some(record) = event["record"].as_object_mut()
         {
-            crate::records::values::parse_vectors(c, record);
+            crate::records::values::parse_recorded(c, record);
         }
     }
     if events.len() > MAX_PER_PASS {

@@ -187,7 +187,7 @@ fn parsed_indexes(c: &Collection) -> Vec<Index> {
     // indexes are validated before reaching here
     c.indexes
         .iter()
-        .filter_map(|raw| Index::parse(raw).ok())
+        .filter_map(|raw| Index::of(c, raw))
         .collect()
 }
 

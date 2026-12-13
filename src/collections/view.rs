@@ -391,6 +391,7 @@ fn cast(field: &Field) -> String {
         Storage::Json => format!("to_jsonb({column})"),
         // (a view's columns are never inferred as vectors: a type it doesn't know is JSON)
         Storage::Vector => format!("({column})::vector"),
+        Storage::Geography => format!("({column})::geography"),
     };
     format!("{expr} AS {}", quote_ident(&field.name))
 }
@@ -434,7 +435,7 @@ pub fn create(c: &Collection) -> Vec<String> {
         statements.extend(
             c.indexes
                 .iter()
-                .filter_map(|raw| super::indexes::Index::parse(raw).ok())
+                .filter_map(|raw| super::indexes::Index::of(c, raw))
                 .map(|index| index.to_postgres_sql(&table)),
         );
     }

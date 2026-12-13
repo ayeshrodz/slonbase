@@ -134,6 +134,7 @@ export const FIELD_TYPES = [
   { type: "json", tone: 2, icon: "braces", label: "JSON", hint: "Any JSON value" },
   { type: "geoPoint", tone: 3, icon: "pin", label: "Geo point", hint: "Longitude and latitude, filterable by distance" },
   { type: "vector", tone: 6, icon: "sparkle", label: "Vector", hint: "An embedding, for similarity search (needs pgvector)" },
+  { type: "geography", tone: 3, icon: "globe", label: "Geography", hint: "Points, lines and areas as GeoJSON (needs PostGIS)" },
   { type: "password", tone: 5, icon: "asterisk", label: "Password", hint: "A hashed secret, never returned" },
 ];
 

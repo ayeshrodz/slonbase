@@ -592,6 +592,13 @@ fn prepare_fields(
                     "Can't be changed for an existing field.",
                 );
             }
+            if let (FieldKind::Geography(before), FieldKind::Geography(after)) =
+                (&previous.kind, &field.kind)
+                && !after.shape.is_empty()
+                && before.shape != after.shape
+            {
+                errors.invalid(path("shape"), "Can only be lifted for an existing field.");
+            }
             if previous.type_name() != field.type_name() {
                 errors.invalid(
                     path("type"),
@@ -692,6 +699,14 @@ fn validate_options(
             }
             if !matches!(o.metric.as_str(), "" | "cosine" | "l2" | "ip") {
                 errors.invalid(path("metric"), "Must be cosine, l2 or ip.");
+            }
+        }
+        FieldKind::Geography(o) => {
+            if !o.shape.is_empty() && !crate::geo::SHAPES.contains(&o.shape.as_str()) {
+                errors.invalid(
+                    path("shape"),
+                    format!("Must be empty or one of {}.", crate::geo::SHAPES.join(", ")),
+                );
             }
         }
         FieldKind::Json(o) => {
@@ -1137,9 +1152,16 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
         .field(name)
         .ok_or_else(|| format!("Unknown column {name:?}."))?;
     let text = field.storage() == Storage::Text;
+    // the point of a geoPoint is indexed as one, for distance filters
+    let point = matches!(field.kind, FieldKind::GeoPoint(_)) && method == "gist";
+    if field.storage() == Storage::Geography && method != "gist" {
+        return Err(format!(
+            "A geography field is indexed with USING gist ({name:?})."
+        ));
+    }
     match &item.expression {
         // a GIN index takes a whole JSON value (JSON fields and multi-value ones)
-        Expression::Column if field.storage() == Storage::Json && method != "gin" => {
+        Expression::Column if field.storage() == Storage::Json && method != "gin" && !point => {
             return Err(format!(
                 "JSON fields can only be indexed with USING gin, or by a path ({name:?})."
             ));

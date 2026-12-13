@@ -118,6 +118,8 @@ export function Cell({ field, record, collections, fileToken }) {
       return v ? html`<a href=${v} target="_blank" rel="noopener noreferrer" onClick=${(e) => e.stopPropagation()}>${truncate(v, 40)}</a>` : empty;
     case "vector":
       return v ? html`<span class="mono small faint">[${v.length} numbers]</span>` : empty;
+    case "geography":
+      return v ? html`<span class="mono small"><${Icon} name="globe" size=${12} /> ${v.type}</span>` : empty;
     case "geoPoint":
       return v && (v.lat || v.lon) ? html`<span class="mono small"><${Icon} name="pin" size=${12} /> ${v.lat.toFixed(4)}, ${v.lon.toFixed(4)}</span>` : empty;
     default:

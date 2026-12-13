@@ -4,6 +4,7 @@ use super::compile::{CompileError, quote_ident};
 use crate::collections::model::{
     Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, FieldKind, Storage,
 };
+use crate::geo;
 
 const MAX_SORT_FIELDS: usize = 8;
 
@@ -51,9 +52,9 @@ pub fn compile_sort(
                     .field(name)
                     .filter(|f| !f.is_secret() && (!f.hidden || allow_hidden))
                     .ok_or_else(|| CompileError(format!("unknown sort field {name:?}")))?;
-                if field.storage() == Storage::Vector {
+                if matches!(field.storage(), Storage::Vector | Storage::Geography) {
                     return Err(CompileError(format!(
-                        "sort by @nearest({name},[...]), not by the vector field {name:?}"
+                        "sort by @nearest({name},[...]), not by the field {name:?}"
                     )));
                 }
                 if field.storage() == Storage::Json {
@@ -110,7 +111,8 @@ pub fn vector_literal(text: &str, dimensions: u32) -> Result<String, CompileErro
     Ok(format!("[{}]", numbers.join(",")))
 }
 
-/// `@nearest(field,[...])`: the closest first (with `-`, the farthest).
+/// `@nearest(field,[...])`: the closest first (with `-`, the farthest), and last what has no
+/// value. The list is a vector for a vector field, and `[lon,lat]` for a place.
 fn nearest(
     args: &str,
     direction: &str,
@@ -118,22 +120,53 @@ fn nearest(
     alias: &str,
     allow_hidden: bool,
 ) -> Result<String, CompileError> {
-    let (name, vector) = args
+    let (name, list) = args
         .split_once(',')
-        .ok_or_else(|| CompileError("@nearest takes a vector field and a list".into()))?;
+        .ok_or_else(|| CompileError("@nearest takes a field and a list".into()))?;
     let field = collection
         .field(name.trim())
-        .filter(|f| !f.hidden || allow_hidden);
-    let Some((column, FieldKind::Vector(o))) = field.map(|f| (&f.name, &f.kind)) else {
-        return Err(CompileError(format!("{name:?} is not a vector field")));
+        .filter(|f| !f.hidden || allow_hidden)
+        .ok_or_else(|| CompileError(format!("{name:?} is not a field")))?;
+    let column = format!("{alias}.{}", quote_ident(&field.name));
+    let place = || {
+        serde_json::from_str::<(f64, f64)>(list.trim())
+            .ok()
+            .filter(|(lon, lat)| (-180.0..=180.0).contains(lon) && (-90.0..=90.0).contains(lat))
+            .ok_or_else(|| CompileError("expected a place such as [23.32,42.69]".into()))
     };
-    // (inline, as sort items take no parameters: it holds only numbers, rewritten here)
-    Ok(format!(
-        "{alias}.{} {} '{}'::vector {direction}",
-        quote_ident(column),
-        o.operator().0,
-        vector_literal(vector, o.dimensions)?
-    ))
+    // (all inline, as sort items take no parameters: only numbers, rewritten here)
+    let distance = match &field.kind {
+        FieldKind::Vector(o) => format!(
+            "{column} {} '{}'::vector",
+            o.operator().0,
+            vector_literal(list, o.dimensions)?
+        ),
+        FieldKind::GeoPoint(_) => {
+            let (lon, lat) = place()?;
+            geo::distance_sql(
+                &format!("_slonbase.to_num({column} ->> 'lon')"),
+                &format!("_slonbase.to_num({column} ->> 'lat')"),
+                &format!("({lon})::double precision"),
+                &format!("({lat})::double precision"),
+            )
+        }
+        FieldKind::Geography(_) => {
+            let (lon, lat) = place()?;
+            format!("{column} <-> ST_SetSRID(ST_MakePoint({lon}, {lat}), 4326)::geography")
+        }
+        _ => {
+            return Err(CompileError(format!(
+                "@nearest takes a vector, geoPoint or geography field, not {name:?}"
+            )));
+        }
+    };
+    // (ascending has them last already, and an index serves it written so)
+    let nulls = if direction == "DESC" {
+        " NULLS LAST"
+    } else {
+        ""
+    };
+    Ok(format!("{distance} {direction}{nulls}"))
 }
 
 #[cfg(test)]

@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Places (#342).** `geoPoint` fields sort with `@nearest()` and take a GiST index that narrows
+  `geoDistance()` filters. With PostGIS, a `geography` field holds GeoJSON points, lines and areas,
+  filtered with `geoWithin()`, `geoIntersects()` and `geoDWithin()`.
 - **Vector fields (#340).** With pgvector, a `vector` field with `vectorDistance()` filters, a
   `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,

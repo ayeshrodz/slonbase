@@ -349,6 +349,10 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
       // embeddings come from a model, not from a keyboard
       input = html`<${TextArea} class="mono small" rows=${3} value=${value && value.length ? JSON.stringify(value) : ""} readonly />`;
       break;
+    case "geography":
+      // GeoJSON, sent as the text it is typed as
+      input = html`<${TextArea} class="mono small" rows=${4} value=${typeof value === "string" ? value : value ? JSON.stringify(value) : ""} invalid=${!!error} onInput=${onChange} placeholder=${'{"type": "Point", "coordinates": [23.32, 42.69]}'} />`;
+      break;
     case "geoPoint":
       input = html`<${GeoInput} value=${value} onChange=${onChange} />`;
       break;

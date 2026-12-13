@@ -1232,7 +1232,7 @@ async fn prepare(
     let Some(c) = registry.by_id(collection_id).cloned() else {
         return Vec::new();
     };
-    values::parse_vectors(&c, &mut record);
+    values::parse_recorded(&c, &mut record);
     let record_id = record
         .get("id")
         .and_then(Value::as_str)

@@ -44,6 +44,7 @@ pub mod extract;
 pub mod filter;
 pub mod fleet;
 pub mod fsutil;
+pub mod geo;
 pub mod guard;
 pub mod hooks;
 pub mod http;

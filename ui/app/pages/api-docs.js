@@ -24,6 +24,8 @@ function sample(field) {
       return field.maxSelect > 1 ? ["RECORD_ID"] : "RECORD_ID";
     case "vector":
       return [0.1, 0.2, 0.3];
+    case "geography":
+      return { type: "Point", coordinates: [-0.12, 51.5] };
     case "geoPoint":
       return { lat: 51.5, lon: -0.12 };
     default:

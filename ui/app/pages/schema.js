@@ -33,6 +33,7 @@ function defaults(type) {
     password: { min: 8, max: 0, pattern: "", cost: 0, required: false },
     geoPoint: { required: false },
     vector: { dimensions: 1536, metric: "cosine", required: false },
+    geography: { shape: "", required: false },
   };
   return { ...base, ...(extra[type] || {}) };
 }
@@ -97,6 +98,10 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
         </${Field}>
         ${field.storage === "decimal" && html`${n("precision", "Digits", "In all, up to 36")}${n("scale", "Decimals", "After the point")}`}
       </div></div>`;
+    case "geography":
+      return html`<${Field} label="Shape" help="A saved field can only be widened to any shape" error=${errs.shape}>
+        <${Select} value=${field.shape || ""} options=${[{ value: "", label: "Any" }, ...["Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon"].map((v) => ({ value: v, label: v }))]} onChange=${(v) => set({ shape: v })} />
+      </${Field}>`;
     case "vector":
       return html`<div class="grid-2">${n("dimensions", "Dimensions", "As many numbers as your model returns; fixed once saved", { min: 1 })}
         <${Field} label="Distance" help="What vectorDistance() and @nearest measure" error=${errs.metric}>
