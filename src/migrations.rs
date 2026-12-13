@@ -174,6 +174,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "publish",
         sql: include_str!("../migrations/0031_publish.sql"),
     },
+    Migration {
+        version: 32,
+        name: "time_series",
+        sql: include_str!("../migrations/0032_time_series.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.

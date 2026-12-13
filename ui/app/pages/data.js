@@ -4,7 +4,7 @@ import { html, useState, useEffect, useMemo, useStore, navigate, route, cx, lazy
 import { api, enc } from "../lib/api.js";
 import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
-import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, TextArea, Switch, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
+import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
 import { DataOverview, groupCollections } from "./collections.js";
 import { Records } from "./records.js";
 import { Schema } from "./schema.js";
@@ -151,6 +151,7 @@ function NewCollection({ onClose, initialType = "base" }) {
   const [name, setName] = useState("");
   const [type, setType] = useState(initialType);
   const [query, setQuery] = useState("SELECT id, created FROM posts");
+  const [series, setSeries] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (e, close) => {
@@ -162,6 +163,10 @@ function NewCollection({ onClose, initialType = "base" }) {
       const body = clone(scaffolds[type] || { type, fields: [] });
       delete body.id;
       body.name = name.trim();
+      if (type === "base" && series) {
+        body.fields = [...(body.fields || []), { name: "created", type: "autodate", onCreate: true, onUpdate: false }];
+        body.timeSeries = { field: "created", interval: series, retentionDays: 0 };
+      }
       if (type === "view") {
         body.viewQuery = query;
         body.fields = [];
@@ -201,6 +206,10 @@ function NewCollection({ onClose, initialType = "base" }) {
           <${Segmented} value=${type} onChange=${setType} options=${types} />
           <span class="help">${describe[type]}</span>
         </div>
+        ${type === "base" &&
+        html`<${Field} label="Time series" help="For events and readings: the table is partitioned by time, so old records can be dropped at once. This can't be changed later.">
+          <${Select} value=${series} onChange=${setSeries} options=${[{ value: "", label: "No" }, { value: "day", label: "A partition a day" }, { value: "week", label: "A partition a week" }, { value: "month", label: "A partition a month" }]} />
+        </${Field}>`}
         ${type === "view" &&
         html`<${Field} label="Query" help="A SELECT returning an id column; collections are tables by their names (FROM posts). Needs the SQL console (--sql-console).">
           <${TextArea} code rows=${5} value=${query} onInput=${setQuery} />
@@ -303,6 +312,15 @@ function CollectionSettings({ draft, setDraft, collection }) {
         <div class="row small muted">ID <code>${collection.id}</code><${CopyButton} text=${collection.id} /></div>
       </div>
     </div>
+    ${draft.timeSeries &&
+    html`<div class="card">
+      <div class="card-head"><h3>Time series</h3><span class="small muted">Partitioned by <code>${draft.timeSeries.field}</code>, one partition a ${draft.timeSeries.interval}</span></div>
+      <div class="card-body stack">
+        <${Field} label="Keep records for (days)" help="Older partitions are dropped, without events or history. 0 keeps records for good.">
+          <${Input} type="number" min="0" value=${draft.timeSeries.retentionDays} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, retentionDays: Number(v) || 0 } })} />
+        </${Field}>
+      </div>
+    </div>`}
     ${collection.type !== "view" &&
     !collection.system &&
     html`<div class="card">

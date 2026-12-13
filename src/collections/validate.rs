@@ -134,6 +134,7 @@ fn prepare_inner(
     prepare_fields(c, old, registry, &mut errors);
     validate_rules(c, registry, &mut errors);
     prepare_indexes(c, old, registry, &mut errors);
+    validate_time_series(c, old, registry, &mut errors);
     validate_auth_options(c, registry, &mut errors);
 
     errors
@@ -828,6 +829,116 @@ fn validate_options(
             }
         }
         FieldKind::Bool(_) | FieldKind::Autodate(_) | FieldKind::GeoPoint(_) => {}
+    }
+}
+
+/// The longest collection id a time-series collection can have: its partitions' names, which
+/// start with it, have to fit PostgreSQL's limit.
+const MAX_PARTITIONED_ID: usize = 40;
+
+fn validate_time_series(
+    c: &Collection,
+    old: Option<&Collection>,
+    registry: &Registry,
+    errors: &mut Errors,
+) {
+    let was = old.and_then(|o| o.time_series.as_ref());
+    if old.is_some() && was.is_some() != c.time_series.is_some() {
+        errors.invalid(
+            "timeSeries",
+            "A collection is made as a time series or not: this can't change.",
+        );
+        return;
+    }
+    let Some(options) = &c.time_series else {
+        for field in &c.fields {
+            if let FieldKind::Relation(o) = &field.kind
+                && registry
+                    .by_id(&o.collection_id)
+                    .is_some_and(|t| t.time_series.is_some())
+            {
+                errors.invalid(
+                    "fields",
+                    "Relations can't point to a time series: its old records go without notice.",
+                );
+            }
+        }
+        return;
+    };
+    if c.kind != CollectionKind::Base || c.system {
+        errors.invalid("timeSeries", "Only base collections can be time series.");
+        return;
+    }
+    if c.id.len() > MAX_PARTITIONED_ID {
+        errors.invalid(
+            "id",
+            format!("A time series' id is at most {MAX_PARTITIONED_ID} characters."),
+        );
+    }
+    if let Some(was) = was
+        && (was.field != options.field || was.interval != options.interval)
+    {
+        errors.invalid("timeSeries", "The field and the interval can't change.");
+    }
+    let time = c.fields.iter().find(|f| f.name == options.field);
+    let fixed = time.is_some_and(|f| match &f.kind {
+        FieldKind::Autodate(o) => o.on_create && !o.on_update,
+        FieldKind::Date(o) => o.required,
+        _ => false,
+    });
+    if !fixed || time.is_some_and(|f| !f.generated.is_empty()) {
+        errors.invalid(
+            "timeSeries.field",
+            "Name a required date field, or an autodate field set on create only.",
+        );
+    }
+    // the column the table is partitioned by is that of the field it was made with
+    if let Some(old) = old
+        && let Some(made) = old.field(&options.field)
+        && time.is_none_or(|f| f.id != made.id)
+    {
+        errors.invalid("timeSeries.field", "The time field can't be replaced.");
+    }
+    if options.retention_days > MAX_RETENTION_DAYS {
+        errors.invalid(
+            "timeSeries.retentionDays",
+            format!("Must be at most {MAX_RETENTION_DAYS}."),
+        );
+    }
+    if c.fields
+        .iter()
+        .any(|f| matches!(f.kind, FieldKind::File(_)))
+    {
+        errors.invalid(
+            "timeSeries",
+            "A time series can't have file fields: the files of dropped records would stay.",
+        );
+    }
+    if c.fields
+        .iter()
+        .any(|f| matches!(&f.kind, FieldKind::Relation(o) if o.collection_id == c.id))
+    {
+        errors.invalid(
+            "fields",
+            "Relations can't point to a time series: its old records go without notice.",
+        );
+    }
+    for (i, raw) in c.indexes.iter().enumerate() {
+        if let Ok(index) = Index::parse(raw)
+            && index.unique
+            && !index
+                .columns
+                .iter()
+                .any(|column| column.name == options.field)
+        {
+            errors.invalid(
+                format!("indexes.{i}"),
+                format!(
+                    "A unique index of a time series includes {}.",
+                    options.field
+                ),
+            );
+        }
     }
 }
 

@@ -128,6 +128,37 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Time series
+
+A base collection made with `timeSeries` is partitioned by one of its date fields, for events,
+readings and the like, which only grow:
+
+```json
+{ "name": "readings", "type": "base",
+  "timeSeries": { "field": "created", "interval": "day", "retentionDays": 30 },
+  "fields": [
+    { "name": "value", "type": "number" },
+    { "name": "created", "type": "autodate", "onCreate": true }
+  ] }
+```
+
+Records are used as any others: the same API, rules and realtime. PostgreSQL keeps each `day`,
+`week` (from Monday, UTC) or `month` in a partition of its own, so filtering by the time reads
+only those it needs, and `retentionDays` (`0`: keep everything) removes old records by dropping
+partitions, at once and without bloat. Partitions are made ahead of time, and a record outside
+all of them still goes in: an hourly job gives it one of its own.
+
+What partitioning asks in return:
+
+- `timeSeries` is set when the collection is made: it can't be added or removed later, and only
+  `retentionDays` can change.
+- The field is a required `date`, or an `autodate` set on create. A record's time can't change.
+- Ids are generated: a request can't choose one. (SQL and hooks can; keeping theirs unique is
+  then up to them.)
+- A unique index includes the time field.
+- No file fields, and no relation fields pointing at it: records dropped for their age go with
+  no file cleanup, cascades, realtime events or history entries.
+
 ## Custom realtime topics
 
 Besides record changes, clients can receive messages on topics of your own: subscribe to

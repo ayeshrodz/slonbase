@@ -266,6 +266,7 @@ impl Core {
         crate::backups::register_jobs(&mut handlers);
         crate::templates::register_jobs(&mut handlers);
         crate::matviews::register_jobs(&mut handlers);
+        crate::collections::time_series::register_jobs(&mut handlers);
         let core = Arc::new(Self {
             connections: crate::connections::Connections::new(pool.clone()),
             pool,

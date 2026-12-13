@@ -37,6 +37,8 @@ pub struct Collection {
     pub refresh_cron: String,
     /// Set when the changes of its records are kept.
     pub history: Option<HistoryOptions>,
+    /// Set when the table is partitioned by a date field.
+    pub time_series: Option<TimeSeriesOptions>,
 }
 
 /// The `history` option of a collection: its records' changes are kept.
@@ -47,6 +49,31 @@ pub struct HistoryOptions {
     pub rule: Option<String>,
     /// How long changes are kept (0: for good).
     pub retention_days: u32,
+}
+
+/// The `timeSeries` option of a collection: its table is partitioned by ranges of a date
+/// field (see [`crate::collections::time_series`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeSeriesOptions {
+    /// The date or autodate field that says when a record is from.
+    #[serde(default)]
+    pub field: String,
+    /// How long a period each partition holds.
+    #[serde(default)]
+    pub interval: Interval,
+    /// How long records are kept (0: for good).
+    #[serde(default)]
+    pub retention_days: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Interval {
+    Day,
+    Week,
+    #[default]
+    Month,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,6 +108,8 @@ pub struct RawCollection {
     /// Left out when off: PocketBase has no record history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_series: Option<TimeSeriesOptions>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -136,6 +165,7 @@ impl TryFrom<RawCollection> for Collection {
             materialized,
             refresh_cron,
             history: raw.history,
+            time_series: raw.time_series,
         })
     }
 }
@@ -170,6 +200,7 @@ impl From<Collection> for RawCollection {
             created: c.created,
             updated: c.updated,
             history: c.history,
+            time_series: c.time_series,
             extra,
         }
     }

@@ -4,6 +4,7 @@ use super::indexes::{Index, Pred};
 use super::model::{
     CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
 };
+use super::time_series;
 use crate::filter::quote_ident;
 
 /// Schema holding the user collection tables.
@@ -207,11 +208,29 @@ pub fn create(c: &Collection) -> Vec<String> {
     }
     let table = table_ref(&c.name);
     let mut columns: Vec<String> = c.fields.iter().map(|f| column_def(c, f)).collect();
-    columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
+    let partitioned = match &c.time_series {
+        Some(options) => {
+            // (a partitioned table's key has to include what it is partitioned by)
+            for column in &mut columns {
+                *column = column.replace("TEXT PRIMARY KEY", "TEXT");
+            }
+            columns.push(time_series::sequence_column(c));
+            let time = quote_ident(&options.field);
+            columns.push(format!("PRIMARY KEY (\"id\", {time})"));
+            format!(" PARTITION BY RANGE ({time})")
+        }
+        None => {
+            columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
+            String::new()
+        }
+    };
 
     let mut statements = collations(c);
+    if c.time_series.is_some() {
+        statements.push(time_series::create_sequence(c));
+    }
     statements.extend([
-        format!("CREATE TABLE {table} ({})", columns.join(", ")),
+        format!("CREATE TABLE {table} ({}){partitioned}", columns.join(", ")),
         format!(
             "CREATE INDEX {} ON {table} (_seq)",
             quote_ident(&seq_index_name(&c.id))
@@ -229,6 +248,9 @@ pub fn create(c: &Collection) -> Vec<String> {
             "CREATE UNIQUE INDEX {} ON {table} (lower({email})) WHERE {email} <> ''",
             quote_ident(&email_index_name(&c.id))
         ));
+    }
+    if let Some(options) = &c.time_series {
+        statements.extend(time_series::partitions(c, options));
     }
     statements.extend(parsed_indexes(c).iter().map(|i| i.to_postgres_sql(&table)));
     statements.push(realtime_trigger(c));
