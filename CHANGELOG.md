@@ -511,6 +511,60 @@ upgrading.
   answered "Something went wrong" (a server error); it now answers that the URL's server, with
   its version, is not supported (15 or newer is required), before anything is started for it.
 
+## [2.7.5] - 2026-12-12
+
+**Security fixes for access rules and account recovery.** This release fixes
+GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read them before upgrading.
+
+### Security
+
+- **Access rules and account recovery (GHSA-r642-rwxx-37wj).** The fixes below, up to the
+  dependency update, belong to one advisory. Read them before upgrading: several change behavior.
+- **Another spelling of a field name no longer writes the field.** A body key such as `Role` or
+  `Verified` set the field while rules and the other checks looked for `role` and `verified`, so
+  a user could mark themselves verified, change their email or password outside those flows, or
+  write a hidden field. Keys now name fields exactly, as in PocketBase. A client, hook or
+  automation that relied on the case not mattering has to spell field names as they are.
+- **`@request.body` in create and update rules covers modifier keys and uploads.**
+  A rule saw the body as the client sent it, so `@request.body.role:isset = false` did not stop
+  `role:autogenerate`, `credits+`, `roles+` or a file sent for the field, and
+  `@request.body.price <= 100` let the string `" 1000"` through. Rules now see every field the
+  body or an upload sets in the form it will be stored in, also in batch requests, and request
+  hooks see `field:autogenerate` already resolved. A rule that relied on the old behavior now
+  refuses such a write.
+- **App users can't write hidden fields.** A create or update stored what
+  a caller other than a superuser sent for a hidden field, although they can't read it. It is now
+  ignored, in single and batch requests, uploads and OAuth2 `createData` included. An auth record's
+  `password` stays writable, and hooks still set hidden fields. A client that relied on writing one
+  has to go through a hook or a superuser.
+- **`@request.context` says what a rule is checked for.** It was always
+  `"default"`, so a rule such as `@request.context != "realtime"` or `!= "oauth2"` never refused
+  anything. It is now `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp` or
+  `password` where those apply, as in PocketBase, and hooks find it in `requestInfo().context` (in
+  Rust, `RequestInfo::context`, a new public field: build the struct with `RequestInfo::new`).
+  Review rules that use it: they now take effect.
+- **Linked OAuth2 accounts don't survive an account's recovery.** Someone who
+  signed up with another person's email could link their own provider account to the record, and
+  still sign in with it after the owner took the account over. As in PocketBase, marking a record
+  verified (by password reset, email verification, one-time password, email change, an OAuth2
+  sign-in with the same email, or a superuser or manager) now removes the accounts linked while it
+  was unverified and, if there were any, signs the record out everywhere. An OAuth2 sign-in keeps
+  its own link. Users link other providers again after verifying.
+- **A password or session from before an account was verified no longer survives a
+  one-time-password sign-in.** Someone who signed up with another person's email kept a working
+  password after the owner signed in with a one-time password. Such a sign-in now signs the record
+  out everywhere, and replaces the password unless MFA applies to every record (enabled, with no
+  rule) or the password was that sign-in's first factor. Verifying by email link replaces it when password sign-in is off. Superusers are
+  unaffected. Users who signed up with a password and first signed in with a one-time password set
+  a new one through a password reset.
+- **A sign-in request opened before a recovery can't link an account afterwards.** An OAuth2
+  sign-in made with a session checks it again, with the record locked, before linking the provider.
+- **`lettre` updated to 0.11.26**, which fixes RUSTSEC-2026-0665 to -0669. The ones that reach
+  slonbase's email (the message builder and the SMTP transport): line breaks in SMTP command
+  arguments could inject SMTP commands, CR and LF in custom header names could inject headers, and
+  converting line endings took quadratic time. The other two (`FileTransport::read`, and MIME
+  boundaries on wasm32) are in parts slonbase doesn't build. The dependency audit in CI flags them.
+
 ## [2.7.4] - 2026-12-08
 
 **Security fixes, and PostgreSQL 14 deprecated.** Answers that carry a new secret are never compressed, long Argon2id passwords are brought up to the configured cost, and HSTS covers the dashboard as well as the API. PostgreSQL 14 is deprecated: this release still runs on it and logs a warning, and 2.8.0 will refuse it. The installer leaves PostgreSQL out on Fedora and RHEL when given a database, and a new `config.toml` keeps the folders the setup ran with.
@@ -1506,6 +1560,62 @@ upgrading.
   16 (3 of a project's 4); set `database.job_connections = 0` to keep all of them for requests and
   let jobs take theirs as they come, as before. Rust embedders building `DatabaseConfig` also use
   `..Default::default()` for its new field.
+
+## [2.6.3] - 2026-12-12
+
+**Security fixes for access rules and account recovery.** This release fixes
+GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read them before upgrading.
+
+### Security
+
+- **Access rules and account recovery (GHSA-r642-rwxx-37wj).** The fixes below, up to the
+  dependency update, belong to one advisory. Read them before upgrading: several change behavior.
+- **Another spelling of a field name no longer writes the field.** A body key such as `Role` or
+  `Verified` set the field while rules and the other checks looked for `role` and `verified`, so
+  a user could mark themselves verified, change their email or password outside those flows, or
+  write a hidden field. Keys now name fields exactly, as in PocketBase. A client, hook or
+  automation that relied on the case not mattering has to spell field names as they are.
+- **`@request.body` in create and update rules covers modifier keys and uploads.**
+  A rule saw the body as the client sent it, so `@request.body.role:isset = false` did not stop
+  `role:autogenerate`, `credits+`, `roles+` or a file sent for the field, and
+  `@request.body.price <= 100` let the string `" 1000"` through. Rules now see every field the
+  body or an upload sets in the form it will be stored in, also in batch requests, and request
+  hooks see `field:autogenerate` already resolved. A rule that relied on the old behavior now
+  refuses such a write.
+- **App users can't write hidden fields.** A create or update stored what
+  a caller other than a superuser sent for a hidden field, although they can't read it. It is now
+  ignored, in single and batch requests, uploads and OAuth2 `createData` included. An auth record's
+  `password` stays writable, and hooks still set hidden fields. A client that relied on writing one
+  has to go through a hook or a superuser.
+- **`@request.context` says what a rule is checked for.** It was always
+  `"default"`, so a rule such as `@request.context != "realtime"` or `!= "oauth2"` never refused
+  anything. It is now `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp` or
+  `password` where those apply, as in PocketBase, and hooks find it in `requestInfo().context` (in
+  Rust, `RequestInfo::context`, a new public field: build the struct with `RequestInfo::new`).
+  Review rules that use it: they now take effect.
+- **Linked OAuth2 accounts don't survive an account's recovery.** Someone who
+  signed up with another person's email could link their own provider account to the record, and
+  still sign in with it after the owner took the account over. As in PocketBase, marking a record
+  verified (by password reset, email verification, one-time password, email change, an OAuth2
+  sign-in with the same email, or a superuser or manager) now removes the accounts linked while it
+  was unverified and, if there were any, signs the record out everywhere. An OAuth2 sign-in keeps
+  its own link. Users link other providers again after verifying.
+- **A password or session from before an account was verified no longer survives a
+  one-time-password sign-in.** Someone who signed up with another person's email kept a working
+  password after the owner signed in with a one-time password. Such a sign-in now signs the record
+  out everywhere, and replaces the password unless MFA applies to every record (enabled, with no
+  rule) or the password was that sign-in's first factor. Verifying by email link replaces it when password sign-in is off. Superusers are
+  unaffected. Users who signed up with a password and first signed in with a one-time password set
+  a new one through a password reset.
+- **A sign-in request opened before a recovery can't link an account afterwards.** An OAuth2
+  sign-in made with a session checks it again, with the record locked, before linking the provider.
+- **`serde_json` and `url` updated** for RUSTSEC-2026-0649, -0650, -0659 (`serde_json`) and
+  RUSTSEC-2026-0592 (`url`).
+- **`lettre` updated to 0.11.26**, which fixes RUSTSEC-2026-0665 to -0669. The ones that reach
+  slonbase's email (the message builder and the SMTP transport): line breaks in SMTP command
+  arguments could inject SMTP commands, CR and LF in custom header names could inject headers, and
+  converting line endings took quadratic time. The other two (`FileTransport::read`, and MIME
+  boundaries on wasm32) are in parts slonbase doesn't build. The dependency audit in CI flags them.
 
 ## [2.6.2] - 2026-11-11
 
@@ -3220,11 +3330,13 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
 [Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0-rc.2...HEAD
 [2.8.0-rc.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.8.0-rc.2
 [2.8.0-rc.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.8.0-rc.1
+[2.7.5]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.7.5
 [2.7.4]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3...v2.7.4
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
 [2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
+[2.6.3]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/ayeshrodz/slonbase/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/ayeshrodz/slonbase/compare/v2.5.3...v2.6.0
