@@ -128,10 +128,11 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         return response;
     }
 
-    // too large (backup uploads have no limit: they're as large as the installation, and a batch
-    // has its own, `batch.max_body_size`, applied by `heavy_turn`)
+    // too large (backup uploads and bulk imports have no limit: they're as large as the data,
+    // and read as they arrive; a batch has its own, `batch.max_body_size`, applied by
+    // `heavy_turn`)
     let limit = u64::from(security.max_upload_mb) * 1024 * 1024;
-    let request = if path == "/api/backups/upload" {
+    let request = if path == "/api/backups/upload" || is_import(request.method(), &path) {
         request
     } else if heavy(&request) == Some(Heavy::Batch) {
         // (its share of the memory for uploads is set by `heavy_turn` too, from the same limit)
@@ -245,16 +246,30 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
 /// A write that takes a turn in [`heavy_turn`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Heavy {
+    /// A bulk import, which holds a connection for as long as it loads.
+    Import,
     /// `POST /api/batch`
     Batch,
     /// a create or an update with uploads (`multipart/form-data`)
     Form,
 }
 
+/// `POST /api/collections/{collection}/import`.
+fn is_import(method: &Method, path: &str) -> bool {
+    method == Method::POST
+        && path
+            .strip_prefix("/api/collections/")
+            .and_then(|rest| rest.strip_suffix("/import"))
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
 fn heavy(request: &Request) -> Option<Heavy> {
     let method = request.method();
     if method == Method::POST && request.uri().path() == "/api/batch" {
         return Some(Heavy::Batch);
+    }
+    if is_import(method, request.uri().path()) {
+        return Some(Heavy::Import);
     }
     let form = request
         .headers()
@@ -315,6 +330,28 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bulk_import_takes_a_heavy_turn() {
+        let request = |method: Method, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let import = "/api/collections/posts/import";
+        assert_eq!(heavy(&request(Method::POST, import)), Some(Heavy::Import));
+        // the collections' own import, and anything that only ends like it
+        for path in [
+            "/api/collections/import",
+            "/api/collections//import",
+            "/api/collections/posts/records/import",
+        ] {
+            assert_eq!(heavy(&request(Method::POST, path)), None, "{path}");
+        }
+        assert_eq!(heavy(&request(Method::PUT, import)), None);
+    }
 
     #[test]
     fn multipart_writes_and_batches_take_a_heavy_turn() {

@@ -58,7 +58,10 @@ const DEFAULT_PER_PAGE: i64 = 30;
 const MAX_PER_PAGE: i64 = 1000;
 const MAX_CASCADE_DEPTH: usize = 32;
 
-fn find_collection(registry: &Registry, name: &str) -> Result<Arc<Collection>, ApiError> {
+pub(crate) fn find_collection(
+    registry: &Registry,
+    name: &str,
+) -> Result<Arc<Collection>, ApiError> {
     registry
         .get(name)
         .cloned()
@@ -529,7 +532,7 @@ pub async fn delete(
 }
 
 /// Maps unique violations to field errors (like PocketBase's "Value must be unique.").
-fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
+pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
     let Some(db) = err.as_db_error() else {
         return db_error(err);
     };

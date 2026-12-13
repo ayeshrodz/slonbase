@@ -188,6 +188,11 @@ fn app_router(app: Arc<App>) -> Router {
             axum::routing::put(collections::api::import),
         )
         .route(
+            "/api/collections/{collection}/import",
+            // (read as it arrives, however large: superusers only)
+            post(records::bulk::handler).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
             "/api/collections/{collection}/truncate",
             axum::routing::delete(records::api::truncate),
         )

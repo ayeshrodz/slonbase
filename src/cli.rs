@@ -327,6 +327,21 @@ enum Command {
         #[arg(long)]
         no_settings: bool,
     },
+    /// Load records from a CSV or NDJSON file into a collection, with COPY.
+    ImportRecords {
+        /// The collection's name.
+        collection: String,
+        file: PathBuf,
+        /// csv or ndjson [default: by the file's extension].
+        #[arg(long)]
+        format: Option<String>,
+        /// Load nothing if any row fails.
+        #[arg(long)]
+        atomic: bool,
+        /// Publish a realtime event for each record.
+        #[arg(long)]
+        realtime: bool,
+    },
     /// Manage projects: further installations, each in its own database (see docs/projects.md).
     Project {
         #[command(subcommand)]
@@ -496,6 +511,21 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
             print!("{report}");
             Ok(())
         }
+        Command::ImportRecords {
+            collection,
+            file,
+            format,
+            atomic,
+            realtime,
+        } => {
+            let core = offline_core(&cli.config, overrides, cli.project.as_deref()).await?;
+            let options = crate::records::bulk::Options {
+                format: import_format(format.as_deref(), &file)?,
+                atomic,
+                realtime,
+            };
+            import_records(&core, &collection, &file, options).await
+        }
         Command::Superuser { action } => {
             let core = offline_core(&cli.config, overrides, cli.project.as_deref()).await?;
             superuser_command(&core, action).await
@@ -617,6 +647,61 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
 
 /// The core for a command that works on the database without serving (import, superuser):
 /// the main installation's, or a project's.
+fn import_format(
+    format: Option<&str>,
+    file: &std::path::Path,
+) -> Result<crate::records::bulk::Format> {
+    use crate::records::bulk::Format;
+    let extension = file.extension().and_then(|e| e.to_str());
+    match format.or(extension) {
+        Some("csv") => Ok(Format::Csv),
+        Some("ndjson" | "jsonl") => Ok(Format::Ndjson),
+        _ => anyhow::bail!("say the format: --format csv or --format ndjson"),
+    }
+}
+
+/// `import-records`: prints the report, and fails when a row did.
+async fn import_records(
+    core: &std::sync::Arc<crate::core::Core>,
+    collection: &str,
+    file: &std::path::Path,
+    options: crate::records::bulk::Options,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let registry = core.registry();
+    let c = crate::records::api::find_collection(&registry, collection)
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    let input = tokio::fs::File::open(file)
+        .await
+        .with_context(|| format!("failed to open {}", file.display()))?;
+    let chunks = futures_util::stream::unfold(Some(input), |input| async move {
+        let mut input = input?;
+        let mut chunk = vec![0; 64 * 1024];
+        match input.read(&mut chunk).await {
+            Ok(0) => None,
+            Ok(n) => {
+                chunk.truncate(n);
+                Some((Ok(bytes::Bytes::from(chunk)), Some(input)))
+            }
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+    futures_util::pin_mut!(chunks);
+    let report = crate::records::bulk::import(core, &c, chunks, options)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    for error in &report.errors {
+        println!(
+            "row {}: {}",
+            error.row,
+            serde_json::Value::Object(error.data.clone())
+        );
+    }
+    println!("{} imported, {} failed", report.imported, report.failed);
+    anyhow::ensure!(report.failed == 0, "some rows weren't imported");
+    Ok(())
+}
+
 async fn offline_core(
     config_path: &std::path::Path,
     overrides: Overrides,
