@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::{Map, Number, Value};
 
-use crate::collections::model::{Collection, Field, FieldKind, Storage};
+use crate::collections::model::{AUTOGENERATE_UUIDV7, Collection, Field, FieldKind, Storage};
 use crate::validation::Errors;
 use crate::{datetime, ids};
 
@@ -699,7 +699,9 @@ pub fn finalize(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .is_empty();
-                if empty && !o.autogenerate_pattern.is_empty() {
+                if empty && o.autogenerate == AUTOGENERATE_UUIDV7 {
+                    values.insert(field.name.clone(), Value::String(ids::uuid_v7()));
+                } else if empty && !o.autogenerate_pattern.is_empty() {
                     if let Some(v) = ids::generate_from_pattern(&o.autogenerate_pattern) {
                         values.insert(field.name.clone(), Value::String(v));
                     }

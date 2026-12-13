@@ -560,6 +560,7 @@ fn prepare_fields(
             }
         }
 
+        widen_for_uuids(field);
         validate_options(field, &collection_id, registry, &path, errors);
 
         // existing fields keep their type
@@ -629,6 +630,22 @@ fn validate_options(
             if o.case_insensitive && (o.primary_key || field.name == FIELD_TOKEN_KEY) {
                 errors.invalid(path("caseInsensitive"), "This field is compared as it is.");
             }
+            match o.autogenerate.as_str() {
+                "" => {}
+                AUTOGENERATE_UUIDV7 => {
+                    let value = serde_json::Value::String(ids::uuid_v7());
+                    if let Err(e) = crate::records::values::validate_value(field, &value) {
+                        errors.invalid(
+                            path("autogenerate"),
+                            format!("The field doesn't accept such a value: {}", e.1),
+                        );
+                    }
+                }
+                _ => errors.invalid(path("autogenerate"), "Must be \"uuidv7\" or empty."),
+            }
+            let FieldKind::Text(o) = &field.kind else {
+                return;
+            };
             if !o.autogenerate_pattern.is_empty() {
                 check_autogenerate(field, path, errors);
             }
@@ -943,6 +960,23 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
     }
     item.name = field.name.clone();
     Ok(())
+}
+
+/// PocketBase's limits on an id are for its own 15 characters: an id generated as a UUID gets
+/// ones that hold it, and still the ids already there.
+fn widen_for_uuids(field: &mut Field) {
+    let FieldKind::Text(o) = &mut field.kind else {
+        return;
+    };
+    if !o.primary_key || o.autogenerate != AUTOGENERATE_UUIDV7 {
+        return;
+    }
+    if o.pattern.is_empty() || o.pattern == "^[a-z0-9]+$" {
+        o.pattern = "^[a-z0-9-]+$".into();
+    }
+    if o.max == 0 || o.max == ids::DEFAULT_ID_LENGTH {
+        o.max = 36;
+    }
 }
 
 /// An `autogeneratePattern` must be a pattern slonbase can generate from, and (checked on ten

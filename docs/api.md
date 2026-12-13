@@ -164,6 +164,12 @@ and `tags-` removes from it; `views+` / `views-` add to / subtract from a number
 empty, and `code:autogenerate` (text fields only) sets it to the given value followed by a generated
 one.
 
+With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead:
+ids then sort by creation and keep the index compact. On the `id` field, PocketBase's default
+length and pattern are widened to hold them; ids already there stay as they are, and relations
+need no change. Ids made by one server process are strictly increasing; across processes they
+are ordered to the millisecond.
+
 **Auth collections** add the `password`, `tokenKey`, `email`, `emailVisibility` and `verified`
 system fields, and auth options: `authRule`, `manageRule`, `passwordAuth`, `oauth2`,
 `otp`, `mfa`, `authAlert`, token durations, and email templates. Users sign up by creating a

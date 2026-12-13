@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Time-ordered ids (#348).** A text field with `autogenerate: "uuidv7"` fills empty values
+  with UUIDv7, so ids sort by creation.
 - **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
   sorted and kept unique without regard to case, by PostgreSQL itself.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
