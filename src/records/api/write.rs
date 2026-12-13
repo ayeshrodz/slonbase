@@ -543,7 +543,7 @@ pub(super) async fn insert_record<C: TextQuery>(
     let mut params = Params::default();
     let mut columns = Vec::new();
     let mut placeholders = Vec::new();
-    for field in &c.fields {
+    for field in c.fields.iter().filter(|f| f.generated.is_empty()) {
         let value = values
             .get(&field.name)
             .cloned()
@@ -575,6 +575,7 @@ pub(super) async fn insert_record<C: TextQuery>(
         .unwrap_or_default()
         .to_string();
     let mut record = output_record(c, &fields, &row, &email_visible);
+    read_generated(tx, c, &id, values).await?;
     // a record created verified by someone the manage rule doesn't let manage it is left
     // unverified, as when there is no manage rule (before the create rule is checked, so that
     // it is checked against the record as it is kept; in the create's transaction, so that
@@ -805,7 +806,7 @@ pub(super) async fn update_checked(
         {
             apply_secrets(c, &mut values, &Changes::default(), true).await?;
         }
-        let record = update_record(ctx, tx, c, id, &values, failed).await?;
+        let record = update_record(ctx, tx, c, id, &mut values, failed).await?;
         let written = hook_view(c, &values);
         Ok(((record, values), written))
     })
@@ -820,13 +821,17 @@ pub(super) async fn update_record(
     tx: &Transaction<'_>,
     c: &Collection,
     id: &str,
-    values: &Values,
+    values: &mut Values,
     failed: &str,
 ) -> Result<Value, ApiError> {
     let (auth, request) = (ctx.auth, ctx.request);
     let mut params = Params::default();
     let mut sets = Vec::new();
-    for field in c.fields.iter().filter(|f| !f.is_primary_key()) {
+    for field in c
+        .fields
+        .iter()
+        .filter(|f| !f.is_primary_key() && f.generated.is_empty())
+    {
         let value = values
             .get(&field.name)
             .cloned()
@@ -854,7 +859,36 @@ pub(super) async fn update_record(
         .query_text_one(&sql, &params)
         .await
         .map_err(|e| write_error(e, c, failed))?;
+    read_generated(tx, c, id, values).await?;
     Ok(output_record(c, &fields, &row, &email_visible))
+}
+
+/// Puts what PostgreSQL computed into the values just written, which the realtime event and the
+/// hooks after the write are given.
+async fn read_generated(
+    tx: &impl TextQuery,
+    c: &Collection,
+    id: &str,
+    values: &mut Values,
+) -> Result<(), ApiError> {
+    let fields: Vec<&Field> = c
+        .fields
+        .iter()
+        .filter(|f| !f.generated.is_empty())
+        .collect();
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let mut params = Params::default();
+    let sql = format!(
+        "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = {}",
+        select_list(&fields),
+        table_ref(&c.name),
+        params.push(id.to_string())
+    );
+    let row = tx.query_text_one(&sql, &params).await.map_err(db_error)?;
+    values.extend(row_values(&fields, &row));
+    Ok(())
 }
 
 pub(super) fn record_change(

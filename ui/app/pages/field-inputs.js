@@ -296,6 +296,12 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
   const required = field.required && field.type !== "bool";
   const label = html`<span class="row" style="gap:6px"><${Icon} name=${meta.icon} size=${14} />${field.name}</span>`;
   let input;
+  if (field.generated) {
+    const shown = value === "" || value === undefined || value === null ? "" : String(value);
+    return html`<${Field} label=${label} help=${field.help || "Computed from the other fields when the record is saved"}>
+      <${Input} class="mono" value=${shown} readonly />
+    </${Field}>`;
+  }
   switch (field.type) {
     case "bool":
       return html`<div class="field">

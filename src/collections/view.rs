@@ -217,6 +217,7 @@ pub async fn infer_fields(
             hidden: false,
             presentable: false,
             help: String::new(),
+            generated: String::new(),
             kind: field_for(&name, column.type_()),
         };
         let sourced = name != "id" && source.is_some();
@@ -309,6 +310,7 @@ async fn column_sources(
                 hidden: false,
                 presentable: false,
                 help: String::new(),
+                generated: String::new(),
                 kind: FieldKind::Relation(RelationOptions {
                     collection_id,
                     max_select: 1,

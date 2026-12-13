@@ -146,6 +146,10 @@ pub fn apply_body(
         if matches!(field.kind, FieldKind::Autodate(_)) || (field.is_primary_key() && !is_create) {
             continue;
         }
+        // PostgreSQL computes it
+        if !field.generated.is_empty() {
+            continue;
+        }
         // token keys are managed by slonbase
         if field.is_secret() && !matches!(field.kind, FieldKind::Password(_)) {
             continue;
@@ -435,6 +439,10 @@ pub fn validate(
     errors: &mut Errors,
 ) {
     for field in &c.fields {
+        // computed from the others, after this
+        if !field.generated.is_empty() {
+            continue;
+        }
         if errors.contains(&field.name) {
             continue;
         }

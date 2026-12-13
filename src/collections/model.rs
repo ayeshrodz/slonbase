@@ -435,6 +435,10 @@ pub struct Field {
     pub presentable: bool,
     #[serde(default)]
     pub help: String,
+    /// The expression a generated field is computed by (see [`super::generated`]); empty for
+    /// a field that is written. (Left out when empty: PocketBase has no such option.)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub generated: String,
     #[serde(flatten)]
     pub kind: FieldKind,
 }
@@ -801,6 +805,7 @@ pub fn default_auth_fields() -> Vec<Field> {
         hidden,
         presentable: false,
         help: String::new(),
+        generated: String::new(),
         kind,
     };
     vec![
@@ -854,6 +859,7 @@ pub fn default_id_field() -> Field {
         hidden: false,
         presentable: false,
         help: String::new(),
+        generated: String::new(),
         kind: FieldKind::Text(TextOptions {
             min: 15,
             max: 15,

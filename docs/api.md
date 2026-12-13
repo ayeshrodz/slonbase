@@ -218,6 +218,34 @@ replaces the password while password sign-in is off.
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
 
+### Generated fields
+
+A `text`, `number`, `bool` or `date` field with a `generated` expression is computed from the
+record's other fields by PostgreSQL itself (a `GENERATED ALWAYS AS (…) STORED` column), so it is
+right whatever writes the record. It is read like any field (filters, sorting, indexes, rules,
+realtime) and what a request sends for it is ignored.
+
+```json
+{ "name": "total", "type": "number", "storage": "decimal", "precision": 12, "scale": 2,
+  "generated": "price * qty" }
+```
+
+| | |
+|---|---|
+| Values | field names, numbers, `'text'` or `"text"` (`\'` for a quote), `true`, `false` |
+| Operators | `+ - * / %`, `= != < <= > >=`, `&& \|\| !`, parentheses |
+| Text | `concat(a, b, …)`, `lower`, `upper`, `trim`, `length`, `slug` |
+| Numbers | `round(n)`, `round(n, decimals)`, `floor`, `ceil`, `abs`, `min(a, b, …)`, `max(a, b, …)` |
+| Other | `if(condition, then, else)`, `year(date)`, `month(date)`, `day(date)` (UTC) |
+
+- It reads fields of one value: not files, JSON, points, multiple values or other generated
+  fields. Dividing by zero gives 0.
+- A hidden field, or the `email` of an auth collection, can only be read by a hidden field.
+- Adding one computes it for every record; changing its expression computes it again. A field
+  that already holds values can't become generated, and one that stops being generated keeps its
+  values.
+- Renaming a field it reads needs the expression changed in the same save.
+
 ### Exact numbers
 
 A `number` field is a double, which rounds money and integers beyond 2^53. Its `storage` option

@@ -1,6 +1,7 @@
 //! Collections: user-defined tables with typed fields and API rules.
 
 pub mod api;
+pub mod generated;
 pub mod indexes;
 pub mod lock;
 pub mod model;

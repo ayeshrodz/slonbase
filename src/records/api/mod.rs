@@ -533,6 +533,14 @@ fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> Api
     let Some(db) = err.as_db_error() else {
         return db_error(err);
     };
+    // a generated expression that can't take these values (an overflow)
+    if db.code().code().starts_with("22") && c.fields.iter().any(|f| !f.generated.is_empty()) {
+        let mut errors = Errors::new();
+        for field in c.fields.iter().filter(|f| !f.generated.is_empty()) {
+            errors.invalid(&field.name, format!("Can't be computed: {}.", db.message()));
+        }
+        return ApiError::invalid_data(message, &errors);
+    }
     if *db.code() != tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
         return db_error(err);
     }

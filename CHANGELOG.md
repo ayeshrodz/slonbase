@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Generated fields (#351).** A text, number, bool or date field with a `generated`
+  expression is computed from the other fields by PostgreSQL.
 - **Exact numbers (#348).** A number field with `storage: "bigint"` or `"decimal"` keeps every
   digit; decimals are strings in JSON, and input that wouldn't fit is refused.
 - **Time-ordered ids (#348).** A text field with `autogenerate: "uuidv7"` fills empty values

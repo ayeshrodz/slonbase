@@ -330,7 +330,12 @@ async fn copy_out(tx: &Transaction<'_>, sql: &str, path: &Path) -> Result<()> {
 }
 
 fn record_columns(c: &Collection) -> Vec<String> {
-    c.fields.iter().map(|f| f.name.clone()).collect()
+    // (generated columns are computed again as the rows go in)
+    c.fields
+        .iter()
+        .filter(|f| f.generated.is_empty())
+        .map(|f| f.name.clone())
+        .collect()
 }
 
 /// Creates a backup named `name` (which must be valid), through the `on_backup_create`

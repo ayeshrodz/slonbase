@@ -62,6 +62,8 @@ function ValuesEditor({ values, onChange }) {
   </div>`;
 }
 
+const GENERATABLE = ["text", "number", "bool", "date"];
+
 function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
   const n = (key, label, help, attrs = {}) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
     <${Input} type="number" value=${field[key] ?? ""} onInput=${(v) => set({ [key]: attrs.nullable ? num(v) : Number(v || 0) })} ...${attrs} />
@@ -193,6 +195,9 @@ function FieldCard({ field, index, open, onToggle, onChange, onRemove, onRestore
       </div>
       ${errs.name && html`<span class="small" style="color:var(--danger)">Name: ${errs.name}</span>`}
       ${!fromView && html`<${TypeOptions} field=${field} set=${set} collections=${collections} collectionId=${collectionId} errs=${errs} />`}
+      ${!fromView && !field.system && GENERATABLE.includes(field.type) && html`<${Field} label="Generated from" help="An expression over the other fields, e.g. price * qty. Leave empty for a field that is filled in." error=${errs.generated}>
+        <${Input} class="mono" value=${field.generated ?? ""} onInput=${(v) => set({ generated: v, ...(v ? { required: false } : {}) })} />
+      </${Field}>`}
       <${Field} label="Help text" help="Shown under the input in the record editor">
         <${Input} value=${field.help} onInput=${(v) => set({ help: v })} />
       </${Field}>
