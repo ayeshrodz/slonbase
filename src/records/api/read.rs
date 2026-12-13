@@ -52,16 +52,20 @@ pub async fn list(
     } else {
         conditions.join(" AND ")
     };
+    // the count only uses the WHERE parameters (unused ones would fail to prepare)
+    let count_params = params.clone();
     let order = compile_sort(
         query.get("sort").map(String::as_str).unwrap_or_default(),
-        &c,
-        ALIAS,
-        superuser,
+        &Scope {
+            collection: &c,
+            alias: ALIAS,
+            request: &request,
+            allow_hidden: superuser,
+        },
+        &mut params,
     )
     .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}.")))?;
 
-    // the count only uses the WHERE parameters (unused ones would fail to prepare)
-    let count_params = params.clone();
     let email_visible = email_visible_sql(&c, &auth, &request, &mut params)?;
 
     let fields = visible_fields(&c, superuser);

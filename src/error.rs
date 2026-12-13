@@ -98,6 +98,19 @@ impl ApiError {
             error.details = Some(Box::new(details));
             return error;
         }
+        // a `jsonPath()` PostgreSQL can't read: the path is the caller's, not a fault of the
+        // server's (an error of a statement's own text has a position in it, this one none)
+        if let Some(path_error) = err.chain().find_map(|e| {
+            let db = e.downcast_ref::<tokio_postgres::Error>()?.as_db_error()?;
+            invalid_json_path(db).then(|| db.message().to_string())
+        }) {
+            let mut error = Self::new(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid jsonPath() expression: {path_error}."),
+            );
+            error.details = Some(Box::new(details));
+            return error;
+        }
         tracing::error!(error = %details, "internal error");
         let mut error = Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -106,6 +119,15 @@ impl ApiError {
         error.details = Some(Box::new(details));
         error
     }
+}
+
+/// Whether PostgreSQL refused to read a bound jsonpath.
+pub(crate) fn invalid_json_path(db: &tokio_postgres::error::DbError) -> bool {
+    use tokio_postgres::error::SqlState;
+    db.position().is_none()
+        && (db.message().contains("jsonpath")
+            || *db.code() == SqlState::SYNTAX_ERROR
+            || *db.code() == SqlState::INVALID_REGULAR_EXPRESSION)
 }
 
 impl IntoResponse for ApiError {

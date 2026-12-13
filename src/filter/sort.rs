@@ -1,18 +1,21 @@
 //! The `sort` query parameter: `-created,title,@random`.
 
-use super::compile::{CompileError, quote_ident};
-use crate::collections::model::{Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
+use super::compile::{CompileError, Params, Scope, quote_ident, sort_value};
+use crate::collections::model::{FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
 
 const MAX_SORT_FIELDS: usize = 8;
 
 /// Returns the `ORDER BY` items. Always ends with the insertion order, so that
 /// pagination is stable even when the sorted values repeat.
+///
+/// A dotted name (`meta.price`, `author.name`) sorts by a path, and may add parameters for the
+/// rules of the collections it goes through.
 pub fn compile_sort(
     raw: &str,
-    collection: &Collection,
-    alias: &str,
-    allow_hidden: bool,
+    scope: &Scope,
+    params: &mut Params,
 ) -> Result<Vec<String>, CompileError> {
+    let (collection, alias, allow_hidden) = (scope.collection, scope.alias, scope.allow_hidden);
     let mut items = Vec::new();
     let mut by_row = false;
     for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -35,21 +38,24 @@ pub fn compile_sort(
                     crate::records::store::row_order(collection, alias)
                 )
             }
+            // (empty values first ascending, as PocketBase sorts them)
+            _ if name.contains('.') => {
+                let value = sort_value(scope, params, name)?;
+                format!("{value} {direction} NULLS {}", nulls(direction))
+            }
             _ => {
                 let field = collection
                     .field(name)
                     .filter(|f| !f.is_secret() && (!f.hidden || allow_hidden))
                     .ok_or_else(|| CompileError(format!("unknown sort field {name:?}")))?;
-                if field.storage() == Storage::Json {
-                    return Err(CompileError(format!(
-                        "can't sort by the JSON field {name:?}"
-                    )));
-                }
                 let column = format!("{alias}.{}", quote_ident(&field.name));
                 // a client sorting by email would learn the hidden ones' order
                 if !allow_hidden && collection.is_auth() && field.name == FIELD_EMAIL {
                     let visible = quote_ident(FIELD_EMAIL_VISIBILITY);
                     format!("(CASE WHEN {alias}.{visible} THEN {column} END) {direction}")
+                } else if field.storage() == Storage::Json {
+                    // `null` first ascending, as at a path
+                    format!("{column} {direction} NULLS {}", nulls(direction))
                 } else {
                     format!("{column} {direction}")
                 }
@@ -68,10 +74,26 @@ pub fn compile_sort(
     Ok(items)
 }
 
+fn nulls(direction: &str) -> &'static str {
+    if direction == "ASC" { "FIRST" } else { "LAST" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::model::default_id_field;
+    use crate::collections::model::{Collection, default_id_field};
+    use crate::filter::compile::RequestInfo;
+
+    fn sorted(raw: &str, c: &Collection, allow_hidden: bool) -> Result<Vec<String>, CompileError> {
+        let request = RequestInfo::new("GET");
+        let scope = Scope {
+            collection: c,
+            alias: "t",
+            request: &request,
+            allow_hidden,
+        };
+        compile_sort(raw, &scope, &mut Params::default())
+    }
 
     #[test]
     fn sort() {
@@ -87,7 +109,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            compile_sort("-title, +id,@random", &c, "t", false).unwrap(),
+            sorted("-title, +id,@random", &c, false).unwrap(),
             vec![
                 r#"t."title" DESC"#,
                 r#"t."id" ASC"#,
@@ -95,18 +117,21 @@ mod tests {
                 "t._seq ASC"
             ]
         );
+        assert_eq!(sorted("", &c, false).unwrap(), vec!["t._seq ASC"]);
+        assert_eq!(sorted("-@rowid", &c, false).unwrap()[0], "t._seq DESC");
+        assert!(sorted("secret", &c, false).is_err());
+        assert!(sorted("secret", &c, true).is_ok());
+        assert!(sorted("nope", &c, true).is_err());
         assert_eq!(
-            compile_sort("", &c, "t", false).unwrap(),
-            vec!["t._seq ASC"]
+            sorted("meta", &c, true).unwrap()[0],
+            r#"t."meta" ASC NULLS FIRST"#
         );
         assert_eq!(
-            compile_sort("-@rowid", &c, "t", false).unwrap()[0],
-            "t._seq DESC"
+            sorted("-meta.price", &c, true).unwrap()[0],
+            r#"(t."meta" #> '{price}'::text[]) DESC NULLS LAST"#
         );
-        assert!(compile_sort("secret", &c, "t", false).is_err());
-        assert!(compile_sort("secret", &c, "t", true).is_ok());
-        assert!(compile_sort("nope", &c, "t", true).is_err());
-        assert!(compile_sort("meta", &c, "t", true).is_err());
-        assert!(compile_sort("title;drop", &c, "t", true).is_err());
+        assert!(sorted("secret.x", &c, false).is_err());
+        assert!(sorted("title.x", &c, true).is_err());
+        assert!(sorted("title;drop", &c, true).is_err());
     }
 }

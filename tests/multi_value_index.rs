@@ -160,6 +160,14 @@ async fn a_gin_index_serves_membership_filters() {
         ("labels = 'a'".to_string(), "i_labels"),
         (format!("members ?= '{}'", people[0]), "i_members"),
         (format!("members.id ?= '{}'", people[0]), "i_members"),
+        (
+            r#"jsonContains(labels, '["a"]') = true"#.to_string(),
+            "i_labels",
+        ),
+        (
+            r#"jsonPath(labels, '$[*] ? (@ == "a")') = true"#.to_string(),
+            "i_labels",
+        ),
     ] {
         let mut request = RequestInfo::new("GET");
         request.registry = Some(registry.clone());

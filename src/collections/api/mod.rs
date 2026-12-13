@@ -380,7 +380,7 @@ async fn filtered(
     let mut order = if sort.is_empty() {
         Vec::new()
     } else {
-        crate::filter::compile_sort(sort, &meta, alias, true).map_err(invalid)?
+        crate::filter::compile_sort(sort, &scope, &mut params).map_err(invalid)?
     };
     order.push(format!("{alias}.\"name\""));
     let rows: Vec<Value> = all

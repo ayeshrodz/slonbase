@@ -193,9 +193,30 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
         params,
         aliases: 0,
         lookups: Vec::new(),
+        json_values: false,
     };
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
+}
+
+/// What a dotted `sort` field (`meta.price`, `author.name`) orders by: a scalar, read with the
+/// same visibility as in a filter. JSON values stay JSON, so numbers sort as numbers.
+pub(super) fn sort_value(
+    scope: &Scope,
+    params: &mut Params,
+    path: &str,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        scope,
+        params,
+        aliases: 0,
+        lookups: Vec::new(),
+        json_values: true,
+    };
+    match compiler.field_value(path, None)? {
+        Val::Scalar { sql, .. } => Ok(sql),
+        _ => fail(format!("can't sort by {path:?}, which has multiple values")),
+    }
 }
 
 /// Splits `@collection.name[:alias].path[:modifier]`.
@@ -272,6 +293,8 @@ struct Compiler<'a, 'p> {
     aliases: usize,
     /// `@collection` lookups: (collection name, alias) -> (SQL alias, table, join condition)
     lookups: Vec<(String, String, String, String)>,
+    /// Read JSON paths as JSON rather than as text (for sorting).
+    json_values: bool,
 }
 
 impl Compiler<'_, '_> {
@@ -325,6 +348,7 @@ impl Compiler<'_, '_> {
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
             lookups: Vec::new(),
+            json_values: false,
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -383,6 +407,7 @@ impl Compiler<'_, '_> {
             params: &mut *self.params,
             aliases: self.aliases,
             lookups: Vec::new(),
+            json_values: false,
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -398,9 +423,124 @@ impl Compiler<'_, '_> {
     }
 
     fn cmp(&mut self, cmp: &Cmp) -> Result<String, CompileError> {
+        if let Some(sql) = self.condition_cmp(cmp)? {
+            return Ok(sql);
+        }
         let left = self.operand(&cmp.left)?;
         let right = self.operand(&cmp.right)?;
         self.compare(left, cmp.op, cmp.any, right)
+    }
+
+    /// `jsonContains(...) = true` and the like: the condition itself, which an index can
+    /// serve, rather than a boolean compared with another.
+    fn condition_cmp(&mut self, cmp: &Cmp) -> Result<Option<String>, CompileError> {
+        let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if name == "jsonContains" || name == "jsonPath");
+        let (call, other) = match (&cmp.left, &cmp.right) {
+            (call, other) | (other, call) if is_condition(call) => (call, other),
+            _ => return Ok(None),
+        };
+        let expected = match other {
+            Operand::Ident(v) if v == "true" => true,
+            Operand::Ident(v) if v == "false" => false,
+            _ => return Ok(None),
+        };
+        if cmp.any || !matches!(cmp.op, Op::Eq | Op::Neq) {
+            return Ok(None);
+        }
+        let Val::Scalar { sql, .. } = self.operand(call)? else {
+            unreachable!("conditions compile to a scalar");
+        };
+        Ok(Some(if expected == (cmp.op == Op::Eq) {
+            sql
+        } else {
+            // a missing path is unknown, which counts as not matching
+            format!("({sql} IS NOT TRUE)")
+        }))
+    }
+
+    /// The JSONB value a `json*()` function works on: a JSON field or a path in one, or a
+    /// multi-valued field of the record itself.
+    fn json_arg(&mut self, arg: &Operand, function: &str) -> Result<String, CompileError> {
+        let invalid = || {
+            CompileError(format!(
+                "{function}() takes a JSON or multi-valued field, or a path in a JSON field"
+            ))
+        };
+        let Operand::Ident(ident) = arg else {
+            return Err(invalid());
+        };
+        let mut parts = ident.split('.');
+        let name = parts.next().unwrap_or_default();
+        let keys: Vec<&str> = parts.collect();
+        let (collection, alias) = (self.scope.collection, self.scope.alias);
+        let Some(field) = collection
+            .field(name)
+            .filter(|f| !f.is_secret() && (!f.hidden || self.scope.allow_hidden))
+        else {
+            return Err(invalid());
+        };
+        let column = format!("{alias}.{}", quote_ident(&field.name));
+        let is_path_key =
+            |k: &&str| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_');
+        match field.storage() {
+            Storage::Json if keys.is_empty() => Ok(column),
+            Storage::Json if keys.iter().all(is_path_key) => Ok(json_value(&column, &keys)),
+            Storage::Multi if keys.is_empty() => Ok(column),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// `jsonContains(field, '{"a":1}')`: the value holds the given JSON (PostgreSQL's `@>`).
+    fn json_contains(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [target, wanted] = args else {
+            return fail("jsonContains() takes 2 arguments: a field and a JSON value");
+        };
+        let target = self.json_arg(target, "jsonContains")?;
+        let wanted = match wanted {
+            Operand::Text(json) | Operand::Number(json) => json.clone(),
+            Operand::Ident(word) if matches!(word.as_str(), "true" | "false" | "null") => {
+                word.clone()
+            }
+            _ => return fail("jsonContains() takes its value as a JSON literal"),
+        };
+        if serde_json::from_str::<Value>(&wanted).is_err() {
+            return fail(format!("jsonContains(): {wanted:?} is not JSON"));
+        }
+        let wanted = self.params.push(wanted);
+        Ok(condition(format!("({target} @> ({wanted})::jsonb)")))
+    }
+
+    /// `jsonPath(field, '$.a ? (@ > 1)')`: the SQL/JSON path finds something (`@?`).
+    fn json_path(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [target, Operand::Text(path)] = args else {
+            return fail("jsonPath() takes 2 arguments: a field and a path string");
+        };
+        let target = self.json_arg(target, "jsonPath")?;
+        // a client's regular expression could keep the database busy
+        if !self.scope.allow_hidden && path.contains("like_regex") {
+            return fail("jsonPath() can't use like_regex in a request's filter");
+        }
+        let path = self.params.push(path.clone());
+        Ok(condition(format!("({target} @? ({path})::jsonpath)")))
+    }
+
+    /// `jsonType(field.path)`: `object`, `array`, `string`, `number`, `boolean` or `null`, and
+    /// empty when there is nothing at the path.
+    fn json_type(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [target] = args else {
+            return fail("jsonType() takes 1 argument: a field");
+        };
+        // (a field that holds `null` is a NULL column)
+        let nothing = match target {
+            Operand::Ident(ident) if !ident.contains('.') => "null",
+            _ => "",
+        };
+        let target = self.json_arg(target, "jsonType")?;
+        Ok(Val::Scalar {
+            sql: format!("coalesce(jsonb_typeof({target}), '{nothing}')"),
+            ty: Ty::Text,
+            nullable: false,
+        })
     }
 
     fn compare(
@@ -725,6 +865,9 @@ impl Compiler<'_, '_> {
                     nullable: false,
                 })
             }
+            "jsonContains" => self.json_contains(args),
+            "jsonPath" => self.json_path(args),
+            "jsonType" => self.json_type(args),
             "strftime" => self.strftime(args),
             other => fail(format!("unknown function {other}()")),
         }
@@ -1035,7 +1178,11 @@ impl Compiler<'_, '_> {
                             return fail(format!("invalid JSON path {path:?}"));
                         }
                     }
-                    let sql = json_text(&column, &rest);
+                    let sql = if self.json_values {
+                        json_value(&column, &rest)
+                    } else {
+                        json_text(&column, &rest)
+                    };
                     self.apply_modifier(
                         Val::Scalar {
                             sql,
@@ -1212,7 +1359,12 @@ impl Compiler<'_, '_> {
                         }) {
                             return fail("invalid JSON path");
                         }
-                        break (json_text(&column, keys), Ty::Dyn);
+                        let value = if self.json_values {
+                            json_value(&column, keys)
+                        } else {
+                            json_text(&column, keys)
+                        };
+                        break (value, Ty::Dyn);
                     }
                     // a related record's location: `venue.location.lon`
                     FieldKind::GeoPoint(_) => match &rest[i + 1..] {
@@ -1246,6 +1398,7 @@ impl Compiler<'_, '_> {
                 Storage::Number => (column, Ty::Number),
                 Storage::Bool => (column, Ty::Bool),
                 Storage::Date => (column, Ty::Date),
+                Storage::Json if self.json_values => (column, Ty::Dyn),
                 Storage::Json => (format!("({column} #>> '{{}}')"), Ty::Dyn),
             };
         };
@@ -1558,6 +1711,20 @@ fn link(alias: &str, relation_column: &str, multi: bool) -> String {
 /// letters, digits and `_` only, as the callers have checked.
 fn json_text(column: &str, keys: &[&str]) -> String {
     format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
+}
+
+/// The JSON at a path, written into the SQL like [`json_text`].
+fn json_value(column: &str, keys: &[&str]) -> String {
+    format!("({column} #> '{{{}}}'::text[])", keys.join(","))
+}
+
+/// A boolean a `json*()` function answers with.
+fn condition(sql: String) -> Val {
+    Val::Scalar {
+        sql,
+        ty: Ty::Bool,
+        nullable: true,
+    }
 }
 
 fn text_or_null(value: Option<&String>) -> Val {

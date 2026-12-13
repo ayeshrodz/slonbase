@@ -10,6 +10,10 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **JSON filter functions, and sorting by paths (#341).** Filters and rules take
+  `jsonContains()`, `jsonPath()` and `jsonType()`, and a GIN index on the field serves the first
+  two. `sort` takes paths in JSON fields (`meta.price`), relation paths to one value
+  (`-author.name`) and whole JSON fields.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
