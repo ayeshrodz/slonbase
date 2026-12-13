@@ -260,6 +260,9 @@ enum Val {
     Set {
         rows: String,
         ty: Ty,
+        /// A JSONB array column of the record that holds every value `rows` can return (the
+        /// relation itself, for `relation.id`).
+        within: Option<String>,
     },
 }
 
@@ -407,15 +410,39 @@ impl Compiler<'_, '_> {
         any: bool,
         right: Val,
     ) -> Result<String, CompileError> {
+        // for `=` with a text, the comparison can only hold when a column lists that text: said
+        // first, in a form a GIN index serves (the comparison itself decides, as before)
+        let holds = match (&left, &right) {
+            (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
+                if op == Op::Eq && !text.is_empty() =>
+            {
+                match values {
+                    Val::Multi { source } => Some((source.clone(), text.clone())),
+                    Val::Set {
+                        within: Some(column),
+                        ..
+                    } => Some((column.clone(), text.clone())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         // multi-valued operands are compared item by item
         let left_set = self.set_of(&left);
         let right_set = self.set_of(&right);
-        match (left_set, right_set) {
+        let compared = match (left_set, right_set) {
             (Some(_), Some(_)) => fail("both operands can't be multi-valued"),
             (Some((from, item)), None) => self.compare_items(from, item, op, any, right, false),
             (None, Some((from, item))) => self.compare_items(from, item, op, any, left, true),
             (None, None) => self.compare_scalars(left, op, right),
-        }
+        }?;
+        Ok(match holds {
+            Some((column, text)) => {
+                let text = self.params.push(text);
+                format!("({column} @> jsonb_build_array({text}) AND {compared})")
+            }
+            None => compared,
+        })
     }
 
     /// The `FROM` item and the element of a multi-valued operand, `None` for scalars.
@@ -423,7 +450,7 @@ impl Compiler<'_, '_> {
         let source = match val {
             Val::Multi { source } => source.clone(),
             Val::List(json) => format!("({})::jsonb", self.params.push(json.clone())),
-            Val::Set { rows, ty } => {
+            Val::Set { rows, ty, .. } => {
                 self.aliases += 1;
                 let alias = format!("__e{}", self.aliases);
                 // no related records behave like a single NULL value
@@ -762,11 +789,12 @@ impl Compiler<'_, '_> {
                 ),
                 Val::Scalar { sql, ty, .. } => (sql, ty),
                 // multi-valued: each value, as a multi-valued result
-                Val::Set { rows, ty } => {
+                Val::Set { rows, ty, .. } => {
                     let v = call(self, "__s.v", ty);
                     return Ok(Val::Set {
                         rows: format!("SELECT {v} AS v FROM ({rows}) AS __s"),
                         ty: Ty::Text,
+                        within: None,
                     });
                 }
                 Val::Multi { source } => {
@@ -776,6 +804,7 @@ impl Compiler<'_, '_> {
                             "SELECT {v} AS v FROM jsonb_array_elements_text({source}) AS __s(v)"
                         ),
                         ty: Ty::Text,
+                        within: None,
                     });
                 }
                 Val::List(json) => {
@@ -786,6 +815,7 @@ impl Compiler<'_, '_> {
                             "SELECT {v} AS v FROM jsonb_array_elements_text(({json})::jsonb) AS __s(v)"
                         ),
                         ty: Ty::Text,
+                        within: None,
                     });
                 }
             },
@@ -1228,7 +1258,9 @@ impl Compiler<'_, '_> {
             if modifier.is_some_and(|m| m != "each") {
                 return fail("modifiers are not supported on multi-valued relation paths");
             }
-            return Ok(Val::Set { rows, ty });
+            // `relation.id` returns only ids the relation column lists
+            let within = (first.is_multi() && rest == ["id"]).then_some(first_column);
+            return Ok(Val::Set { rows, ty, within });
         }
         let val = Val::Scalar {
             sql: format!("({rows} LIMIT 1)"),
@@ -1840,17 +1872,28 @@ mod tests {
     fn multi_valued_fields() {
         let all = sql("tags = 'a'");
         assert!(
-            all.starts_with("NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("),
+            // (what a GIN index serves, before the comparison)
+            all.starts_with(concat!(
+                r#"(t."tags" @> jsonb_build_array($2::text) AND "#,
+                "NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+            )),
             "{all}"
         );
         assert!(
-            all.ends_with(r#"WHERE ((__e1.v = $1::text)) IS NOT TRUE)"#),
+            all.ends_with(r#"WHERE ((__e1.v = $1::text)) IS NOT TRUE))"#),
             "{all}"
         );
+        // an empty list matches the empty text, which `@>` wouldn't find
+        assert!(!sql("tags ?= ''").contains("@>"));
 
         let any = sql("tags ?= 'a'");
-        assert!(any.starts_with("EXISTS (SELECT 1 FROM"), "{any}");
-        assert!(any.ends_with("WHERE (__e1.v = $1::text))"), "{any}");
+        assert!(
+            any.starts_with(
+                r#"(t."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1 FROM"#
+            ),
+            "{any}"
+        );
+        assert!(any.ends_with("WHERE (__e1.v = $1::text)))"), "{any}");
 
         assert_eq!(
             sql("tags:length > 1"),

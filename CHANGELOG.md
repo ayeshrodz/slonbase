@@ -18,6 +18,10 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **Membership filters can use an index (#325).** `tags ?= "x"`, `members ?= @request.auth.id`,
+  `members.id ?= "x"` and back-relation expands read every row's list. They now ask first whether
+  the list contains the value, which a `USING gin` index on the field answers. Add the index to
+  the collection to benefit; results are unchanged.
 - **Truncates and cascades that need nothing done record by record are one statement
   (#237).** Truncating a collection deleted its records one by one, each with its own
   statements and its full record kept in memory until the commit, and so did the cascade to
