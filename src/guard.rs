@@ -69,7 +69,8 @@ pub fn superuser_ip_allowed(allowlist: &[String], ip: Option<IpAddr>) -> bool {
 /// The actions of collection endpoints, as rate limit tags (PocketBase's names).
 fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
     match (method.as_str(), rest) {
-        ("GET", ["records"]) => &["list"],
+        // (totals over what a list shows: the same budget)
+        ("GET", ["records"] | ["aggregate"]) => &["list"],
         ("POST", ["records"]) => &["create"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],

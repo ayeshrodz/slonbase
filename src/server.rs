@@ -285,6 +285,10 @@ fn app_router(app: Arc<App>) -> Router {
                 .layer(upload_limit()),
         )
         .route(
+            "/api/collections/{collection}/aggregate",
+            get(records::api::aggregate),
+        )
+        .route(
             "/api/collections/{collection}/records/{id}",
             get(records::api::view)
                 .patch(records::api::update)

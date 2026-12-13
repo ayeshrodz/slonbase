@@ -953,6 +953,11 @@ mod tests {
         ),
         (
             "GET",
+            "/api/collections/{collection}/aggregate",
+            Some(Role::Viewer),
+        ),
+        (
+            "GET",
             "/api/collections/{collection}/records/{id}",
             Some(Role::Viewer),
         ),
@@ -1268,6 +1273,11 @@ mod tests {
             Key::Allowed,
         ),
         ("GET", "/api/collections/{collection}/records", Key::Allowed),
+        (
+            "GET",
+            "/api/collections/{collection}/aggregate",
+            Key::Allowed,
+        ),
         (
             "GET",
             "/api/collections/{collection}/records/{id}",

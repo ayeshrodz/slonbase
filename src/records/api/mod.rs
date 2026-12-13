@@ -44,11 +44,13 @@ use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
 use crate::realtime::Action;
 use crate::validation::Errors;
 
+mod aggregate;
 mod cascade;
 mod hooks;
 mod read;
 mod write;
 
+pub use aggregate::aggregate;
 use cascade::*;
 use hooks::*;
 pub use read::*;

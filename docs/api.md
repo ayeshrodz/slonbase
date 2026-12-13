@@ -128,6 +128,38 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Aggregates
+
+`GET /api/collections/{collection}/aggregate` counts and adds up the records a caller could
+list: the list rule and `filter` apply as they do there, and rate limit rules for `list` count
+it too.
+
+```
+/api/collections/orders/aggregate?groupBy=status,date_trunc(month,created)
+    &aggregate=count(),sum(amount) as total&filter=amount>0&sort=-total
+```
+
+```json
+{ "page": 1, "perPage": 30, "items": [
+  { "status": "paid", "created": "2031-01-01 00:00:00.000Z", "count": 12, "total": "940.50" } ] }
+```
+
+| Parameter | |
+|---|---|
+| `aggregate` | `count()` (the default), `count_distinct(f)`, `sum(n)`, `avg(n)`, `min(f)`, `max(f)` |
+| `groupBy` | up to 5 fields, `date_trunc(unit, date)` (`minute` … `year`) or `date_bin(15 minutes, date)` |
+| `filter` | as for a list |
+| `sort` | names of the answer's columns, `-` for descending; groups ascending by default |
+| `page`, `perPage` | pages of groups (30 by default, at most 1000); no total is counted |
+
+- A column is named after its field (`created`) or function and field (`sum_amount`), or `as` a
+  name. Times are UTC.
+- Sums, least and greatest of a `decimal` field are strings; `avg` is a double. Over no records,
+  `count` is 0 and the others `null`.
+- Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
+  the `email` of auth collections are the superusers'.
+- Where a list or enrich hook can change what a list shows, only superusers can aggregate.
+
 ## Bulk import
 
 `POST /api/collections/{collection}/import?format=csv|ndjson` (superusers) loads many records
