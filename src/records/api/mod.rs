@@ -27,6 +27,7 @@ use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
 use super::values::{self, Changes, Values};
 use crate::app::App;
 use crate::auth::RequestAuth;
+use crate::collections::constraints::{Constraint, ConstraintKind};
 use crate::collections::indexes::Index;
 use crate::collections::model::{
     Collection, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED, FieldKind, RuleAction,
@@ -528,11 +529,57 @@ pub async fn delete(
         .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
 }
 
+/// The field errors of a record one of the collection's constraints refuses.
+fn constraint_errors(db: &tokio_postgres::error::DbError, c: &Collection) -> Option<Errors> {
+    use tokio_postgres::error::SqlState;
+    let code = db.code();
+    // (a range that ends before it starts is refused without the constraint's name)
+    let inverted = *code == SqlState::DATA_EXCEPTION && db.message().contains("range lower bound");
+    let broken: Vec<&Constraint> = if inverted {
+        c.constraints
+            .iter()
+            .filter(|k| k.kind == ConstraintKind::Exclude)
+            .collect()
+    } else if *code == SqlState::CHECK_VIOLATION || *code == SqlState::EXCLUSION_VIOLATION {
+        let name = db.constraint().unwrap_or_default();
+        c.constraints.iter().filter(|k| k.name == name).collect()
+    } else {
+        Vec::new()
+    };
+    let mut errors = Errors::new();
+    for constraint in broken {
+        let (error, message, fields) = if inverted {
+            (
+                "validation_invalid_range",
+                "The end must not be before the start.".to_string(),
+                constraint.overlap.clone(),
+            )
+        } else {
+            let message = match constraint.message.as_str() {
+                "" => format!("The record breaks the constraint {:?}.", constraint.name),
+                own => own.to_string(),
+            };
+            ("validation_constraint", message, constraint.fields())
+        };
+        // (a check of literals alone names no field)
+        if fields.is_empty() {
+            errors.add("id", error, message.clone());
+        }
+        for field in fields {
+            errors.add(field, error, message.clone());
+        }
+    }
+    (!errors.is_empty()).then_some(errors)
+}
+
 /// Maps unique violations to field errors (like PocketBase's "Value must be unique.").
 fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
     let Some(db) = err.as_db_error() else {
         return db_error(err);
     };
+    if let Some(errors) = constraint_errors(db, c) {
+        return ApiError::invalid_data(message, &errors);
+    }
     if *db.code() != tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
         return db_error(err);
     }

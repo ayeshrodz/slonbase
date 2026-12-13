@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::constraints::MAX_CONSTRAINTS;
 use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
@@ -128,6 +129,7 @@ fn prepare_inner(
     prepare_fields(c, old, registry, &mut errors);
     validate_rules(c, registry, &mut errors);
     prepare_indexes(c, old, registry, &mut errors);
+    prepare_constraints(c, &mut errors);
     validate_auth_options(c, registry, &mut errors);
 
     errors
@@ -909,6 +911,35 @@ fn prepare_indexes(
     if errors.iter().all(|(p, _)| !p.starts_with("indexes")) {
         c.indexes = canonical;
     }
+}
+
+fn prepare_constraints(c: &mut Collection, errors: &mut Errors) {
+    if c.constraints.is_empty() {
+        return;
+    }
+    if c.is_view() {
+        errors.invalid("constraints", "View collections can't have constraints.");
+        return;
+    }
+    if c.constraints.len() > MAX_CONSTRAINTS {
+        errors.invalid(
+            "constraints",
+            format!("A collection has at most {MAX_CONSTRAINTS} constraints."),
+        );
+        return;
+    }
+    let mut constraints = std::mem::take(&mut c.constraints);
+    let mut names = HashSet::new();
+    for (i, constraint) in constraints.iter_mut().enumerate() {
+        let path = format!("constraints.{i}");
+        if let Err(message) = constraint.prepare(c) {
+            errors.invalid(&path, message);
+        }
+        if !names.insert(constraint.name.to_lowercase()) {
+            errors.invalid(&path, "Another constraint has this name.");
+        }
+    }
+    c.constraints = constraints;
 }
 
 /// Checks an index item against the column it reads, and gives it the field's own name. What

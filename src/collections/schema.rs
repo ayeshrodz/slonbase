@@ -71,6 +71,22 @@ fn parsed_indexes(c: &Collection) -> Vec<Index> {
         .collect()
 }
 
+/// Each constraint's name and definition.
+fn constraint_definitions(c: &Collection) -> Vec<(String, String)> {
+    // constraints are validated before reaching here
+    c.constraints
+        .iter()
+        .filter_map(|constraint| Some((constraint.name.clone(), constraint.sql(c).ok()?)))
+        .collect()
+}
+
+fn add_constraint(table: &str, name: &str, definition: &str) -> String {
+    format!(
+        "ALTER TABLE {table} ADD CONSTRAINT {} {definition}",
+        quote_ident(name)
+    )
+}
+
 pub fn create(c: &Collection) -> Vec<String> {
     if c.is_view() {
         return super::view::create(c);
@@ -100,6 +116,11 @@ pub fn create(c: &Collection) -> Vec<String> {
         ));
     }
     statements.extend(parsed_indexes(c).iter().map(|i| i.to_postgres_sql(&table)));
+    statements.extend(
+        constraint_definitions(c)
+            .iter()
+            .map(|(name, sql)| add_constraint(&table, name, sql)),
+    );
     statements.push(realtime_trigger(c));
     statements
 }
@@ -127,6 +148,19 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
             "ALTER TABLE {} RENAME TO {}",
             table_ref(&old.name),
             quote_ident(&new.name)
+        ));
+    }
+
+    // constraints go before the columns they read do, and come back after the changes
+    let old_constraints = constraint_definitions(old);
+    let new_constraints = constraint_definitions(new);
+    for (name, _) in old_constraints
+        .iter()
+        .filter(|c| !new_constraints.contains(c))
+    {
+        statements.push(format!(
+            "ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {}",
+            quote_ident(name)
         ));
     }
 
@@ -207,6 +241,12 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
 
     for index in new_indexes.iter().filter(|i| !old_indexes.contains(i)) {
         statements.push(index.to_postgres_sql(&table));
+    }
+    for (name, sql) in new_constraints
+        .iter()
+        .filter(|c| !old_constraints.contains(c))
+    {
+        statements.push(add_constraint(&table, name, sql));
     }
     // the trigger names the date and secret columns
     if old.id != new.id || trigger_columns(old) != trigger_columns(new) {

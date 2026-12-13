@@ -6,7 +6,7 @@ pub mod parser;
 pub mod sort;
 
 pub use compile::{CompileError, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
-pub use parser::{Expr, ParseError, parse, parse_with_params};
+pub use parser::{Expr, Operand, ParseError, parse, parse_with_params};
 pub use sort::compile_sort;
 
 /// Parses and compiles an expression in one step.
