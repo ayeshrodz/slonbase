@@ -5,6 +5,7 @@ pub mod api;
 pub mod auth_api;
 pub mod auth_hooks;
 pub mod batch;
+pub mod cursor;
 pub mod expand;
 pub mod files;
 pub mod oauth2_api;

@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Cursor pagination (#339).** A record list asked with `?cursor=` answers with a `cursor` for
+  the next page, which starts after the last record rather than after a number of rows. Deep
+  pages stay fast and don't shift while records are added. `page` works as before.
 - **Full-text search (#337).** An index declared as
   `USING gin (fts('english', title, body))` is searched with `fts('title,body', 'words')` in
   filters and rules, with stemming and web-search syntax, and `sort=-@rank` orders the matches

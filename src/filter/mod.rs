@@ -7,7 +7,7 @@ pub mod sort;
 
 pub use compile::{CompileError, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 pub use parser::{Expr, ParseError, parse, parse_with_params};
-pub use sort::compile_sort;
+pub use sort::{SortKey, compile_sort, sort_keys};
 
 /// The arguments of every call of `function` in an expression.
 pub(crate) fn calls<'a>(expr: &'a Expr, function: &str) -> Vec<&'a [parser::Operand]> {
