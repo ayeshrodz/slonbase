@@ -14,7 +14,8 @@ changes, listed in its **Upgrading** section.
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
   with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
-  only `field != ''`) signs in with any case. JSON paths in filters are now written into the SQL, so that such an index serves them.
+  only `field != ''`) signs in with any case. JSON paths in filters are now written into the
+  SQL, so that such an index serves them.
 
 ### Changed
 
