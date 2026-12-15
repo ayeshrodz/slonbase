@@ -10,6 +10,14 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **Security fixes go to the newest 2.x release; 2.6 is no longer supported.** Each minor
+  release used to get security fixes until three months after the next one. Now the newest
+  release of the current major gets them, and upgrading within a major, which never breaks what
+  works, is how to receive them. When 3.0.0 comes out, the newest 2.x keeps getting security
+  fixes for three months. A minor or patch release no longer stops supporting a PostgreSQL
+  version or platform unless its own project already has, after a release that warns about it
+  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026:
+  upgrade to 2.7.5 or later. See [stability](docs/stability.md#security-fixes).
 - **Truncates and cascades that need nothing done record by record are one statement
   (#237).** Truncating a collection deleted its records one by one, each with its own
   statements and its full record kept in memory until the commit, and so did the cascade to
