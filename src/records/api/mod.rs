@@ -341,7 +341,8 @@ pub(crate) async fn create_request(
             };
             let mut effects = FileEffects::default();
             let outcome = async {
-                let _turn = password_turn(ctx.core, [(&*e.collection, &body)]).await;
+                let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
+                let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
                 // (a create that stores files holds its record's file lock until it commits:
                 // see `files::lock_record_files`)
@@ -458,7 +459,8 @@ pub async fn update(
             };
             let mut effects = FileEffects::default();
             let outcome = async {
-                let _turn = password_turn(ctx.core, [(&*e.collection, &body)]).await;
+                let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
+                let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
                 let tx = transaction(&mut client).await?;
                 let record =

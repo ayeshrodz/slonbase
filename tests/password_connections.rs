@@ -63,14 +63,21 @@ impl Gate {
     }
 }
 
-async fn send(app: &Arc<App>, method: &str, uri: &str, token: &str, body: Value) -> StatusCode {
+/// A request, with `token` as its bearer when there is one.
+async fn send(
+    app: &Arc<App>,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let auth = format!("Bearer {token}");
     let headers: Vec<(&str, &str)> = if token.is_empty() {
         vec![]
     } else {
         vec![("authorization", auth.as_str())]
     };
-    request(app, method, uri, &headers, Some(body)).await.0
+    request(app, method, uri, &headers, body).await
 }
 
 fn signup(i: usize) -> Value {
@@ -92,15 +99,18 @@ struct Setup {
 
 /// An app with an API pool of 4 or 5 connections (so 2 turns) and the writes held once `armed`.
 async fn setup() -> Option<Setup> {
+    setup_with(|_| {}).await
+}
+
+/// [`setup`], with more hooks.
+async fn setup_with(hooks: impl FnOnce(&mut slonbase::hooks::Hooks)) -> Option<Setup> {
     let tdb = TestDb::create().await?;
     let gate = Gate::closed();
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (app, token, dir) = ready_app_with_file_and(
-        &tdb,
-        "[database]\nmax_connections = 5\n",
-        gate.extensions(armed.clone()),
-    )
-    .await;
+    let mut ext = gate.extensions(armed.clone());
+    hooks(&mut ext.hooks);
+    let (app, token, dir) =
+        ready_app_with_file_and(&tdb, "[database]\nmax_connections = 5\n", ext).await;
     // (one of the 5 may be reserved for background jobs)
     assert_eq!(app.core().unwrap().pool.status().max_size / 2, 2);
     let s = Setup {
@@ -121,9 +131,12 @@ async fn setup() -> Option<Setup> {
 /// Reads go on while the held writes wait, and every write succeeds once released.
 async fn reads_go_on_and_writes_finish(s: Setup, writes: Vec<tokio::task::JoinHandle<StatusCode>>) {
     assert_eq!(s.gate.settled().await, 2, "writes holding a connection");
-    let read = tokio::time::timeout(Duration::from_secs(5), send_get(&s.app, &s.token, USERS));
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        send(&s.app, "GET", USERS, &s.token, None),
+    );
     assert_eq!(
-        read.await.expect("a read found no connection"),
+        read.await.expect("a read found no connection").0,
         StatusCode::OK
     );
     s.gate.release();
@@ -135,22 +148,7 @@ async fn reads_go_on_and_writes_finish(s: Setup, writes: Vec<tokio::task::JoinHa
 
 /// A superuser's request.
 async fn admin(s: &Setup, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
-    let auth = format!("Bearer {}", s.token);
-    request(
-        &s.app,
-        method,
-        uri,
-        &[("authorization", auth.as_str())],
-        Some(body),
-    )
-    .await
-}
-
-async fn send_get(app: &Arc<App>, token: &str, uri: &str) -> StatusCode {
-    let auth = format!("Bearer {token}");
-    request(app, "GET", uri, &[("authorization", auth.as_str())], None)
-        .await
-        .0
+    send(&s.app, method, uri, &s.token, Some(body)).await
 }
 
 #[tokio::test]
@@ -162,7 +160,7 @@ async fn sign_ups_hold_at_most_half_of_the_pool() {
     let writes = (0..6)
         .map(|i| {
             let app = s.app.clone();
-            tokio::spawn(async move { send(&app, "POST", USERS, "", signup(i)).await })
+            tokio::spawn(async move { send(&app, "POST", USERS, "", Some(signup(i))).await.0 })
         })
         .collect();
     reads_go_on_and_writes_finish(s, writes).await;
@@ -187,7 +185,9 @@ async fn password_changes_hold_at_most_half_of_the_pool() {
             tokio::spawn(async move {
                 let body =
                     json!({ "password": "user-password-2", "passwordConfirm": "user-password-2" });
-                send(&app, "PATCH", &format!("{USERS}/{id}"), &token, body).await
+                send(&app, "PATCH", &format!("{USERS}/{id}"), &token, Some(body))
+                    .await
+                    .0
             })
         })
         .collect();
@@ -209,7 +209,7 @@ async fn batches_that_set_passwords_hold_at_most_half_of_the_pool() {
             tokio::spawn(async move {
                 let body =
                     json!({ "requests": [{ "method": "POST", "url": USERS, "body": signup(i) }] });
-                send(&app, "POST", "/api/batch", &token, body).await
+                send(&app, "POST", "/api/batch", &token, Some(body)).await.0
             })
         })
         .collect();
@@ -229,7 +229,7 @@ async fn other_writes_are_not_limited() {
     let held: Vec<_> = (1..3)
         .map(|i| {
             let app = s.app.clone();
-            tokio::spawn(async move { send(&app, "POST", USERS, "", signup(i)).await })
+            tokio::spawn(async move { send(&app, "POST", USERS, "", Some(signup(i))).await.0 })
         })
         .collect();
     assert_eq!(s.gate.settled().await, 2);
@@ -240,9 +240,10 @@ async fn other_writes_are_not_limited() {
             "PATCH",
             &format!("{USERS}/{id}"),
             &token,
-            json!({ "name": "new" }),
+            Some(json!({ "name": "new" })),
         )
         .await
+        .0
     });
     assert_eq!(s.gate.settled().await, 3, "the rename was made to wait");
     s.gate.release();
@@ -251,4 +252,108 @@ async fn other_writes_are_not_limited() {
         assert_eq!(write.await.unwrap(), StatusCode::OK);
     }
     s.tdb.drop_db().await;
+}
+
+fn signup_without_password(i: usize) -> Value {
+    json!({ "email": format!("user{i}@example.com") })
+}
+
+/// A sign-up whose password a model hook sets (as an invite without one would) takes a turn too.
+#[tokio::test]
+async fn sign_ups_with_a_password_set_by_a_hook_hold_at_most_half_of_the_pool() {
+    let Some(s) = setup_with(|hooks| {
+        hooks
+            .on_record_create
+            .add(&["users"], |mut e, next| async move {
+                e.record.insert("password".into(), json!("hook-password-1"));
+                next.run(e).await
+            });
+    })
+    .await
+    else {
+        return;
+    };
+    s.armed.store(true, Ordering::SeqCst);
+    let writes = (0..6)
+        .map(|i| {
+            let app = s.app.clone();
+            tokio::spawn(async move {
+                let body = signup_without_password(i);
+                send(&app, "POST", USERS, "", Some(body)).await.0
+            })
+        })
+        .collect();
+    reads_go_on_and_writes_finish(s, writes).await;
+}
+
+/// So does an update whose password a model hook sets.
+#[tokio::test]
+async fn updates_with_a_password_set_by_a_hook_hold_at_most_half_of_the_pool() {
+    let Some(s) = setup_with(|hooks| {
+        hooks
+            .on_record_update
+            .add(&["users"], |mut e, next| async move {
+                e.record.insert("password".into(), json!("hook-password-2"));
+                next.run(e).await
+            });
+    })
+    .await
+    else {
+        return;
+    };
+    let mut ids = Vec::new();
+    for i in 0..6 {
+        let (status, body) = admin(&s, "POST", USERS, signup(i)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        ids.push(body["id"].as_str().unwrap().to_string());
+    }
+    s.armed.store(true, Ordering::SeqCst);
+    let writes = ids
+        .into_iter()
+        .map(|id| {
+            let (app, token) = (s.app.clone(), s.token.clone());
+            tokio::spawn(async move {
+                let body = json!({ "name": "new" });
+                send(&app, "PATCH", &format!("{USERS}/{id}"), &token, Some(body))
+                    .await
+                    .0
+            })
+        })
+        .collect();
+    reads_go_on_and_writes_finish(s, writes).await;
+}
+
+/// And a batch whose request hook sets a password (it runs inside the batch's transaction).
+#[tokio::test]
+async fn batches_with_a_password_set_by_a_request_hook_hold_at_most_half_of_the_pool() {
+    let Some(s) = setup_with(|hooks| {
+        hooks
+            .on_record_create_request
+            .add(&["users"], |mut e, next| async move {
+                for key in ["password", "passwordConfirm"] {
+                    e.record.insert(key.into(), json!("hook-password-3"));
+                }
+                next.run(e).await
+            });
+    })
+    .await
+    else {
+        return;
+    };
+    let settings = json!({ "batch": { "enabled": true, "maxRequests": 5, "timeout": 60 } });
+    let (status, body) = admin(&s, "PATCH", "/api/settings", settings).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    s.armed.store(true, Ordering::SeqCst);
+    let writes = (0..6)
+        .map(|i| {
+            let (app, token) = (s.app.clone(), s.token.clone());
+            tokio::spawn(async move {
+                let request =
+                    json!({ "method": "POST", "url": USERS, "body": signup_without_password(i) });
+                let body = json!({ "requests": [request] });
+                send(&app, "POST", "/api/batch", &token, Some(body)).await.0
+            })
+        })
+        .collect();
+    reads_go_on_and_writes_finish(s, writes).await;
 }

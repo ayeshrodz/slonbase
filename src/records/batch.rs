@@ -364,8 +364,17 @@ async fn run_batch(
     }
 
     // (before the transaction takes its connection)
-    let turn =
-        super::api::password_turn(core, requests.iter().map(|r| (&*r.collection, &r.body))).await;
+    let may_set_password = requests.iter().any(|r| {
+        let may =
+            |is_create| super::api::may_set_password(core, &r.collection, &r.body, is_create, true);
+        match r.action {
+            Action::Create => may(true),
+            Action::Update(_) => may(false),
+            Action::Upsert => may(true) || may(false),
+            Action::Delete(_) => false,
+        }
+    });
+    let turn = super::api::password_turn(core, may_set_password).await;
 
     let (tx, effects, worker) = TxHandle::start(core);
 
