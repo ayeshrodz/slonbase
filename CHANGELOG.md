@@ -14,6 +14,9 @@ changes, listed in its **Upgrading** section.
   `jsonContains()`, `jsonPath()` and `jsonType()`, and a GIN index on the field serves the first
   two. `sort` takes paths in JSON fields (`meta.price`), relation paths to one value
   (`-author.name`) and whole JSON fields.
+- **Upsert by a unique key (#343).** `PUT /api/collections/{collection}/records` updates or
+  creates a record, on its own as in a batch, and `?onConflict=sku` matches by the fields of a
+  unique index rather than by `id`, under the update or create rule and hooks.
 - **Check and exclusion constraints (#344).** A collection's `constraints` hold rules across
   fields (`end > start`) and across records (no overlapping bookings of a room), enforced by
   PostgreSQL for every write and reported as field errors.
@@ -108,7 +111,7 @@ changes, listed in its **Upgrading** section.
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write
   to a collection with a password field whose `onRecordCreate` or `onRecordUpdate` hook (or, in
-  a batch, request hook) could set one counts as such a write.
+  a batch or an upsert, request hook) could set one counts as such a write.
 - **The dashboard's logs page no longer counts every matching log on each load (#328).** It asked
   for a total only to decide whether to show "Load more", which took longer as the logs grew.
   When the matching logs fill the last page exactly, "Load more" loads nothing once more before
