@@ -178,7 +178,7 @@ elsewhere instead, add `--setopt=install_weak_deps=False` to `dnf install`. (The
 one, and not on Ubuntu 22.04; add `--no-install-recommends` to skip it.)
 
 The repositories carry the newest three versions of every [supported release line](https://github.com/ayeshrodz/slonbase/blob/main/SECURITY.md#supported-versions)
-(today 2.7.x and 2.6.x). To install an older one, or a package file
+(today 2.7.x). To install an older one, or a package file
 instead of the repository, download the `.deb` or `.rpm` for your architecture from the
 [releases page](https://github.com/ayeshrodz/slonbase/releases), check it against `SHA256SUMS`
 (`sha256sum --ignore-missing -c SHA256SUMS`, or see [Verify a download](#verify-a-download)) and install it with `sudo apt install ./slonbase_<version>_amd64.deb`
