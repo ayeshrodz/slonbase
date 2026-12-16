@@ -395,3 +395,27 @@ async fn a_pocketbase_import_computes_them() {
     assert_eq!(res["double"], 42, "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn case_insensitive_fields_mix_with_others() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let body = json!({
+        "name": "lines",
+        "fields": [
+            { "name": "first", "type": "text", "caseInsensitive": true },
+            { "name": "last", "type": "text" },
+            text("joined", "lower(concat(first, last))"),
+            { "name": "same", "type": "bool", "generated": "first = last" },
+        ],
+    });
+    ok(&app, &token, "POST", "/api/collections", body).await;
+    let body = json!({ "first": "Ada", "last": "ADA" });
+    let line = ok(&app, &token, "POST", RECORDS, body).await;
+    assert_eq!(line["joined"], "adaada", "{line}");
+    // (the default collation gives way, so this compares ignoring case)
+    assert_eq!(line["same"], true, "{line}");
+    tdb.drop_db().await;
+}
