@@ -161,12 +161,23 @@ impl From<tokio_postgres::Error> for WriteError {
             // e.g. an index method without an operator class for the column's type, or an
             // operator class of an extension the database doesn't have
             if *code == SqlState::UNDEFINED_OBJECT || *code == SqlState::WRONG_OBJECT_TYPE {
-                let hint = if db.message().contains("_trgm_ops") {
+                let hint = if db.message().contains("for access method \"gist\"")
+                    && !db.message().contains("_ops")
+                {
+                    "; an exclude constraint with equal fields needs the btree_gist extension: run CREATE EXTENSION btree_gist in this database"
+                } else if db.message().contains("_trgm_ops") {
                     "; it comes with the pg_trgm extension: run CREATE EXTENSION pg_trgm in this database"
                 } else {
                     ""
                 };
                 return WriteError::Conflict(format!("{}{hint}", db.message()));
+            }
+            // records there already break a constraint being added
+            if *code == SqlState::CHECK_VIOLATION
+                || *code == SqlState::EXCLUSION_VIOLATION
+                || *code == SqlState::DATA_EXCEPTION
+            {
+                return WriteError::Conflict(db.message().to_string());
             }
             // e.g. dropping a column or table a view collection uses
             if *code == SqlState::DEPENDENT_OBJECTS_STILL_EXIST {
