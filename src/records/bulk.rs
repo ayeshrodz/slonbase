@@ -484,7 +484,7 @@ async fn copy(
     c: &Collection,
     rows: &[Row],
 ) -> Result<u64, tokio_postgres::Error> {
-    let fields: Vec<&Field> = c.fields.iter().filter(|f| f.generated.is_empty()).collect();
+    let fields: Vec<&Field> = c.fields.iter().filter(|f| !f.is_generated()).collect();
     let columns: Vec<String> = fields.iter().map(|f| quote_ident(&f.name)).collect();
     let mut text = String::new();
     for row in rows {

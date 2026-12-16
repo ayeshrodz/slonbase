@@ -333,7 +333,7 @@ fn record_columns(c: &Collection) -> Vec<String> {
     // (generated columns are computed again as the rows go in)
     c.fields
         .iter()
-        .filter(|f| f.generated.is_empty())
+        .filter(|f| !f.is_generated())
         .map(|f| f.name.clone())
         .collect()
 }
