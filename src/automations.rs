@@ -281,11 +281,20 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
                     errors.invalid("config.filter", err.message);
                 }
                 // and the sort, as the step will run it
-                if let Ok(collection) = core.collection(name)
-                    && let Err(err) =
-                        crate::filter::sort::compile_sort(text(c, "sort"), &collection, "r", true)
-                {
-                    errors.invalid("config.sort", format!("Invalid sort: {err}."));
+                if let Ok(collection) = core.collection(name) {
+                    let mut request = crate::filter::RequestInfo::new("GET");
+                    request.registry = Some(core.registry());
+                    let scope = crate::filter::Scope {
+                        collection: &collection,
+                        alias: "r",
+                        request: &request,
+                        allow_hidden: true,
+                    };
+                    let params = crate::filter::Params::default();
+                    if let Err(err) = crate::filter::compile_sort(text(c, "sort"), &scope, &params)
+                    {
+                        errors.invalid("config.sort", format!("Invalid sort: {err}."));
+                    }
                 }
             }
         }

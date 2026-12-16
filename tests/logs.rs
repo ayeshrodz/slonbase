@@ -107,6 +107,22 @@ async fn request_logs() {
         "off by default"
     );
 
+    // sorted by a path in the data, with a filter and a total
+    let filter = "(data.url ~ 'nope' || data.url = '/api/collections') && data.url !~ '/api/logs'";
+    for (sort, expected) in [("-data.status", [404, 200]), ("data.status", [200, 404])] {
+        let uri = format!("/api/logs?sort={sort}&filter={}", encode(filter));
+        let (status, list) = admin(&app, &token, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["totalItems"], 2, "{list}");
+        let statuses: Vec<&Value> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| &i["data"]["status"])
+            .collect();
+        assert_eq!(statuses, expected.map(|s| json!(s)).each_ref(), "{sort}");
+    }
+
     // health checks and dashboard files aren't logged
     let (_, all) = admin(&app, &token, "GET", "/api/logs?perPage=200", None).await;
     for item in all["items"].as_array().unwrap() {

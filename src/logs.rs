@@ -647,7 +647,14 @@ pub async fn list(
         .get("sort")
         .cloned()
         .unwrap_or_else(|| "-@rowid".into());
-    let order = compile_sort(&sort, &LOGS, ALIAS, true).map_err(bad_filter)?;
+    let request = RequestInfo::new("GET");
+    let scope = Scope {
+        collection: &LOGS,
+        alias: ALIAS,
+        request: &request,
+        allow_hidden: true,
+    };
+    let (order, sort_params) = compile_sort(&sort, &scope, &params).map_err(bad_filter)?;
 
     let client = core
         .db()
@@ -661,7 +668,7 @@ pub async fn list(
                 order.join(", "),
                 (page - 1).saturating_mul(per_page)
             ),
-            &params.as_refs(),
+            &sort_params.as_refs(),
         )
         .await
         .map_err(db_error)?;
