@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::constraints::Constraint;
+
 /// Id PocketBase uses for its superusers collection (kept for SDK compatibility).
 pub const SUPERUSERS_COLLECTION_ID: &str = "pbc_3142635823";
 pub const SUPERUSERS_COLLECTION_NAME: &str = "_superusers";
@@ -20,6 +22,7 @@ pub struct Collection {
     pub system: bool,
     pub fields: Vec<Field>,
     pub indexes: Vec<String>,
+    pub constraints: Vec<Constraint>,
     pub list_rule: Option<String>,
     pub view_rule: Option<String>,
     pub create_rule: Option<String>,
@@ -48,6 +51,8 @@ pub struct RawCollection {
     pub fields: Vec<Field>,
     #[serde(default)]
     pub indexes: Vec<String>,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
     #[serde(default)]
     pub list_rule: Option<String>,
     #[serde(default)]
@@ -91,6 +96,7 @@ impl TryFrom<RawCollection> for Collection {
             system: raw.system,
             fields: raw.fields,
             indexes: raw.indexes,
+            constraints: raw.constraints,
             list_rule: raw.list_rule,
             view_rule: raw.view_rule,
             create_rule: raw.create_rule,
@@ -123,6 +129,7 @@ impl From<Collection> for RawCollection {
             system: c.system,
             fields: c.fields,
             indexes: c.indexes,
+            constraints: c.constraints,
             list_rule: c.list_rule,
             view_rule: c.view_rule,
             create_rule: c.create_rule,
@@ -747,6 +754,13 @@ impl Field {
         .into()
     }
 
+    /// Whether the column can hold `NULL` (see [`Field::column_type`]).
+    pub fn nullable(&self) -> bool {
+        !self.is_primary_key()
+            && !matches!(self.kind, FieldKind::GeoPoint(_))
+            && matches!(self.storage(), Storage::Date | Storage::Json)
+    }
+
     pub fn required(&self) -> bool {
         match &self.kind {
             FieldKind::Text(o) => o.required,
@@ -927,7 +941,11 @@ mod tests {
         assert!(collection.fields[2].is_multi());
         assert_eq!(collection.fields[2].storage(), Storage::Multi);
 
-        assert_eq!(serde_json::to_value(&collection).unwrap(), input);
+        // and `constraints`, which PocketBase ignores: always there, so that an update can
+        // empty it
+        let mut output = input;
+        output["constraints"] = json!([]);
+        assert_eq!(serde_json::to_value(&collection).unwrap(), output);
     }
 
     #[test]
@@ -943,6 +961,37 @@ mod tests {
             collection.fields[0].kind,
             FieldKind::Text(TextOptions::default())
         );
+    }
+
+    #[test]
+    fn nullable_matches_the_column() {
+        let fields: Vec<Field> = [
+            json!({ "name": "id", "type": "text", "primaryKey": true }),
+            json!({ "name": "a", "type": "text" }),
+            json!({ "name": "a", "type": "text", "caseInsensitive": true }),
+            json!({ "name": "a", "type": "editor" }),
+            json!({ "name": "a", "type": "number" }),
+            json!({ "name": "a", "type": "bool" }),
+            json!({ "name": "a", "type": "email" }),
+            json!({ "name": "a", "type": "url" }),
+            json!({ "name": "a", "type": "date" }),
+            json!({ "name": "a", "type": "autodate" }),
+            json!({ "name": "a", "type": "select", "values": ["x"] }),
+            json!({ "name": "a", "type": "select", "values": ["x"], "maxSelect": 2 }),
+            json!({ "name": "a", "type": "json" }),
+            json!({ "name": "a", "type": "relation", "collectionId": "c" }),
+            json!({ "name": "a", "type": "password" }),
+            json!({ "name": "a", "type": "file" }),
+            json!({ "name": "a", "type": "geoPoint" }),
+        ]
+        .into_iter()
+        .map(|f| serde_json::from_value(f).unwrap())
+        .collect();
+        for field in fields {
+            let ty = field.column_type();
+            let not_null = ty.contains("NOT NULL") || ty.contains("PRIMARY KEY");
+            assert_eq!(field.nullable(), !not_null, "{}: {ty}", field.type_name());
+        }
     }
 
     #[test]
