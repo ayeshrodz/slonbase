@@ -119,6 +119,23 @@ async fn values_stay_exact() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
         assert!(res["data"][field].is_object(), "{body}: {res}");
     }
+    for (body, message) in [
+        (json!({ "balance+": "abc" }), "Must be a number."),
+        (
+            json!({ "balance-": "1.005" }),
+            "Must have at most 2 decimals.",
+        ),
+        (json!({ "count+": 0.5 }), "Decimal numbers are not allowed."),
+    ] {
+        let (status, res) = admin(&app, &token, "PATCH", &uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+        let field = if body.get("count+").is_some() {
+            "count"
+        } else {
+            "balance"
+        };
+        assert_eq!(res["data"][field]["message"], message, "{body}: {res}");
+    }
 
     // sorting is by value, and filters compare exactly
     let listed = |query: String| {
@@ -240,5 +257,79 @@ async fn change_events_keep_every_digit() {
     assert_eq!(events[0]["balance"], "123456789012345678.91");
     assert_eq!(events[0]["count"], json!(BIG));
     assert_eq!(events[1]["balance"], "7.50");
+    tdb.drop_db().await;
+}
+
+/// A rule compares a submitted value as the number it is stored as, however it is sent,
+/// never as text.
+#[tokio::test]
+async fn rules_compare_submitted_values_exactly() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let collection = json!({
+        "name": "limits",
+        "listRule": "amount <= @request.query.max",
+        "createRule": "@request.body.amount <= \"5\" && @request.body.big <= \"9007199254740992\" \
+                       && @request.body.low <= \"-5\"",
+        "fields": [
+            { "name": "amount", "type": "number", "storage": "bigint" },
+            { "name": "big", "type": "number", "storage": "bigint" },
+            { "name": "low", "type": "number", "storage": "decimal",
+              "precision": 10, "scale": 2 },
+        ],
+    });
+    made(&app, &token, "/api/collections", collection).await;
+    let uri = "/api/collections/limits/records";
+    for (body, allowed) in [
+        (json!({ "amount": 10 }), false),
+        (json!({ "amount": "10" }), false),
+        (json!({ "amount": 10.0 }), false),
+        (json!({ "amount": true }), true),
+        (json!({ "amount": 5 }), true),
+        (json!({ "big": BIG }), false),
+        (json!({ "big": BIG - 1 }), true),
+        (json!({ "low": null }), false),
+        (json!({ "low": "" }), false),
+        (json!({ "low": " " }), false),
+        (json!({ "low": -5 }), true),
+        (json!({ "low": "-5.01" }), true),
+    ] {
+        let (status, res) = request(&app, "POST", uri, &[], Some(body.clone())).await;
+        let expected = if allowed {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(status, expected, "{body}: {res}");
+    }
+
+    // a value from the request that isn't a number matches nothing
+    let listed = |query: &str| {
+        let (app, uri) = (app.clone(), format!("{uri}?sort=amount&{query}"));
+        async move {
+            let (status, res) = request(&app, "GET", &uri, &[], None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {res}");
+            res["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["amount"].to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    };
+    assert_eq!(listed("max=10").await, "0,0,0,1,5");
+    assert_eq!(listed("max=1e0").await, "0,0,0,1");
+    assert_eq!(listed("max=abc").await, "");
+    assert_eq!(listed("max=").await, "");
+    // nor does a number beyond what numeric holds, rather than failing in the database
+    let filter = encode("low > '1e-20000' || low < '1e-20000'");
+    assert_eq!(listed(&format!("max=10&filter={filter}")).await, "");
+    let filter = encode("low < '-1e2' || low >= '1E+0'");
+    assert_eq!(listed(&format!("max=10&filter={filter}")).await, "");
+    let filter = encode("low < '-.5e1'");
+    assert_eq!(listed(&format!("max=10&filter={filter}")).await, "0");
     tdb.drop_db().await;
 }
