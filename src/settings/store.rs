@@ -174,7 +174,7 @@ pub(crate) async fn patch_in(
     let current = Settings::load(tx, core.secrets_key())
         .await
         .map_err(ApiError::internal)?;
-    let mut next = prepare_patch(&current, body)?;
+    let mut next = prepare_patch(&current, body, &core.registry())?;
     crate::assets::check_uses(tx, &next).await?;
     next.revision = next
         .save(tx, core.secrets_key(), Some(&current))
@@ -198,11 +198,10 @@ pub(crate) async fn apply_patch(
     core: &Arc<Core>,
     body: Map<String, Value>,
 ) -> Result<Settings, ApiError> {
-    check_topic_rules(&core.registry(), &body)?;
     let mut before = None;
     let settings = modify(core, |current| {
         before = Some((current.revision, current.backups.cron_max_keep));
-        prepare_patch(current, body)
+        prepare_patch(current, body, &core.registry())
     })
     .await?;
     // a save that changed nothing runs the hooks too, as in PocketBase; one that changed
@@ -221,37 +220,6 @@ pub(crate) async fn apply_patch(
         });
     }
     Ok(settings)
-}
-
-/// Refuses a patch with a topic rule that doesn't read: it would let nobody in.
-fn check_topic_rules(
-    registry: &crate::collections::store::Registry,
-    patch: &Map<String, Value>,
-) -> Result<(), ApiError> {
-    let topics = patch
-        .get("realtime")
-        .and_then(|r| r.get("topics"))
-        .and_then(Value::as_array);
-    let mut errors = Errors::new();
-    for (i, topic) in topics.into_iter().flatten().enumerate() {
-        let rule = topic
-            .get("rule")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if let Some(wrong) = crate::topics::check_rule(rule, registry) {
-            errors.invalid(
-                format!("realtime.topics.{i}.rule"),
-                format!("Invalid rule: {wrong}."),
-            );
-        }
-    }
-    match errors.is_empty() {
-        true => Ok(()),
-        false => Err(ApiError::invalid_data(
-            "An error occurred while saving the new settings.",
-            &errors,
-        )),
-    }
 }
 
 /// Runs the `on_settings_reload` handlers (in the background) after the settings changed.
@@ -276,10 +244,12 @@ pub(crate) fn reloaded(core: &Arc<Core>) {
     });
 }
 
-/// `current` with the sections of `body` merged in, validated.
+/// `current` with the sections of `body` merged in, validated (topic rules against
+/// `registry`).
 pub(crate) fn prepare_patch(
     current: &Settings,
     body: Map<String, Value>,
+    registry: &crate::collections::store::Registry,
 ) -> Result<Settings, ApiError> {
     let mut merged = serde_json::to_value(current).expect("settings serialize");
     for (section, value) in body {
@@ -302,7 +272,12 @@ pub(crate) fn prepare_patch(
     );
     let settings: Settings = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request(format!("Invalid settings: {e}.")))?;
-    let errors = validate(&settings);
+    let mut errors = validate(&settings);
+    // (only when they change: a collection deleted since a rule named it doesn't stop the
+    // other sections from being saved)
+    if settings.realtime != current.realtime {
+        validate_realtime(&settings.realtime, registry, &mut errors);
+    }
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(
             "An error occurred while validating the submitted data.",

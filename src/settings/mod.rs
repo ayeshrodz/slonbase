@@ -972,11 +972,36 @@ mod tests {
         let Value::Object(body) = body else {
             unreachable!()
         };
-        let next = prepare_patch(&current, body).unwrap();
+        let next = prepare_patch(&current, body, &Default::default()).unwrap();
         assert_eq!(next.smtp.password, "p");
         assert_eq!(next.smtp.port, 2525);
         assert_eq!(next.s3.secret, "new");
         assert_eq!(next.backups.s3.secret, "b");
+    }
+
+    #[test]
+    fn topic_rules_are_checked_when_they_change() {
+        let patch = |body: Value| {
+            let Value::Object(body) = body else {
+                unreachable!()
+            };
+            body
+        };
+        let bad = json!({ "realtime": { "topics": [{ "name": "a", "rule": "nope = 1" }] } });
+        let err = prepare_patch(&Settings::default(), patch(bad), &Default::default())
+            .expect_err("an invalid rule");
+        assert!(
+            err.data["realtime"]["topics"]["0"].get("rule").is_some(),
+            "{err:?}"
+        );
+        // a rule stored before doesn't stop another section from being saved
+        let mut current = Settings::default();
+        current.realtime.topics.push(TopicRule {
+            name: "a".into(),
+            rule: Some("@collection.gone.id != ''".into()),
+        });
+        let other = json!({ "meta": { "appName": "Other" } });
+        prepare_patch(&current, patch(other), &Default::default()).unwrap();
     }
 
     #[test]
