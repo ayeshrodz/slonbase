@@ -427,6 +427,20 @@ pub(super) async fn transact(
     from_form: bool,
     timeout: Option<Duration>,
 ) -> Result<Vec<Done>, Box<(Option<usize>, ApiError)>> {
+    // (before the transaction takes its connection; the request hooks run inside it, for an
+    // upsert on its own too)
+    let may_set_password = requests.iter().any(|r| {
+        let may =
+            |is_create| super::api::may_set_password(core, &r.collection, &r.body, is_create, true);
+        match r.action {
+            Action::Create => may(true),
+            Action::Update(_) => may(false),
+            Action::Upsert => may(true) || may(false),
+            Action::Delete(_) => false,
+        }
+    });
+    let turn = super::api::password_turn(core, may_set_password).await;
+
     let (tx, effects, worker) = TxHandle::start(core);
 
     // a batch that deletes superusers takes the owners lock before anything else it does, so
@@ -490,6 +504,8 @@ pub(super) async fn transact(
         worker.abort();
     }
     let _ = worker.await;
+    // (before the after-success hooks, which may write themselves)
+    drop(turn);
     // (COMMIT was sent and no answer came: the records may be committed, so the files they
     // refer to stay, and nothing is announced as failed)
     let outcome = match outcome {
