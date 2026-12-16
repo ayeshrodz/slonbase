@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -74,6 +75,35 @@ pub enum Interval {
     Week,
     #[default]
     Month,
+}
+
+impl Interval {
+    /// The first day of the period `day` is in.
+    pub fn start_of(self, day: NaiveDate) -> NaiveDate {
+        match self {
+            Interval::Day => day,
+            Interval::Week => day - Days::new(day.weekday().num_days_from_monday().into()),
+            Interval::Month => day.with_day(1).expect("every month has a first day"),
+        }
+    }
+
+    /// The first day of the period after the one starting on `start`.
+    pub fn next(self, start: NaiveDate) -> NaiveDate {
+        match self {
+            Interval::Day => start + Days::new(1),
+            Interval::Week => start + Days::new(7),
+            Interval::Month => start + Months::new(1),
+        }
+    }
+
+    /// Its unit in PostgreSQL's `date_trunc`.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Interval::Day => "day",
+            Interval::Week => "week",
+            Interval::Month => "month",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

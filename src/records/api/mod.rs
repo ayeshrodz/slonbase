@@ -541,12 +541,18 @@ pub async fn delete(
         .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
 }
 
+/// Whether `value`, given for an id (or its `id:autogenerate` prefix), chooses one: null and
+/// `""` leave it to be generated.
+pub(crate) fn chooses_id(value: &Value) -> bool {
+    !matches!(value, Value::Null) && value.as_str() != Some("")
+}
+
 /// A time series makes its records' ids itself: a key over several partitions can't keep the
 /// ids a client chooses apart.
 pub(crate) fn refuse_chosen_id(c: &Collection, data: &Map<String, Value>) -> Result<(), ApiError> {
-    let chosen = data
-        .get("id")
-        .is_some_and(|id| !matches!(id, Value::Null) && id.as_str() != Some(""));
+    let chosen = ["id", "id:autogenerate"]
+        .iter()
+        .any(|key| data.get(*key).is_some_and(chooses_id));
     if c.time_series.is_none() || !chosen {
         return Ok(());
     }

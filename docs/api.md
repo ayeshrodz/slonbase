@@ -153,8 +153,9 @@ What partitioning asks in return:
 - `timeSeries` is set when the collection is made: it can't be added or removed later, and only
   `retentionDays` can change.
 - The field is a required `date`, or an `autodate` set on create. A record's time can't change.
-- Ids are generated: a request can't choose one. (SQL and hooks can; keeping theirs unique is
-  then up to them.)
+- Ids are generated, by `uuidv7` or a pattern of at least 64 random bits (the default
+  `[a-z0-9]{15}` has 77): requests, imports and hooks can't choose one. (SQL can; keeping its
+  ids unique is then up to it.)
 - A unique index includes the time field.
 - No file fields, and no relation fields pointing at it: records dropped for their age go with
   no file cleanup, cascades, realtime events or history entries.

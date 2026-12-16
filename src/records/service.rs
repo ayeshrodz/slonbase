@@ -192,6 +192,7 @@ pub(crate) async fn save_in(
         data.remove("id");
         update_in(&ctx, tx, c, &id, data, uploads, effects).await?
     } else {
+        super::api::refuse_chosen_id(c, &data)?;
         create_in(&ctx, tx, c, data, uploads, effects).await?
     };
     Ok(into_record(record))

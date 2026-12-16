@@ -280,6 +280,12 @@ fn random_char(ranges: &[(u32, u32)], bytes: bool) -> Result<char, String> {
     }
 }
 
+/// The random bits in a value of a `[charset]{n}` pattern; `None` for other patterns.
+pub fn pattern_bits(pattern: &str) -> Option<f64> {
+    let (charset, len) = parse_pattern(pattern)?;
+    Some(len as f64 * (charset.len() as f64).log2())
+}
+
 fn parse_pattern(pattern: &str) -> Option<(Vec<char>, usize)> {
     let rest = pattern.strip_prefix('[')?;
     let (class, rest) = rest.split_once(']')?;

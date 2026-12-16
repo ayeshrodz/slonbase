@@ -193,6 +193,168 @@ async fn records_are_kept_in_partitions_by_time() {
 }
 
 #[tokio::test]
+async fn ids_are_generated_in_every_way_of_creating() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    ok(&app, &token, "POST", "/api/collections", readings()).await;
+    let (today, _) = now(&app, 0).await;
+    let core = app.core().unwrap();
+
+    // a prefix for the generated id chooses it too
+    let chosen = json!({ "id:autogenerate": "abcdefghij12345", "at": today });
+    let res = refused(&app, &token, "POST", RECORDS, chosen.clone()).await;
+    assert!(res["data"]["id"].is_object(), "{res}");
+    let body = json!({ "batch": { "enabled": true } });
+    ok(&app, &token, "PATCH", "/api/settings", body).await;
+    let batch = json!({ "requests": [{ "method": "POST", "url": RECORDS, "body": chosen }] });
+    refused(&app, &token, "POST", "/api/batch", batch).await;
+    let body = json!({ "id:autogenerate": "", "at": today });
+    ok(&app, &token, "POST", RECORDS, body).await;
+
+    // from code: a new record's id is generated, one that exists is updated
+    let data = |value: Value| value.as_object().unwrap().clone();
+    let err = core
+        .save_record(
+            "readings",
+            data(json!({ "id": "abcdefghij12345", "at": today })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    let saved = core
+        .save_record("readings", data(json!({ "at": today })))
+        .await
+        .unwrap();
+    let changed = core
+        .save_record("readings", data(json!({ "id": saved["id"], "value": 2 })))
+        .await
+        .unwrap();
+    assert_eq!(changed["value"], 2, "{changed:?}");
+
+    // an import takes a null id as none
+    let rows = format!(
+        "{}\n{}\n",
+        json!({ "id": null, "at": today }),
+        json!({ "id": "abcdefghij12345", "at": today })
+    );
+    let auth = format!("Bearer {token}");
+    let (status, _, res) = raw_request(
+        &app,
+        "POST",
+        "/api/collections/readings/import?format=ndjson",
+        &[("authorization", auth.as_str())],
+        rows.into_bytes(),
+    )
+    .await;
+    let res: Value = serde_json::from_slice(&res).unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        (&res["imported"], &res["failed"]),
+        (&json!(1), &json!(1)),
+        "{res}"
+    );
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_restore_keeps_what_the_retention_still_keeps() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let made = ok(&app, &token, "POST", "/api/collections", readings()).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    let core = app.core().unwrap();
+    // the start of the day 30 days ago: past the retention's cutoff, but the day isn't
+    let client = core.db().get().await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT to_char(t, 'YYYY-MM-DD HH24:MI:SS.MS\"Z\"'), to_char(t, 'YYYYMMDD')
+             FROM (SELECT date_trunc('day', (now() - interval '30 days') AT TIME ZONE 'UTC') AS t) x",
+            &[],
+        )
+        .await
+        .unwrap();
+    drop(client);
+    let (at, name): (String, String) = (row.get(0), row.get(1));
+    ok(&app, &token, "POST", RECORDS, json!({ "at": at })).await;
+    // (given a partition of its own first, which the retention keeps until the day is past)
+    slonbase::collections::time_series::maintain(&core, &id)
+        .await
+        .unwrap();
+    let body = json!({ "timeSeries": { "field": "at", "interval": "day", "retentionDays": 30 } });
+    ok(&app, &token, "PATCH", "/api/collections/readings", body).await;
+    slonbase::collections::time_series::maintain(&core, &id)
+        .await
+        .unwrap();
+    assert_eq!(holding(&app).await, [format!("{name}:1")]);
+
+    let body = json!({ "name": "b.zip" });
+    let (status, res) = call(&app, &token, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, res) = call(&app, &token, "POST", "/api/backups/b.zip/restore", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(holding(&app).await, [format!("{name}:1")]);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn the_other_instances_count_what_the_retention_left() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // (both started before the collection is made: no scheduled upkeep runs during the test)
+    let (_dir2, config2) = temp_config();
+    let second = new_app(&config2, Some(tdb.url.clone()));
+    second.bootstrap().await.unwrap();
+    let mut body = readings();
+    body["listRule"] = json!("");
+    body["timeSeries"]["retentionDays"] = json!(30);
+    let made = ok(&app, &token, "POST", "/api/collections", body).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    let core = app.core().unwrap();
+    // (the old one goes at the next upkeep)
+    for days in [-40, 0] {
+        let (at, _) = now(&app, days).await;
+        ok(&app, &token, "POST", RECORDS, json!({ "at": at })).await;
+    }
+
+    let total = async || {
+        let (status, res) = request(&second, "GET", RECORDS, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["totalItems"].clone()
+    };
+    let mut seen = Value::Null;
+    for _ in 0..100 {
+        seen = total().await;
+        if seen == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen, 2, "the second instance counted the records");
+    // (and, once it has read the events of their creation, keeps the count)
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(total().await, 2);
+    slonbase::collections::time_series::maintain(&core, &id)
+        .await
+        .unwrap();
+    // well before the count it keeps would expire on its own
+    for _ in 0..40 {
+        seen = total().await;
+        if seen == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen, 1);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn a_time_series_is_backed_up_renamed_and_deleted() {
     let Some(tdb) = TestDb::create().await else {
         return;
@@ -288,10 +450,34 @@ async fn what_is_refused() {
         .push(json!({ "name": "doc", "type": "file" }));
     refused(&app, &token, "POST", create, body).await;
 
+    // ids that could repeat
+    for id in [
+        json!({ "name": "id", "type": "text", "primaryKey": true, "required": true,
+                "autogeneratePattern": "[a]{15}" }),
+        json!({ "name": "id", "type": "text", "primaryKey": true, "required": true,
+                "autogeneratePattern": "[0-9]{6}" }),
+    ] {
+        let mut body = readings();
+        body["fields"].as_array_mut().unwrap().insert(0, id);
+        let res = refused(&app, &token, "POST", create, body).await;
+        assert!(
+            res["data"]["fields"]["0"]["autogeneratePattern"].is_object(),
+            "{res}"
+        );
+    }
+
     let made = ok(&app, &token, "POST", create, readings()).await;
     let relation = json!({ "name": "notes", "fields": [
         { "name": "of", "type": "relation", "collectionId": made["id"] } ] });
-    refused(&app, &token, "POST", create, relation).await;
+    refused(&app, &token, "POST", create, relation.clone()).await;
+    // (nor from another time series)
+    let mut other = readings();
+    other["name"] = json!("other");
+    other["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "of", "type": "relation", "collectionId": made["id"] }));
+    refused(&app, &token, "POST", create, other).await;
     let uri = "/api/collections/readings";
     for body in [
         json!({ "timeSeries": null }),

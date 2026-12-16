@@ -282,7 +282,7 @@ struct Row {
 fn record(c: &Collection, body: &Map<String, Value>) -> Result<Values, Errors> {
     let mut errors = Errors::new();
     for (name, value) in body {
-        if c.time_series.is_some() && name == "id" && value.as_str() != Some("") {
+        if c.time_series.is_some() && name == "id" && super::api::chooses_id(value) {
             errors.invalid(
                 name,
                 "The ids of a time series are generated: leave it out.",

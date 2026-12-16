@@ -29,6 +29,11 @@ pub fn token_key_index_name(collection_id: &str) -> String {
 }
 
 fn column_def(c: &Collection, field: &Field) -> String {
+    // (a partitioned table's key has to include what it is partitioned by: the table declares
+    // it)
+    if field.is_primary_key() && c.time_series.is_some() {
+        return format!("{} TEXT", quote_ident(&field.name));
+    }
     let column_type = field.column_type();
     if field.generated.is_empty() {
         return format!("{} {column_type}", quote_ident(&field.name));
@@ -210,10 +215,6 @@ pub fn create(c: &Collection) -> Vec<String> {
     let mut columns: Vec<String> = c.fields.iter().map(|f| column_def(c, f)).collect();
     let partitioned = match &c.time_series {
         Some(options) => {
-            // (a partitioned table's key has to include what it is partitioned by)
-            for column in &mut columns {
-                *column = column.replace("TEXT PRIMARY KEY", "TEXT");
-            }
             columns.push(time_series::sequence_column(c));
             let time = quote_ident(&options.field);
             columns.push(format!("PRIMARY KEY (\"id\", {time})"));
@@ -517,6 +518,28 @@ mod tests {
                  _slonbase.record_change('pbc_1', '{}', '{\"created\"}')",
             ]
         );
+    }
+
+    #[test]
+    fn a_time_series_keys_by_id_and_time() {
+        let c = collection(json!({
+            "id": "pbc_1",
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "day" },
+            "fields": [
+                default_id_field(),
+                { "id": "f1", "name": "at", "type": "date", "required": true },
+                { "id": "f2", "name": "label", "type": "text",
+                  "generated": "'TEXT PRIMARY KEY'" }
+            ]
+        }));
+        let table = &create(&c)[1];
+        assert!(
+            table.starts_with("CREATE TABLE slonbase.\"readings\" (\"id\" TEXT, "),
+            "{table}"
+        );
+        assert!(table.contains("'TEXT PRIMARY KEY'"), "{table}");
+        assert!(table.contains("PRIMARY KEY (\"id\", \"at\")"), "{table}");
     }
 
     #[test]

@@ -1099,8 +1099,10 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .with_context(|| format!("failed to restore the {} collection", table.table))?;
     }
     // the restored records of a time series went to its default partition, but for the newest
+    // (none go for their age here: the backup's records are all restored, and the next run
+    // applies the retention)
     for c in restored.all() {
-        crate::collections::time_series::upkeep(&tx, c).await?;
+        crate::collections::time_series::upkeep(&tx, c, false).await?;
     }
     // materialized views were made over empty tables
     for c in create_order.iter().filter(|c| c.materialized) {
