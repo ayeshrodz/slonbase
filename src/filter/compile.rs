@@ -533,7 +533,9 @@ impl Compiler<'_, '_> {
             Op::Like | Op::NotLike => unreachable!(),
         };
         // byte order for text (like SQLite), independent of the database collation; a
-        // case-insensitive field is ordered by its own
+        // case-insensitive field is ordered by its own. (An operand reads such a field when
+        // its SQL contains the column as `alias."name"`: aliases are unique per query and
+        // names are quoted, so one column's SQL isn't part of another's.)
         let ignores_case = self
             .ignoring_case
             .iter()

@@ -222,7 +222,12 @@ case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its 
 and images are).
 
 Turning the option on rewrites the column and rebuilds its indexes; it is refused while a unique
-index covers values that differ only in case.
+index covers values that differ only in case. The id and an auth collection's `tokenKey` can't
+ignore case.
+
+The option is on `text` fields only. An `email` field compares as it is, so a unique index meant
+to ignore case uses `lower(field)` or `COLLATE NOCASE` (see [Indexes](#indexes)); an auth
+collection's own `email` already has one.
 
 ### Indexes
 
