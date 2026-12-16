@@ -20,6 +20,24 @@ changes, listed in its **Upgrading** section.
   with UUIDv7, so ids sort by creation.
 - **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
   sorted and kept unique without regard to case, by PostgreSQL itself.
+- **Cursor pagination (#339).** A record list asked with `?cursor=` answers with a `cursor` for
+  the next page, which starts after the last record rather than after a number of rows. Deep
+  pages stay fast and don't shift while records are added. `page` works as before.
+- **Full-text search (#337).** An index declared as
+  `USING gin (fts('english', title, body))` is searched with `fts('title,body', 'words')` in
+  filters and rules, with stemming and web-search syntax, and `sort=-@rank` orders the matches
+  by relevance.
+- **JSON filter functions, and sorting by paths (#341).** Filters and rules take
+  `jsonContains()`, `jsonPath()` and `jsonType()`, and a GIN index on the field serves the first
+  two. `sort` takes paths in JSON fields (`meta.price`), relation paths to one value
+  (`-author.name`) and whole JSON fields.
+- **Upsert by a unique key (#343).** `PUT /api/collections/{collection}/records` updates or
+  creates a record, on its own as in a batch, and `?onConflict=sku` matches by the fields of a
+  unique index rather than by `id` (on an auth collection, `?onConflict=email`), under the
+  update or create rule and hooks.
+- **Check and exclusion constraints (#344).** A collection's `constraints` hold rules across
+  fields (`end > start`) and across records (no overlapping bookings of a room), enforced by
+  PostgreSQL for every write and reported as field errors.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
@@ -29,6 +47,24 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **Security fixes go to the newest 2.x release; 2.6 is no longer supported.** Each minor
+  release used to get security fixes until three months after the next one. Now the newest
+  release of the current major gets them, and upgrading within a major, which never breaks what
+  works, is how to receive them. When 3.0.0 comes out, the newest 2.x keeps getting security
+  fixes for three months. A minor or patch release no longer stops supporting a PostgreSQL
+  version or platform unless its own project already has, after a release that warns about it
+  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026:
+  upgrade to 2.7.5 or later. See [stability](docs/stability.md#security-fixes).
+- **A restore that a view or foreign key of yours stops now says which one (#329).** A
+  restore drops the collection tables, so an object outside slonbase that depends on one makes
+  it fail, with nothing changed. The answer was a generic server error; it is now a 400 with
+  PostgreSQL's detail, which names the dependent object. The deployment guide says what a
+  restore does with changes made in SQL.
+
+- **Membership filters can use an index (#325).** `tags ?= "x"`, `members ?= @request.auth.id`,
+  `members.id ?= "x"` and back-relation expands read every row's list. They now ask first whether
+  the list contains the value, which a `USING gin` index on the field answers. Add the index to
+  the collection to benefit; results are unchanged.
 - **Truncates and cascades that need nothing done record by record are one statement
   (#237).** Truncating a collection deleted its records one by one, each with its own
   statements and its full record kept in memory until the commit, and so did the cascade to
@@ -89,6 +125,15 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
+  password held its connection while it waited for a CPU to hash it. Such writes, batches
+  included, now hold at most half of the pool; the others wait without a connection. A write
+  to a collection with a password field whose `onRecordCreate` or `onRecordUpdate` hook (or, in
+  a batch or an upsert, request hook) could set one counts as such a write.
+- **The dashboard's logs page no longer counts every matching log on each load (#328).** It asked
+  for a total only to decide whether to show "Load more", which took longer as the logs grew.
+  When the matching logs fill the last page exactly, "Load more" loads nothing once more before
+  it goes away.
 - **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
   index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
   pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
