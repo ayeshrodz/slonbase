@@ -78,12 +78,35 @@ export function useSettings() {
       return next;
     });
   };
+  // removes the `i`th item of the list at `path`, and moves the errors of the items after it
+  // with them
+  const removeAt = (path, i) => {
+    setDraft((d) => {
+      const next = clone(d);
+      const keys = path.split(".");
+      let obj = next;
+      for (const k of keys.slice(0, -1)) obj = obj[k];
+      obj[keys[keys.length - 1]].splice(i, 1);
+      return next;
+    });
+    setErrors((errs) => {
+      const next = {};
+      for (const [key, err] of Object.entries(errs)) {
+        const m = key.startsWith(path + ".") && key.slice(path.length + 1).match(/^(\d+)(.*)$/);
+        if (!m) next[key] = err;
+        else if (Number(m[1]) > i) next[`${path}.${Number(m[1]) - 1}${m[2]}`] = err;
+        else if (Number(m[1]) < i) next[key] = err;
+      }
+      return next;
+    });
+  };
   // which sections of the draft differ from the saved settings
   const changed = (section) => saved && draft && JSON.stringify(saved[section]) !== JSON.stringify(draft[section]);
   return {
     saved,
     draft,
     set,
+    removeAt,
     setDraft,
     dirty,
     changed,
@@ -91,6 +114,8 @@ export function useSettings() {
     saving,
     errors,
     reset: () => {
+      // (the errors were about the draft)
+      setErrors({});
       setDraft(clone(saved));
       applyBranding(brandingFromSettings(saved, BASE));
     },

@@ -111,7 +111,7 @@ export function Security({ s }) {
                 <${Input} class="mono" value=${t.rule || ""} disabled=${t.rule === null} onInput=${(v) => setTopic(i, { rule: v })} placeholder=${t.rule === null ? "" : "Empty: anyone"} aria-label=${`Topic ${i + 1}: rule`} />
               </${Field}>
             </div>
-            <${IconButton} icon="trash" label="Remove" onClick=${() => s.set("realtime.topics", topics.filter((_, j) => j !== i))} />
+            <${IconButton} icon="trash" label="Remove" onClick=${() => s.removeAt("realtime.topics", i)} />
           </div>`
         )}
         <div><${Button} size="sm" icon="plus" onClick=${() => s.set("realtime.topics", [...topics, { name: "", rule: null }])}>Add topic</${Button}></div>
