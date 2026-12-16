@@ -252,6 +252,9 @@ enum Heavy {
     Batch,
     /// a create or an update with uploads (`multipart/form-data`)
     Form,
+    /// an upsert (`PUT` on a collection's records): a transaction that may wait for another
+    /// upsert of its key while it holds its connection
+    Upsert,
 }
 
 /// `POST /api/collections/{collection}/import`.
@@ -271,6 +274,19 @@ fn heavy(request: &Request) -> Option<Heavy> {
     if is_import(method, request.uri().path()) {
         return Some(Heavy::Import);
     }
+    if method == Method::PUT
+        && matches!(
+            request
+                .uri()
+                .path()
+                .trim_matches('/')
+                .split('/')
+                .collect::<Vec<_>>()[..],
+            ["api", "collections", _, "records"]
+        )
+    {
+        return Some(Heavy::Upsert);
+    }
     let form = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -279,7 +295,7 @@ fn heavy(request: &Request) -> Option<Heavy> {
     (form && matches!(*method, Method::POST | Method::PATCH)).then_some(Heavy::Form)
 }
 
-/// Heavy writes (a batch, a multipart form) take turns, leaving one connection free for
+/// Heavy writes (a batch, a multipart form, an upsert) take turns, leaving one connection free for
 /// everything else (a signed-in superuser's bulk import included: it's the pool, not the
 /// caller, that has to stay usable). Inside the guard: a request refused for its credentials, its
 /// address or its rate takes no turn, and a batch that's off is refused before its body is read.
@@ -354,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn multipart_writes_and_batches_take_a_heavy_turn() {
+    fn multipart_writes_batches_and_upserts_take_a_heavy_turn() {
         let request = |method: Method, path: &str, content_type: &str| {
             Request::builder()
                 .method(method)
@@ -388,6 +404,19 @@ mod tests {
         );
         assert_eq!(
             heavy(&request(Method::GET, "/api/batch", "application/json")),
+            None
+        );
+        assert_eq!(
+            heavy(&request(
+                Method::PUT,
+                "/api/collections/posts/records?onConflict=sku",
+                "application/json"
+            )),
+            Some(Heavy::Upsert),
+            "an upsert, whatever its body"
+        );
+        assert_eq!(
+            heavy(&request(Method::PUT, record, "application/json")),
             None
         );
     }

@@ -125,6 +125,20 @@ pub struct Changes {
     pub fields: std::collections::HashSet<String>,
 }
 
+/// The password a body value sets: a string that isn't empty (an empty one or null keeps the
+/// current password).
+fn plain_password(raw: &Value) -> Option<&str> {
+    raw.as_str().filter(|plain| !plain.is_empty())
+}
+
+/// Whether `body` sets a password of `c`, as [`apply_body`] reads it (modifier keys never do).
+pub fn sets_password(c: &Collection, body: &Map<String, Value>) -> bool {
+    c.fields.iter().any(|f| {
+        matches!(f.kind, FieldKind::Password(_))
+            && body.get(&f.name).and_then(plain_password).is_some()
+    })
+}
+
 pub fn apply_body(
     c: &Collection,
     values: &mut Values,
@@ -171,13 +185,13 @@ pub fn apply_body(
             continue;
         }
         if let FieldKind::Password(_) = field.kind {
-            match raw {
-                Value::String(plain) if !plain.is_empty() => {
-                    changes.passwords.push((field.name.clone(), plain.clone()));
-                    changes.fields.insert(field.name.clone());
-                }
-                Value::String(_) | Value::Null => {}
-                _ => errors.invalid(&field.name, "Must be a string."),
+            if let Some(plain) = plain_password(raw) {
+                changes
+                    .passwords
+                    .push((field.name.clone(), plain.to_string()));
+                changes.fields.insert(field.name.clone());
+            } else if !matches!(raw, Value::String(_) | Value::Null) {
+                errors.invalid(&field.name, "Must be a string.");
             }
             continue;
         }

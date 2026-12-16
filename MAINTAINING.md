@@ -74,8 +74,10 @@ Maintainers release with a pull request:
    - turns the "Unreleased" entries of `CHANGELOG.md` into the version's section and rebuilds
      the compare links (it refuses an empty section);
    - for a release on the newest line, updates the version pins in the docs and the home page;
-   - for a new minor or major, adds its line to `packaging/supported-lines.txt`, gives the
-     previous line its end date (three months from now) and rewrites SECURITY.md's table;
+   - for a new minor or major, makes its line the supported one in
+     `packaging/supported-lines.txt` and rewrites SECURITY.md's table: a new minor replaces the
+     previous line of its major, a new major gives the previous major's line an end date (three
+     months from now, see the [support policy](SECURITY.md#supported-versions));
 
    then pushes `release/v<version>`, opens a "Release <version>" pull request and starts CI on
    it. (Opening it needs Settings → Actions → General → "Allow GitHub Actions to create and
@@ -236,7 +238,7 @@ Merging the pull request publishes the candidate. Fixes go in as usual, and anot
 
 When a candidate holds up, prepare the release (`2.7.0`) as any other: its candidates' sections
 are dropped (the release's section has every note), the pins move from the release before the
-candidates, and a new minor's line is added with the previous line's end date.
+candidates, and a new minor's line replaces the previous one.
 `scripts/test-prepare-release.py` checks all of this on a copy of the files (CI runs it).
 
 ## Checklist: repository settings

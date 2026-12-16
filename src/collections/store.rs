@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use deadpool_postgres::{GenericClient, Pool};
 
-use super::model::{Collection, FieldKind};
+use super::model::{Collection, FieldKind, RuleAction};
 use super::schema;
 use crate::datetime;
 use crate::db::describe_pool_error;
@@ -161,12 +161,23 @@ impl From<tokio_postgres::Error> for WriteError {
             // e.g. an index method without an operator class for the column's type, or an
             // operator class of an extension the database doesn't have
             if *code == SqlState::UNDEFINED_OBJECT || *code == SqlState::WRONG_OBJECT_TYPE {
-                let hint = if db.message().contains("_trgm_ops") {
+                let hint = if db.message().contains("for access method \"gist\"")
+                    && !db.message().contains("_ops")
+                {
+                    "; an exclude constraint with equal fields needs the btree_gist extension: run CREATE EXTENSION btree_gist in this database"
+                } else if db.message().contains("_trgm_ops") {
                     "; it comes with the pg_trgm extension: run CREATE EXTENSION pg_trgm in this database"
                 } else {
                     ""
                 };
                 return WriteError::Conflict(format!("{}{hint}", db.message()));
+            }
+            // records there already break a constraint being added
+            if *code == SqlState::CHECK_VIOLATION
+                || *code == SqlState::EXCLUSION_VIOLATION
+                || *code == SqlState::DATA_EXCEPTION
+            {
+                return WriteError::Conflict(db.message().to_string());
             }
             // e.g. dropping a column or table a view collection uses
             if *code == SqlState::DEPENDENT_OBJECTS_STILL_EXIST {
@@ -275,6 +286,39 @@ pub async fn insert_metadata_with(
             &[&c.id, &c.name, &stored_json(c, key)],
         )
         .await?;
+    Ok(())
+}
+
+/// Refuses a rule with a `jsonPath()` PostgreSQL can't read, which would fail every request
+/// the rule applies to.
+async fn check_rule_json_paths(
+    tx: &deadpool_postgres::Transaction<'_>,
+    c: &Collection,
+) -> Result<(), WriteError> {
+    let mut rules: Vec<&str> = RuleAction::ALL.iter().filter_map(|a| c.rule(*a)).collect();
+    if let Some(auth) = c.auth_options() {
+        rules.extend(
+            [auth.auth_rule.as_deref(), auth.manage_rule.as_deref()]
+                .into_iter()
+                .flatten(),
+        );
+        rules.push(&auth.mfa.rule);
+    }
+    for path in rules
+        .iter()
+        .flat_map(|rule| crate::filter::json_paths(rule))
+    {
+        if let Err(e) = tx.execute("SELECT $1::text::jsonpath", &[&path]).await {
+            return Err(match e.as_db_error() {
+                Some(db) if crate::error::invalid_json_path(db) => WriteError::Conflict(format!(
+                    "A rule of {:?} has an invalid jsonPath() expression: {}.",
+                    c.name,
+                    db.message()
+                )),
+                _ => e.into(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -581,6 +625,12 @@ pub async fn apply_in_with_views_pending(
                 return Err(first_error.expect("a view left has an error").into());
             }
             to_drop = left;
+        }
+    }
+
+    for change in &changes {
+        if let Change::Create(c) | Change::Update { new: c, .. } = change {
+            check_rule_json_paths(tx, c).await?;
         }
     }
 
