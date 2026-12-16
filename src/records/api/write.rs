@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use super::*;
-use crate::collections::model::Field;
+use crate::collections::model::{Field, Storage};
 use crate::records::oauth2_api::remove_links;
 
 /// Checks `passwordConfirm` for auth collections.
@@ -628,7 +628,7 @@ pub(super) async fn insert_record<C: TextQuery>(
         .unwrap_or_default()
         .to_string();
     let mut record = output_record(c, &fields, &row, &email_visible);
-    read_generated(tx, c, &id, values).await?;
+    read_stored(tx, c, &id, values).await?;
     // a record created verified by someone the manage rule doesn't let manage it is left
     // unverified, as when there is no manage rule (before the create rule is checked, so that
     // it is checked against the record as it is kept; in the create's transaction, so that
@@ -912,19 +912,24 @@ pub(super) async fn update_record(
         .query_text_one(&sql, &params)
         .await
         .map_err(|e| write_error(e, c, failed))?;
-    read_generated(tx, c, id, values).await?;
+    read_stored(tx, c, id, values).await?;
     Ok(output_record(c, &fields, &row, &email_visible))
 }
 
-/// Puts what PostgreSQL computed into the values just written, which the realtime event and the
-/// hooks after the write are given.
-async fn read_generated(
+/// Puts what PostgreSQL computed or rounded (generated fields, and vectors, which pgvector keeps
+/// in single precision) into the values just written, which the realtime event and the hooks
+/// after the write are given.
+async fn read_stored(
     tx: &impl TextQuery,
     c: &Collection,
     id: &str,
     values: &mut Values,
 ) -> Result<(), ApiError> {
-    let fields: Vec<&Field> = c.fields.iter().filter(|f| f.is_generated()).collect();
+    let fields: Vec<&Field> = c
+        .fields
+        .iter()
+        .filter(|f| f.is_generated() || f.storage() == Storage::Vector)
+        .collect();
     if fields.is_empty() {
         return Ok(());
     }

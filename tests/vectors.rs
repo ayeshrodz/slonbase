@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use common::*;
@@ -290,6 +290,47 @@ async fn nearest_pages_go_past_the_index_candidates() {
     assert_eq!(after.get::<_, String>(0), "off");
     tx.commit().await.unwrap();
     drop(client);
+    tdb.drop_db().await;
+}
+
+/// pgvector keeps single precision: the hooks after a write get the numbers it kept, as the
+/// response does, not the ones sent.
+#[tokio::test]
+async fn hooks_get_the_vectors_kept() {
+    let Some(tdb) = database().await else {
+        return;
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut ext = slonbase::Extensions::default();
+    for hook in [
+        &mut ext.hooks.on_record_after_create_success,
+        &mut ext.hooks.on_record_after_update_success,
+    ] {
+        let seen = seen.clone();
+        hook.add(&["docs"], move |e, next| {
+            seen.lock().unwrap().push(e.record["embedding"].clone());
+            async move { next.run(e).await }
+        });
+    }
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    ok(&app, &token, "POST", "/api/collections", docs()).await;
+    let body = json!({ "title": "a", "embedding": [16777217, 0.5, 0] });
+    let made = ok(&app, &token, "POST", RECORDS, body).await;
+    assert_eq!(made["embedding"], json!([16777216, 0.5, 0]), "{made}");
+    let uri = format!("{RECORDS}/{}", made["id"].as_str().unwrap());
+    let body = json!({ "embedding": [0, 33554435, 1] });
+    let updated = ok(&app, &token, "PATCH", &uri, body).await;
+    assert_eq!(updated["embedding"], json!([0, 33554436, 1]), "{updated}");
+    for _ in 0..100 {
+        if seen.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [made["embedding"].clone(), updated["embedding"].clone()]
+    );
     tdb.drop_db().await;
 }
 
