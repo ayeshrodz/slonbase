@@ -351,21 +351,30 @@ async fn backup_and_restore() {
 }
 
 /// What a restore does with changes made to collection tables in SQL, as the docs say: tables
-/// are rebuilt from the collections, so the changes are gone, and an object of your own that
-/// depends on a table stops the restore before anything changes.
+/// are rebuilt from the collections, so the changes are gone while declared indexes come back,
+/// and an object of your own that depends on a table stops the restore before anything changes.
 #[tokio::test]
 async fn a_restore_rebuilds_tables_without_changes_made_in_sql() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
     let (app, token, _dir) = ready_app(&tdb).await;
-    let posts = json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] });
+    let posts = json!({
+        "name": "posts",
+        "fields": [{ "name": "title", "type": "text" }],
+        "indexes": ["CREATE INDEX idx_posts_title ON posts (title)"],
+    });
     let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(posts)).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let db = tdb.pool().get().await.unwrap();
     db.batch_execute(
         "CREATE INDEX posts_title_lower ON slonbase.posts (lower(title));
          ALTER TABLE slonbase.posts ADD CONSTRAINT titled CHECK (title <> 'x');
+         ALTER TABLE slonbase.posts ADD COLUMN extra text;
+         CREATE FUNCTION public.noop() RETURNS trigger LANGUAGE plpgsql
+           AS $$ BEGIN RETURN NEW; END $$;
+         CREATE TRIGGER posts_noop BEFORE INSERT ON slonbase.posts
+           FOR EACH ROW EXECUTE FUNCTION public.noop();
          CREATE VIEW public.titles AS SELECT title FROM slonbase.posts;",
     )
     .await
@@ -380,10 +389,24 @@ async fn a_restore_rebuilds_tables_without_changes_made_in_sql() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     let restore = "/api/backups/raw.zip/restore";
+    // the index, constraint, column and trigger added in SQL
     let added = async || -> i64 {
         db.query_one(
             "SELECT (SELECT count(*) FROM pg_indexes WHERE indexname = 'posts_title_lower')
-                  + (SELECT count(*) FROM pg_constraint WHERE conname = 'titled')",
+                  + (SELECT count(*) FROM pg_constraint WHERE conname = 'titled')
+                  + (SELECT count(*) FROM information_schema.columns
+                       WHERE table_schema = 'slonbase' AND table_name = 'posts'
+                         AND column_name = 'extra')
+                  + (SELECT count(*) FROM pg_trigger WHERE tgname = 'posts_noop')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    };
+    let declared = async || -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_posts_title'",
             &[],
         )
         .await
@@ -392,8 +415,19 @@ async fn a_restore_rebuilds_tables_without_changes_made_in_sql() {
     };
 
     let (status, res) = admin(&app, &token, "POST", restore, None).await;
-    assert_ne!(status, StatusCode::NO_CONTENT, "{res}");
-    assert_eq!(added().await, 2, "nothing changed");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("view titles"), "names the view: {message}");
+    assert_eq!(added().await, 4, "nothing changed");
+    let view: i64 = db
+        .query_one(
+            "SELECT count(*) FROM pg_views WHERE viewname = 'titles'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(view, 1, "the view is still there");
 
     db.batch_execute("DROP VIEW public.titles").await.unwrap();
     let (status, res) = admin(&app, &token, "POST", restore, None).await;
@@ -403,6 +437,7 @@ async fn a_restore_rebuilds_tables_without_changes_made_in_sql() {
         0,
         "not part of the collection, so not rebuilt"
     );
+    assert_eq!(declared().await, 1, "declared indexes are rebuilt");
     tdb.drop_db().await;
 }
 
