@@ -328,12 +328,7 @@ pub fn apply<'a>(
             let column = format!("{ALIAS}.{}", quote_ident(&field.name));
             let multi = field.is_multi();
             let mut related = fetch(ctx, &source, RuleAction::List, |params| {
-                let list = format!("(SELECT jsonb_array_elements_text(({})::jsonb))", params.push(json_list(&ids)));
-                if multi {
-                    format!("EXISTS (SELECT 1 FROM jsonb_array_elements_text({column}) AS __b(v) WHERE __b.v IN {list})")
-                } else {
-                    format!("{column} IN {list}")
-                }
+                back_relation_condition(&column, multi, &ids, params)
             })
             .await?;
             apply(ctx, source.clone(), &mut related, children).await?;
@@ -380,6 +375,26 @@ fn visible_relation<'c>(c: &'c Collection, name: &str, auth: &RequestAuth) -> Op
     c.field(name)
         .filter(|f| matches!(f.kind, FieldKind::Relation(_)))
         .filter(|f| !f.hidden || auth.is_superuser())
+}
+
+/// The condition on a relation `column` that selects the records referring to any of `ids`, as
+/// a back-relation expand fetches them.
+pub fn back_relation_condition(
+    column: &str,
+    multi: bool,
+    ids: &[String],
+    params: &mut Params,
+) -> String {
+    let list = format!(
+        "(SELECT jsonb_array_elements_text(({})::jsonb))",
+        params.push(json_list(ids))
+    );
+    if multi {
+        // (lists any of the ids: a GIN index on the column serves it)
+        format!("{column} ?| ARRAY{list}")
+    } else {
+        format!("{column} IN {list}")
+    }
 }
 
 fn json_list(ids: &[String]) -> String {

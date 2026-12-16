@@ -63,8 +63,10 @@ function RuleTester({ dirty }) {
     ${res &&
     html`<div class="small">
       ${!res.enabled && html`<span class="chip warn">rate limits are off</span> `}
-      ${res.rule
-        ? html`Rule <b>${res.rule.label}</b> (${res.rule.audience || "everyone"}): <b>${res.rule.maxRequests}</b> requests per <b>${res.rule.duration}</b> s.`
+      ${res.rules.length
+        ? res.rules.map(
+            (rule) => html`<div>Rule <b>${rule.label}</b> (${rule.audience || "everyone"}): <b>${rule.maxRequests}</b> requests per <b>${rule.duration}</b> s.</div>`
+          )
         : html`<span class="muted">No rule applies: this request isn't limited.</span>`}
       <div class="tiny muted">Checked in order: ${res.labels.map((l) => html`<code>${l}</code> `)}</div>
       ${dirty && html`<div class="tiny muted">Tests the saved rules: save first.</div>`}

@@ -2,21 +2,24 @@
 
 ## Supported versions
 
-The latest minor release gets security fixes, and each earlier minor release keeps getting them
-until three months after the next one came out, however many releases follow in that time (see
-[stability](docs/stability.md#security-fixes)). There are no long-term support releases. Upgrade
-to the latest before reporting, if you can.
+Security fixes go to the newest release of the current major version. They ship as its next
+release (a patch, or the next minor if one is due), never as a fix for an older minor: any 2.x
+release upgrades to the newest 2.x without breaking what works (see
+[stability](docs/stability.md)), so staying up to date within a major is the way to get fixes.
+When a new major version comes out (3.0.0), the newest minor of the previous major keeps getting
+security fixes for three months, to give time for the upgrade. There are no long-term support
+releases. Upgrade to the newest release before reporting, if you can.
 
 | Version | Supported |
 |---|---|
 | 2.7.x | ✅ |
-| 2.6.x | ✅ until three months after the next minor (February 23, 2027) |
-| 2.5.x and older | ❌ |
+| 2.6.x and older | ❌ |
 
-2.5 and 2.4 ended early, on December 12, 2026. They don't get the fixes of GHSA-r642-rwxx-37wj:
-upgrade to 2.6.3 or later.
+2.6 ended on December 15, 2026, when this policy replaced the one that supported each minor for
+three months after the next; 2.5 and 2.4 had ended on December 12, 2026. The fixes of
+GHSA-r642-rwxx-37wj are in 2.7.5 and 2.6.3.
 
-When a new minor release comes out, the table above is updated in the same release, and so is
+When a release starts a new line, the table above is updated in the same release, and so is
 `packaging/supported-lines.txt`, which decides the versions the apt and dnf repositories keep
 (CI checks the two agree).
 
