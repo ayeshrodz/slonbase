@@ -170,6 +170,17 @@ async fn vectors_are_stored_searched_and_indexed() {
     assert_eq!(res["items"][0]["embedding"], json!([1, 0, 0]), "{res}");
     let (status, res) = call(&app, &token, "DELETE", "/api/collections/v", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // a materialized one keeps the dimensions, which a vector index needs
+    let view = json!({ "name": "m", "type": "view", "listRule": "", "materialized": true,
+        "viewQuery": "SELECT id, title, embedding FROM docs",
+        "indexes": ["CREATE INDEX i_m_emb ON m USING hnsw (embedding)"] });
+    ok(&app, &token, "POST", "/api/collections", view).await;
+    let uri = format!("/api/collections/m/records?{nearest}");
+    let (status, res) = call(&app, "", "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["items"][0]["embedding"], json!([1, 0, 0]), "{res}");
+    let (status, res) = call(&app, &token, "DELETE", "/api/collections/m", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
 
     // another metric: the index follows it
     let mut fields = saved["fields"].clone();
