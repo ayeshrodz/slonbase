@@ -333,3 +333,96 @@ async fn rules_compare_submitted_values_exactly() {
     assert_eq!(listed(&format!("max=10&filter={filter}")).await, "0");
     tdb.drop_db().await;
 }
+
+/// An exact number compared with a default number or a JSON value keeps every digit of both.
+#[tokio::test]
+async fn mixed_comparisons_keep_every_digit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let collection = json!({
+        "name": "mixed",
+        "listRule": "",
+        "fields": [
+            { "name": "name", "type": "text" },
+            { "name": "b", "type": "number", "storage": "bigint" },
+            { "name": "n", "type": "number" },
+            { "name": "meta", "type": "json" },
+        ],
+    });
+    made(&app, &token, "/api/collections", collection).await;
+    let uri = "/api/collections/mixed/records";
+    let two_53 = BIG - 1;
+    for body in [
+        json!({ "name": "x", "b": two_53, "n": two_53, "meta": { "v": "9007199254740992" } }),
+        json!({ "name": "y", "b": BIG, "meta": { "v": "9007199254740993" } }),
+        json!({ "name": "z", "b": BIG, "meta": { "v": BIG } }),
+        json!({ "name": "w", "meta": { "v": "abc" } }),
+        json!({ "name": "v", "meta": { "v": format!("1e{}", "9".repeat(6)) } }),
+    ] {
+        made(&app, &token, uri, body).await;
+    }
+    for (filter, names) in [
+        ("b = n", "vwx"),
+        ("n = b", "vwx"),
+        ("b = meta.v", "xyz"),
+        ("meta.v = b", "xyz"),
+        ("b > meta.v", ""),
+        ("b < meta.v", ""),
+    ] {
+        let query = format!("{uri}?sort=name&filter={}", encode(filter));
+        let (status, res) = request(&app, "GET", &query, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{filter}: {res}");
+        let found: String = res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, names, "{filter}");
+    }
+    tdb.drop_db().await;
+}
+
+/// A JSON number with a point or an exponent is read as a double: past 2^53 it may have lost
+/// digits, so an exact field refuses it and takes the value as a string.
+#[tokio::test]
+async fn json_numbers_past_what_a_double_holds_are_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    made(&app, &token, "/api/collections", accounts()).await;
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+    ];
+    for (body, ok) in [
+        (r#"{"count": 9007199254740993.0}"#, false),
+        (r#"{"count": 1e17}"#, false),
+        (r#"{"balance": 123456789012345678.91}"#, false),
+        (r#"{"count": 9007199254740993}"#, true),
+        (r#"{"count": 9007199254740991.0}"#, true),
+        (r#"{"balance": 12.5}"#, true),
+        (r#"{"balance": "123456789012345678.91"}"#, true),
+    ] {
+        let (status, _, res) =
+            raw_request(&app, "POST", RECORDS, &headers, body.as_bytes().to_vec()).await;
+        let res: Value = serde_json::from_slice(&res).unwrap();
+        if ok {
+            assert_eq!(status, StatusCode::OK, "{body}: {res}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+            let field = if body.contains("count") {
+                "count"
+            } else {
+                "balance"
+            };
+            let message = res["data"][field]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("send it as a string"), "{body}: {res}");
+        }
+    }
+    tdb.drop_db().await;
+}
