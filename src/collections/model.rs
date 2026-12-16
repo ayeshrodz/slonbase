@@ -442,6 +442,10 @@ pub struct Field {
     pub presentable: bool,
     #[serde(default)]
     pub help: String,
+    /// The expression a generated field is computed by (see [`super::generated`]); empty for
+    /// a field that is written. (Left out when empty: PocketBase has no such option.)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub generated: String,
     #[serde(flatten)]
     pub kind: FieldKind,
 }
@@ -676,6 +680,11 @@ impl Field {
         matches!(&self.kind, FieldKind::Text(o) if o.primary_key)
     }
 
+    /// Computed by PostgreSQL from its `generated` expression rather than written.
+    pub fn is_generated(&self) -> bool {
+        !self.generated.is_empty()
+    }
+
     pub fn is_multi(&self) -> bool {
         match &self.kind {
             FieldKind::Select(o) => o.max_select > 1,
@@ -822,6 +831,7 @@ pub fn default_auth_fields() -> Vec<Field> {
         hidden,
         presentable: false,
         help: String::new(),
+        generated: String::new(),
         kind,
     };
     vec![
@@ -875,6 +885,7 @@ pub fn default_id_field() -> Field {
         hidden: false,
         presentable: false,
         help: String::new(),
+        generated: String::new(),
         kind: FieldKind::Text(TextOptions {
             min: 15,
             max: 15,

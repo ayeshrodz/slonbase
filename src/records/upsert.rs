@@ -92,7 +92,9 @@ impl<'a> ConflictKey<'a> {
         for name in raw.split(',').map(str::trim) {
             let field = c
                 .field(name)
-                .filter(|f| !f.is_secret() && (!f.hidden || superuser))
+                // (a generated field's value in the body is ignored, so a record it creates
+                // wouldn't have the key it was looked up by)
+                .filter(|f| !f.is_secret() && !f.is_generated() && (!f.hidden || superuser))
                 .filter(|f| {
                     matches!(f.storage(), Storage::Text | Storage::Number) || f.storage().is_exact()
                 })
@@ -371,6 +373,25 @@ mod tests {
             lock(json!(9007199254740993_u64)),
             lock(json!("9007199254740993"))
         );
+    }
+
+    #[test]
+    fn a_generated_field_is_no_key() {
+        let c: Collection = serde_json::from_value(json!({
+            "id": "c1", "name": "items", "type": "base",
+            "fields": [
+                { "name": "id", "type": "text", "primaryKey": true },
+                { "name": "a", "type": "text" },
+                { "name": "slug", "type": "text", "generated": "lower(a)" },
+            ],
+            "indexes": [
+                "CREATE UNIQUE INDEX i_a ON items (a)",
+                "CREATE UNIQUE INDEX i_slug ON items (slug)",
+            ],
+        }))
+        .unwrap();
+        assert!(ConflictKey::parse(&c, "a", false).is_ok());
+        assert!(ConflictKey::parse(&c, "slug", false).is_err());
     }
 
     #[test]

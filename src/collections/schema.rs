@@ -1,6 +1,6 @@
 //! DDL for collection tables, which live in the `slonbase` schema.
 
-use super::indexes::Index;
+use super::indexes::{Index, Pred};
 use super::model::{
     CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
 };
@@ -27,8 +27,61 @@ pub fn token_key_index_name(collection_id: &str) -> String {
     format!("_tokenkey_{collection_id}")
 }
 
-fn column_def(field: &Field) -> String {
-    format!("{} {}", quote_ident(&field.name), field.column_type())
+fn column_def(c: &Collection, field: &Field) -> String {
+    let column_type = field.column_type();
+    if !field.is_generated() {
+        return format!("{} {column_type}", quote_ident(&field.name));
+    }
+    // (checked when the collection was saved; were it not to compile, a subquery is something
+    // PostgreSQL refuses in a generated column, rather than a column quietly left empty)
+    let sql = super::generated::compile(c, field)
+        .map_or_else(|_| "(SELECT NULL)".to_string(), |compiled| compiled.sql);
+    let (base, _) = column_type
+        .split_once(" DEFAULT ")
+        .unwrap_or((column_type.as_ref(), ""));
+    let (base, not_null) = match base.strip_suffix(" NOT NULL") {
+        Some(base) => (base, " NOT NULL"),
+        None => (base, ""),
+    };
+    format!(
+        "{} {base} GENERATED ALWAYS AS ({sql}) STORED{not_null}",
+        quote_ident(&field.name)
+    )
+}
+
+/// The generated fields of `new` whose column must be made again: their expression changed,
+/// or a column it reads changes its type.
+fn regenerated<'a>(old: &Collection, new: &'a Collection) -> Vec<&'a Field> {
+    let changes_type = |name: &str| {
+        new.fields.iter().find(|f| f.name == name).is_some_and(|f| {
+            old.field_by_id(&f.id)
+                .is_some_and(|o| o.column_type() != f.column_type())
+        })
+    };
+    new.fields
+        .iter()
+        .filter(|f| {
+            f.is_generated()
+                && old.field_by_id(&f.id).is_some_and(|o| {
+                    o.generated != f.generated
+                        || o.column_type() != f.column_type()
+                        || super::generated::compile(new, f)
+                            .is_ok_and(|compiled| compiled.reads.iter().any(|n| changes_type(n)))
+                })
+        })
+        .collect()
+}
+
+/// Whether an index reads any of the columns.
+fn reads_any(index: &Index, fields: &[&Field]) -> bool {
+    fields.iter().any(|f| {
+        index.columns.iter().any(|c| c.name == f.name)
+            || index.predicate.as_ref().is_some_and(|predicate| {
+                predicate
+                    .iter()
+                    .any(|p| matches!(p, Pred::Column(name) if *name == f.name))
+            })
+    })
 }
 
 /// The trigger that writes the realtime events of every change of the table (any writer's;
@@ -127,7 +180,7 @@ pub fn create(c: &Collection) -> Vec<String> {
         return super::view::create(c);
     }
     let table = table_ref(&c.name);
-    let mut columns: Vec<String> = c.fields.iter().map(column_def).collect();
+    let mut columns: Vec<String> = c.fields.iter().map(|f| column_def(c, f)).collect();
     columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
 
     let mut statements = collations(c);
@@ -187,12 +240,24 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         ));
     }
 
-    // constraints go before the columns they read do, and come back after the changes
+    // constraints go before the columns they read do, and come back after the changes; making
+    // a generated column again drops the constraints that read it
+    let regenerated = regenerated(old, new);
     let old_constraints = constraint_definitions(old);
     let new_constraints = constraint_definitions(new);
+    let reads_remade = |name: &str| {
+        new.constraints
+            .iter()
+            .find(|c| c.name == name)
+            .is_some_and(|c| {
+                c.fields()
+                    .iter()
+                    .any(|f| regenerated.iter().any(|r| r.name == *f))
+            })
+    };
     for (name, _) in old_constraints
         .iter()
-        .filter(|c| !new_constraints.contains(c))
+        .filter(|c| !new_constraints.contains(c) || reads_remade(&c.0))
     {
         statements.push(format!(
             "ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {}",
@@ -212,8 +277,23 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
 
     let mut alter = Vec::new();
 
+    // generated columns go before the columns they read change; those to be made again, and
+    // those removed
     for field in &old.fields {
-        if new.field_by_id(&field.id).is_none() {
+        let goes = match new.field_by_id(&field.id) {
+            Some(kept) => regenerated.iter().any(|f| f.id == kept.id),
+            None => true,
+        };
+        if goes && field.is_generated() {
+            statements.push(format!(
+                "ALTER TABLE {table} DROP COLUMN {}",
+                quote_ident(&field.name)
+            ));
+        }
+    }
+
+    for field in &old.fields {
+        if !field.is_generated() && new.field_by_id(&field.id).is_none() {
             alter.push(format!("DROP COLUMN {}", quote_ident(&field.name)));
         }
     }
@@ -222,12 +302,15 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         alter.clear();
     }
 
+    // (a column made again already has its new type)
+    let remade = |field: &Field| regenerated.iter().any(|r| r.id == field.id);
+
     // renames go through temporary names so that fields can swap names
     let renamed: Vec<(&Field, &Field)> = new
         .fields
         .iter()
         .filter_map(|f| old.field_by_id(&f.id).map(|o| (o, f)))
-        .filter(|(o, f)| o.name != f.name)
+        .filter(|(o, f)| o.name != f.name && !remade(f))
         .collect();
     for (old_field, field) in &renamed {
         statements.push(format!(
@@ -249,6 +332,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         let column = quote_ident(&field.name);
         match (old_field.storage(), field.storage()) {
             (Storage::Text, Storage::Multi) => alter.push(format!(
@@ -271,6 +357,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         if old_field.is_case_insensitive() != field.is_case_insensitive() {
             let collation = if field.is_case_insensitive() {
                 CASE_COLLATION
@@ -289,6 +378,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         if let (FieldKind::Number(before), FieldKind::Number(after)) =
             (&old_field.kind, &field.kind)
             && before.precision != after.precision
@@ -302,21 +394,49 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         }
     }
 
+    // a field that is no longer generated keeps its values, and is written from now on
     for field in &new.fields {
-        if old.field_by_id(&field.id).is_none() {
-            alter.push(format!("ADD COLUMN {}", column_def(field)));
+        let Some(old_field) = old.field_by_id(&field.id) else {
+            continue;
+        };
+        if old_field.is_generated() && !field.is_generated() {
+            let column = quote_ident(&field.name);
+            alter.push(format!("ALTER COLUMN {column} DROP EXPRESSION"));
+            if let Some((_, default)) = field.column_type().split_once(" DEFAULT ") {
+                alter.push(format!("ALTER COLUMN {column} SET DEFAULT {default}"));
+            }
+        }
+    }
+
+    for field in &new.fields {
+        if !field.is_generated() && old.field_by_id(&field.id).is_none() {
+            alter.push(format!("ADD COLUMN {}", column_def(new, field)));
         }
     }
     if !alter.is_empty() {
         statements.push(format!("ALTER TABLE {table} {}", alter.join(", ")));
     }
 
-    for index in new_indexes.iter().filter(|i| !old_indexes.contains(i)) {
+    // then the generated columns, over the columns as they are now
+    for field in new.fields.iter().filter(|f| f.is_generated()) {
+        if old.field_by_id(&field.id).is_none() || remade(field) {
+            statements.push(format!(
+                "ALTER TABLE {table} ADD COLUMN {}",
+                column_def(new, field)
+            ));
+        }
+    }
+
+    // (dropping a column drops its indexes with it, so those are made again too)
+    for index in new_indexes
+        .iter()
+        .filter(|i| !old_indexes.contains(i) || reads_any(i, &regenerated))
+    {
         statements.push(index.to_postgres_sql(&table));
     }
     for (name, sql) in new_constraints
         .iter()
-        .filter(|c| !old_constraints.contains(c))
+        .filter(|c| !old_constraints.contains(c) || reads_remade(&c.0))
     {
         statements.push(add_constraint(&table, name, sql));
     }
@@ -489,5 +609,35 @@ mod tests {
                  (numrange(\"start\"::numeric, \"until\"::numeric) WITH &&)",
             ]
         );
+    }
+
+    #[test]
+    fn constraints_on_a_remade_generated_column_come_back() {
+        let bookings = |nights: &str| {
+            collection(json!({
+                "id": "pbc_1",
+                "name": "bookings",
+                "fields": [
+                    default_id_field(),
+                    { "id": "a", "name": "start", "type": "number" },
+                    { "id": "b", "name": "end", "type": "number", "generated": nights },
+                    { "id": "c", "name": "note", "type": "text" }
+                ],
+                "constraints": [
+                    { "name": "ends_later", "type": "check", "expression": "end > start" },
+                    { "name": "noted", "type": "check", "expression": "note != ''" }
+                ]
+            }))
+        };
+        let sql = update(&bookings("start + 1"), &bookings("start + 2"));
+        let drop = "ALTER TABLE slonbase.\"bookings\" DROP CONSTRAINT IF EXISTS \"ends_later\"";
+        let add = "ALTER TABLE slonbase.\"bookings\" ADD CONSTRAINT \"ends_later\" \
+                   CHECK ((\"end\" > \"start\"))";
+        let position = |s: &str| sql.iter().position(|q| q == s);
+        let remade = sql.iter().position(|q| q.contains("ADD COLUMN \"end\""));
+        assert!(position(drop).is_some(), "{sql:?}");
+        assert!(position(add) > remade && remade.is_some(), "{sql:?}");
+        // a constraint that doesn't read the column is left alone
+        assert!(!sql.iter().any(|q| q.contains("\"noted\"")), "{sql:?}");
     }
 }
