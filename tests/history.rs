@@ -32,6 +32,7 @@ async fn ok(app: &Arc<App>, token: &str, method: &str, uri: &str, body: Value) -
 }
 
 const RECORDS: &str = "/api/collections/notes/records";
+const PEOPLE: &str = "/api/collections/people/records";
 
 fn notes() -> Value {
     json!({
@@ -56,7 +57,7 @@ async fn history(app: &Arc<App>, token: &str, id: &str) -> (StatusCode, Value) {
 /// A user of the `people` auth collection, and their token.
 async fn person(app: &Arc<App>, token: &str, email: &str) -> (String, String) {
     let body = json!({ "email": email, "password": "secret1234", "passwordConfirm": "secret1234" });
-    let made = ok(app, token, "POST", "/api/collections/people/records", body).await;
+    let made = ok(app, token, "POST", PEOPLE, body).await;
     let body = json!({ "identity": email, "password": "secret1234" });
     let uri = "/api/collections/people/auth-with-password";
     let res = ok(app, "", "POST", uri, body).await;
@@ -246,5 +247,156 @@ async fn what_is_refused() {
         "viewQuery": "SELECT id FROM users" });
     let (status, res) = call(&app, &admin, "POST", "/api/collections", Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_reused_id_hides_the_history_of_the_deleted_record() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let people = json!({ "name": "people", "type": "auth" });
+    ok(&app, &admin, "POST", "/api/collections", people).await;
+    ok(&app, &admin, "POST", "/api/collections", notes()).await;
+    let (ann, ann_token) = person(&app, &admin, "ann@example.com").await;
+    let (bob, bob_token) = person(&app, &admin, "bob@example.com").await;
+
+    let id = "abc123456789012";
+    let uri = format!("{RECORDS}/{id}");
+    let body = json!({ "id": id, "owner": ann, "title": "ann's" });
+    ok(&app, &ann_token, "POST", RECORDS, body).await;
+    let body = json!({ "title": "ann's secret" });
+    ok(&app, &ann_token, "PATCH", &uri, body).await;
+    let (status, _) = call(&app, &ann_token, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let body = json!({ "id": id, "owner": bob, "title": "bob's" });
+    ok(&app, &bob_token, "POST", RECORDS, body).await;
+    let body = json!({ "title": "bob's too" });
+    ok(&app, &bob_token, "PATCH", &uri, body).await;
+    let (status, res) = history(&app, &bob_token, id).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 2, "{res}");
+    assert_eq!(res["totalPages"], 1, "{res}");
+    let items = res["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{res}");
+    assert_eq!(items[1]["action"], "create", "{res}");
+    assert_eq!(items[1]["after"]["owner"], json!(bob), "{res}");
+    assert!(!res.to_string().contains("ann's"), "{res}");
+
+    // superusers still see every life of the id
+    let (_, res) = history(&app, &admin, id).await;
+    assert_eq!(res["totalItems"], 5, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn history_is_paged_like_a_list() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    ok(&app, &admin, "POST", "/api/collections", notes()).await;
+    let made = ok(&app, &admin, "POST", RECORDS, json!({ "title": "one" })).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    let uri = format!("{RECORDS}/{id}");
+    ok(&app, &admin, "PATCH", &uri, json!({ "title": "two" })).await;
+    ok(&app, &admin, "PATCH", &uri, json!({ "title": "three" })).await;
+
+    let uri = format!("{RECORDS}/{id}/history?perPage=2&page=2");
+    let (status, res) = call(&app, &admin, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["page"], 2, "{res}");
+    assert_eq!(res["perPage"], 2, "{res}");
+    assert_eq!(res["totalItems"], 3, "{res}");
+    assert_eq!(res["totalPages"], 2, "{res}");
+    let items = res["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{res}");
+    assert_eq!(items[0]["action"], "create", "{res}");
+    assert_eq!(items[0]["after"]["title"], "one", "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn an_email_is_shown_as_a_read_shows_it_now() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let people = json!({ "name": "people", "type": "auth", "history": { "rule": "" },
+        "manageRule": "@request.auth.email = 'boss@example.com'" });
+    ok(&app, &admin, "POST", "/api/collections", people).await;
+    let body = json!({ "email": "ann@example.com", "emailVisibility": true,
+        "password": "secret1234", "passwordConfirm": "secret1234" });
+    let ann = ok(&app, &admin, "POST", PEOPLE, body).await;
+    let ann = ann["id"].as_str().unwrap().to_string();
+    let uri = format!("{PEOPLE}/{ann}");
+    // ann hides her email after the fact
+    let body = json!({ "emailVisibility": false });
+    ok(&app, &admin, "PATCH", &uri, body).await;
+    let (_, bob_token) = person(&app, &admin, "bob@example.com").await;
+    let (_, boss_token) = person(&app, &admin, "boss@example.com").await;
+    let body = json!({ "identity": "ann@example.com", "password": "secret1234" });
+    let uri = "/api/collections/people/auth-with-password";
+    let res = ok(&app, "", "POST", uri, body).await;
+    let ann_token = res["token"].as_str().unwrap().to_string();
+
+    let read = |token: String| {
+        let app = app.clone();
+        let uri = format!("{PEOPLE}/{ann}/history");
+        async move {
+            let (status, res) = call(&app, &token, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+            assert_eq!(res["totalItems"], 2, "{res}");
+            res
+        }
+    };
+    // others don't see it in any change, not even the ones from when it was shown
+    let res = read(bob_token).await;
+    assert!(!res.to_string().contains("ann@example.com"), "{res}");
+    assert!(
+        res["items"][1]["after"].get("emailVisibility").is_some(),
+        "{res}"
+    );
+    // she and whoever passes the manage rule do
+    for token in [ann_token, boss_token] {
+        let res = read(token).await;
+        assert_eq!(
+            res["items"][0]["before"]["email"], "ann@example.com",
+            "{res}"
+        );
+        assert_eq!(
+            res["items"][1]["after"]["email"], "ann@example.com",
+            "{res}"
+        );
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_view_hook_keeps_history_for_superusers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_view_request
+        .add(&["notes"], |mut e, next| async move {
+            e.record.remove("title");
+            next.run(e).await
+        });
+    let (app, admin, _dir) = ready_app_with(&tdb, ext).await;
+    let mut body = notes();
+    body["history"] = json!({ "rule": "" });
+    ok(&app, &admin, "POST", "/api/collections", body).await;
+    let made = ok(&app, &admin, "POST", RECORDS, json!({ "title": "one" })).await;
+    let id = made["id"].as_str().unwrap().to_string();
+
+    let (status, res) = history(&app, "", &id).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    let (status, res) = history(&app, &admin, &id).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["items"][0]["after"]["title"], "one", "{res}");
     tdb.drop_db().await;
 }

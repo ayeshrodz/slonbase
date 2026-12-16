@@ -62,6 +62,20 @@ const DEFAULT_PER_PAGE: i64 = 30;
 const MAX_PER_PAGE: i64 = 1000;
 const MAX_CASCADE_DEPTH: usize = 32;
 
+/// A list's `page` and `perPage` (from 1, at most [`MAX_PER_PAGE`]).
+fn paging(query: &HashMap<String, String>) -> (i64, i64) {
+    let number = |name: &str| {
+        query
+            .get(name)
+            .and_then(|p| p.parse::<i64>().ok())
+            .filter(|p| *p >= 1)
+    };
+    let per_page = number("perPage")
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .min(MAX_PER_PAGE);
+    (number("page").unwrap_or(1), per_page)
+}
+
 pub(crate) fn find_collection(
     registry: &Registry,
     name: &str,
