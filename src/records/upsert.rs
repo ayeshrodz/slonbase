@@ -74,14 +74,15 @@ impl<'a> ConflictKey<'a> {
         let mut seen = vec![c.id.clone()];
         for (field, nocase) in &self.fields {
             let value = body.get(&field.name);
+            // a number is written as its `f64`, so `12`, `12.0` and `"12 "` lock the same key
+            let number = match value {
+                Some(Value::Number(n)) => n.as_f64(),
+                Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            };
             let value = match (field.storage(), value) {
                 (Storage::Text, Some(Value::String(s))) if !s.is_empty() => Some(s.clone()),
-                (Storage::Number, Some(Value::Number(n))) => Some(n.to_string()),
-                (Storage::Number, Some(Value::String(s))) => s
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|n| n.is_finite())
-                    .map(|n| n.to_string()),
+                (Storage::Number, _) => number.filter(|n| n.is_finite()).map(|n| n.to_string()),
                 _ => None,
             }
             .ok_or_else(|| {
@@ -170,5 +171,34 @@ impl KeyValues {
             .await
             .map_err(internal)?;
         Ok(row.first().map(|r| r.get(0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn equal_numbers_take_one_lock() {
+        let c: Collection = serde_json::from_value(json!({
+            "id": "c1", "name": "items", "type": "base",
+            "fields": [
+                { "name": "id", "type": "text", "primaryKey": true },
+                { "name": "n", "type": "number" },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX i_n ON items (n)"],
+        }))
+        .unwrap();
+        let key = ConflictKey::parse(&c, "n", false).unwrap();
+        let lock = |n: Value| {
+            let body = json!({ "n": n });
+            key.values(&c, body.as_object().unwrap()).unwrap().lock
+        };
+        let twelve = lock(json!(12));
+        for n in [json!(12.0), json!("12"), json!(" 12.0 ")] {
+            assert_eq!(lock(n), twelve);
+        }
+        assert_ne!(lock(json!(12.5)), twelve);
     }
 }
