@@ -286,6 +286,7 @@ An expression is used by the filters and rules that compute the same thing:
 | Index | Serves |
 |---|---|
 | `(email)` | `email = "x"` |
+| `USING gin (members)`, a field with multiple values | `members ?= "x"`, `members = "x"`, `members.id ?= "x"`, expanding `posts_via_members` |
 | `(lower(title))`, `(title COLLATE NOCASE)` | `title:lower = "x"` |
 | `(meta->>'sku')` | `meta.sku = "x"` (comparisons with text; a number is converted first and isn't served) |
 | `USING gin (title gin_trgm_ops)` | `title ~ "x"` |
