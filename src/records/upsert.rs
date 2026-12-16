@@ -19,9 +19,10 @@ use super::files::RecordBody;
 use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::indexes::{Expression, Index, Pred};
-use crate::collections::model::{Collection, Field, Storage};
+use crate::collections::model::{Collection, FIELD_EMAIL, Field, Storage};
 use crate::error::ApiError;
-use crate::filter::{Params, RequestContext, quote_ident};
+use crate::filter::{Params, RequestContext, RequestInfo, quote_ident};
+use crate::records::store::ALIAS;
 
 /// The first of the two numbers of an upsert's advisory lock ("upsr").
 const LOCK_SPACE: i32 = 0x7570_7372;
@@ -37,6 +38,8 @@ pub struct KeyValues {
     lock: String,
     condition: String,
     params: Params,
+    /// Whether the key has an auth collection's email.
+    email: bool,
 }
 
 /// `PUT /api/collections/{collection}/records`: a batch's upsert on its own.
@@ -98,12 +101,14 @@ impl<'a> ConflictKey<'a> {
                 fields.push(field);
             }
         }
-        if let [field] = fields.as_slice()
-            && field.is_primary_key()
-        {
-            return Ok(Self {
-                fields: vec![(field, false)],
-            });
+        if let [field] = fields.as_slice() {
+            // an auth collection's email is unique, in any case, by an index of its own
+            let email = c.is_auth() && field.system && field.name == FIELD_EMAIL;
+            if field.is_primary_key() || email {
+                return Ok(Self {
+                    fields: vec![(field, email)],
+                });
+            }
         }
         c.indexes
             .iter()
@@ -149,7 +154,7 @@ impl<'a> ConflictKey<'a> {
             } else {
                 value.clone()
             });
-            let column = quote_ident(&field.name);
+            let column = format!("{ALIAS}.{}", quote_ident(&field.name));
             let param = params.push(value);
             conditions.push(match (field.storage(), nocase) {
                 (Storage::Number, _) => format!("{column} = ({param})::double precision"),
@@ -161,6 +166,7 @@ impl<'a> ConflictKey<'a> {
             lock: Value::from(seen).to_string(),
             condition: conditions.join(" AND "),
             params,
+            email: c.is_auth() && self.fields.iter().any(|(f, _)| f.name == FIELD_EMAIL),
         })
     }
 }
@@ -186,6 +192,13 @@ fn covered<'a>(index: &Index, fields: &[&'a Field]) -> Option<Vec<(&'a Field, bo
                 .map(|f| (*f, lower))
         })
         .collect::<Option<Vec<_>>>()?;
+    // each field once: `(a, lower(a))` is no index on `a, b`
+    if !fields
+        .iter()
+        .all(|f| found.iter().any(|(g, _)| g.name == f.name))
+    {
+        return None;
+    }
     // a partial index only tells of the rows it covers: one that leaves out empty values of
     // the key is enough, as an upsert's values aren't empty
     let skips_empty = |predicate: &[Pred]| {
@@ -200,6 +213,23 @@ fn covered<'a>(index: &Index, fields: &[&'a Field]) -> Option<Vec<(&'a Field, bo
 }
 
 impl KeyValues {
+    /// Leaves out the records whose email the caller may not see, when the key has one: they
+    /// look like records that aren't there, as in a filter.
+    pub fn visible_to(
+        mut self,
+        c: &Collection,
+        auth: &RequestAuth,
+        request: &RequestInfo,
+    ) -> Result<Self, ApiError> {
+        if self.email
+            && let Some(visible) =
+                crate::records::access::email_visible_sql(c, auth, request, &mut self.params)?
+        {
+            self.condition = format!("{} AND {visible}", self.condition);
+        }
+        Ok(self)
+    }
+
     /// The id of the record with these values, if there is one. Holds the key's lock until the
     /// transaction ends.
     pub async fn find(
@@ -215,7 +245,7 @@ impl KeyValues {
         .await
         .map_err(internal)?;
         let sql = format!(
-            "SELECT \"id\" FROM {} WHERE {} LIMIT 1",
+            "SELECT {ALIAS}.\"id\" FROM {} {ALIAS} WHERE {} LIMIT 1",
             crate::collections::schema::table_ref(&c.name),
             self.condition
         );
@@ -254,5 +284,20 @@ mod tests {
         }
         assert_ne!(lock(json!(12.5)), twelve);
         assert_eq!(lock(json!(-0.0)), lock(json!(0)));
+    }
+
+    #[test]
+    fn an_index_covers_each_field_of_the_key() {
+        let c: Collection = serde_json::from_value(json!({
+            "id": "c1", "name": "items", "type": "base",
+            "fields": [
+                { "name": "id", "type": "text", "primaryKey": true },
+                { "name": "a", "type": "text" },
+                { "name": "b", "type": "text" },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX i_a ON items (a, lower(a))"],
+        }))
+        .unwrap();
+        assert!(ConflictKey::parse(&c, "a,b", true).is_err());
     }
 }

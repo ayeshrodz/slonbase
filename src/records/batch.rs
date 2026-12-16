@@ -563,10 +563,18 @@ async fn run_request(
     crate::records::values::resolve_autogenerate(&c, &mut body);
     // the record an upsert's `onConflict` fields match keeps its id: the body's `id` is set
     // aside, so the update's rules and hooks don't see it, and put back for a create
+    let request_info = |body: &Map<String, Value>| {
+        let mut request =
+            super::api::request_info(&method, &query, &headers, Some(body), auth, registry);
+        request.context = context;
+        Arc::new(request)
+    };
     let mut found = None;
     let mut body_id = None;
     if let (Action::Upsert, Some(raw)) = (&action, query.get("onConflict")) {
-        let key = ConflictKey::parse(&c, raw, auth.is_superuser())?.values(&c, &body)?;
+        let key = ConflictKey::parse(&c, raw, auth.is_superuser())?
+            .values(&c, &body)?
+            .visible_to(&c, auth, &request_info(&body))?;
         let c = c.clone();
         let id = tx
             .run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
@@ -576,12 +584,6 @@ async fn run_request(
         }
         found = Some(id.unwrap_or_default());
     }
-    let request_info = |body: &Map<String, Value>| {
-        let mut request =
-            super::api::request_info(&method, &query, &headers, Some(body), auth, registry);
-        request.context = context;
-        Arc::new(request)
-    };
     let mut request = request_info(&body);
     // an upsert updates the record with the body's id (or `onConflict` fields), if it exists
     // and the caller may update it: a record they may not update looks like one that isn't

@@ -20,7 +20,8 @@ changes, listed in its **Upgrading** section.
   (`-author.name`) and whole JSON fields.
 - **Upsert by a unique key (#343).** `PUT /api/collections/{collection}/records` updates or
   creates a record, on its own as in a batch, and `?onConflict=sku` matches by the fields of a
-  unique index rather than by `id`, under the update or create rule and hooks.
+  unique index rather than by `id` (on an auth collection, `?onConflict=email`), under the
+  update or create rule and hooks.
 - **Check and exclusion constraints (#344).** A collection's `constraints` hold rules across
   fields (`end > start`) and across records (no overlapping bookings of a room), enforced by
   PostgreSQL for every write and reported as field errors.
