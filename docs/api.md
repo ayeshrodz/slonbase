@@ -68,7 +68,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | SB | `GET /api/extensions` | What the instance has loaded: `hooks` (`files`, `handlers` with their `event` and `collections`, `routes` with `method` and `path`), `cronJobs` registered by code, `jobKinds` (the kinds of background jobs its workers run) `settingsSections`, `stepFunctions` (what `automationStep` registered) and `settingsPages`. Developers, admins and owners |
 | SB | `GET /api/extensions/settings`, `PATCH /api/extensions/settings/{name}` | The settings pages hook files declared with `settingsAdd`: `[{name, title, fields, values}]` (developers and up), and saving `{values}` of one (admins and owners). A `secret` field comes back as `••••••••`, and the mask keeps the saved value |
 | SB | `GET /api/settings/storage`, `POST /api/settings/storage/clear-thumbs` | Where files are, the free space and what uploads take; delete generated thumbnails |
-| SB | `POST /api/settings/rate-limits/explain` | Which rate-limit rule a request meets (`{method, path, audience}`), superusers |
+| SB | `POST /api/settings/rate-limits/explain` | Which rate-limit rule a request meets (`{method, path, audience}`), superusers; `rules` has each one it counts against (an upsert's create and update rules) |
 | SB | `POST /api/settings/mail/preview` | An email as it would be sent, with sample values (`{collection, template}` and/or `{subject, body, layout}`) |
 | SB | `GET/POST /api/branding/assets`, `PATCH/DELETE /api/branding/assets/{id}` | The installation's images (superusers; upload as multipart `file`) |
 | SB | `GET /api/branding/assets/{id}` | An image, for anyone (sign-in pages and emails show them) |
@@ -480,13 +480,19 @@ PUT /api/collections/products/records?onConflict=sku
 
 - The fields must be exactly those of a unique index (`onConflict=shop,code`), of text or number
   type; a `COLLATE NOCASE` index matches in any case. A partial index counts only if its
-  condition is `field != ''` on one of them. Hidden fields are for superusers only.
+  condition is `field != ''` on one of them. Hidden fields are for superusers only. An index
+  covers each field once: one on `(a, lower(a))` isn't a key of `a,b`.
+- On an auth collection, `onConflict=email` matches the email in any case. A record whose email
+  the caller may not see (not theirs, not `emailVisibility`, not one they manage) counts as
+  absent, as it does in a filter.
 - The body must give each of them a value that isn't empty. An `id` in it is ignored when a
   record is found: the update's rules and hooks don't see it as `@request.body.id`.
 - The request then is an update or a create: that rule, those hooks and events. A record the
   caller may not update counts as absent, so the create fails on the taken value.
 - Two upserts of one key at the same time make one record.
-- Rate limit rules for `create` and `update` both cover it.
+- It counts against the rate limits of a create and of an update (`products:create` and
+  `products:update`, sharing their counters), and once against a rule both meet (`/api/`).
+- It waits its turn among the heavy writes, as a batch does.
 
 ## Batch requests
 
