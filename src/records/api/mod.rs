@@ -552,9 +552,9 @@ fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> Api
         for raw in &c.indexes {
             if let Ok(index) = Index::parse(raw) {
                 if index.name == constraint {
-                    for (column, _) in &index.columns {
+                    for column in &index.columns {
                         errors.add(
-                            column.clone(),
+                            column.name.clone(),
                             "validation_not_unique",
                             "Value must be unique.",
                         );

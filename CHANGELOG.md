@@ -8,7 +8,22 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Added
+
+- **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
+  take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
+  operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
+  with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
+  only `field != ''`) signs in with any case. JSON paths in filters are now written into the
+  SQL, so that such an index serves them.
+
 ### Changed
+
+- **A restore that a view or foreign key of yours stops now says which one (#329).** A
+  restore drops the collection tables, so an object outside slonbase that depends on one makes
+  it fail, with nothing changed. The answer was a generic server error; it is now a 400 with
+  PostgreSQL's detail, which names the dependent object. The deployment guide says what a
+  restore does with changes made in SQL.
 
 - **Truncates and cascades that need nothing done record by record are one statement
   (#237).** Truncating a collection deleted its records one by one, each with its own
@@ -75,6 +90,10 @@ changes, listed in its **Upgrading** section.
   included, now hold at most half of the pool; the others wait without a connection. A write
   to a collection with a password field whose `onRecordCreate` or `onRecordUpdate` hook (or, in
   a batch, request hook) could set one counts as such a write.
+- **The dashboard's logs page no longer counts every matching log on each load (#328).** It asked
+  for a total only to decide whether to show "Load more", which took longer as the logs grew.
+  When the matching logs fill the last page exactly, "Load more" loads nothing once more before
+  it goes away.
 - **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
   index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
   pages) before its `WHERE` panicked while the condition was located, and the client saw a reset

@@ -210,7 +210,44 @@ password reset before the password can be the second factor. Verifying by email 
 replaces the password while password sign-in is off.
 
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
-indexes with a `WHERE` clause.
+indexes with a `WHERE` clause; see [Indexes](#indexes).
+
+### Indexes
+
+```text
+CREATE [UNIQUE] INDEX name ON collection [USING method] (item, ...) [INCLUDE (field, ...)]
+    [WHERE condition]
+```
+
+| Part | What it takes |
+|---|---|
+| `method` | `btree` (the default), `gin`, `gist`, `brin` or `hash` |
+| `item` | a field, `lower(field)`, `(field->>'key')` or `JSON_EXTRACT(field, '$.a.b')`, then optionally `COLLATE NOCASE`, an operator class and `ASC` or `DESC` |
+| operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops` |
+| `condition` | fields compared with literals, combined with `AND`, `OR`, `NOT` and parentheses |
+
+An expression is used by the filters and rules that compute the same thing:
+
+| Index | Serves |
+|---|---|
+| `(email)` | `email = "x"` |
+| `(lower(title))`, `(title COLLATE NOCASE)` | `title:lower = "x"` |
+| `(meta->>'sku')` | `meta.sku = "x"` (comparisons with text; a number is converted first and isn't served) |
+| `USING gin (title gin_trgm_ops)` | `title ~ "x"` |
+| `USING brin (created)` | ranges of `created` on a large table written in order |
+
+`USING gin (field)` takes a JSON field or one with multiple values; to index one with
+`btree`, index a path of it. `gin_trgm_ops` and `gist_trgm_ops` come with PostgreSQL's `pg_trgm`
+extension: run `CREATE EXTENSION pg_trgm` in the database first (a backup restored elsewhere
+needs it there too). Only `btree` indexes can be unique.
+
+A unique index with `COLLATE NOCASE` refuses values that differ only in case, and an identity
+field with one signs in with any case, as in PocketBase. (slonbase folds every letter's case;
+PocketBase folds ASCII only.) A partial index does this only when its condition is
+`field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
+case, so the identity is matched exactly.
+
+Indexes are built when the collection is saved, and writes to it wait until they are.
 
 ## Sign-in
 
