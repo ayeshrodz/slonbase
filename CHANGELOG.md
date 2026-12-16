@@ -10,6 +10,10 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **JSON filter functions, and sorting by paths (#341).** Filters and rules take
+  `jsonContains()`, `jsonPath()` and `jsonType()`, and a GIN index on the field serves the first
+  two. `sort` takes paths in JSON fields (`meta.price`), relation paths to one value
+  (`-author.name`) and whole JSON fields.
 - **Upsert by a unique key (#343).** `PUT /api/collections/{collection}/records` updates or
   creates a record, on its own as in a batch, and `?onConflict=sku` matches by the fields of a
   unique index rather than by `id` (on an auth collection, `?onConflict=email`), under the
