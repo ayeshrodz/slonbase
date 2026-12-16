@@ -528,20 +528,28 @@ pub async fn delete(
         .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
 }
 
-/// Maps unique violations to field errors (like PocketBase's "Value must be unique.").
+/// Maps unique violations to field errors (like PocketBase's "Value must be unique."), and
+/// what a generated expression raises to errors on the generated fields.
 fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
+    use tokio_postgres::error::SqlState;
     let Some(db) = err.as_db_error() else {
         return db_error(err);
     };
-    // a generated expression that can't take these values (an overflow)
-    if db.code().code().starts_with("22") && c.fields.iter().any(|f| f.is_generated()) {
+    // a generated expression that can't take these values (written values are checked before)
+    if [
+        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+        SqlState::DIVISION_BY_ZERO,
+    ]
+    .contains(db.code())
+        && c.fields.iter().any(|f| f.is_generated())
+    {
         let mut errors = Errors::new();
         for field in c.fields.iter().filter(|f| f.is_generated()) {
             errors.invalid(&field.name, format!("Can't be computed: {}.", db.message()));
         }
         return ApiError::invalid_data(message, &errors);
     }
-    if *db.code() != tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
+    if *db.code() != SqlState::UNIQUE_VIOLATION {
         return db_error(err);
     }
     let constraint = db.constraint().unwrap_or_default();
