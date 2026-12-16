@@ -322,15 +322,16 @@ async fn a_gin_index_serves_membership_filters() {
     tdb.drop_db().await;
 }
 
-/// An `@collection` lookup with no rows gives NULL lists: the filters on them select what they
-/// selected before an index could serve them, rules included.
+/// An `@collection` lookup with no rows gives NULL lists, and a relation that is empty or points at
+/// no record has no list: the filters on them select what they selected before an index could
+/// serve them, rules included.
 #[tokio::test]
 async fn lookups_without_rows_select_as_before() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
     let (app, token, _dir) = ready_app(&tdb).await;
-    let (people, _) = seed(&app, &token).await;
+    let (people, things) = seed(&app, &token).await;
     let (ann, bo) = (people[0].as_str(), people[1].as_str());
     let people_id = admin(&app, &token, "GET", "/api/collections/people", None)
         .await
@@ -412,5 +413,138 @@ async fn lookups_without_rows_select_as_before() {
     let (status, res) = request(&app, "GET", "/api/collections/people/records", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res["totalItems"], 2, "{res}");
+
+    // lists reached through a single relation that is empty or points at no record
+    let things_id = admin(&app, &token, "GET", "/api/collections/things", None)
+        .await
+        .1["id"]
+        .clone();
+    create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({
+            "name": "cards", "listRule": "",
+            "fields": [{ "name": "owner", "type": "relation", "collectionId": things_id, "maxSelect": 1 }],
+        }),
+    )
+    .await;
+    let mut cards = Vec::new();
+    for owner in [
+        "",
+        things[1].0.as_str(),
+        things[1].0.as_str(),
+        things[2].0.as_str(),
+    ] {
+        let card = create(
+            &app,
+            &token,
+            "/api/collections/cards/records",
+            json!({ "owner": owner }),
+        )
+        .await;
+        cards.push(card["id"].as_str().unwrap().to_string());
+    }
+    // the third points at a record that doesn't exist (one deleted outside the API)
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE slonbase.cards SET owner = 'missingid000001' WHERE id = $1",
+            &[&cards[2]],
+        )
+        .await
+        .unwrap();
+    let users = create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({
+            "name": "users", "type": "auth",
+            "fields": [{ "name": "fav", "type": "relation", "collectionId": things_id, "maxSelect": 1 }],
+        }),
+    )
+    .await;
+    assert_eq!(users["type"], "auth");
+    create(
+        &app,
+        &token,
+        "/api/collections/users/records",
+        json!({ "email": "ann@example.com", "password": "password-123", "passwordConfirm": "password-123" }),
+    )
+    .await;
+    let (status, signed) = request(
+        &app,
+        "POST",
+        "/api/collections/users/auth-with-password",
+        &[],
+        Some(json!({ "identity": "ann@example.com", "password": "password-123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    let user_token = signed["token"].as_str().unwrap();
+
+    // (filter on cards, the caller, the cards it selects, by position)
+    let cases: Vec<(&str, &str, Vec<usize>)> = vec![
+        ("owner.labels = 'a'", &token, vec![1]),
+        ("owner.labels ?= 'a'", &token, vec![1, 3]),
+        ("owner.labels = 'a' || owner = ''", &token, vec![0, 1]),
+        ("owner.members.name = 'ann'", &token, vec![1]),
+        ("@request.auth.fav.labels = 'a'", user_token, vec![]),
+        (
+            "@request.auth.fav.labels ?= 'a' || owner = ''",
+            user_token,
+            vec![0],
+        ),
+        (
+            "@request.auth.fav.members.id = 'x' || owner = ''",
+            user_token,
+            vec![0],
+        ),
+    ];
+    for (filter, caller, expected) in cases {
+        let expected: Vec<&str> = expected.iter().map(|i| cards[*i].as_str()).collect();
+        assert_eq!(
+            listed(&app, caller, "cards", filter).await,
+            expected,
+            "{filter}"
+        );
+    }
+    // (filter on people, through a lookup and then a relation)
+    let cases: Vec<(&str, Vec<usize>)> = vec![
+        ("@collection.cards.owner.labels = 'a'", vec![0, 1]),
+        ("@collection.nothing.members.name = 'ann'", vec![]),
+        (
+            "@collection.nothing.members.name ?= 'ann' || name = 'bo'",
+            vec![1],
+        ),
+    ];
+    for (filter, expected) in cases {
+        let expected: Vec<&str> = expected.iter().map(|i| people[*i].as_str()).collect();
+        assert_eq!(
+            listed(&app, &token, "people", filter).await,
+            expected,
+            "{filter}"
+        );
+    }
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/cards",
+        Some(json!({ "listRule": "owner.labels = 'a'" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = request(&app, "GET", "/api/collections/cards/records", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let found: Vec<&str> = res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, [cards[1].as_str()], "{res}");
     tdb.drop_db().await;
 }
