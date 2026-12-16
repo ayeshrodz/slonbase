@@ -52,9 +52,9 @@ them all.
   project with light hooks needs few.
 - **Connections.** Each project opens up to `projects.max_connections` (4) pooled connections,
   plus one for realtime. Keep the total within PostgreSQL's `max_connections`.
-- **Bulk imports.** A batch (`POST /api/batch`) or an upload holds a connection while it runs.
-  slonbase lets those take turns, all but one connection at a time, so the dashboard and the
-  API's other requests always have one free; extra batches wait their turn. Importing with
+- **Bulk imports.** A batch (`POST /api/batch`), an upsert or an upload holds a connection while
+  it runs. slonbase lets those take turns, all but one connection at a time, so the dashboard
+  and the API's other requests always have one free; extra batches wait their turn. Importing with
   more workers than the pool has connections (4 by default) therefore doesn't speed it up: use
   about as many workers as there are connections less one, or raise `projects.max_connections`.
   Writes that set a password (an import of users, say) wait for a free CPU to hash it, so they

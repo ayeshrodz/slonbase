@@ -28,7 +28,8 @@ pub struct Core {
     /// of its job history and queue: each installation counts its own, so none is skipped
     /// because another one's ticks fall on the hour.
     pub(crate) maintenance_ticks: std::sync::atomic::AtomicU32,
-    /// How many heavy writes (`/api/batch`, uploads) may run at once: the pool's size less one.
+    /// How many heavy writes (`/api/batch`, uploads, upserts) may run at once: the pool's size
+    /// less one.
     /// The others wait here rather than for a connection (see `http_policy`).
     pub(crate) heavy_writes: tokio::sync::Semaphore,
     /// How many writes that set a password may hold a connection at once: half of the API pool.
@@ -260,8 +261,8 @@ impl Core {
         let logs = crate::logs::Logger::start(pool.clone(), settings.logs.max_data_size);
         let storage = storage_for(&settings, &local_storage);
         tracing::info!(storage = %storage.describe(), "file storage");
-        // heavy writes (batches, uploads) hold a connection for a long time: they may use all
-        // but one, so everything else (the dashboard, health checks) always finds one free
+        // heavy writes (batches, uploads, upserts) hold a connection for a long time: they may use
+        // all but one, so everything else (the dashboard, health checks) always finds one free
         let heavy_writes =
             tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
         let password_writes = tokio::sync::Semaphore::new((pool.status().max_size / 2).max(1));

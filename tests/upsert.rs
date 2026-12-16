@@ -287,3 +287,191 @@ async fn rules_of_an_upsert_by_key_see_no_body_id_when_it_updates() {
     assert_eq!(res["id"], "otheridotheridx");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn upserts_count_against_the_create_and_update_limits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    seed(&app, &token).await;
+    let limit = |rules: Value| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let (status, res) = admin(
+                &app,
+                &token,
+                "PATCH",
+                "/api/settings",
+                Some(json!({
+                    "trustedProxy": { "headers": ["X-Forwarded-For"] },
+                    "rateLimits": { "enabled": true, "rules": rules },
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+        }
+    };
+    let from = |ip: &'static str, method: &'static str, uri: String, body: Value| {
+        let app = app.clone();
+        async move {
+            let headers = [("x-forwarded-for", ip)];
+            request(&app, method, &uri, &headers, Some(body)).await.0
+        }
+    };
+    let records = || "/api/collections/products/records".to_string();
+    let upsert = || format!("{}?onConflict=sku", records());
+
+    // a create and an upsert share the create counter
+    limit(json!([{ "label": "products:create", "duration": 60, "maxRequests": 1 }])).await;
+    let ip = "203.0.113.1";
+    assert_eq!(
+        from(ip, "POST", records(), json!({ "sku": "a" })).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        from(ip, "PUT", upsert(), json!({ "sku": "b" })).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // and the update counter, under its own rule, with an update
+    limit(json!([
+        { "label": "products:create", "duration": 60, "maxRequests": 100 },
+        { "label": "products:update", "duration": 60, "maxRequests": 1 },
+    ]))
+    .await;
+    let ip = "203.0.113.2";
+    assert_eq!(
+        from(ip, "PUT", upsert(), json!({ "sku": "c" })).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        from(ip, "PUT", upsert(), json!({ "sku": "c" })).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let (_, list) = admin(&app, &token, "GET", &records(), None).await;
+    let id = list["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        from(ip, "PATCH", format!("{}/{id}", records()), json!({})).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // a rule both meet counts an upsert once
+    limit(json!([{ "label": "/api/", "duration": 60, "maxRequests": 2 }])).await;
+    let ip = "203.0.113.3";
+    for status in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        assert_eq!(
+            from(ip, "PUT", upsert(), json!({ "sku": "d" })).await,
+            status
+        );
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn upserts_match_on_an_auth_collections_email() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "users",
+            "type": "auth",
+            "listRule": "",
+            "viewRule": "",
+            "createRule": "",
+            "updateRule": "",
+            "fields": [{ "name": "name", "type": "text" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let uri = "/api/collections/users/records?onConflict=email";
+    let password = "ada-password";
+    let (status, made) = admin(
+        &app,
+        &token,
+        "PUT",
+        uri,
+        Some(json!({
+            "email": "Ada@Example.com",
+            "password": password,
+            "passwordConfirm": password,
+            "name": "a",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let view = format!("/api/collections/users/records/{id}");
+
+    // a superuser's, in any case
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PUT",
+        uri,
+        Some(json!({ "email": "ada@example.com", "name": "b" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["id"], id);
+
+    // to others the email is hidden: it matches no record (and the create fails)
+    let as_user = |token: Option<String>, email: &'static str, name: &'static str| {
+        let app = app.clone();
+        async move {
+            let auth = token.map(|t| format!("Bearer {t}"));
+            let headers: Vec<(&str, &str)> = auth
+                .as_deref()
+                .map(|a| vec![("authorization", a)])
+                .unwrap_or_default();
+            let body = json!({ "email": email, "name": name });
+            request(&app, "PUT", uri, &headers, Some(body)).await
+        }
+    };
+    let (status, res) = as_user(None, "ADA@example.com", "c").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (_, res) = admin(&app, &token, "GET", &view, None).await;
+    assert_eq!(res["name"], "b");
+
+    // but not to the record itself
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/users/auth-with-password",
+        &[],
+        Some(json!({ "identity": "ada@example.com", "password": password })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let ada = res["token"].as_str().map(str::to_string);
+    let (status, res) = as_user(ada, "ada@EXAMPLE.com", "d").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["id"], id);
+
+    // nor to anyone once it is visible
+    let (status, _) = admin(
+        &app,
+        &token,
+        "PATCH",
+        &view,
+        Some(json!({ "emailVisibility": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, res) = as_user(None, "ADA@example.com", "e").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["id"], id);
+    assert_eq!(res["name"], "e");
+    tdb.drop_db().await;
+}
