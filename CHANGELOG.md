@@ -11,8 +11,8 @@ changes, listed in its **Upgrading** section.
 ### Added
 
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL
-  (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the `realtime.topics`
-  setting says who receives.
+  (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the
+  `realtime.topics` setting says who receives.
 - **Record history (#346).** A collection with `history` keeps every change of its records, before
   and after, with who made it, readable by rule and pruned after `retentionDays`.
 - **Materialized views (#347).** A view collection can keep its rows (`materialized`), refreshed
