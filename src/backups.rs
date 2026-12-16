@@ -1098,9 +1098,9 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .await
         .with_context(|| format!("failed to restore the {} collection", table.table))?;
     }
-    // the restored records of a time series went to its default partition, but for the newest
-    // (none go for their age here: the backup's records are all restored, and the next run
-    // applies the retention)
+    // restored records of a time series with no partition yet went to its default one: upkeep
+    // moves them to their own partitions. None are dropped for their age here: the backup's
+    // records are all restored, and the next scheduled run applies the retention.
     for c in restored.all() {
         crate::collections::time_series::upkeep(&tx, c, false).await?;
     }
