@@ -6,7 +6,7 @@
 //! such a chunk is split until the rows at fault are alone; the others are loaded.
 //! Request hooks and API rules don't run: this is for superusers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -61,8 +61,11 @@ pub struct Options {
 pub struct Report {
     pub imported: u64,
     pub failed: u64,
-    /// The first [`MAX_REPORTED`] failed rows.
+    /// The first [`MAX_REPORTED`] failed rows, in the order of the input.
     pub errors: Vec<RowError>,
+    /// The errors while importing, by row (rows fail in different passes, not in order).
+    #[serde(skip)]
+    failures: BTreeMap<u64, Map<String, Value>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,9 +79,17 @@ pub struct RowError {
 impl Report {
     fn fail(&mut self, row: u64, data: Map<String, Value>) {
         self.failed += 1;
-        if self.errors.len() < MAX_REPORTED {
-            self.errors.push(RowError { row, data });
+        self.failures.insert(row, data);
+        if self.failures.len() > MAX_REPORTED {
+            self.failures.pop_last();
         }
+    }
+
+    fn finish(&mut self) {
+        self.errors = std::mem::take(&mut self.failures)
+            .into_iter()
+            .map(|(row, data)| RowError { row, data })
+            .collect();
     }
 }
 
@@ -96,10 +107,17 @@ fn db_error(err: tokio_postgres::Error) -> ApiError {
 /// A record read from the input: its fields as given, or why it couldn't be read.
 type Parsed = Result<Map<String, Value>, String>;
 
+/// Why a row too large to be read fails.
+const TOO_LARGE: &str = "The row is larger than 8 MB.";
+
 /// Splits the input into records as it arrives.
 enum Reader {
     Csv(Box<Csv>),
-    Ndjson(Vec<u8>),
+    Ndjson {
+        rest: Vec<u8>,
+        /// In a line too large to be read, until its end.
+        skipping: bool,
+    },
 }
 
 struct Csv {
@@ -109,6 +127,8 @@ struct Csv {
     written: usize,
     fields: usize,
     header: Option<Vec<String>>,
+    /// Why the record being read fails, once it is too large: the rest of it is skipped.
+    skipping: Option<&'static str>,
 }
 
 impl Csv {
@@ -136,14 +156,33 @@ impl Csv {
                 Read::OutputFull if self.record.len() < MAX_ROW => {
                     self.record.resize(self.record.len() * 2, 0);
                 }
-                Read::OutputFull => return Err("A row is larger than 8 MB.".into()),
                 Read::OutputEndsFull
                     if self.ends.len() < crate::collections::validate::MAX_FIELDS * 2 =>
                 {
                     self.ends.resize(self.ends.len() * 2, 0);
                 }
-                Read::OutputEndsFull => return Err("A row has too many columns.".into()),
+                Read::OutputFull | Read::OutputEndsFull => {
+                    let (why, header) = if result == Read::OutputFull {
+                        (TOO_LARGE, "The header is larger than 8 MB.")
+                    } else {
+                        (
+                            "The row has too many columns.",
+                            "The header has too many columns.",
+                        )
+                    };
+                    if self.header.is_none() {
+                        return Err(header.into());
+                    }
+                    // (what is read of it is thrown away)
+                    self.skipping.get_or_insert(why);
+                    (self.written, self.fields) = (0, 0);
+                }
                 Read::Record => {
+                    if let Some(why) = self.skipping.take() {
+                        (self.written, self.fields) = (0, 0);
+                        out.push(Err(why.into()));
+                        continue;
+                    }
                     let row = self.take(c)?;
                     out.extend(row);
                 }
@@ -236,18 +275,32 @@ impl Reader {
                 written: 0,
                 fields: 0,
                 header: None,
+                skipping: None,
             })),
-            Format::Ndjson => Reader::Ndjson(Vec::new()),
+            Format::Ndjson => Reader::Ndjson {
+                rest: Vec::new(),
+                skipping: false,
+            },
         }
     }
 
-    /// The records `input` completes; an empty `input` is the end. An error stops the import.
-    fn push(&mut self, c: &Collection, input: &[u8]) -> Result<Vec<Parsed>, String> {
+    /// The records `input` completes; an empty `input` is the end. An error (a CSV header that
+    /// can't be read) stops the import.
+    fn push(&mut self, c: &Collection, mut input: &[u8]) -> Result<Vec<Parsed>, String> {
         let mut out = Vec::new();
         match self {
             Reader::Csv(csv) => csv.push(c, input, &mut out)?,
-            Reader::Ndjson(rest) => {
+            Reader::Ndjson { rest, skipping } => {
                 let end = input.is_empty();
+                if *skipping {
+                    match input.iter().position(|&b| b == b'\n') {
+                        Some(i) => input = &input[i + 1..],
+                        None if end => {}
+                        None => return Ok(out),
+                    }
+                    *skipping = false;
+                    out.push(Err(TOO_LARGE.into()));
+                }
                 rest.extend_from_slice(input);
                 if end {
                     rest.push(b'\n');
@@ -257,6 +310,10 @@ impl Reader {
                     if line.iter().all(u8::is_ascii_whitespace) {
                         continue;
                     }
+                    if line.len() > MAX_ROW {
+                        out.push(Err(TOO_LARGE.into()));
+                        continue;
+                    }
                     out.push(
                         serde_json::from_slice::<Map<String, Value>>(line)
                             .map_err(|_| "The line isn't a JSON object.".to_string()),
@@ -264,7 +321,8 @@ impl Reader {
                 }
                 rest.drain(..complete);
                 if rest.len() > MAX_ROW {
-                    return Err("A row is larger than 8 MB.".into());
+                    rest.clear();
+                    *skipping = true;
                 }
             }
         }
@@ -326,6 +384,8 @@ fn record(c: &Collection, body: &Map<String, Value>) -> Result<Values, Errors> {
 }
 
 /// Drops the rows whose relations point at records that don't exist, in one query per field.
+/// A record may also name one of the rows before it, if that row is kept: the rows are copied
+/// in their order, so it is in the database by then.
 async fn check_relations(
     tx: &Transaction<'_>,
     registry: &Registry,
@@ -333,21 +393,22 @@ async fn check_relations(
     rows: &mut Vec<Row>,
     report: &mut Report,
 ) -> Result<(), ApiError> {
+    let ids_of = |row: &Row, field: &Field| {
+        values::as_strings(row.values.get(&field.name).unwrap_or(&Value::Null))
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .collect::<Vec<_>>()
+    };
+    // each relation field with the ids it names that exist, and whether it is to `c`
+    let mut relations = Vec::new();
     for field in &c.fields {
         let FieldKind::Relation(options) = &field.kind else {
             continue;
         };
-        let ids_of = |row: &Row| {
-            values::as_strings(row.values.get(&field.name).unwrap_or(&Value::Null))
-                .into_iter()
-                .filter(|id| !id.is_empty())
-                .collect::<Vec<_>>()
-        };
-        let wanted: Vec<String> = rows.iter().flat_map(&ids_of).collect();
+        let wanted: Vec<String> = rows.iter().flat_map(|row| ids_of(row, field)).collect();
         if wanted.is_empty() {
             continue;
         }
-        let to_itself = options.collection_id == c.id;
         let target = match registry.by_id(&options.collection_id) {
             Some(target) => target.name.clone(),
             None => {
@@ -370,42 +431,34 @@ async fn check_relations(
             .iter()
             .map(|row| row.get(0))
             .collect();
-        // (a record may name another of its own chunk; dropping that one drops it too)
-        loop {
-            let coming: HashSet<&str> = if to_itself {
-                rows.iter()
-                    .filter_map(|r| r.values.get("id").and_then(Value::as_str))
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            let missing: HashMap<u64, ()> = rows
-                .iter()
-                .filter(|row| {
-                    ids_of(row)
-                        .iter()
-                        .any(|id| !found.contains(id) && !coming.contains(id.as_str()))
-                })
-                .map(|row| (row.number, ()))
-                .collect();
-            if missing.is_empty() {
-                break;
-            }
-            rows.retain(|row| {
-                let keep = !missing.contains_key(&row.number);
-                if !keep {
-                    let mut errors = Errors::new();
-                    errors.add(
-                        &field.name,
-                        "validation_missing_rel_records",
-                        "Failed to find all relation records with the provided ids.",
-                    );
-                    report.fail(row.number, errors.to_json());
-                }
-                keep
-            });
-        }
+        relations.push((field, options.collection_id == c.id, found));
     }
+    if relations.is_empty() {
+        return Ok(());
+    }
+    let mut kept: HashSet<String> = HashSet::new();
+    // (`retain` visits the rows in order)
+    rows.retain(|row| {
+        let missing = relations.iter().find(|(field, to_itself, found)| {
+            ids_of(row, field)
+                .iter()
+                .any(|id| !found.contains(id) && !(*to_itself && kept.contains(id)))
+        });
+        if let Some((field, ..)) = missing {
+            let mut errors = Errors::new();
+            errors.add(
+                &field.name,
+                "validation_missing_rel_records",
+                "Failed to find all relation records with the provided ids.",
+            );
+            report.fail(row.number, errors.to_json());
+            return false;
+        }
+        if let Some(id) = row.values.get("id").and_then(Value::as_str) {
+            kept.insert(id.to_string());
+        }
+        true
+    });
     Ok(())
 }
 
@@ -431,7 +484,7 @@ async fn copy(
     c: &Collection,
     rows: &[Row],
 ) -> Result<u64, tokio_postgres::Error> {
-    let fields: Vec<&Field> = c.fields.iter().filter(|f| f.generated.is_empty()).collect();
+    let fields: Vec<&Field> = c.fields.iter().filter(|f| !f.is_generated()).collect();
     let columns: Vec<String> = fields.iter().map(|f| quote_ident(&f.name)).collect();
     let mut text = String::new();
     for row in rows {
@@ -458,15 +511,16 @@ async fn copy(
 /// Copies the rows, halving a chunk the database refuses until the rows it refuses are alone.
 async fn load(
     tx: &Transaction<'_>,
+    registry: &Registry,
     c: &Collection,
-    rows: &[Row],
+    mut rows: Vec<Row>,
     report: &mut Report,
 ) -> Result<(), ApiError> {
     if rows.is_empty() {
         return Ok(());
     }
     tx.batch_execute("SAVEPOINT bulk").await.map_err(db_error)?;
-    let err = match copy(tx, c, rows).await {
+    let err = match copy(tx, c, &rows).await {
         Ok(n) => {
             report.imported += n;
             return tx
@@ -482,15 +536,12 @@ async fn load(
     // only what is about the data is a row's fault
     let data = err
         .as_db_error()
-        .filter(|db| {
-            let class = &db.code().code()[..2];
-            class == "22" || class == "23"
-        })
+        .filter(|db| crate::db::is_data_error(db))
         .map(|db| db.message().to_string());
     let Some(message) = data else {
         return Err(db_error(err));
     };
-    if let [row] = rows {
+    if let [row] = rows.as_slice() {
         let error = super::api::write_error(err, c, "Failed to import the record.");
         let data = if error.data.is_empty() {
             row_error("validation_invalid", message)
@@ -500,13 +551,15 @@ async fn load(
         report.fail(row.number, data);
         return Ok(());
     }
-    let (first, second) = rows.split_at(rows.len() / 2);
-    Box::pin(load(tx, c, first, report)).await?;
-    Box::pin(load(tx, c, second, report)).await
+    let mut second = rows.split_off(rows.len() / 2);
+    Box::pin(load(tx, registry, c, rows, report)).await?;
+    // (a row of the second half may name one of the first that was refused)
+    check_relations(tx, registry, c, &mut second, report).await?;
+    Box::pin(load(tx, registry, c, second, report)).await
 }
 
 /// Refuses what can't be imported into.
-pub fn check_target(c: &Collection) -> Result<(), ApiError> {
+fn check_target(c: &Collection) -> Result<(), ApiError> {
     if c.is_view() {
         return Err(ApiError::bad_request("View collections are read-only."));
     }
@@ -551,7 +604,6 @@ pub async fn handler(
     let core = app.core()?;
     auth.require_superuser()?;
     let c = super::api::find_collection(&core.registry(), &collection)?;
-    check_target(&c)?;
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -620,9 +672,9 @@ pub async fn import<E: std::fmt::Display>(
                 Err(message) => report.fail(number, row_error("validation_invalid", message)),
             }
             if rows.len() >= CHUNK {
-                check_relations(&tx, &registry, c, &mut rows, &mut report).await?;
-                load(&tx, c, &rows, &mut report).await?;
-                rows.clear();
+                let mut chunk = std::mem::replace(&mut rows, Vec::with_capacity(CHUNK));
+                check_relations(&tx, &registry, c, &mut chunk, &mut report).await?;
+                load(&tx, &registry, c, chunk, &mut report).await?;
             }
         }
         if end {
@@ -630,9 +682,8 @@ pub async fn import<E: std::fmt::Display>(
         }
     }
     check_relations(&tx, &registry, c, &mut rows, &mut report).await?;
-    load(&tx, c, &rows, &mut report).await?;
-    // (rows found failing in different passes are reported in the order of the input)
-    report.errors.sort_by_key(|e| e.row);
+    load(&tx, &registry, c, rows, &mut report).await?;
+    report.finish();
 
     if options.atomic && report.failed > 0 {
         tx.rollback().await.map_err(db_error)?;
@@ -642,4 +693,96 @@ pub async fn import<E: std::fmt::Display>(
     tx.commit().await.map_err(db_error)?;
     crate::realtime::written_to(core, [c.id.as_str()]);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn collection() -> Collection {
+        serde_json::from_value(json!({
+            "id": "pbc_items", "name": "items", "type": "base",
+            "fields": [{ "name": "code", "type": "text" }],
+        }))
+        .unwrap()
+    }
+
+    /// What reading `input` in these pieces gives: a record's code, or its error.
+    fn read(format: Format, pieces: &[&[u8]]) -> Vec<Result<String, String>> {
+        let c = collection();
+        let mut reader = Reader::new(format);
+        let mut out = Vec::new();
+        for piece in pieces.iter().chain([&&b""[..]]) {
+            out.extend(reader.push(&c, piece).unwrap());
+        }
+        out.into_iter()
+            .map(|row| row.map(|r| r["code"].as_str().unwrap().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn format_by_parameter_or_content_type() {
+        assert_eq!(format_of("csv", "").unwrap(), Format::Csv);
+        assert_eq!(
+            format_of("ndjson", "text/csv").unwrap(),
+            Format::Ndjson,
+            "the parameter wins"
+        );
+        assert_eq!(
+            format_of("", "text/csv; charset=utf-8").unwrap(),
+            Format::Csv
+        );
+        assert_eq!(
+            format_of("", "application/x-ndjson").unwrap(),
+            Format::Ndjson
+        );
+        assert_eq!(format_of("", "application/jsonl").unwrap(), Format::Ndjson);
+        assert!(format_of("", "application/json").is_err());
+        assert!(format_of("xml", "text/csv").is_err());
+    }
+
+    #[test]
+    fn rows_too_large_are_skipped_whatever_the_pieces() {
+        let huge = vec![b'x'; MAX_ROW + 1];
+        let ok = |code: &str| Ok(code.to_string());
+        let too_large = Err(TOO_LARGE.to_string());
+
+        let rows = read(
+            Format::Ndjson,
+            &[
+                b"{\"code\":\"a\"}\n{\"code\":\"",
+                &huge,
+                &huge,
+                b"\"}\n{\"code\":\"b\"}",
+            ],
+        );
+        assert_eq!(rows, [ok("a"), too_large.clone(), ok("b")]);
+        // (a line still too large at the end)
+        let rows = read(Format::Ndjson, &[b"{\"code\":\"a\"}\n", &huge]);
+        assert_eq!(rows, [ok("a"), too_large.clone()]);
+
+        let wide = vec![b','; 3000];
+        let rows = read(
+            Format::Csv,
+            &[b"code\na\n\"", &huge, &huge, b"\"\nb\n", &wide, b"\nc\n"],
+        );
+        let too_wide = Err("The row has too many columns.".to_string());
+        assert_eq!(rows, [ok("a"), too_large, ok("b"), too_wide, ok("c")]);
+
+        let mut reader = Reader::new(Format::Csv);
+        assert!(reader.push(&collection(), &huge).is_err(), "a header");
+    }
+
+    #[test]
+    fn the_report_keeps_the_first_rows() {
+        let mut report = Report::default();
+        for row in (1..=MAX_REPORTED as u64 + 10).rev() {
+            report.fail(row, Map::new());
+        }
+        report.finish();
+        assert_eq!(report.failed, MAX_REPORTED as u64 + 10);
+        let rows: Vec<u64> = report.errors.iter().map(|e| e.row).collect();
+        assert_eq!(rows, (1..=MAX_REPORTED as u64).collect::<Vec<_>>());
+    }
 }

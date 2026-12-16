@@ -15,9 +15,9 @@
 //! identifiers.
 //!
 //! An expression is written as filters compile to, so that they use the index: `lower(column)`
-//! for `field:lower` (and `COLLATE NOCASE`), `column #>> '{key}'` for a JSON path.
+//! for `field:lower` (and `COLLATE NOCASE`), `column #>> '{"key"}'` for a JSON path.
 
-use crate::filter::quote_ident;
+use crate::filter::{json_key, json_text, quote_ident};
 
 /// The index methods (`USING`); the first is the default.
 pub const METHODS: [&str; 5] = ["btree", "gin", "gist", "brin", "hash"];
@@ -191,6 +191,34 @@ impl Index {
         })
     }
 
+    /// The item of a unique index on exactly the column `field` (in any case), other than a
+    /// JSON path: what makes a field an identity field.
+    pub fn unique_on(&self, field: &str) -> Option<&IndexColumn> {
+        match self.columns.as_slice() {
+            [only]
+                if self.unique
+                    && only.name.eq_ignore_ascii_case(field)
+                    && !matches!(only.expression, Expression::Json(_)) =>
+            {
+                Some(only)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the index holds every row with a non-empty `column`: it has no condition, or
+    /// only `column != ''`.
+    pub fn covers_non_empty(&self, column: &str) -> bool {
+        let Some(predicate) = &self.predicate else {
+            return true;
+        };
+        let named = |c: &String| c.eq_ignore_ascii_case(column);
+        let empty = |t: &String| t.is_empty();
+        matches!(predicate.as_slice(),
+            [Pred::Column(c), Pred::Op("<>"), Pred::Text(t)]
+            | [Pred::Text(t), Pred::Op("<>"), Pred::Column(c)] if named(c) && empty(t))
+    }
+
     /// The table name used in the raw statement.
     pub fn table_of(raw: &str) -> Option<String> {
         let tokens = tokenize(raw).ok()?;
@@ -263,6 +291,23 @@ impl Index {
         format!(" WHERE {}", parts.join(" "))
     }
 
+    /// The columns the index reads: in its key, in `INCLUDE` and in its condition.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        let predicate = self
+            .predicate
+            .iter()
+            .flatten()
+            .filter_map(|token| match token {
+                Pred::Column(name) => Some(name.as_str()),
+                _ => None,
+            });
+        self.columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .chain(self.include.iter().map(String::as_str))
+            .chain(predicate)
+    }
+
     /// The PostgreSQL statement.
     pub fn to_postgres_sql(&self, table_ref: &str) -> String {
         let columns: Vec<String> = self
@@ -270,19 +315,15 @@ impl Index {
             .iter()
             .map(|c| {
                 let name = quote_ident(&c.name);
-                // (the keys of a path are letters, digits and `_`: see `parse_column`)
                 let item = match &c.expression {
                     Expression::Column if c.nocase => format!("lower({name})"),
                     Expression::Column => name,
                     Expression::Lower => format!("lower({name})"),
-                    Expression::Json(path) => {
-                        let text = format!("{name} #>> '{{{}}}'::text[]", path.join(","));
-                        if c.nocase {
-                            format!("lower({text})")
-                        } else {
-                            format!("({text})")
-                        }
+                    // written as filters compile to (the keys passed `json_key` when parsed)
+                    Expression::Json(path) if c.nocase => {
+                        format!("lower({})", json_text(&name, path))
                     }
+                    Expression::Json(path) => json_text(&name, path),
                 };
                 format!("{item}{}", c.options())
             })
@@ -326,11 +367,10 @@ fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, Strin
             Err(format!("expected {word:?}"))
         }
     };
-    let keys = |path: &str, separator: char| -> Result<Vec<String>, String> {
-        let keys: Vec<String> = path.split(separator).map(str::to_string).collect();
-        let valid =
-            |k: &String| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_');
-        if keys.iter().all(valid) {
+    // the keys of `$.a.b`
+    let keys = |path: &str| -> Result<Vec<String>, String> {
+        let keys: Vec<String> = path.split('.').map(str::to_string).collect();
+        if keys.iter().all(|k| json_key(k)) {
             Ok(keys)
         } else {
             Err("invalid JSON path".into())
@@ -341,7 +381,11 @@ fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, Strin
         let name = column(i)?;
         expect(i + 1, "->>")?;
         let key = string(i + 2).ok_or("expected a quoted JSON key")?;
-        Ok((name, Expression::Json(keys(key, ',')?)))
+        // one key: `->>'a,b'` reads the key `a,b`, not a path
+        if !json_key(key) {
+            return Err("invalid JSON path".into());
+        }
+        Ok((name, Expression::Json(vec![key.to_string()])))
     };
 
     let mut i = *pos;
@@ -356,7 +400,7 @@ fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, Strin
         let path = string(i + 4)
             .and_then(|p| p.strip_prefix("$."))
             .ok_or("expected a JSON path like '$.key'")?;
-        let path = keys(path, '.')?;
+        let path = keys(path)?;
         expect(i + 5, ")")?;
         i += 6;
         (name, Expression::Json(path))
@@ -745,6 +789,8 @@ mod tests {
             "CREATE INDEX idx ON posts USING brin (title DESC)",
             "CREATE INDEX idx ON posts (meta->>'a''b')",
             "CREATE INDEX idx ON posts (meta->>'a}')",
+            "CREATE INDEX idx ON posts (meta->>'a,b')",
+            "CREATE INDEX idx ON posts (meta->>'a.b')",
             "CREATE INDEX idx ON posts (meta->'a')",
             "CREATE INDEX idx ON posts (JSON_EXTRACT(meta, 'a'))",
             "CREATE INDEX idx ON posts (title) INCLUDE ()",
@@ -801,12 +847,17 @@ mod tests {
             (
                 "CREATE INDEX i ON posts (meta->>'sku', status)",
                 "CREATE INDEX `i` ON `posts` ((`meta`->>'sku'), `status`)",
-                "((\"meta\" #>> '{sku}'::text[]), \"status\")",
+                "((\"meta\" #>> '{\"sku\"}'::text[]), \"status\")",
             ),
             (
                 "CREATE INDEX i ON posts (JSON_EXTRACT(\"meta\", '$.a.b'))",
                 "CREATE INDEX `i` ON `posts` (JSON_EXTRACT(`meta`, '$.a.b'))",
-                "((\"meta\" #>> '{a,b}'::text[]))",
+                "((\"meta\" #>> '{\"a\",\"b\"}'::text[]))",
+            ),
+            (
+                "CREATE UNIQUE INDEX i ON posts (meta->>'null')",
+                "CREATE UNIQUE INDEX `i` ON `posts` ((`meta`->>'null'))",
+                "((\"meta\" #>> '{\"null\"}'::text[]))",
             ),
             (
                 "CREATE INDEX i ON posts (status) INCLUDE (title) WHERE status != ''",
@@ -854,5 +905,46 @@ mod tests {
             idx.to_postgres_sql("p"),
             "CREATE INDEX \"idx\" ON p (\"title\") WHERE ( \"published\" = TRUE OR \"views\" >= 10.5 ) AND NOT \"deleted\" IS NOT NULL AND \"note\" = 'it''s; fine'"
         );
+    }
+
+    #[test]
+    fn the_fields_an_index_reads() {
+        let index = Index::parse(
+            "CREATE INDEX i ON posts (lower(a), b) INCLUDE (c) WHERE d > 0 AND e = 'f'",
+        )
+        .unwrap();
+        assert_eq!(
+            index.fields().collect::<Vec<_>>(),
+            ["a", "b", "c", "d", "e"]
+        );
+    }
+
+    #[test]
+    fn identity_indexes() {
+        let parse = |raw: &str| Index::parse(raw).unwrap();
+        let idx = parse("CREATE UNIQUE INDEX i ON users (Username COLLATE NOCASE)");
+        assert!(idx.unique_on("username").is_some_and(|c| c.nocase));
+        assert!(idx.covers_non_empty("username"));
+        for raw in [
+            "CREATE INDEX i ON users (username)",
+            "CREATE UNIQUE INDEX i ON users (username, email)",
+            "CREATE UNIQUE INDEX i ON users (email)",
+            "CREATE UNIQUE INDEX i ON users (meta->>'username')",
+        ] {
+            assert!(parse(raw).unique_on("username").is_none(), "{raw}");
+        }
+        for (condition, covers) in [
+            ("username != ''", true),
+            ("'' <> username", true),
+            ("verified = TRUE", false),
+            ("email != ''", false),
+            ("username != 'x'", false),
+            ("username != '' AND verified = TRUE", false),
+        ] {
+            let idx = parse(&format!(
+                "CREATE UNIQUE INDEX i ON users (username) WHERE {condition}"
+            ));
+            assert_eq!(idx.covers_non_empty("username"), covers, "{condition}");
+        }
     }
 }

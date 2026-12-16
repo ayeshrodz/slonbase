@@ -284,7 +284,8 @@
             if (key === name + ":autogenerate") {
               return (v) => {
                 let text = goString(v);
-                if (f.autogeneratePattern) text += call("randomStringByRegex", f.autogeneratePattern);
+                if (f.autogenerate === "uuidv7") text += call("uuidV7");
+                else if (f.autogeneratePattern) text += call("randomStringByRegex", f.autogeneratePattern);
                 put(text);
               };
             }

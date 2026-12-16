@@ -8,10 +8,13 @@
 use super::*;
 use crate::collections::model::{Field, Storage};
 use crate::datetime;
+use tokio_postgres::error::SqlState;
 
-/// The most a request may group by, and compute.
+/// The most fields or spans a request may group by.
 const MAX_GROUPS: usize = 5;
+/// The most values a request may compute.
 const MAX_VALUES: usize = 20;
+/// The longest name a column may be given with `as` (PostgreSQL's longest identifier).
 const MAX_NAME: usize = 63;
 
 /// One column of the answer.
@@ -21,7 +24,7 @@ struct Column {
     sql: String,
     /// How the result is written as JSON, given the column's name.
     output: Output,
-    /// Text ordered as lists order it, unless it ignores case.
+    /// Text ordered byte by byte, as filters compare it, unless it ignores case.
     collate: bool,
 }
 
@@ -38,7 +41,7 @@ enum Output {
 }
 
 /// Splits a parameter at the commas that aren't inside parentheses.
-fn items(value: &str) -> Vec<&str> {
+fn split_items(value: &str) -> Vec<&str> {
     let (mut depth, mut start, mut items) = (0usize, 0, Vec::new());
     for (i, c) in value.char_indices() {
         match c {
@@ -76,14 +79,14 @@ fn named(item: &str) -> Result<(&str, Option<&str>), String> {
 }
 
 /// `function(a, b)`, or `None` for a bare name.
-fn call(expression: &str) -> Option<(&str, Vec<&str>)> {
+fn parse_call(expression: &str) -> Option<(&str, Vec<&str>)> {
     let (function, rest) = expression.split_once('(')?;
     let args = rest.strip_suffix(')')?;
-    Some((function.trim(), items(args)))
+    Some((function.trim(), split_items(args)))
 }
 
 /// A field a caller may group or add up: one a list shows them, holding one value.
-fn field<'a>(c: &'a Collection, name: &str, superuser: bool) -> Result<&'a Field, String> {
+fn usable_field<'a>(c: &'a Collection, name: &str, superuser: bool) -> Result<&'a Field, String> {
     let usable = |f: &&Field| {
         !f.is_secret()
             && (superuser || !f.hidden)
@@ -131,19 +134,19 @@ fn span(text: &str) -> Result<String, String> {
 }
 
 /// An item of `groupBy`: a field, or a span of a date field.
-fn group(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> {
+fn group_column(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> {
     let (expression, name) = named(item)?;
     let date = |name: &str| {
-        let field = field(c, name, superuser)?;
+        let field = usable_field(c, name, superuser)?;
         if field.storage() == Storage::Date {
             Ok(field)
         } else {
             Err(format!("{name:?} isn't a date."))
         }
     };
-    let (field, sql, output) = match call(expression) {
+    let (field, sql, output) = match parse_call(expression) {
         None => {
-            let field = field(c, expression, superuser)?;
+            let field = usable_field(c, expression, superuser)?;
             let output = match field.storage() {
                 Storage::Date => Output::Date,
                 Storage::Decimal => Output::Exact,
@@ -189,9 +192,9 @@ fn group(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> 
 }
 
 /// An item of `aggregate`.
-fn value(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> {
+fn value_column(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> {
     let (expression, name) = named(item)?;
-    let Some((function, args)) = call(expression) else {
+    let Some((function, args)) = parse_call(expression) else {
         return Err(format!("{expression:?} isn't a function."));
     };
     if function == "count" && args.is_empty() {
@@ -205,7 +208,7 @@ fn value(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> 
     let [of] = args[..] else {
         return Err(format!("{function}() takes one field."));
     };
-    let field = field(c, of, superuser)?;
+    let field = usable_field(c, of, superuser)?;
     let column = column_sql(field);
     let storage = field.storage();
     let number = matches!(
@@ -225,6 +228,10 @@ fn value(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> 
             Storage::Decimal => (format!("{function}({column})"), Output::Exact),
             Storage::Date => (format!("{function}({column})"), Output::MaybeDate),
             Storage::Bool => return Err(format!("{function}() can't take a boolean.")),
+            // (byte by byte, as filters compare text and the groups are sorted)
+            Storage::Text if !field.is_case_insensitive() => {
+                (format!("{function}({column} COLLATE \"C\")"), Output::Plain)
+            }
             _ => (format!("{function}({column})"), Output::Plain),
         },
         "sum" | "avg" => return Err(format!("{function}() takes a number field.")),
@@ -241,7 +248,7 @@ fn value(c: &Collection, item: &str, superuser: bool) -> Result<Column, String> 
 }
 
 /// The `ORDER BY` of the answer: the `sort` parameter's names, else the groups.
-fn order(sort: &str, columns: &[Column], groups: usize) -> Result<Vec<String>, String> {
+fn order_terms(sort: &str, columns: &[Column], groups: usize) -> Result<Vec<String>, String> {
     let by = |column: &Column, descending: bool| {
         let collate = if column.collate { " COLLATE \"C\"" } else { "" };
         let direction = if descending {
@@ -252,7 +259,7 @@ fn order(sort: &str, columns: &[Column], groups: usize) -> Result<Vec<String>, S
         format!("__a.{}{collate} {direction}", quote_ident(&column.name))
     };
     let mut terms = Vec::new();
-    for item in items(sort) {
+    for item in split_items(sort) {
         let (name, descending) = match item.strip_prefix('-') {
             Some(name) => (name, true),
             None => (item.strip_prefix('+').unwrap_or(item), false),
@@ -269,14 +276,14 @@ fn order(sort: &str, columns: &[Column], groups: usize) -> Result<Vec<String>, S
 }
 
 /// The columns asked for: the groups first, then the values.
-fn columns(
+fn answer_columns(
     c: &Collection,
     query: &HashMap<String, String>,
     superuser: bool,
 ) -> Result<(Vec<Column>, usize), String> {
     let param = |name: &str| query.get(name).map(String::as_str).unwrap_or_default();
-    let groups = items(param("groupBy"));
-    let values = items(param("aggregate"));
+    let groups = split_items(param("groupBy"));
+    let values = split_items(param("aggregate"));
     if groups.len() > MAX_GROUPS || values.len() > MAX_VALUES {
         return Err(format!(
             "At most {MAX_GROUPS} groups and {MAX_VALUES} values."
@@ -284,16 +291,23 @@ fn columns(
     }
     let mut columns = Vec::new();
     for item in &groups {
-        columns.push(group(c, item, superuser)?);
+        columns.push(group_column(c, item, superuser)?);
     }
     for item in &values {
-        columns.push(value(c, item, superuser)?);
+        columns.push(value_column(c, item, superuser)?);
     }
     if values.is_empty() {
-        columns.push(value(c, "count()", superuser)?);
+        columns.push(value_column(c, "count()", superuser)?);
     }
     let mut names = std::collections::HashSet::new();
     if let Some(column) = columns.iter().find(|c| !names.insert(c.name.as_str())) {
+        if values.is_empty() {
+            // (only the default count() was added to it)
+            return Err(format!(
+                "A group is called {:?}, like the default count(): name one of them with `as`.",
+                column.name
+            ));
+        }
         return Err(format!("Two columns are called {:?}.", column.name));
     }
     Ok((columns, groups.len()))
@@ -313,22 +327,12 @@ pub async fn aggregate(
     let request = request_info(&method, &query, &headers, None, &auth, &core.registry());
     let superuser = auth.is_superuser();
 
-    let number = |name: &str| {
-        query
-            .get(name)
-            .and_then(|p| p.parse::<i64>().ok())
-            .filter(|p| *p >= 1)
-    };
-    let page = number("page").unwrap_or(1);
-    let per_page = number("perPage")
-        .unwrap_or(DEFAULT_PER_PAGE)
-        .min(MAX_PER_PAGE);
-
-    let mut params = Params::default();
-    let mut conditions = Vec::new();
-    if let Some(rule) = rule_sql(&c, RuleAction::List, &auth, &request, &mut params)? {
-        conditions.push(rule);
-    }
+    let Listing {
+        page,
+        per_page,
+        mut params,
+        where_sql,
+    } = listing(&c, &query, &auth, &request)?;
     if !superuser
         && (core.hooks.on_records_list_request.has_handlers(Some(&c))
             || core.hooks.on_record_enrich.has_handlers(Some(&c)))
@@ -337,24 +341,10 @@ pub async fn aggregate(
             "Hooks change what this collection's lists show: only superusers can aggregate it.",
         ));
     }
-    if let Some(filter) = query.get("filter").filter(|f| !f.trim().is_empty()) {
-        let scope = Scope {
-            collection: &c,
-            alias: ALIAS,
-            request: &request,
-            allow_hidden: superuser,
-        };
-        conditions.push(to_sql(filter, &scope, &mut params).map_err(bad_filter)?);
-    }
-    let where_sql = if conditions.is_empty() {
-        "TRUE".to_string()
-    } else {
-        conditions.join(" AND ")
-    };
 
-    let (columns, groups) = columns(&c, &query, superuser).map_err(ApiError::bad_request)?;
+    let (columns, groups) = answer_columns(&c, &query, superuser).map_err(ApiError::bad_request)?;
     let sort = query.get("sort").map(String::as_str).unwrap_or_default();
-    let order = order(sort, &columns, groups)
+    let order = order_terms(sort, &columns, groups)
         .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}")))?;
 
     let inner: Vec<String> = columns
@@ -402,9 +392,9 @@ pub async fn aggregate(
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
     let rows = client.query_text(&sql, &params).await.map_err(|e| {
-        // a total too large for its type
         match e.as_db_error() {
-            Some(db) if db.code().code().starts_with("22") => {
+            // a total too large for its type
+            Some(db) if *db.code() == SqlState::NUMERIC_VALUE_OUT_OF_RANGE => {
                 ApiError::bad_request(format!("Can't be computed: {}.", db.message()))
             }
             _ => db_error(e),

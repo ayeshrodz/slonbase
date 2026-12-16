@@ -225,7 +225,7 @@ pub async fn infer_fields(
             field.kind = FieldKind::Text(super::model::TextOptions {
                 primary_key: true,
                 required: true,
-                pattern: "^[a-z0-9]+$".into(),
+                pattern: crate::ids::DEFAULT_ID_PATTERN.into(),
                 ..Default::default()
             });
             field.system = true;
@@ -417,8 +417,8 @@ pub fn create(c: &Collection) -> Vec<String> {
     let mut statements = vec![
         SEARCH_PATH.to_string(),
         format!(
-            "CREATE {}VIEW {table} AS SELECT {} FROM ({}) _q",
-            if c.materialized { "MATERIALIZED " } else { "" },
+            "CREATE {} {table} AS SELECT {} FROM ({}) _q",
+            kind(c),
             columns.join(", "),
             normalized(c.view_query.as_deref().unwrap_or_default())
         ),
@@ -440,11 +440,16 @@ pub fn create(c: &Collection) -> Vec<String> {
 }
 
 pub fn drop(c: &Collection) -> Vec<String> {
-    let materialized = if c.materialized { "MATERIALIZED " } else { "" };
-    vec![format!(
-        "DROP {materialized}VIEW IF EXISTS {}",
-        table_ref(&c.name)
-    )]
+    vec![format!("DROP {} IF EXISTS {}", kind(c), table_ref(&c.name))]
+}
+
+/// What the collection is in PostgreSQL.
+fn kind(c: &Collection) -> &'static str {
+    if c.materialized {
+        "MATERIALIZED VIEW"
+    } else {
+        "VIEW"
+    }
 }
 
 #[cfg(test)]

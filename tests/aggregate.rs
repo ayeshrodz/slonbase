@@ -252,3 +252,89 @@ async fn hooked_collections_are_for_superusers() {
     assert_eq!(status, StatusCode::OK, "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_total_too_large_is_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    let body = json!({ "status": "open", "qty": i64::MAX });
+    admin(&app, &token, "/api/collections/orders/records", body).await;
+
+    let (status, res) = aggregate(&app, &token, &[("aggregate", "sum(qty)")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"].as_str().unwrap().contains("out of range"),
+        "{res}"
+    );
+    tdb.drop_db().await;
+}
+
+/// Text is compared byte by byte, as filters compare it, whatever the column's collation.
+#[tokio::test]
+async fn extremes_of_text_are_compared_as_filters_compare_them() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    for status in ["apple", "Zebra"] {
+        let body = json!({ "status": status });
+        admin(&app, &token, "/api/collections/orders/records", body).await;
+    }
+    // as on a database whose collation isn't "C"
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "ALTER TABLE slonbase.orders ALTER COLUMN status TYPE text COLLATE \"und-x-icu\"",
+        )
+        .await
+        .unwrap();
+
+    let query = [("aggregate", "min(status), max(status)")];
+    assert_eq!(
+        items(&app, &token, &query).await,
+        json!([{ "min_status": "Zebra", "max_status": "open" }])
+    );
+    // a filter agrees, and so does the order of the groups
+    let query = [("filter", "status < 'apple'"), ("groupBy", "status")];
+    assert_eq!(
+        items(&app, &token, &query).await,
+        json!([{ "status": "Zebra", "count": 1 }])
+    );
+    let query = [("groupBy", "status"), ("perPage", "1")];
+    assert_eq!(
+        items(&app, &token, &query).await,
+        json!([{ "status": "Zebra", "count": 1 }])
+    );
+    tdb.drop_db().await;
+}
+
+/// The default `count()` is a column called `count`, which a group can't be called too.
+#[tokio::test]
+async fn a_group_called_count_needs_another_name() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let body = json!({ "name": "orders", "fields": [{ "name": "count", "type": "number" }] });
+    admin(&app, &token, "/api/collections", body).await;
+    admin(
+        &app,
+        &token,
+        "/api/collections/orders/records",
+        json!({ "count": 2 }),
+    )
+    .await;
+
+    let (status, res) = aggregate(&app, &token, &[("groupBy", "count")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["message"].as_str().unwrap().contains("`as`"), "{res}");
+    assert_eq!(
+        items(&app, &token, &[("groupBy", "count as n")]).await,
+        json!([{ "n": 2, "count": 1 }])
+    );
+    tdb.drop_db().await;
+}

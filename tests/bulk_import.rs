@@ -21,8 +21,18 @@ async fn admin(
 }
 
 async fn import(app: &Arc<App>, token: &str, query: &str, body: &str) -> (StatusCode, Value) {
+    import_into(app, token, "items", query, body).await
+}
+
+async fn import_into(
+    app: &Arc<App>,
+    token: &str,
+    collection: &str,
+    query: &str,
+    body: &str,
+) -> (StatusCode, Value) {
     let auth = format!("Bearer {token}");
-    let uri = format!("/api/collections/items/import?{query}");
+    let uri = format!("/api/collections/{collection}/import?{query}");
     let headers = [("authorization", auth.as_str())];
     let (status, _, body) =
         raw_request(app, "POST", &uri, &headers, body.as_bytes().to_vec()).await;
@@ -227,5 +237,204 @@ async fn what_is_refused() {
         let (status, res) = admin(&app, &token, "POST", &uri, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{collection}: {res}");
     }
+    tdb.drop_db().await;
+}
+
+fn failed_rows(res: &Value) -> Vec<(u64, String)> {
+    res["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let field = e["data"].as_object().unwrap().keys().next().unwrap();
+            (e["row"].as_u64().unwrap(), field.clone())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn relations_point_only_at_records_that_are_kept() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    let (_, groups) = admin(&app, &token, "GET", "/api/collections/groups", None).await;
+    let body = json!({
+        "id": "pbc_nodes000001",
+        "name": "nodes",
+        "fields": [
+            { "name": "code", "type": "text" },
+            { "name": "parent", "type": "relation", "collectionId": "pbc_nodes000001", "maxSelect": 1 },
+            { "name": "group", "type": "relation", "collectionId": groups["id"], "maxSelect": 1 },
+        ],
+        "indexes": ["CREATE UNIQUE INDEX i_nodes_code ON nodes (code)"],
+    });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({ "code": "taken" });
+    let uri = "/api/collections/nodes/records";
+    let (status, res) = admin(&app, &token, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let rows = [
+        // dropped for another field, after a row naming it was checked
+        json!({ "id": "nodeb0000000001", "code": "b", "group": "missing00000000" }),
+        json!({ "id": "nodea0000000001", "code": "a", "parent": "nodeb0000000001" }),
+        // refused by the unique index, as are the rows naming it, directly or not
+        json!({ "id": "nodec0000000001", "code": "taken" }),
+        json!({ "id": "noded0000000001", "code": "d", "parent": "nodec0000000001" }),
+        json!({ "id": "nodee0000000001", "code": "e", "parent": "noded0000000001" }),
+        // a record later in the input can't be named
+        json!({ "id": "nodef0000000001", "code": "f", "parent": "nodeg0000000001" }),
+        json!({ "id": "nodeg0000000001", "code": "g", "group": "group0000000001" }),
+        json!({ "id": "nodeh0000000001", "code": "h", "parent": "nodeg0000000001" }),
+    ];
+    let body: Vec<String> = rows.iter().map(Value::to_string).collect();
+    let (status, res) = import_into(&app, &token, "nodes", "format=ndjson", &body.join("\n")).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        (&res["imported"], &res["failed"]),
+        (&json!(2), &json!(6)),
+        "{res}"
+    );
+    let failed = failed_rows(&res);
+    let failed: Vec<(u64, &str)> = failed.iter().map(|(r, f)| (*r, f.as_str())).collect();
+    assert_eq!(
+        failed,
+        [
+            (1, "group"),
+            (2, "parent"),
+            (3, "code"),
+            (4, "parent"),
+            (5, "parent"),
+            (6, "parent")
+        ]
+    );
+
+    // a record of an earlier chunk can be named
+    let mut body: Vec<String> = (0..1001)
+        .map(|i| json!({ "id": format!("fill{i:011}"), "code": format!("fill{i}") }).to_string())
+        .collect();
+    body.push(json!({ "code": "late", "parent": "fill00000000000" }).to_string());
+    let (status, res) = import_into(&app, &token, "nodes", "format=ndjson", &body.join("\n")).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        (&res["imported"], &res["failed"]),
+        (&json!(1002), &json!(0)),
+        "{res}"
+    );
+
+    // no record names one that isn't there
+    let pool = tdb.pool();
+    let client = pool.get().await.unwrap();
+    let dangling: i64 = client
+        .query_one(
+            "SELECT count(*) FROM slonbase.nodes n WHERE n.parent <> '' \
+             AND NOT EXISTS (SELECT 1 FROM slonbase.nodes p WHERE p.id = n.parent)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(dangling, 0);
+    drop(client);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn rows_too_large_to_read_are_reported() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    let huge = "x".repeat(9 << 20);
+
+    let body = format!("{{\"code\":\"n1\"}}\n{{\"code\":\"{huge}\"}}\n{{\"code\":\"n2\"}}\n");
+    let (status, res) = import(&app, &token, "format=ndjson", &body).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        (&res["imported"], &res["failed"]),
+        (&json!(2), &json!(1)),
+        "{res}"
+    );
+    assert_eq!(failed_rows(&res), [(2, "row".to_string())]);
+
+    let wide = vec!["1"; 3000].join(",");
+    let body = format!("code,note\nc1,\n{huge},\nc2,\n{wide}\nc3,\n");
+    let (status, res) = import(&app, &token, "format=csv", &body).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        (&res["imported"], &res["failed"]),
+        (&json!(3), &json!(2)),
+        "{res}"
+    );
+    assert_eq!(
+        failed_rows(&res),
+        [(2, "row".to_string()), (4, "row".to_string())]
+    );
+    assert_eq!(total(&app, &token, "").await, 5);
+    tdb.drop_db().await;
+}
+
+/// `slonbase import-records`, through the binary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_records_command() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+            .arg("import-records")
+            .args(args)
+            .arg("--config")
+            .arg(dir.path().join("config.toml"))
+            .env("SLONBASE_DATABASE_URL", &tdb.url)
+            .env("RUST_LOG", "error")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+    let file = |name: &str, content: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+
+    // the format by the extension
+    let csv = file("good.csv", "code,qty\nk1,1\nk2,2\n");
+    let (ok, out) = run(&["items", &csv]);
+    assert!(ok && out.contains("2 imported, 0 failed"), "{out}");
+    let ndjson = file("good.jsonl", "{\"code\":\"k3\"}\n");
+    let (ok, out) = run(&["items", &ndjson]);
+    assert!(ok && out.contains("1 imported, 0 failed"), "{out}");
+    // or as asked
+    let other = file("rows.txt", "{\"code\":\"k4\"}\n");
+    let (ok, out) = run(&["items", &other]);
+    assert!(!ok && out.contains("--format"), "{out}");
+    let (ok, out) = run(&["--format", "ndjson", "items", &other]);
+    assert!(ok && out.contains("1 imported, 0 failed"), "{out}");
+
+    // a failed row is printed, and fails the command
+    let bad = file("bad.csv", "code\nk5\nk1\n");
+    let (ok, out) = run(&["items", &bad]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("row 2: ") && out.contains("validation_not_unique"),
+        "{out}"
+    );
+    assert!(out.contains("1 imported, 1 failed"), "{out}");
+    let bad = file("bad2.csv", "code\nk6\nk1\n");
+    let (ok, out) = run(&["--atomic", "items", &bad]);
+    assert!(!ok && out.contains("0 imported, 1 failed"), "{out}");
+    assert_eq!(total(&app, &token, "").await, 5);
     tdb.drop_db().await;
 }

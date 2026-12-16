@@ -49,6 +49,9 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
 | PB | `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
 | PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
+| SB | `GET /api/collections/{collection}/aggregate` | Counts, sums, averages and extremes of the records the caller can list, grouped by fields and time spans (see [aggregates](#aggregates)) |
+| SB | `POST /api/collections/{collection}/import` | Load many records from CSV or NDJSON with `COPY` (superusers; see [bulk import](#bulk-import)) |
+| SB | `POST /api/collections/{collection}/refresh` | Run a materialized view's query again (superusers; see [materialized views](#materialized-views)) |
 | PB | `GET /api/collections/meta/scaffolds` | The defaults of each collection type, for the dashboard |
 | SB | `GET /api/collections/meta/oauth2-providers` | The OAuth2 providers the dashboard offers |
 | SB | `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
@@ -178,7 +181,8 @@ on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute
   by `POST /api/collections/{collection}/refresh` (superusers). Reads go on during a refresh and
   see the old rows until it is done.
 - Ids must be unique. Such a view can have [indexes](#indexes); rules work as for any view, and
-  like views it sends no realtime events.
+  like views it sends no realtime events. A change elsewhere that would take away a field one of
+  its indexes uses is refused: change the indexes first.
 - It is filled again when it is made again: when its query or indexes change, when any
   collection's fields change, and after a backup is restored. A slow query makes those slow.
 
@@ -207,7 +211,9 @@ it too.
 | `page`, `perPage` | pages of groups (30 by default, at most 1000); no total is counted |
 
 - A column is named after its field (`created`) or function and field (`sum_amount`), or `as` a
-  name. Times are UTC.
+  name; a group of a field called `count` needs `as` unless `aggregate` is given. Times are UTC.
+- Text is ordered byte by byte, as filters compare it, by `sort` and `min`/`max`. A total too
+  large for its type answers 400.
 - Sums, least and greatest of a `decimal` field are strings; `avg` is a double. Over no records,
   `count` is 0 and the others `null`.
 - Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
@@ -228,12 +234,13 @@ slonbase import-records posts posts.csv
 - **CSV** has a header naming fields. Lists (multiple select and relation), JSON and points are
   written as JSON in their cell. **NDJSON** has one record object per line.
 - Each row is checked as a new record is. `id` and the `created`/`updated` dates are kept when
-  given. Relations must point at records that exist or are earlier in the input.
+  given. Relations must point at records that exist or are earlier in the input; a row naming
+  one that fails, fails too. A row larger than 8 MB fails without being read.
 - Rows that fail are reported and the others are loaded; with `atomic=true` (`--atomic`) any
   failure loads nothing. The import is one transaction: nothing of a request that is cut off is
   kept.
-- No hooks or API rules run, and no realtime events are sent unless `realtime=true`
-  (`--realtime`).
+- No hooks or API rules run (there is no option to run hooks), and no realtime events are sent
+  unless `realtime=true` (`--realtime`).
 - Views, auth collections, system collections and file fields can't be imported into.
 
 ```json
@@ -241,7 +248,8 @@ slonbase import-records posts posts.csv
   "errors": [{ "row": 7, "data": { "code": { "code": "validation_not_unique", "message": "…" } } }] }
 ```
 
-`row` counts records from 1, without the CSV header; the first 1000 failures are listed.
+`row` counts records from 1, without the CSV header; all failures are counted and the 1000 with
+the lowest `row` are listed.
 
 ## Collections
 
@@ -279,10 +287,12 @@ and `tags-` removes from it; `views+` / `views-` add to / subtract from a number
 empty, and `code:autogenerate` (text fields only) sets it to the given value followed by a generated
 one.
 
-With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead:
-ids then sort by creation and keep the index compact. On the `id` field, PocketBase's default
-length and pattern are widened to hold them; ids already there stay as they are, and relations
-need no change. Ids made by one server process are strictly increasing; across processes they
+With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead,
+and `code:autogenerate` appends one: ids then sort by creation and keep the index compact. On
+the `id` field, PocketBase's default length (15) and pattern (`^[a-z0-9]+$`) are widened to
+hold them (36, `^[a-z0-9-]+$`); a length or pattern of the collection's own is kept, and refused
+if it can't hold a UUID. Ids already there stay as they are, and relations need no change. Ids
+made by one server process are strictly increasing; across processes they
 are ordered to the millisecond.
 
 **Auth collections** add the `password`, `tokenKey`, `email`, `emailVisibility` and `verified`
@@ -376,7 +386,10 @@ A `number` field is a double, which rounds money and integers beyond 2^53. Its `
   refused rather than rounded.
 - `amount+` and `amount-` add exactly.
 - Filters and rules compare exactly. A number written in a filter is a double, so quote one of
-  more than 15 digits: `total = "9007199254740993"`.
+  more than 15 digits: `total = "9007199254740993"`. A rule sees `@request.body.total` as the
+  number it is stored as (`null` and `""` as 0), however it was sent, and a value from the
+  request that isn't a number is treated as empty, as a missing value is (only `!=` holds for
+  it): neither is ever compared as text.
 - A view keeps the type of a column it selects as it is; computed columns, such as `sum()`, are
   doubles.
 - `precision` can be raised later. In JavaScript, a `bigint` beyond 2^53 is rounded by
@@ -392,7 +405,12 @@ case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its 
 and images are).
 
 Turning the option on rewrites the column and rebuilds its indexes; it is refused while a unique
-index covers values that differ only in case.
+index covers values that differ only in case. The id and an auth collection's `tokenKey` can't
+ignore case.
+
+The option is on `text` fields only. An `email` field compares as it is, so a unique index meant
+to ignore case uses `lower(field)` or `COLLATE NOCASE` (see [Indexes](#indexes)); an auth
+collection's own `email` already has one.
 
 ### Indexes
 
@@ -425,7 +443,9 @@ needs it there too). Only `btree` indexes can be unique.
 
 A unique index with `COLLATE NOCASE` refuses values that differ only in case, and an identity
 field with one signs in with any case, as in PocketBase. (slonbase folds every letter's case;
-PocketBase folds ASCII only.)
+PocketBase folds ASCII only.) A partial index does this only when its condition is
+`field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
+case, so the identity is matched exactly.
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
 

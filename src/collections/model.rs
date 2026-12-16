@@ -682,6 +682,13 @@ pub enum Storage {
     Json,
 }
 
+impl Storage {
+    /// A `bigint` or `decimal` number, whose values a float would round.
+    pub fn is_exact(self) -> bool {
+        matches!(self, Storage::Integer | Storage::Decimal)
+    }
+}
+
 impl Field {
     pub fn type_name(&self) -> &'static str {
         match self.kind {
@@ -704,6 +711,11 @@ impl Field {
 
     pub fn is_primary_key(&self) -> bool {
         matches!(&self.kind, FieldKind::Text(o) if o.primary_key)
+    }
+
+    /// Computed by PostgreSQL from its `generated` expression rather than written.
+    pub fn is_generated(&self) -> bool {
+        !self.generated.is_empty()
     }
 
     pub fn is_multi(&self) -> bool {
@@ -740,7 +752,6 @@ impl Field {
         }
     }
 
-    /// The PostgreSQL column definition (without the name).
     /// Whether the field ignores case (see [`TextOptions::case_insensitive`]).
     pub fn is_case_insensitive(&self) -> bool {
         matches!(&self.kind, FieldKind::Text(o) if o.case_insensitive)
@@ -754,12 +765,13 @@ impl Field {
         }
     }
 
+    /// The PostgreSQL column definition (without the name).
     pub fn column_type(&self) -> Cow<'static, str> {
         if self.is_primary_key() {
             return "TEXT PRIMARY KEY".into();
         }
         if self.is_case_insensitive() {
-            return "TEXT COLLATE _slonbase.case_insensitive NOT NULL DEFAULT ''".into();
+            return format!("TEXT COLLATE {CASE_COLLATION} NOT NULL DEFAULT ''").into();
         }
         if let FieldKind::Number(o) = &self.kind
             && self.storage() == Storage::Decimal
@@ -903,7 +915,7 @@ pub fn default_id_field() -> Field {
         kind: FieldKind::Text(TextOptions {
             min: 15,
             max: 15,
-            pattern: "^[a-z0-9]+$".into(),
+            pattern: crate::ids::DEFAULT_ID_PATTERN.into(),
             autogenerate_pattern: "[a-z0-9]{15}".into(),
             required: true,
             primary_key: true,
@@ -1003,5 +1015,15 @@ mod tests {
             "name": "x", "type": "nope"
         }));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn case_insensitive_columns_use_the_collation() {
+        let field: Field = serde_json::from_value(json!({
+            "name": "handle", "type": "text", "caseInsensitive": true
+        }))
+        .unwrap();
+        let collation = format!(" COLLATE {CASE_COLLATION} ");
+        assert!(field.column_type().contains(&collation));
     }
 }
