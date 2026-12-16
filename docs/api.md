@@ -260,7 +260,9 @@ needs it there too). Only `btree` indexes can be unique.
 
 A unique index with `COLLATE NOCASE` refuses values that differ only in case, and an identity
 field with one signs in with any case, as in PocketBase. (slonbase folds every letter's case;
-PocketBase folds ASCII only.)
+PocketBase folds ASCII only.) A partial index does this only when its condition is
+`field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
+case, so the identity is matched exactly.
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
 
