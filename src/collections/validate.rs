@@ -249,16 +249,10 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
     }
 
     // identity fields must be unique, otherwise a login could match several records
-    let unique_columns: Vec<String> = c
+    let indexes: Vec<Index> = c
         .indexes
         .iter()
         .filter_map(|raw| Index::parse(raw).ok())
-        .filter(|i| {
-            i.unique
-                && i.columns.len() == 1
-                && !matches!(i.columns[0].expression, Expression::Json(_))
-        })
-        .map(|i| i.columns[0].name.to_ascii_lowercase())
         .collect();
     if auth.password_auth.identity_fields.is_empty() && auth.password_auth.enabled {
         errors.add(
@@ -271,7 +265,7 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         let ok = match c.field(name) {
             Some(f) if f.name == FIELD_EMAIL => true,
             Some(f) if f.storage() == Storage::Text && !f.is_secret() => {
-                unique_columns.contains(&f.name.to_ascii_lowercase())
+                indexes.iter().any(|i| i.unique_on(&f.name).is_some())
             }
             _ => false,
         };
