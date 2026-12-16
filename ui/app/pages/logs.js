@@ -94,10 +94,11 @@ export function Logs() {
   useEffect(() => {
     setLoading(true);
     api
-      .get("/api/logs" + qs({ page, perPage: 50, sort: "-created", filter: combined }))
+      // no total: counting every matching log on each load takes longer as the logs grow
+      .get("/api/logs" + qs({ page, perPage: 50, sort: "-created", filter: combined, skipTotal: 1 }))
       .then((res) => {
         setItems((prev) => (page === 1 ? res.items : [...(prev || []), ...res.items]));
-        setMore(res.page < res.totalPages);
+        setMore(res.items.length === res.perPage);
       })
       .catch((err) => {
         toast.error(err);
