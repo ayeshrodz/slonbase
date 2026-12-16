@@ -1,5 +1,6 @@
 //! Collection and field definitions, (de)serialized in PocketBase's JSON format.
 
+use super::constraints::Constraint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -18,6 +19,7 @@ pub struct Collection {
     pub system: bool,
     pub fields: Vec<Field>,
     pub indexes: Vec<String>,
+    pub constraints: Vec<Constraint>,
     pub list_rule: Option<String>,
     pub view_rule: Option<String>,
     pub create_rule: Option<String>,
@@ -46,6 +48,8 @@ pub struct RawCollection {
     pub fields: Vec<Field>,
     #[serde(default)]
     pub indexes: Vec<String>,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
     #[serde(default)]
     pub list_rule: Option<String>,
     #[serde(default)]
@@ -89,6 +93,7 @@ impl TryFrom<RawCollection> for Collection {
             system: raw.system,
             fields: raw.fields,
             indexes: raw.indexes,
+            constraints: raw.constraints,
             list_rule: raw.list_rule,
             view_rule: raw.view_rule,
             create_rule: raw.create_rule,
@@ -121,6 +126,7 @@ impl From<Collection> for RawCollection {
             system: c.system,
             fields: c.fields,
             indexes: c.indexes,
+            constraints: c.constraints,
             list_rule: c.list_rule,
             view_rule: c.view_rule,
             create_rule: c.create_rule,
@@ -856,7 +862,11 @@ mod tests {
         assert!(collection.fields[2].is_multi());
         assert_eq!(collection.fields[2].storage(), Storage::Multi);
 
-        assert_eq!(serde_json::to_value(&collection).unwrap(), input);
+        // and `constraints`, which PocketBase ignores: always there, so that an update can
+        // empty it
+        let mut output = input;
+        output["constraints"] = json!([]);
+        assert_eq!(serde_json::to_value(&collection).unwrap(), output);
     }
 
     #[test]

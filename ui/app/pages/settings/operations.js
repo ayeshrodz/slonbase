@@ -197,7 +197,7 @@ export function Backups({ s }) {
     const ok = await confirmDialog({
       title: "Restore this backup?",
       message:
-        "Everything — collections, records, files, settings and images — is replaced with the backup. Everyone is signed out." +
+        "Everything — collections, records, files, settings and images — is replaced with the backup. Indexes, triggers, columns and other changes you made to collection tables in SQL are not kept. Everyone is signed out." +
         (offline ? " It's encrypted for an offline key: pick its identity file next. The file is used for this restore only, and never stored." : ""),
       confirm: offline ? "Pick the identity file" : "Restore",
       danger: true,

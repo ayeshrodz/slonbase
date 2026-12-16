@@ -112,6 +112,26 @@ def main():
     check(f"{major}.{minor + 1}  " in read(tmp, "packaging/supported-lines.txt"),
           f"the new line is supported: {read(tmp, 'packaging/supported-lines.txt')}")
     check(nxt in read(tmp, "docs/installation.md"), f"the pins move to {nxt}: {out}")
+    lines = read(tmp, "packaging/supported-lines.txt")
+    check(f"\n{major}.{minor}  " not in lines, f"the new minor replaces the previous line: {lines}")
+    check(f"| {major}.{minor}.x and older | ❌ |" in read(tmp, "SECURITY.md"),
+          "SECURITY.md no longer supports the previous minor")
+
+    # a new major leaves the previous major's line three months, then a minor of it keeps that
+    tmp = copy()
+    run(tmp, f"{major + 1}.0.0", date="2027-01-31")
+    lines = read(tmp, "packaging/supported-lines.txt")
+    check(f"\n{major + 1}.0  -" in lines and f"\n{major}.{minor}  2027-04-30" in lines,
+          f"the previous major's line ends three months later: {lines}")
+    check(f"| {major}.{minor}.x | ✅ until April 30, 2027, three months after {major + 1}.0.0 |"
+          in read(tmp, "SECURITY.md"), "SECURITY.md gives the previous major's end date")
+    (tmp / "CHANGELOG.md").write_text(read(tmp, "CHANGELOG.md").replace(
+        "## [Unreleased]\n", "## [Unreleased]\n\n### Added\n\n- A feature.\n", 1))
+    run(tmp, f"{major + 1}.1.0", date="2027-02-15")
+    lines = read(tmp, "packaging/supported-lines.txt")
+    check(f"\n{major + 1}.1  -" in lines and f"\n{major + 1}.0  " not in lines
+          and f"\n{major}.{minor}  2027-04-30" in lines,
+          f"a minor of the new major keeps the previous major's end date: {lines}")
 
     # examples of a candidate in the pinned docs stay as written through the releases after it
     tmp = copy()
