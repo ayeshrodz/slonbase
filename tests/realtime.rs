@@ -2277,3 +2277,46 @@ async fn custom_topics_reach_those_their_rule_lets_in() {
     drop(client);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_collection_called_custom_keeps_its_record_topics() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let topics = json!({ "realtime": { "topics": [{ "name": "*", "rule": "" }] } });
+    as_admin(&app, &admin, "PATCH", "/api/settings", Some(topics)).await;
+    let custom = json!({
+        "name": "custom", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(custom)).await;
+    let uri = "/api/collections/custom/records";
+    let made = as_admin(&app, &admin, "POST", uri, Some(json!({ "title": "a" }))).await;
+    let id = made["id"].as_str().unwrap().to_string();
+
+    let mut stream = Stream::open(&app).await;
+    let record_topic = format!("custom/{id}");
+    subscribe(&app, None, &stream.client_id, &[&record_topic]).await;
+
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    client
+        .execute(
+            "SELECT _slonbase.publish($1, '{\"not\": \"a record\"}')",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    stream.expect_none().await;
+
+    // the record's own changes still arrive
+    let uri = format!("/api/collections/custom/records/{id}");
+    as_admin(&app, &admin, "PATCH", &uri, Some(json!({ "title": "b" }))).await;
+    let (event, data) = stream.expect().await;
+    assert_eq!(event, record_topic);
+    assert_eq!(data["action"], "update", "{data}");
+    assert_eq!(data["record"]["title"], "b", "{data}");
+    drop(client);
+    tdb.drop_db().await;
+}

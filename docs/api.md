@@ -145,7 +145,8 @@ $app.publish("room-1", { typing: "ann" })
 A message is sent when the transaction that published it commits, to the subscribers on every
 instance, and not at all if it is rolled back. A name is up to 100 letters, digits, `_`, `.`,
 `:` or `-`, and a message at most 64 KiB of JSON. Messages are not kept for clients that are not
-connected.
+connected. While there is a collection called `custom`, its record topics keep `custom/<id>` and
+nothing published is sent.
 
 Who receives a topic is set in **Settings → Security → Realtime topics**, or by the settings API:
 

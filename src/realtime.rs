@@ -1142,22 +1142,23 @@ struct Target {
     topic: Topic,
 }
 
-/// The messages of a change for every subscriber allowed to see it (sent with [`send`]).
 /// A published message for the subscribers of its topic who may receive it.
 async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<(Target, Message)> {
     let Some(name) = message.get("topic").and_then(Value::as_str) else {
         return Vec::new();
     };
-    let path = format!("{}{name}", crate::topics::PREFIX);
+    // a collection of that name keeps its record topics
+    if core.registry().get(crate::topics::COLLECTION).is_some() {
+        return Vec::new();
+    }
     let mut targets = Vec::new();
     for (client_id, client) in core.realtime.snapshot() {
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
         for topic in &subscriptions.topics {
-            let topic_path = topic
-                .raw
-                .split_once('?')
-                .map_or(topic.raw.as_str(), |p| p.0);
-            if topic_path == path && !topic.since.saw(xid) {
+            if topic.collection == crate::topics::COLLECTION
+                && topic.record_id.as_deref() == Some(name)
+                && !topic.since.saw(xid)
+            {
                 targets.push(Target {
                     client_id: client_id.clone(),
                     client: client.clone(),
@@ -1221,6 +1222,7 @@ async fn may_receive(
     Ok(row.is_some())
 }
 
+/// The messages of a change for every subscriber allowed to see it (sent with [`send`]).
 async fn prepare(
     core: &Arc<Core>,
     collection_id: &str,
