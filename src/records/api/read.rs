@@ -40,14 +40,21 @@ pub async fn list(
     if let Some(rule) = rule_sql(&c, RuleAction::List, &auth, &request, &mut params)? {
         conditions.push(rule);
     }
-    if let Some(filter) = query.get("filter").filter(|f| !f.trim().is_empty()) {
+    // (parsed once: the sort reads its fts() calls for @rank)
+    let filter = query
+        .get("filter")
+        .filter(|f| !f.trim().is_empty())
+        .map(|f| crate::filter::parse(f))
+        .transpose()
+        .map_err(bad_filter)?;
+    if let Some(filter) = &filter {
         let scope = Scope {
             collection: &c,
             alias: ALIAS,
             request: &request,
             allow_hidden: superuser,
         };
-        conditions.push(to_sql(filter, &scope, &mut params).map_err(bad_filter)?);
+        conditions.push(compile(filter, &scope, &mut params).map_err(bad_filter)?);
     }
     let where_sql = if conditions.is_empty() {
         "TRUE".to_string()
@@ -55,9 +62,9 @@ pub async fn list(
         conditions.join(" AND ")
     };
     // the count only uses the WHERE parameters (unused ones would fail to prepare)
-    let count_params = params.clone();
+    let count_params = params;
     let sort = query.get("sort").map(String::as_str).unwrap_or_default();
-    let order = sort_keys(
+    let (order, mut params) = sort_keys(
         sort,
         &Scope {
             collection: &c,
@@ -65,11 +72,8 @@ pub async fn list(
             request: &request,
             allow_hidden: superuser,
         },
-        &mut params,
-        query
-            .get("filter")
-            .and_then(|f| crate::filter::parse(f).ok())
-            .as_ref(),
+        &count_params,
+        filter.as_ref(),
     )
     .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}.")))?;
 

@@ -242,16 +242,10 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
     }
 
     // identity fields must be unique, otherwise a login could match several records
-    let unique_columns: Vec<String> = c
+    let indexes: Vec<Index> = c
         .indexes
         .iter()
         .filter_map(|raw| Index::parse(raw).ok())
-        .filter(|i| {
-            i.unique
-                && i.columns.len() == 1
-                && !matches!(i.columns[0].expression, Expression::Json(_))
-        })
-        .map(|i| i.columns[0].name.to_ascii_lowercase())
         .collect();
     if auth.password_auth.identity_fields.is_empty() && auth.password_auth.enabled {
         errors.add(
@@ -264,7 +258,7 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         let ok = match c.field(name) {
             Some(f) if f.name == FIELD_EMAIL => true,
             Some(f) if f.storage() == Storage::Text && !f.is_secret() => {
-                unique_columns.contains(&f.name.to_ascii_lowercase())
+                indexes.iter().any(|i| i.unique_on(&f.name).is_some())
             }
             _ => false,
         };
@@ -829,6 +823,9 @@ fn prepare_indexes(
     errors: &mut Errors,
 ) {
     let mut names = HashSet::new();
+    // the fields of each fts() index: fts() finds an index by its fields, so a second one over
+    // the same fields (in another language) would never be searched
+    let mut searched = HashSet::new();
     let mut canonical = Vec::with_capacity(c.indexes.len());
 
     for (i, raw) in c.indexes.iter().enumerate() {
@@ -899,6 +896,23 @@ fn prepare_indexes(
                     errors.invalid(&path, format!("Unknown column {column:?}."));
                     ok = false;
                 }
+            }
+        }
+        if ok
+            && let Some(IndexColumn {
+                name,
+                expression: Expression::Search { rest, .. },
+                ..
+            }) = index.columns.first()
+        {
+            let mut fields: Vec<String> = std::iter::once(name)
+                .chain(rest)
+                .map(|f| f.to_lowercase())
+                .collect();
+            fields.sort_unstable();
+            if !searched.insert(fields) {
+                errors.invalid(&path, "Only one fts() index can cover a set of fields.");
+                ok = false;
             }
         }
         if ok {

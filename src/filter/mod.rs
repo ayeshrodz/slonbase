@@ -5,7 +5,10 @@ pub mod compile;
 pub mod parser;
 pub mod sort;
 
-pub use compile::{CompileError, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
+pub use compile::{
+    CompileError, Params, RequestContext, RequestInfo, Scope, compile, json_key, json_text,
+    quote_ident,
+};
 pub use parser::{Expr, ParseError, parse, parse_with_params};
 pub use sort::{SortKey, compile_sort, sort_keys};
 

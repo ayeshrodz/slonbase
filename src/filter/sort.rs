@@ -61,25 +61,28 @@ impl SortKey {
 /// pagination is stable even when the sorted values repeat.
 ///
 /// A dotted name (`meta.price`, `author.name`) sorts by a path, and may add parameters for the
-/// rules of the collections it goes through. `@rank` orders by how well a record matches the
-/// `fts()` calls of `filter`.
+/// rules of the collections it goes through. So the sort comes with the parameters of a query
+/// that uses it: `params` (the WHERE clause's) and its own. `params` is left as it is, for a
+/// count of the same rows, which must not get parameters it doesn't use. `@rank` orders by how
+/// well a record matches the `fts()` calls of `filter`.
 pub fn compile_sort(
     raw: &str,
     scope: &Scope,
-    params: &mut Params,
+    params: &Params,
     filter: Option<&Expr>,
-) -> Result<Vec<String>, CompileError> {
-    let keys = sort_keys(raw, scope, params, filter)?;
-    Ok(keys.iter().map(SortKey::order_by).collect())
+) -> Result<(Vec<String>, Params), CompileError> {
+    let (keys, params) = sort_keys(raw, scope, params, filter)?;
+    Ok((keys.iter().map(SortKey::order_by).collect(), params))
 }
 
 /// [`compile_sort`], with what each item orders by.
 pub fn sort_keys(
     raw: &str,
     scope: &Scope,
-    params: &mut Params,
+    params: &Params,
     filter: Option<&Expr>,
-) -> Result<Vec<SortKey>, CompileError> {
+) -> Result<(Vec<SortKey>, Params), CompileError> {
+    let mut params = params.clone();
     let (collection, alias, allow_hidden) = (scope.collection, scope.alias, scope.allow_hidden);
     let mut items = Vec::new();
     let mut by_row = false;
@@ -99,14 +102,7 @@ pub fn sort_keys(
                 random: true,
                 ..SortKey::new("random()".to_string(), false, false)
             },
-            "@rank" => {
-                let Some(filter) = filter else {
-                    return Err(CompileError(
-                        "sorting by @rank needs an fts() in the filter".into(),
-                    ));
-                };
-                SortKey::new(search_rank(scope, params, filter)?, desc, false)
-            }
+            "@rank" => SortKey::new(search_rank(scope, &mut params, filter)?, desc, false),
             "@rowid" => {
                 by_row = true;
                 SortKey::new(
@@ -117,7 +113,7 @@ pub fn sort_keys(
             }
             // (empty values first ascending, as PocketBase sorts them)
             _ if name.contains('.') => {
-                SortKey::new(sort_value(scope, params, name)?, desc, true).nulls_smallest()
+                SortKey::new(sort_value(scope, &mut params, name)?, desc, true).nulls_smallest()
             }
             _ => {
                 let field = collection
@@ -151,7 +147,7 @@ pub fn sort_keys(
             false,
         ));
     }
-    Ok(items)
+    Ok((items, params))
 }
 
 #[cfg(test)]
@@ -168,7 +164,7 @@ mod tests {
             request: &request,
             allow_hidden,
         };
-        compile_sort(raw, &scope, &mut Params::default(), None)
+        compile_sort(raw, &scope, &Params::default(), None).map(|(order, _)| order)
     }
 
     #[test]
@@ -204,7 +200,12 @@ mod tests {
         );
         assert_eq!(
             sorted("-meta.price", &c, true).unwrap()[0],
-            r#"(t."meta" #> '{price}'::text[]) DESC NULLS LAST"#
+            r#"(t."meta" #> '{"price"}'::text[]) DESC NULLS LAST"#
+        );
+        // a key named `null` is a key, not a NULL element of the path
+        assert_eq!(
+            sorted("meta.null", &c, true).unwrap()[0],
+            r#"(t."meta" #> '{"null"}'::text[]) ASC NULLS FIRST"#
         );
         assert!(sorted("secret.x", &c, false).is_err());
         assert!(sorted("title.x", &c, true).is_err());

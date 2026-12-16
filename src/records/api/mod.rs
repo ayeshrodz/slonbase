@@ -37,7 +37,7 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestContext, RequestInfo, Scope, quote_ident, to_sql};
+use crate::filter::{Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
 use crate::realtime::Action;
 use crate::validation::Errors;
