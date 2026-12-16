@@ -155,7 +155,7 @@ async fn upserts_match_on_exact_numbers() {
             "updateRule": "",
             "fields": [
                 { "name": "ean", "type": "number", "storage": "bigint" },
-                { "name": "weight", "type": "number", "storage": "decimal", "scale": 2 },
+                { "name": "weight", "type": "number", "storage": "decimal", "precision": 10, "scale": 2 },
                 { "name": "note", "type": "text" },
             ],
             "indexes": [
