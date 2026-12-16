@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::collections::model::FIELD_EMAIL;
+use crate::filter::to_sql;
 
 pub async fn history(
     State(app): State<Arc<App>>,
