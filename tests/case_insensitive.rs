@@ -380,3 +380,53 @@ async fn constraints_read_the_field_as_it_compares() {
     assert_eq!(status, StatusCode::OK, "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn upserts_match_a_key_whatever_its_case() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let mut collection = accounts(true);
+    collection["createRule"] = json!("");
+    collection["updateRule"] = json!("");
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(collection)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let put = async |handle: &str, code: &str| {
+        let body = json!({ "handle": handle, "code": code });
+        let uri = "/api/collections/accounts/records?onConflict=handle";
+        request(&app, "PUT", uri, &[], Some(body)).await
+    };
+    let all = async || filtered(&app, "").await;
+
+    let (status, first) = put("Ann", "a").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, res) = put("ANN", "b").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["id"], first["id"], "{res}");
+    assert_eq!(res["code"], "b");
+    // (updated, so it has the body's spelling)
+    assert_eq!(names(&all().await), ["ANN"]);
+
+    // at once, in different cases: one record
+    let mut set = tokio::task::JoinSet::new();
+    for (i, handle) in ["bob", "BOB", "Bob", "bOB"]
+        .into_iter()
+        .cycle()
+        .take(8)
+        .enumerate()
+    {
+        let app = app.clone();
+        set.spawn(async move {
+            let body = json!({ "handle": handle, "code": i.to_string() });
+            let uri = "/api/collections/accounts/records?onConflict=handle";
+            request(&app, "PUT", uri, &[], Some(body)).await
+        });
+    }
+    while let Some(done) = set.join_next().await {
+        let (status, res) = done.unwrap();
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    assert_eq!(all().await["totalItems"], 2);
+    tdb.drop_db().await;
+}

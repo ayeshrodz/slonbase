@@ -486,9 +486,10 @@ PUT /api/collections/products/records?onConflict=sku
 ```
 
 - The fields must be exactly those of a unique index (`onConflict=shop,code`), of text or number
-  type; a `COLLATE NOCASE` index matches in any case. A partial index counts only if its
-  condition is `field != ''` on one of them. Hidden fields are for superusers only. An index
-  covers each field once: one on `(a, lower(a))` isn't a key of `a,b`.
+  type; a `COLLATE NOCASE` index, or one on a [case-insensitive](#case-insensitive-text)
+  field, matches in any case. A partial index counts only if its condition is `field != ''` on
+  one of them. Hidden fields are for superusers only. An index covers each field once: one on
+  `(a, lower(a))` isn't a key of `a,b`.
 - On an auth collection, `onConflict=email` matches the email in any case. A record whose email
   the caller may not see (not theirs, not `emailVisibility`, not one they manage) counts as
   absent, as it does in a filter.

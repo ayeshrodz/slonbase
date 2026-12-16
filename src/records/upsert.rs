@@ -128,6 +128,9 @@ impl<'a> ConflictKey<'a> {
         let mut conditions = Vec::new();
         let mut seen = vec![c.id.clone()];
         for (field, nocase) in &self.fields {
+            // a case-insensitive field's own collation compares, but the lock is on one case
+            let collated = field.is_case_insensitive();
+            let nocase = *nocase || collated;
             let value = body.get(&field.name);
             // a number is written as its `f64`, so `12`, `12.0` and `"12 "` lock the same key
             // (and `-0` the key of `0`)
@@ -149,7 +152,7 @@ impl<'a> ConflictKey<'a> {
                     field.name
                 ))
             })?;
-            seen.push(if *nocase {
+            seen.push(if nocase {
                 value.to_lowercase()
             } else {
                 value.clone()
@@ -158,6 +161,7 @@ impl<'a> ConflictKey<'a> {
             let param = params.push(value);
             conditions.push(match (field.storage(), nocase) {
                 (Storage::Number, _) => format!("{column} = ({param})::double precision"),
+                _ if collated => format!("{column} = {param}"),
                 (_, true) => format!("lower({column}) = lower({param})"),
                 (_, false) => format!("{column} = {param}"),
             });
@@ -284,6 +288,26 @@ mod tests {
         }
         assert_ne!(lock(json!(12.5)), twelve);
         assert_eq!(lock(json!(-0.0)), lock(json!(0)));
+    }
+
+    #[test]
+    fn values_of_a_case_insensitive_field_take_one_lock() {
+        let c: Collection = serde_json::from_value(json!({
+            "id": "c1", "name": "items", "type": "base",
+            "fields": [
+                { "name": "id", "type": "text", "primaryKey": true },
+                { "name": "a", "type": "text", "caseInsensitive": true },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX i_a ON items (a)"],
+        }))
+        .unwrap();
+        let key = ConflictKey::parse(&c, "a", false).unwrap();
+        let lock = |a: &str| {
+            let body = json!({ "a": a });
+            key.values(&c, body.as_object().unwrap()).unwrap().lock
+        };
+        assert_eq!(lock("Ann"), lock("ANN"));
+        assert_ne!(lock("Ann"), lock("Anne"));
     }
 
     #[test]
