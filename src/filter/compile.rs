@@ -505,8 +505,13 @@ impl Compiler<'_, '_> {
             }
             _ => return fail("jsonContains() takes its value as a JSON literal"),
         };
-        if serde_json::from_str::<Value>(&wanted).is_err() {
-            return fail(format!("jsonContains(): {wanted:?} is not JSON"));
+        match serde_json::from_str::<Value>(&wanted) {
+            Err(_) => return fail(format!("jsonContains(): {wanted:?} is not JSON")),
+            // (which `jsonb` refuses)
+            Ok(value) if holds_nul(&value) => {
+                return fail("jsonContains() can't take the character U+0000");
+            }
+            Ok(_) => {}
         }
         let wanted = self.params.push(wanted);
         Ok(condition(format!("({target} @> ({wanted})::jsonb)")))
@@ -1726,6 +1731,16 @@ fn condition(sql: String) -> Val {
         sql,
         ty: Ty::Bool,
         nullable: true,
+    }
+}
+
+/// Whether a JSON value has U+0000 in one of its strings or keys.
+fn holds_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(holds_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+        _ => false,
     }
 }
 

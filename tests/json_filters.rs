@@ -180,6 +180,12 @@ async fn bad_json_functions_are_refused() {
         "jsonPath(meta, '$.a ?? (') = true",
         "jsonPath(meta, '@.a') = true",
         "jsonPath(meta, '$other') = true",
+        // PostgreSQL's text can't hold U+0000
+        r#"jsonContains(meta, '"\u0000"') = true"#,
+        r#"jsonContains(meta, '{"tags":["\u0000"]}') = true"#,
+        r#"jsonContains(meta, '{"\u0000":1}') = true"#,
+        r#"jsonPath(meta, '$.tags[*] ? (@ == "\u0000")') = true"#,
+        r#"jsonPath(meta, '$.tags[*] ? (@ == "\x00")') = true"#,
     ] {
         let uri = format!("/api/collections/items/records?filter={}", encode(filter));
         let (status, res) = request(&app, "GET", &uri, &[], None).await;
@@ -226,6 +232,44 @@ async fn bad_json_functions_are_refused() {
     assert_eq!(status, StatusCode::OK, "{res}");
     let (_, res) = request(&app, "GET", "/api/collections/items/records", &[], None).await;
     assert_eq!(names(&res), ["nine"]);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn other_positionless_errors_stay_internal() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    seed(&app, &token).await;
+    // a syntax error and a regular expression error without a position, which aren't about a
+    // jsonPath()
+    for (name, column) in [
+        (
+            "tsquery",
+            "to_tsquery(CASE WHEN name = 'nine' THEN '&' ELSE 'a' END)::text",
+        ),
+        (
+            "regex",
+            "(name ~ CASE WHEN name = 'nine' THEN '(' ELSE 'a' END)::text",
+        ),
+    ] {
+        create(
+            &app,
+            &token,
+            "/api/collections",
+            json!({
+                "name": name,
+                "type": "view",
+                "viewQuery": format!("SELECT id, {column} AS q FROM items"),
+            }),
+        )
+        .await;
+        let uri = format!("/api/collections/{name}/records");
+        let (status, res) = admin(&app, &token, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}: {res}");
+    }
     tdb.drop_db().await;
 }
 
