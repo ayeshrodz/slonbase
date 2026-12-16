@@ -240,12 +240,24 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         ));
     }
 
-    // constraints go before the columns they read do, and come back after the changes
+    // constraints go before the columns they read do, and come back after the changes; making
+    // a generated column again drops the constraints that read it
+    let regenerated = regenerated(old, new);
     let old_constraints = constraint_definitions(old);
     let new_constraints = constraint_definitions(new);
+    let reads_remade = |name: &str| {
+        new.constraints
+            .iter()
+            .find(|c| c.name == name)
+            .is_some_and(|c| {
+                c.fields()
+                    .iter()
+                    .any(|f| regenerated.iter().any(|r| r.name == *f))
+            })
+    };
     for (name, _) in old_constraints
         .iter()
-        .filter(|c| !new_constraints.contains(c))
+        .filter(|c| !new_constraints.contains(c) || reads_remade(&c.0))
     {
         statements.push(format!(
             "ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {}",
@@ -267,7 +279,6 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
 
     // generated columns go before the columns they read change; those to be made again, and
     // those removed
-    let regenerated = regenerated(old, new);
     for field in &old.fields {
         let goes = match new.field_by_id(&field.id) {
             Some(kept) => regenerated.iter().any(|f| f.id == kept.id),
@@ -425,7 +436,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     }
     for (name, sql) in new_constraints
         .iter()
-        .filter(|c| !old_constraints.contains(c))
+        .filter(|c| !old_constraints.contains(c) || reads_remade(&c.0))
     {
         statements.push(add_constraint(&table, name, sql));
     }
@@ -598,5 +609,35 @@ mod tests {
                  (numrange(\"start\"::numeric, \"until\"::numeric) WITH &&)",
             ]
         );
+    }
+
+    #[test]
+    fn constraints_on_a_remade_generated_column_come_back() {
+        let bookings = |nights: &str| {
+            collection(json!({
+                "id": "pbc_1",
+                "name": "bookings",
+                "fields": [
+                    default_id_field(),
+                    { "id": "a", "name": "start", "type": "number" },
+                    { "id": "b", "name": "end", "type": "number", "generated": nights },
+                    { "id": "c", "name": "note", "type": "text" }
+                ],
+                "constraints": [
+                    { "name": "ends_later", "type": "check", "expression": "end > start" },
+                    { "name": "noted", "type": "check", "expression": "note != ''" }
+                ]
+            }))
+        };
+        let sql = update(&bookings("start + 1"), &bookings("start + 2"));
+        let drop = "ALTER TABLE slonbase.\"bookings\" DROP CONSTRAINT IF EXISTS \"ends_later\"";
+        let add = "ALTER TABLE slonbase.\"bookings\" ADD CONSTRAINT \"ends_later\" \
+                   CHECK ((\"end\" > \"start\"))";
+        let position = |s: &str| sql.iter().position(|q| q == s);
+        let remade = sql.iter().position(|q| q.contains("ADD COLUMN \"end\""));
+        assert!(position(drop).is_some(), "{sql:?}");
+        assert!(position(add) > remade && remade.is_some(), "{sql:?}");
+        // a constraint that doesn't read the column is left alone
+        assert!(!sql.iter().any(|q| q.contains("\"noted\"")), "{sql:?}");
     }
 }
