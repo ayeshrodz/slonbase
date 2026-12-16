@@ -332,9 +332,33 @@ async fn apply_one(
         Change::Update { old, new } => schema::update(old, new),
         Change::Delete(c) => schema::drop(c),
     };
+    // what a change of the collection does to its rows is not a change of its records
+    tx.batch_execute("SET LOCAL slonbase.history = off").await?;
     for statement in &statements {
         tracing::debug!(%statement, "collection DDL");
         tx.batch_execute(statement).await?;
+    }
+    if let Change::Update { old, new } = change
+        && let Some(statement) = schema::history_fields(old, new)
+    {
+        tx.batch_execute(&statement).await?;
+    }
+    tx.batch_execute("SET LOCAL slonbase.history = on").await?;
+    // turning history on marks where what others may read starts: what was kept before, while it
+    // was off, can belong to a deleted record whose id was used again
+    let started = match change {
+        Change::Create(c) => c.history.as_ref().map(|_| &c.id),
+        Change::Update { old, new } if old.history.is_none() => {
+            new.history.as_ref().map(|_| &new.id)
+        }
+        _ => None,
+    };
+    if let Some(id) = started {
+        tx.execute(
+            "INSERT INTO _slonbase.history (collection_id, record_id, action) VALUES ($1, '', 'start')",
+            &[id],
+        )
+        .await?;
     }
 
     match change {
@@ -349,6 +373,11 @@ async fn apply_one(
         Change::Delete(c) => {
             tx.execute("DELETE FROM _slonbase.collections WHERE id = $1", &[&c.id])
                 .await?;
+            tx.execute(
+                "DELETE FROM _slonbase.history WHERE collection_id = $1",
+                &[&c.id],
+            )
+            .await?;
             // OTPs and MFA sessions go with the collection (foreign keys); linked accounts
             // are rows of a collection
             tx.execute(

@@ -1,5 +1,5 @@
-//! What made a change, when an automation did: the automations a chain of changes went
-//! through.
+//! What made a change: the automations a chain of changes went through, and who asked for it
+//! (kept in a collection's history, as `slonbase.actor`).
 //!
 //! An automation that runs when a record changes can change records itself, and so start
 //! automations, itself included. So that this ends, what an automation's run writes is marked
@@ -16,15 +16,24 @@
 use std::cell::RefCell;
 use std::future::Future;
 
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+use serde_json::json;
+
+use crate::auth::RequestAuth;
+
 /// The most automations a chain of changes goes through.
 pub const MAX_DEPTH: usize = 3;
 
 tokio::task_local! {
     static CHAIN: String;
+    static ACTOR: RefCell<Option<String>>;
 }
 
 thread_local! {
     static THREAD_CHAIN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static THREAD_ACTOR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// The chain of what is running here, if an automation started it: automation ids, comma
@@ -47,6 +56,44 @@ pub fn set_thread(chain: Option<String>) {
     THREAD_CHAIN.with(|slot| *slot.borrow_mut() = chain);
 }
 
+/// Who the request this is part of signed in as (JSON), if it did.
+pub fn actor() -> Option<String> {
+    ACTOR
+        .try_with(|actor| actor.borrow().clone())
+        .ok()
+        .flatten()
+        .or_else(|| THREAD_ACTOR.with(|actor| actor.borrow().clone()))
+}
+
+/// Runs `work` for `actor` (who may also be told later, by [`signed_in`]).
+pub async fn scope_actor<F: Future>(actor: Option<String>, work: F) -> F::Output {
+    ACTOR.scope(RefCell::new(actor), work).await
+}
+
+/// [`set_thread`], for the actor.
+pub fn set_thread_actor(actor: Option<String>) {
+    THREAD_ACTOR.with(|slot| *slot.borrow_mut() = actor);
+}
+
+/// Notes who the running request signed in as.
+pub fn signed_in(auth: &RequestAuth) {
+    let actor = if let Some(key) = &auth.credential.api_key {
+        json!({ "type": "apiKey", "id": key })
+    } else if let Some(superuser) = &auth.superuser {
+        json!({ "type": "superuser", "id": superuser.str("id") })
+    } else if let Some(record) = &auth.record {
+        json!({ "type": "record", "collectionId": record.collection.id, "id": record.str("id") })
+    } else {
+        return;
+    };
+    let _ = ACTOR.try_with(|slot| *slot.borrow_mut() = Some(actor.to_string()));
+}
+
+/// Gives each request a place for who it signed in as.
+pub async fn layer(request: Request, next: Next) -> Response {
+    scope_actor(None, next.run(request)).await
+}
+
 /// `chain` with `automation` added.
 pub fn extended(chain: Option<&str>, automation: &str) -> String {
     match chain.filter(|c| !c.is_empty()) {
@@ -65,13 +112,17 @@ pub fn may_start(chain: Option<&str>, automation: &str) -> bool {
     ids.len() < MAX_DEPTH && !ids.contains(&automation)
 }
 
-/// Marks the transaction with the chain of what is running, when there is one. Called where a
-/// transaction that writes records begins.
+/// Marks the transaction with the chain of what is running and who asked for it, when there is
+/// one. Called where a transaction that writes records begins.
 pub async fn mark<C: deadpool_postgres::GenericClient>(
     tx: &C,
 ) -> Result<(), tokio_postgres::Error> {
     if let Some(chain) = current() {
         tx.execute("SELECT set_config('slonbase.origin', $1, true)", &[&chain])
+            .await?;
+    }
+    if let Some(actor) = actor() {
+        tx.execute("SELECT set_config('slonbase.actor', $1, true)", &[&actor])
             .await?;
     }
     Ok(())

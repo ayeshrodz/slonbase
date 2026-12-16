@@ -45,12 +45,14 @@ use crate::validation::Errors;
 
 mod aggregate;
 mod cascade;
+mod history;
 mod hooks;
 mod read;
 mod write;
 
 pub use aggregate::aggregate;
 use cascade::*;
+pub use history::history;
 use hooks::*;
 pub use read::*;
 pub(crate) use write::*;
@@ -58,6 +60,20 @@ pub(crate) use write::*;
 const DEFAULT_PER_PAGE: i64 = 30;
 const MAX_PER_PAGE: i64 = 1000;
 const MAX_CASCADE_DEPTH: usize = 32;
+
+/// A list's `page` and `perPage` (from 1, at most [`MAX_PER_PAGE`]).
+fn paging(query: &HashMap<String, String>) -> (i64, i64) {
+    let number = |name: &str| {
+        query
+            .get(name)
+            .and_then(|p| p.parse::<i64>().ok())
+            .filter(|p| *p >= 1)
+    };
+    let per_page = number("perPage")
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .min(MAX_PER_PAGE);
+    (number("page").unwrap_or(1), per_page)
+}
 
 pub(crate) fn find_collection(
     registry: &Registry,
@@ -140,17 +156,7 @@ fn listing(
     auth: &RequestAuth,
     request: &RequestInfo,
 ) -> Result<Listing, ApiError> {
-    let number = |name: &str| {
-        query
-            .get(name)
-            .and_then(|p| p.parse::<i64>().ok())
-            .filter(|p| *p >= 1)
-    };
-    let page = number("page").unwrap_or(1);
-    let per_page = number("perPage")
-        .unwrap_or(DEFAULT_PER_PAGE)
-        .min(MAX_PER_PAGE);
-
+    let (page, per_page) = paging(query);
     let mut params = Params::default();
     let mut conditions = Vec::new();
     if let Some(rule) = rule_sql(c, RuleAction::List, auth, request, &mut params)? {
@@ -453,7 +459,12 @@ fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) 
         && c.auth_options()
             .and_then(|a| a.manage_rule.as_deref())
             .is_some_and(|r| !r.trim().is_empty());
-    !rule_checked && !manager_checked && !core.hooks.on_record_create_execute.has_handlers(Some(c))
+    // (who made a change is told to the database for the transaction: history needs one)
+    let recorded = c.history.is_some() && crate::origin::actor().is_some();
+    !rule_checked
+        && !manager_checked
+        && !recorded
+        && !core.hooks.on_record_create_execute.has_handlers(Some(c))
 }
 
 /// `PATCH /api/collections/{collection}/records/{id}`
@@ -706,6 +717,7 @@ pub async fn truncate(
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
     let tx = client.transaction().await.map_err(db_error)?;
+    crate::origin::mark(&tx).await.map_err(db_error)?;
     // every row of the collection is locked and deleted, however many there are
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await

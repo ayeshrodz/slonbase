@@ -290,6 +290,10 @@ fn app_router(app: Arc<App>) -> Router {
                 .layer(upload_limit()),
         )
         .route(
+            "/api/collections/{collection}/records/{id}/history",
+            get(records::api::history),
+        )
+        .route(
             "/api/collections/{collection}/aggregate",
             get(records::api::aggregate),
         )
@@ -338,6 +342,7 @@ fn app_router(app: Arc<App>) -> Router {
         ))
         // the `fields` parameter, on every JSON answer (routerUse ones included)
         .layer(axum::middleware::from_fn(crate::picker::layer))
+        .layer(axum::middleware::from_fn(crate::origin::layer))
         // JSON answers gzipped, but never those that carry secrets
         .layer(axum::middleware::from_fn_with_state(
             app.config().effective.server.compression,

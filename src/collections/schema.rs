@@ -89,23 +89,65 @@ fn reads_any(index: &Index, fields: &[&Field]) -> bool {
 /// (left out of events) and its date columns (formatted as the API sends them).
 pub fn realtime_trigger(c: &Collection) -> String {
     let columns = trigger_columns(c);
-    let array = |names: &[&str]| {
-        let items: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-        format!("'{{{}}}'", items.join(",").replace('\'', "''"))
-    };
     let decimals = if columns.decimals.is_empty() {
         String::new()
     } else {
-        format!(", {}", array(&columns.decimals))
+        format!(", {}", array_literal(&columns.decimals))
     };
     format!(
         "CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE ON {} \
          FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {}{decimals})",
         table_ref(&c.name),
         c.id.replace('\'', "''"),
-        array(&columns.secrets),
-        array(&columns.dates)
+        array_literal(&columns.secrets),
+        array_literal(&columns.dates)
     )
+}
+
+/// Has the recorded history follow its fields: what a removed field held goes with it, and a
+/// renamed one is renamed. (Run even while history is off: what was kept is still there.)
+pub fn history_fields(old: &Collection, new: &Collection) -> Option<String> {
+    let changes: serde_json::Map<String, serde_json::Value> = old
+        .fields
+        .iter()
+        .filter_map(|f| match new.field_by_id(&f.id) {
+            Some(now) if now.name == f.name => None,
+            now => Some((f.name.clone(), now.map(|now| now.name.clone()).into())),
+        })
+        .collect();
+    if changes.is_empty() {
+        return None;
+    }
+    let changes = serde_json::Value::Object(changes)
+        .to_string()
+        .replace('\'', "''");
+    Some(format!(
+        "UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{changes}'), \
+         after = _slonbase.history_fields(after, '{changes}') WHERE collection_id = '{}'",
+        old.id.replace('\'', "''")
+    ))
+}
+
+/// The statement keeping the collection's history, or ending it.
+pub fn history_trigger(c: &Collection) -> String {
+    let table = table_ref(&c.name);
+    if c.history.is_none() {
+        return format!("DROP TRIGGER IF EXISTS _slonbase_history ON {table}");
+    }
+    let columns = trigger_columns(c);
+    format!(
+        "CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE OR DELETE ON {table} \
+         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('{}', {}, {}, {})",
+        c.id.replace('\'', "''"),
+        array_literal(&columns.secrets),
+        array_literal(&columns.dates),
+        array_literal(&columns.decimals)
+    )
+}
+
+fn array_literal(names: &[&str]) -> String {
+    let items: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    format!("'{{{}}}'", items.join(",").replace('\'', "''"))
 }
 
 /// The columns the change trigger treats in their own way.
@@ -211,6 +253,9 @@ pub fn create(c: &Collection) -> Vec<String> {
             .map(|(name, sql)| add_constraint(&table, name, sql)),
     );
     statements.push(realtime_trigger(c));
+    if c.history.is_some() {
+        statements.push(history_trigger(c));
+    }
     statements
 }
 
@@ -462,6 +507,12 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     // the trigger names the date and secret columns
     if old.id != new.id || trigger_columns(old) != trigger_columns(new) {
         statements.push(realtime_trigger(new));
+    }
+    let recorded = (old.history.is_some(), new.history.is_some());
+    if recorded.0 != recorded.1
+        || (recorded.1 && (old.id != new.id || trigger_columns(old) != trigger_columns(new)))
+    {
+        statements.push(history_trigger(new));
     }
 
     statements
