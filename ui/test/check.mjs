@@ -252,9 +252,15 @@ for (const theme of ["light", "dark"]) {
     await page.waitForSelector(".bars", { timeout: 15000 });
     const entries = Number((await page.locator(".bars").locator("xpath=..").locator("b").first().innerText()).replace(/\D/g, "") || 0);
     if (!(entries > 0)) failures.push(`logs in Asia/Kolkata: ${entries} entries in the last 48 hours, the seeding made some`);
-    // 120 matching logs (some may be dropped under load): "Load more" is there after each full
-    // page of 50 and gone after the short last one
+    // 120 matching logs: "Load more" is there after each full page of 50 and gone after the
+    // short last one. The server stores request logs in batches, a moment after the request.
     for (let i = 0; i < 120; i++) await api("GET", `/api/collections/load-more-probe-${i}`);
+    const admin = (await api("POST", "/api/collections/_superusers/auth-with-password", { identity: email, password })).json.token;
+    const probes = `/api/logs?perPage=1&filter=${encodeURIComponent("data.url ~ 'load-more-probe'")}`;
+    for (let waited = 0; (await api("GET", probes, undefined, admin)).json.totalItems < 120; waited += 250) {
+      if (waited >= 15000) throw new Error("the 120 probe requests were not logged within 15 s");
+      await page.waitForTimeout(250);
+    }
     await page.fill(".filter-box input", "data.url ~ 'load-more-probe'");
     await page.click(".filter-box button[type=submit]");
     const more = page.getByRole("button", { name: "Load more" });
@@ -267,7 +273,8 @@ for (const theme of ["light", "dark"]) {
     await more.click();
     await more.waitFor({ state: "hidden", timeout: 15000 });
     const last = await rows();
-    if (!(last > 100 && last < 150)) failures.push(`logs: ${last} rows after the last page, expected 101 to 149`);
+    // (the list's own requests match the filter too, a few more than the 120)
+    if (!(last >= 120 && last < 150)) failures.push(`logs: ${last} rows after the last page, expected 120 to 149`);
   } catch (err) {
     const seen = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
     failures.push(`Asia/Kolkata: ${String(err).split("\n")[0]} (at ${page.url()}: ${seen})`);
