@@ -102,13 +102,43 @@ fn labels(
     registry: &Registry,
 ) -> (Vec<Vec<String>>, Option<String>) {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let mut labels = Vec::new();
-    let mut collection_key = None;
     let (collection, tags): (Option<&str>, &[&str]) = match segments.as_slice() {
         ["api", "collections", c, rest @ ..] => (Some(*c), collection_tags(method, rest)),
         ["api", "files", c, _, _] if method == Method::GET => (Some(*c), &["file"]),
         _ => (None, &[]),
     };
+    tagged_labels(method, path, sent, registry, collection, tags)
+}
+
+/// The rule labels and limiter key of each limit a request counts against (see [`labels`]):
+/// one, but an upsert (`PUT` on a collection's records) is a create or an update, and counts
+/// against the limits of both, with the counters of a create and of an update.
+fn limit_labels(
+    method: &Method,
+    path: &str,
+    sent: &str,
+    registry: &Registry,
+) -> Vec<(Vec<Vec<String>>, Option<String>)> {
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match segments.as_slice() {
+        ["api", "collections", c, "records"] if method == Method::PUT => [["create"], ["update"]]
+            .iter()
+            .map(|tags| tagged_labels(method, path, sent, registry, Some(*c), tags))
+            .collect(),
+        _ => vec![labels(method, path, sent, registry)],
+    }
+}
+
+fn tagged_labels(
+    method: &Method,
+    path: &str,
+    sent: &str,
+    registry: &Registry,
+    collection: Option<&str>,
+    tags: &[&str],
+) -> (Vec<Vec<String>>, Option<String>) {
+    let mut labels = Vec::new();
+    let mut collection_key = None;
     if let (Some(c), false) = (collection.and_then(|c| registry.get(c)), tags.is_empty()) {
         for tag in tags {
             labels.push(vec![format!("{}:{tag}", c.name)]);
@@ -691,12 +721,27 @@ pub async fn explain(
     let Some(canonical) = crate::roles::canonical_path(&path, &registry) else {
         return Err(ApiError::bad_request("Invalid collection in the path."));
     };
-    let (labels, _) = labels(&method, &canonical, &path, &registry);
-    let rule = find_rule(&settings.rate_limits, &labels, audiences);
+    // (an upsert meets a rule as a create and one as an update: `rules` has both)
+    let mut labels: Vec<String> = Vec::new();
+    let mut rules: Vec<&RateLimitRule> = Vec::new();
+    for (groups, _) in limit_labels(&method, &canonical, &path, &registry) {
+        if let Some(rule) = find_rule(&settings.rate_limits, &groups, audiences)
+            && !rules.iter().any(|r| std::ptr::eq(*r, rule))
+        {
+            rules.push(rule);
+        }
+        for label in groups.concat() {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    let rule = rules.first().copied();
     Ok(axum::Json(serde_json::json!({
         "enabled": settings.rate_limits.enabled,
-        "labels": labels.concat(),
+        "labels": labels,
         "rule": rule,
+        "rules": rules,
         "index": rule.and_then(|r| settings.rate_limits.rules.iter().position(|x| std::ptr::eq(x, r))),
     })))
 }
@@ -713,7 +758,10 @@ fn not_allowed() -> Response {
 /// collection's file fields (a larger one is read and dropped: it fails its field's check).
 /// A collection without file fields holds no file at all.
 fn set_upload_cap(request: &mut Request, path: &str, registry: &Registry, default_max_size: i64) {
-    if !matches!(*request.method(), Method::POST | Method::PATCH) {
+    if !matches!(
+        *request.method(),
+        Method::POST | Method::PATCH | Method::PUT
+    ) {
         return;
     }
     let mut segments = path.trim_matches('/').split('/');
@@ -875,17 +923,26 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     let excluded = ip.is_some_and(|ip| crate::ip::in_any(&limits.excluded_ips, ip));
     if limits.enabled && !auth.is_superuser() && !excluded {
         if let Some(ip) = ip {
-            let (labels, collection_key) = labels(request.method(), &path, &sent, &registry);
             let audiences: &[&str] = if auth.any_record().is_some() {
                 &["", "@auth"]
             } else {
                 &["", "@guest"]
             };
-            if let Some(rule) = find_rule(limits, &labels, audiences) {
+            let mut counted = Vec::new();
+            for (labels, collection_key) in limit_labels(request.method(), &path, &sent, &registry)
+            {
+                let Some(rule) = find_rule(limits, &labels, audiences) else {
+                    continue;
+                };
                 let limiter = match collection_key {
                     Some(key) if rule.label.contains(':') => format!("{key}{}", rule.audience),
                     _ => format!("{}{}", rule.label, rule.audience),
                 };
+                // (an upsert's create and update may meet one rule, `/api/`: it counts once)
+                if counted.contains(&limiter) {
+                    continue;
+                }
+                counted.push(limiter.clone());
                 if !allow(&core, limiter, ip, rule).await {
                     return too_many_requests();
                 }
@@ -956,6 +1013,42 @@ mod tests {
         let file = key(&Method::GET, "/api/files/posts/r1/a.png");
         assert_eq!(file, key(&Method::GET, "/api/files/posts/r2/b.png"));
         assert_ne!(file, view);
+    }
+
+    #[test]
+    fn an_upsert_counts_as_a_create_and_an_update() {
+        let records = "/api/collections/posts/records";
+        let limits = limit_labels(&Method::PUT, records, records, &registry());
+        let (create, create_key) = labels(&Method::POST, records, records, &registry());
+        let (update, update_key) = labels(
+            &Method::PATCH,
+            "/api/collections/posts/records/aaa",
+            "/api/collections/posts/records/aaa",
+            &registry(),
+        );
+        // the counters of a create and of an update, and a rule of each
+        let keys: Vec<_> = limits.iter().map(|(_, key)| key.clone()).collect();
+        assert_eq!(keys, [create_key, update_key]);
+        assert_eq!(limits[0].0[..2], create[..2]);
+        assert_eq!(limits[1].0[..2], update[..2]);
+        assert_eq!(
+            limits[1].0.concat()[2..],
+            [
+                "PUT /api/collections/posts/records",
+                "/api/collections/posts/records"
+            ]
+        );
+        let rules = RateLimits {
+            rules: vec![rule("posts:create", ""), rule("*:update", "")],
+            excluded_ips: vec![],
+            enabled: true,
+        };
+        let found: Vec<_> = limits
+            .iter()
+            .filter_map(|(labels, _)| find_rule(&rules, labels, &[""]))
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(found, ["posts:create", "*:update"]);
     }
 
     #[test]
