@@ -93,6 +93,24 @@ pub fn from_ewkb_exact(hex: &str) -> Option<Value> {
     parse_ewkb(hex, false)
 }
 
+/// The GeoJSON the change trigger records, with every digit of the coordinates, with them
+/// written as [`from_ewkb`] writes them.
+pub fn round(value: &mut Value) {
+    fn each(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(each),
+            Value::Number(n) if n.is_f64() => {
+                let n = n.as_f64().unwrap_or_default();
+                *value = number(rounded(n));
+            }
+            _ => {}
+        }
+    }
+    if let Some(coordinates) = value.get_mut("coordinates") {
+        each(coordinates);
+    }
+}
+
 fn parse_ewkb(hex: &str, round: bool) -> Option<Value> {
     if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
         return None;
@@ -109,6 +127,15 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
     let (head, rest) = bytes.split_first_chunk::<N>()?;
     *bytes = rest;
     Some(*head)
+}
+
+// (whole numbers without a decimal point, as ST_AsGeoJSON writes them)
+fn number(n: f64) -> Value {
+    if n.fract() == 0.0 {
+        json!(n as i64)
+    } else {
+        json!(n)
+    }
 }
 
 /// A coordinate as `ST_AsGeoJSON` writes it with 9 decimals: in exponent notation (9 decimals
@@ -139,13 +166,7 @@ fn read(bytes: &mut &[u8], round: bool) -> Option<Value> {
         } else {
             f64::from_be_bytes(raw)
         };
-        let n = if round { rounded(n) } else { n };
-        // (whole numbers without a decimal point, as ST_AsGeoJSON writes them)
-        Some(if n.fract() == 0.0 {
-            json!(n as i64)
-        } else {
-            json!(n)
-        })
+        Some(number(if round { rounded(n) } else { n }))
     };
     let position = |bytes: &mut &[u8]| Some(json!([float(bytes)?, float(bytes)?]));
     let positions = |bytes: &mut &[u8]| {
@@ -291,6 +312,14 @@ mod tests {
             from_ewkb_exact(small),
             Some(json!({ "type": "Point", "coordinates": [4e-10, 0.9999999996] }))
         );
+        // and as the realtime trigger records them
+        let mut recorded = json!({ "type": "Point", "coordinates": [4e-10, 0.9999999996] });
+        round(&mut recorded);
+        assert_eq!(recorded, from_ewkb(small).unwrap());
+        let mut line =
+            json!({ "type": "LineString", "coordinates": [[1, 2.5], [3.0000000001, 4]] });
+        round(&mut line);
+        assert_eq!(line["coordinates"], json!([[1, 2.5], [3, 4]]));
         assert_eq!(rounded(1.234567891234e-9), 1.234567891e-9);
         assert_eq!(rounded(1.5e-8), 0.000000015);
         assert_eq!(rounded(123.4567890125), 123.456789012);

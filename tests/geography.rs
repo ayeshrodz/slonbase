@@ -293,6 +293,35 @@ async fn geography_fields_are_stored_searched_and_indexed() {
     assert_eq!(res["items"][0]["after"]["area"], tiny["area"], "{res}");
     let (status, _) = call(&app, &token, "DELETE", &tiny_uri, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    // and so do the changes waiting for realtime and automations, whatever the field is
+    // called by the time they are read, with the coordinates as stored
+    let client = app.core().unwrap().db().get().await.unwrap();
+    let events: Vec<Value> = client
+        .query(
+            "SELECT record->'area' FROM _slonbase.events WHERE record ? 'area' ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let at = |lon, lat| json!({ "type": "Point", "coordinates": [lon, lat] });
+    let exact = at(json!(4e-10), json!(0.9999999996));
+    assert_eq!(
+        events,
+        [
+            at(json!(1.5), json!(1)),
+            square(0, 0, 3),
+            at(json!(40), json!(40)),
+            made["area"].clone(),
+            Value::Null,
+            sent["area"].clone(),
+            sent["area"].clone(),
+            exact.clone(),
+            exact
+        ]
+    );
 
     let area = square(1, 0, 2).to_string();
     let filters = [

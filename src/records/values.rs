@@ -925,28 +925,35 @@ fn coerce_geography(field: &Field, raw: &Value) -> Result<Value, String> {
 }
 
 /// Turns the values of a row as the change triggers record it into what the API sends:
-/// PostgreSQL writes a `geography` to JSON as its binary form, and a `vector` as its text
-/// (the history trigger does; the realtime one records lists, which are left as they are).
+/// PostgreSQL writes a `geography` to JSON as its binary form, and a `vector` as its text (the
+/// history trigger records them so; the realtime one records lists, left as they are, and
+/// GeoJSON with every digit, rounded here).
 pub(crate) fn parse_recorded(c: &Collection, record: &mut Values) {
-    parse_recorded_with(c, record, crate::geo::from_ewkb);
+    parse_recorded_with(c, record, true);
 }
 
 /// [`parse_recorded`] with the coordinates of geographies as stored, not as the API writes
 /// them, for checking the row against filters.
 pub(crate) fn parse_recorded_exact(c: &Collection, record: &mut Values) {
-    parse_recorded_with(c, record, crate::geo::from_ewkb_exact);
+    parse_recorded_with(c, record, false);
 }
 
-fn parse_recorded_with(c: &Collection, record: &mut Values, geography: fn(&str) -> Option<Value>) {
+fn parse_recorded_with(c: &Collection, record: &mut Values, round: bool) {
     for field in &c.fields {
-        let parse: fn(&str) -> Option<Value> = match field.storage() {
-            Storage::Vector => |t| serde_json::from_str(t).ok(),
-            Storage::Geography => geography,
-            _ => continue,
+        let Some(value) = record.get_mut(&field.name) else {
+            continue;
         };
-        if let Some(value) = record.get_mut(&field.name)
-            && let Some(parsed) = value.as_str().and_then(parse)
-        {
+        let parsed = match (field.storage(), value.as_str()) {
+            (Storage::Vector, Some(text)) => serde_json::from_str(text).ok(),
+            (Storage::Geography, Some(hex)) if round => crate::geo::from_ewkb(hex),
+            (Storage::Geography, Some(hex)) => crate::geo::from_ewkb_exact(hex),
+            (Storage::Geography, None) if round => {
+                crate::geo::round(value);
+                None
+            }
+            _ => None,
+        };
+        if let Some(parsed) = parsed {
             *value = parsed;
         }
     }
