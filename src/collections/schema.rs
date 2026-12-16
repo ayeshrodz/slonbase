@@ -366,4 +366,56 @@ mod tests {
 
         assert!(update(&new, &new).is_empty());
     }
+
+    #[test]
+    fn constraint_statements() {
+        let bookings = |name: &str, end: &str, expression: &str| {
+            collection(json!({
+                "id": "pbc_1",
+                "name": name,
+                "fields": [
+                    default_id_field(),
+                    { "id": "a", "name": "start", "type": "number" },
+                    { "id": "b", "name": end, "type": "number" }
+                ],
+                "constraints": [
+                    { "name": "ends_later", "type": "check", "expression": expression },
+                    { "name": "once", "type": "exclude", "overlap": ["start", end] }
+                ]
+            }))
+        };
+        let old = bookings("bookings", "end", "end > start");
+        let sql = create(&old);
+        assert_eq!(
+            sql[2..4],
+            [
+                "ALTER TABLE slonbase.\"bookings\" ADD CONSTRAINT \"ends_later\" CHECK ((\"end\" > \"start\"))",
+                "ALTER TABLE slonbase.\"bookings\" ADD CONSTRAINT \"once\" EXCLUDE USING gist \
+                 (numrange(\"start\"::numeric, \"end\"::numeric) WITH &&)",
+            ]
+        );
+
+        // unchanged constraints are kept, also when the collection is renamed
+        assert!(update(&old, &old).is_empty());
+        let renamed = bookings("rooms", "end", "end > start");
+        assert_eq!(
+            update(&old, &renamed),
+            ["ALTER TABLE slonbase.\"bookings\" RENAME TO \"rooms\""]
+        );
+
+        // changed ones are dropped before the columns they read change and added after
+        let new = bookings("bookings", "until", "until > start");
+        assert_eq!(
+            update(&old, &new),
+            [
+                "ALTER TABLE slonbase.\"bookings\" DROP CONSTRAINT IF EXISTS \"ends_later\"",
+                "ALTER TABLE slonbase.\"bookings\" DROP CONSTRAINT IF EXISTS \"once\"",
+                "ALTER TABLE slonbase.\"bookings\" RENAME COLUMN \"end\" TO \"_tmp_b\"",
+                "ALTER TABLE slonbase.\"bookings\" RENAME COLUMN \"_tmp_b\" TO \"until\"",
+                "ALTER TABLE slonbase.\"bookings\" ADD CONSTRAINT \"ends_later\" CHECK ((\"until\" > \"start\"))",
+                "ALTER TABLE slonbase.\"bookings\" ADD CONSTRAINT \"once\" EXCLUDE USING gist \
+                 (numrange(\"start\"::numeric, \"until\"::numeric) WITH &&)",
+            ]
+        );
+    }
 }

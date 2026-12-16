@@ -10,9 +10,11 @@
 //! the first `overlap` field up to the second, share a point.
 
 use serde::{Deserialize, Serialize};
+use tokio_postgres::error::{DbError, SqlState};
 
 use super::model::{Collection, Field, Storage};
 use crate::filter::{Expr, Operand, Params, RequestInfo, Scope, compile, parse, quote_ident};
+use crate::validation::Errors;
 
 /// The most constraints a collection has.
 pub const MAX_CONSTRAINTS: usize = 16;
@@ -110,6 +112,49 @@ impl Constraint {
         }
     }
 
+    /// The field errors of a record one of the collection's constraints refuses.
+    pub fn errors(db: &DbError, c: &Collection) -> Option<Errors> {
+        let code = db.code();
+        // (a range that ends before it starts is refused without the constraint's name)
+        let inverted =
+            *code == SqlState::DATA_EXCEPTION && db.message().contains("range lower bound");
+        let broken: Vec<&Constraint> = if inverted {
+            c.constraints
+                .iter()
+                .filter(|k| k.kind == ConstraintKind::Exclude)
+                .collect()
+        } else if *code == SqlState::CHECK_VIOLATION || *code == SqlState::EXCLUSION_VIOLATION {
+            let name = db.constraint().unwrap_or_default();
+            c.constraints.iter().filter(|k| k.name == name).collect()
+        } else {
+            Vec::new()
+        };
+        let mut errors = Errors::new();
+        for constraint in broken {
+            let (error, message, fields) = if inverted {
+                (
+                    "validation_invalid_range",
+                    "The end must not be before the start.".to_string(),
+                    constraint.overlap.clone(),
+                )
+            } else {
+                let message = match constraint.message.as_str() {
+                    "" => format!("The record breaks the constraint {:?}.", constraint.name),
+                    own => own.to_string(),
+                };
+                ("validation_constraint", message, constraint.fields())
+            };
+            // (a check of literals alone names no field)
+            if fields.is_empty() {
+                errors.add("id", error, message.clone());
+            }
+            for field in fields {
+                errors.add(field, error, message.clone());
+            }
+        }
+        (!errors.is_empty()).then_some(errors)
+    }
+
     /// The constraint as `ALTER TABLE ... ADD` takes it, after `CONSTRAINT name`.
     pub fn sql(&self, c: &Collection) -> Result<String, String> {
         match self.kind {
@@ -120,7 +165,8 @@ impl Constraint {
 
     fn exclude_sql(&self, c: &Collection) -> Result<String, String> {
         let mut items = Vec::new();
-        // a record with an empty end or group isn't a booking of anything
+        // a record with an empty date or group isn't a booking of anything (a number is never
+        // empty: an unset one is 0)
         let mut given = Vec::new();
         for name in &self.equal {
             let field = column(c, name)?;
@@ -172,15 +218,32 @@ fn identifiers(expr: &Expr, out: &mut Vec<String>) {
         Expr::Cmp(cmp) => {
             for operand in [&cmp.left, &cmp.right] {
                 if let Operand::Ident(ident) = operand {
-                    let name = ident.split(['.', ':']).next().unwrap_or_default();
-                    if !matches!(name, "true" | "false" | "null") && !out.iter().any(|o| o == name)
-                    {
-                        out.push(name.to_string());
+                    if let Some((name, _, _)) = field_parts(ident) {
+                        if !out.iter().any(|o| o == name) {
+                            out.push(name.to_string());
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/// An identifier's field, key and modifier (`geo.lon`, `tags:length`), or `None` for the
+/// literals `true`, `false` and `null`.
+fn field_parts(ident: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    if matches!(ident, "true" | "false" | "null") {
+        return None;
+    }
+    let (path, modifier) = match ident.split_once(':') {
+        Some((path, modifier)) => (path, Some(modifier)),
+        None => (ident, None),
+    };
+    let (name, key) = match path.split_once('.') {
+        Some((name, key)) => (name, Some(key)),
+        None => (path, None),
+    };
+    Some((name, key, modifier))
 }
 
 /// What a check constraint may compare: the record's own columns and literals. Anything else
@@ -191,20 +254,12 @@ fn row_only(c: &Collection, operand: &Operand) -> Result<(), String> {
         Operand::Call { name, .. } => {
             return Err(format!("A check can't call {name}()."));
         }
-        Operand::Ident(ident) if matches!(ident.as_str(), "true" | "false" | "null") => {
-            return Ok(());
-        }
         Operand::Ident(ident) => ident,
     };
+    let Some((name, key, modifier)) = field_parts(ident) else {
+        return Ok(());
+    };
     let refused = || Err(format!("A check can't use {ident:?}."));
-    let (path, modifier) = match ident.split_once(':') {
-        Some((path, modifier)) => (path, Some(modifier)),
-        None => (ident.as_str(), None),
-    };
-    let (name, key) = match path.split_once('.') {
-        Some((name, key)) => (name, Some(key)),
-        None => (path, None),
-    };
     if name.starts_with('@') {
         return refused();
     }
@@ -246,6 +301,9 @@ fn check_sql(c: &Collection, expression: &str) -> Result<String, String> {
     };
     let mut params = Params::default();
     let sql = compile(&expr, &scope, &mut params).map_err(|e| e.to_string())?;
+    // a check reads its own row, and unqualified the definition stays the same when the
+    // collection is renamed (the literals are still parameters here, so only columns match)
+    let sql = sql.replace(&format!("{table}."), "");
     Ok(inline(&sql, &params))
 }
 
@@ -302,10 +360,7 @@ mod tests {
 
     #[test]
     fn check_expressions() {
-        assert_eq!(
-            check("end > start").unwrap(),
-            r#"("bookings"."end" > "bookings"."start")"#
-        );
+        assert_eq!(check("end > start").unwrap(), r#"("end" > "start")"#);
         // literals are written in, quotes doubled
         let sql = check("room != \"it's $1\" && price >= 0").unwrap();
         assert!(sql.contains("'it''s $1'::text"), "{sql}");
