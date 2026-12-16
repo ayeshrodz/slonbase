@@ -38,7 +38,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
 | PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
 | SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser (a superuser's own, or by another superuser) |
-| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout` and `files` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
+| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
 | SB | `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
 | PB | `POST /api/settings/test/email` | Send a test email of a template |
 | PB | `POST /api/settings/test/s3` | Check the S3 settings by writing, reading and deleting a test file |
@@ -139,7 +139,7 @@ SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
 ```
 
 ```js
-$app.publish("room-1", { typing: "ann" })
+$app.realtime().publish("room-1", { typing: "ann" }) // or $app.publish(...)
 ```
 
 A message is sent when the transaction that published it commits, to the subscribers on every

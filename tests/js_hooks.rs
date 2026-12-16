@@ -550,8 +550,9 @@ async fn hooks_publish_to_custom_topics() {
     let hooks_dir = tempfile::tempdir().unwrap();
     let hooks = r#"
         routerAdd("POST", "/publish", (e) => {
-            $app.publish("jobs", { done: 1 });
-            $app.runInTransaction((txApp) => txApp.publish("jobs", { done: 2 }));
+            $app.realtime().publish("jobs", { done: 1 });
+            $app.runInTransaction((txApp) => txApp.realtime().publish("jobs", { done: 2 }));
+            $app.publish("jobs", { done: 4 });
             try {
                 $app.runInTransaction((txApp) => {
                     txApp.publish("jobs", { done: 3 });
@@ -589,7 +590,7 @@ async fn hooks_publish_to_custom_topics() {
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(published, [1, 2]);
+    assert_eq!(published, [1, 2, 4]);
     drop(client);
     tdb.drop_db().await;
 }

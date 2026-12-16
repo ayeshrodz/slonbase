@@ -968,6 +968,14 @@
     return new SelectQuery([quoteSimple(name) + ".*"], name).from(name);
   }
 
+  // $app.realtime().publish(): to the subscribers of `custom/<topic>`, in the transaction there is
+  function publish(topic, data) {
+    new Query("SELECT _slonbase.publish({:topic}, {:data}::jsonb)", {
+      topic: String(topic),
+      data: JSON.stringify(data === undefined ? null : data),
+    }).execute();
+  }
+
   class MailerMessage {
     constructor(data) {
       Object.assign(this, { to: [], subject: "", html: "" }, data || {});
@@ -1068,13 +1076,8 @@
       return result;
     },
     db: () => dbBuilder,
-    // publishes to the subscribers of `custom/<topic>`, in the transaction there is
-    publish: (topic, data) => {
-      new Query("SELECT _slonbase.publish({:topic}, {:data}::jsonb)", {
-        topic: String(topic),
-        data: JSON.stringify(data === undefined ? null : data),
-      }).execute();
-    },
+    realtime: () => ({ publish }),
+    publish, // (an alias of realtime().publish)
     recordQuery,
     settings: () => settingsModel(call("settings")),
     // the context argument of PocketBase's signature is accepted and ignored
