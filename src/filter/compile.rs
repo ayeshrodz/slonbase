@@ -190,13 +190,7 @@ fn fail<T>(msg: impl Into<String>) -> Result<T, CompileError> {
 }
 
 pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String, CompileError> {
-    let mut compiler = Compiler {
-        scope,
-        params,
-        aliases: 0,
-        lookups: Vec::new(),
-        json_values: false,
-    };
+    let mut compiler = Compiler::new(scope, params);
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
 }
@@ -209,11 +203,8 @@ pub(super) fn sort_value(
     path: &str,
 ) -> Result<String, CompileError> {
     let mut compiler = Compiler {
-        scope,
-        params,
-        aliases: 0,
-        lookups: Vec::new(),
         json_values: true,
+        ..Compiler::new(scope, params)
     };
     match compiler.field_value(path, None)? {
         Val::Scalar { sql, .. } => Ok(sql),
@@ -299,7 +290,17 @@ struct Compiler<'a, 'p> {
     json_values: bool,
 }
 
-impl Compiler<'_, '_> {
+impl<'a, 'p> Compiler<'a, 'p> {
+    fn new(scope: &'a Scope<'a>, params: &'p mut Params) -> Self {
+        Self {
+            scope,
+            params,
+            aliases: 0,
+            lookups: Vec::new(),
+            json_values: false,
+        }
+    }
+
     /// The compiled expression, with its `@collection` lookups joined.
     fn finish(&self, sql: String) -> String {
         if self.lookups.is_empty() {
@@ -345,12 +346,9 @@ impl Compiler<'_, '_> {
             allow_hidden: true,
         };
         let mut inner = Compiler {
-            scope: &scope,
-            params: &mut *self.params,
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
-            lookups: Vec::new(),
-            json_values: false,
+            ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -405,11 +403,8 @@ impl Compiler<'_, '_> {
             allow_hidden: true,
         };
         let mut inner = Compiler {
-            scope: &scope,
-            params: &mut *self.params,
             aliases: self.aliases,
-            lookups: Vec::new(),
-            json_values: false,
+            ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
