@@ -161,7 +161,9 @@ What partitioning asks in return:
   as the default `[a-z0-9]{15}`, carrying at least 64 random bits (the default has 77); a
   pattern with fixed text, such as `INV-[a-z0-9]{15}`, is refused. Requests, imports and hooks
   can't choose an id. (SQL can; keeping its ids unique is then up to it.)
-- A unique index includes the time field.
+- A unique index includes the time field, so an upsert's `onConflict` names it too.
+- No exclude constraints: PostgreSQL would hold one within each partition only. Check
+  constraints hold in every partition.
 - No file fields, and no relation fields pointing at it: records dropped for their age go with
   no file cleanup, cascades, realtime events or history entries.
 

@@ -1187,6 +1187,12 @@ fn prepare_constraints(c: &mut Collection, registry: &Registry, errors: &mut Err
         }
         if !names.insert(constraint.name.to_lowercase()) {
             errors.invalid(&path, "Another constraint has this name.");
+        } else if constraint.kind == ConstraintKind::Exclude && c.time_series.is_some() {
+            // (its index would hold within each partition only)
+            errors.invalid(
+                &path,
+                "A time-series collection can't have exclude constraints.",
+            );
         } else if constraint.kind == ConstraintKind::Exclude {
             // (as index names: the system's own indexes start with one)
             if constraint.name.starts_with('_') {

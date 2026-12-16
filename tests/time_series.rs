@@ -198,6 +198,61 @@ async fn records_are_kept_in_partitions_by_time() {
 }
 
 #[tokio::test]
+async fn a_time_series_takes_check_constraints_only() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+        .await
+        .unwrap();
+    let mut body = readings();
+    body["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "until", "type": "date" }));
+    body["constraints"] = json!([{
+        "name": "once", "type": "exclude", "equal": ["value"], "overlap": ["at", "until"]
+    }]);
+    let res = refused(&app, &token, "POST", "/api/collections", body.clone()).await;
+    assert!(res["data"]["constraints"]["0"].is_object(), "{res}");
+
+    // a check holds in every partition
+    body["constraints"] =
+        json!([{ "name": "positive", "type": "check", "expression": "value > 0" }]);
+    ok(&app, &token, "POST", "/api/collections", body).await;
+    let (today, _) = now(&app, 0).await;
+    let (old, _) = now(&app, -40).await;
+    for at in [today, old] {
+        let res = refused(
+            &app,
+            &token,
+            "POST",
+            RECORDS,
+            json!({ "at": at, "value": -1 }),
+        )
+        .await;
+        assert_eq!(
+            res["data"]["value"]["code"], "validation_constraint",
+            "{res}"
+        );
+        ok(
+            &app,
+            &token,
+            "POST",
+            RECORDS,
+            json!({ "at": at, "value": 1 }),
+        )
+        .await;
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn ids_are_generated_in_every_way_of_creating() {
     let Some(tdb) = TestDb::create().await else {
         return;
