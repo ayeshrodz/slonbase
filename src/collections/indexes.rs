@@ -341,9 +341,15 @@ impl Index {
                 Pred::Column(name) => Some(name.as_str()),
                 _ => None,
             });
+        // (an fts() item reads its other columns too)
+        let searched = self.columns.iter().flat_map(|c| match &c.expression {
+            Expression::Search { rest, .. } => rest.as_slice(),
+            _ => &[],
+        });
         self.columns
             .iter()
             .map(|c| c.name.as_str())
+            .chain(searched.map(String::as_str))
             .chain(self.include.iter().map(String::as_str))
             .chain(predicate)
     }
@@ -996,6 +1002,9 @@ mod tests {
             index.fields().collect::<Vec<_>>(),
             ["a", "b", "c", "d", "e"]
         );
+        let index = Index::parse("CREATE INDEX i ON posts USING gin (fts('english', title, body))")
+            .unwrap();
+        assert_eq!(index.fields().collect::<Vec<_>>(), ["title", "body"]);
     }
 
     #[test]
