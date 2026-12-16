@@ -38,8 +38,7 @@ async fn refresh(core: &Core, c: &Collection) -> anyhow::Result<()> {
 /// Why the query failed, when it is the data's doing.
 fn refusal(err: &anyhow::Error) -> Option<String> {
     let db = err.downcast_ref::<tokio_postgres::Error>()?.as_db_error()?;
-    let class = &db.code().code()[..2];
-    (class == "22" || class == "23").then(|| db.message().to_string())
+    crate::db::is_data_error(db).then(|| db.message().to_string())
 }
 
 /// `POST /api/collections/{collection}/refresh` (superusers).

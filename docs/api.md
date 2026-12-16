@@ -38,7 +38,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
 | PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
 | SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser (a superuser's own, or by another superuser) |
-| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout` and `files` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
+| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
 | SB | `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
 | PB | `POST /api/settings/test/email` | Send a test email of a template |
 | PB | `POST /api/settings/test/s3` | Check the S3 settings by writing, reading and deleting a test file |
@@ -49,6 +49,9 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
 | PB | `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
 | PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
+| SB | `GET /api/collections/{collection}/aggregate` | Counts, sums, averages and extremes of the records the caller can list, grouped by fields and time spans (see [aggregates](#aggregates)) |
+| SB | `POST /api/collections/{collection}/import` | Load many records from CSV or NDJSON with `COPY` (superusers; see [bulk import](#bulk-import)) |
+| SB | `POST /api/collections/{collection}/refresh` | Run a materialized view's query again (superusers; see [materialized views](#materialized-views)) |
 | PB | `GET /api/collections/meta/scaffolds` | The defaults of each collection type, for the dashboard |
 | SB | `GET /api/collections/meta/oauth2-providers` | The OAuth2 providers the dashboard offers |
 | SB | `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
@@ -178,12 +181,15 @@ and return a list of numbers, or `null`.
 - `vectorDistance(embedding, "[0.1,0.2,…]")` in filters and rules is the distance from a vector:
   `filter=vectorDistance(embedding, "[…]") < 0.4`. With the SDKs,
   `pb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
-- `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first. A long vector makes a long
-  URL: check your proxy's limit.
+- `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first (`-@nearest(…)`, the
+  farthest), records without a vector last. Records at the same distance are in no particular
+  order. A long vector makes a long URL: check your proxy's limit.
 - An index makes `@nearest` fast on many records:
   `CREATE INDEX i ON docs USING hnsw (embedding)` (or `ivfflat`); the operator class follows the
-  metric. Such indexes are approximate, and with a rule or filter may return fewer results than
-  asked (see pgvector on iterative index scans).
+  metric. Such indexes are approximate, and leave out records without a vector. slonbase turns
+  on pgvector's iterative index scans (0.8 and later) for `@nearest`, so that later pages and
+  filtered lists are filled; still, a scan stops after `hnsw.max_scan_tuples` or
+  `ivfflat.max_probes`, and with `ivfflat` the results may be slightly out of order.
 - Both take only fields of the collection itself, not of related records, and vector fields
   can't be sorted or compared otherwise.
 
@@ -212,8 +218,10 @@ What partitioning asks in return:
 - `timeSeries` is set when the collection is made: it can't be added or removed later, and only
   `retentionDays` can change.
 - The field is a required `date`, or an `autodate` set on create. A record's time can't change.
-- Ids are generated: a request can't choose one. (SQL and hooks can; keeping theirs unique is
-  then up to them.)
+- Ids are generated, by `uuidv7` or a pattern that is a single character class repeated, such
+  as the default `[a-z0-9]{15}`, carrying at least 64 random bits (the default has 77); a
+  pattern with fixed text, such as `INV-[a-z0-9]{15}`, is refused. Requests, imports and hooks
+  can't choose an id. (SQL can; keeping its ids unique is then up to it.)
 - A unique index includes the time field.
 - No file fields, and no relation fields pointing at it: records dropped for their age go with
   no file cleanup, cascades, realtime events or history entries.
@@ -229,13 +237,14 @@ SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
 ```
 
 ```js
-$app.publish("room-1", { typing: "ann" })
+$app.realtime().publish("room-1", { typing: "ann" }) // or $app.publish(...)
 ```
 
 A message is sent when the transaction that published it commits, to the subscribers on every
 instance, and not at all if it is rolled back. A name is up to 100 letters, digits, `_`, `.`,
 `:` or `-`, and a message at most 64 KiB of JSON. Messages are not kept for clients that are not
-connected.
+connected. While there is a collection called `custom`, its record topics keep `custom/<id>` and
+nothing published is sent.
 
 Who receives a topic is set in **Settings → Security → Realtime topics**, or by the settings API:
 
@@ -279,9 +288,12 @@ newest first:
   secrets only (a password reset) and a write that changes nothing are not.
 - `actor` is who the request was signed in as (`record`, `superuser` or `apiKey`), and `null`
   when nobody was: an anonymous request, a confirmation link, a cron job, another program.
-- After a record is deleted, only superusers can read its history. Others see only the fields a
-  read would show them, and not which superuser or key made a change. They can't read it where
-  a record view or enrich hook could change what a read shows.
+- After a record is deleted, only superusers can read its history; if its id is used again,
+  others see only what came after the latest delete. Since a delete while `history` is off
+  leaves no entry, they also see only what came after `history` was last turned on. Others see
+  only the fields a read would show them now (an account's email included, by its current
+  `emailVisibility`), and not which superuser or key made a change. They can't read it where a
+  record view or enrich hook could change what a read shows.
 - Renaming a field renames it in the history too, and removing one removes what it held.
   Deleting the collection deletes its history. Backups include it.
 
@@ -299,7 +311,8 @@ on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute
   by `POST /api/collections/{collection}/refresh` (superusers). Reads go on during a refresh and
   see the old rows until it is done.
 - Ids must be unique. Such a view can have [indexes](#indexes); rules work as for any view, and
-  like views it sends no realtime events.
+  like views it sends no realtime events. A change elsewhere that would take away a field one of
+  its indexes uses is refused: change the indexes first.
 - It is filled again when it is made again: when its query or indexes change, when any
   collection's fields change, and after a backup is restored. A slow query makes those slow.
 
@@ -328,7 +341,9 @@ it too.
 | `page`, `perPage` | pages of groups (30 by default, at most 1000); no total is counted |
 
 - A column is named after its field (`created`) or function and field (`sum_amount`), or `as` a
-  name. Times are UTC.
+  name; a group of a field called `count` needs `as` unless `aggregate` is given. Times are UTC.
+- Text is ordered byte by byte, as filters compare it, by `sort` and `min`/`max`. A total too
+  large for its type answers 400.
 - Sums, least and greatest of a `decimal` field are strings; `avg` is a double. Over no records,
   `count` is 0 and the others `null`.
 - Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
@@ -349,12 +364,13 @@ slonbase import-records posts posts.csv
 - **CSV** has a header naming fields. Lists (multiple select and relation), JSON and points are
   written as JSON in their cell. **NDJSON** has one record object per line.
 - Each row is checked as a new record is. `id` and the `created`/`updated` dates are kept when
-  given. Relations must point at records that exist or are earlier in the input.
+  given. Relations must point at records that exist or are earlier in the input; a row naming
+  one that fails, fails too. A row larger than 8 MB fails without being read.
 - Rows that fail are reported and the others are loaded; with `atomic=true` (`--atomic`) any
   failure loads nothing. The import is one transaction: nothing of a request that is cut off is
   kept.
-- No hooks or API rules run, and no realtime events are sent unless `realtime=true`
-  (`--realtime`).
+- No hooks or API rules run (there is no option to run hooks), and no realtime events are sent
+  unless `realtime=true` (`--realtime`).
 - Views, auth collections, system collections and file fields can't be imported into.
 
 ```json
@@ -362,7 +378,8 @@ slonbase import-records posts posts.csv
   "errors": [{ "row": 7, "data": { "code": { "code": "validation_not_unique", "message": "…" } } }] }
 ```
 
-`row` counts records from 1, without the CSV header; the first 1000 failures are listed.
+`row` counts records from 1, without the CSV header; all failures are counted and the 1000 with
+the lowest `row` are listed.
 
 ## Collections
 
@@ -400,10 +417,12 @@ and `tags-` removes from it; `views+` / `views-` add to / subtract from a number
 empty, and `code:autogenerate` (text fields only) sets it to the given value followed by a generated
 one.
 
-With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead:
-ids then sort by creation and keep the index compact. On the `id` field, PocketBase's default
-length and pattern are widened to hold them; ids already there stay as they are, and relations
-need no change. Ids made by one server process are strictly increasing; across processes they
+With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead,
+and `code:autogenerate` appends one: ids then sort by creation and keep the index compact. On
+the `id` field, PocketBase's default length (15) and pattern (`^[a-z0-9]+$`) are widened to
+hold them (36, `^[a-z0-9-]+$`); a length or pattern of the collection's own is kept, and refused
+if it can't hold a UUID. Ids already there stay as they are, and relations need no change. Ids
+made by one server process are strictly increasing; across processes they
 are ordered to the millisecond.
 
 **Auth collections** add the `password`, `tokenKey`, `email`, `emailVisibility` and `verified`
@@ -497,7 +516,10 @@ A `number` field is a double, which rounds money and integers beyond 2^53. Its `
   refused rather than rounded.
 - `amount+` and `amount-` add exactly.
 - Filters and rules compare exactly. A number written in a filter is a double, so quote one of
-  more than 15 digits: `total = "9007199254740993"`.
+  more than 15 digits: `total = "9007199254740993"`. A rule sees `@request.body.total` as the
+  number it is stored as (`null` and `""` as 0), however it was sent, and a value from the
+  request that isn't a number is treated as empty, as a missing value is (only `!=` holds for
+  it): neither is ever compared as text.
 - A view keeps the type of a column it selects as it is; computed columns, such as `sum()`, are
   doubles.
 - `precision` can be raised later. In JavaScript, a `bigint` beyond 2^53 is rounded by
@@ -513,7 +535,12 @@ case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its 
 and images are).
 
 Turning the option on rewrites the column and rebuilds its indexes; it is refused while a unique
-index covers values that differ only in case.
+index covers values that differ only in case. The id and an auth collection's `tokenKey` can't
+ignore case.
+
+The option is on `text` fields only. An `email` field compares as it is, so a unique index meant
+to ignore case uses `lower(field)` or `COLLATE NOCASE` (see [Indexes](#indexes)); an auth
+collection's own `email` already has one.
 
 ### Indexes
 
@@ -546,7 +573,9 @@ needs it there too). Only `btree` indexes can be unique.
 
 A unique index with `COLLATE NOCASE` refuses values that differ only in case, and an identity
 field with one signs in with any case, as in PocketBase. (slonbase folds every letter's case;
-PocketBase folds ASCII only.)
+PocketBase folds ASCII only.) A partial index does this only when its condition is
+`field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
+case, so the identity is matched exactly.
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
 

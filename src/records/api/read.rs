@@ -17,41 +17,17 @@ pub async fn list(
     let request = request_info(&method, &query, &headers, None, &auth, &core.registry());
     let superuser = auth.is_superuser();
 
-    let page = query
-        .get("page")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(1);
-    let per_page = query
-        .get("perPage")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(DEFAULT_PER_PAGE)
-        .min(MAX_PER_PAGE);
+    let Listing {
+        page,
+        per_page,
+        mut params,
+        where_sql,
+    } = listing(&c, &query, &auth, &request)?;
     let skip_total = query
         .get("skipTotal")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
     let offset = (page - 1).saturating_mul(per_page);
 
-    let mut params = Params::default();
-    let mut conditions = Vec::new();
-    if let Some(rule) = rule_sql(&c, RuleAction::List, &auth, &request, &mut params)? {
-        conditions.push(rule);
-    }
-    if let Some(filter) = query.get("filter").filter(|f| !f.trim().is_empty()) {
-        let scope = Scope {
-            collection: &c,
-            alias: ALIAS,
-            request: &request,
-            allow_hidden: superuser,
-        };
-        conditions.push(to_sql(filter, &scope, &mut params).map_err(bad_filter)?);
-    }
-    let where_sql = if conditions.is_empty() {
-        "TRUE".to_string()
-    } else {
-        conditions.join(" AND ")
-    };
     let order = compile_sort(
         query.get("sort").map(String::as_str).unwrap_or_default(),
         &c,
@@ -99,39 +75,39 @@ pub async fn list(
     let stamp = core.counts.stamp(&read);
     let cached = count_key.as_deref().and_then(|key| core.counts.get(key));
 
-    let client = core
+    let mut client = core
         .db()
         .get()
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
-    // pipelined on the same connection
-    let (rows, total) = match (skip_total, cached) {
-        (true, _) => (
-            client
-                .query_text(&items_sql, &params)
-                .await
-                .map_err(db_error)?,
-            -1,
-        ),
-        (false, Some(total)) => (
-            client
-                .query_text(&items_sql, &params)
-                .await
-                .map_err(db_error)?,
-            total,
-        ),
-        (false, None) => {
-            let (rows, count) = tokio::try_join!(
-                client.query_text(&items_sql, &params),
-                client.query_text_one(&count_sql, &count_params)
-            )
+    let count = (!skip_total && cached.is_none()).then_some((count_sql.as_str(), &count_params));
+    let (rows, counted) = if crate::filter::sort::sorts_by_nearest(
+        query.get("sort").map(String::as_str).unwrap_or_default(),
+    ) {
+        // the scan's settings last for the transaction
+        let tx = client.transaction().await.map_err(db_error)?;
+        tx.batch_execute(crate::filter::sort::NEAREST_SCAN)
+            .await
             .map_err(db_error)?;
-            let total = count.get::<_, i64>(0);
+        let found = rows_and_count(&tx, &items_sql, &params, count)
+            .await
+            .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        found
+    } else {
+        rows_and_count(&client, &items_sql, &params, count)
+            .await
+            .map_err(db_error)?
+    };
+    let total = match counted {
+        Some(total) => {
             if let Some(key) = count_key {
                 core.counts.put(key, read, stamp, total);
             }
-            (rows, total)
+            total
         }
+        None if skip_total => -1,
+        None => cached.unwrap_or_default(),
     };
 
     drop(client);
@@ -230,6 +206,23 @@ pub(super) struct ListPage<T> {
     total_items: i64,
     total_pages: i64,
     items: Vec<T>,
+}
+
+/// A page's rows, and the count of all when `count` (pipelined on the same connection).
+async fn rows_and_count<C: TextQuery>(
+    client: &C,
+    items_sql: &str,
+    params: &Params,
+    count: Option<(&str, &Params)>,
+) -> Result<(Vec<tokio_postgres::Row>, Option<i64>), tokio_postgres::Error> {
+    let Some((count_sql, count_params)) = count else {
+        return Ok((client.query_text(items_sql, params).await?, None));
+    };
+    let (rows, count) = tokio::try_join!(
+        client.query_text(items_sql, params),
+        client.query_text_one(count_sql, count_params)
+    )?;
+    Ok((rows, Some(count.get(0))))
 }
 
 /// `GET /api/collections/{collection}/records/{id}`

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use deadpool_postgres::Transaction;
 use serde_json::json;
 
@@ -23,28 +23,10 @@ const AHEAD: usize = 3;
 /// The most past periods one run gives partitions to (the next run goes on).
 const ADOPTED_PER_RUN: i64 = 100;
 
-/// The first day of the period `day` is in.
-fn start_of(interval: Interval, day: NaiveDate) -> NaiveDate {
-    match interval {
-        Interval::Day => day,
-        Interval::Week => day - Days::new(day.weekday().num_days_from_monday().into()),
-        Interval::Month => day.with_day(1).expect("every month has a first day"),
-    }
-}
-
-/// The first day of the period after the one starting on `start`.
-fn next(interval: Interval, start: NaiveDate) -> NaiveDate {
-    match interval {
-        Interval::Day => start + Days::new(1),
-        Interval::Week => start + Days::new(7),
-        Interval::Month => start + Months::new(1),
-    }
-}
-
 /// The starts of the current period and those made ahead.
 fn upcoming(interval: Interval, now: DateTime<Utc>) -> Vec<NaiveDate> {
-    std::iter::successors(Some(start_of(interval, now.date_naive())), |start| {
-        Some(next(interval, *start))
+    std::iter::successors(Some(interval.start_of(now.date_naive())), |start| {
+        Some(interval.next(*start))
     })
     .take(AHEAD + 1)
     .collect()
@@ -54,16 +36,16 @@ fn prefix(c: &Collection) -> String {
     format!("_ts_{}_", c.id)
 }
 
-fn partition_name(c: &Collection, start: NaiveDate) -> String {
-    format!("{}{}", prefix(c), start.format("%Y%m%d"))
+fn partition_ref(c: &Collection, start: NaiveDate) -> String {
+    table_ref(&format!("{}{}", prefix(c), start.format("%Y%m%d")))
 }
 
 fn sequence_ref(c: &Collection) -> String {
-    format!("slonbase.{}", quote_ident(&format!("{}seq", prefix(c))))
+    table_ref(&format!("{}seq", prefix(c)))
 }
 
 fn default_partition(c: &Collection) -> String {
-    format!("slonbase.{}", quote_ident(&format!("{}default", prefix(c))))
+    table_ref(&format!("{}default", prefix(c)))
 }
 
 fn bound(day: NaiveDate) -> String {
@@ -72,11 +54,11 @@ fn bound(day: NaiveDate) -> String {
 
 fn partition_of(c: &Collection, interval: Interval, start: NaiveDate) -> String {
     format!(
-        "CREATE TABLE slonbase.{} PARTITION OF {} FOR VALUES FROM ({}) TO ({})",
-        quote_ident(&partition_name(c, start)),
+        "CREATE TABLE {} PARTITION OF {} FOR VALUES FROM ({}) TO ({})",
+        partition_ref(c, start),
         table_ref(&c.name),
         bound(start),
-        bound(next(interval, start))
+        bound(interval.next(start))
     )
 }
 
@@ -117,13 +99,27 @@ pub fn partitions(c: &Collection, options: &TimeSeriesOptions) -> Vec<String> {
 }
 
 /// Makes the partitions ahead, gives records of the default partition partitions of their
-/// own, and drops what is older than the retention. Returns whether records went.
-pub(crate) async fn upkeep(tx: &Transaction<'_>, c: &Collection) -> anyhow::Result<bool> {
+/// own, and, if `retain`, drops what is older than the retention. Returns whether records
+/// went.
+pub(crate) async fn upkeep(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    retain: bool,
+) -> anyhow::Result<bool> {
     let Some(options) = &c.time_series else {
         return Ok(false);
     };
     let interval = options.interval;
     // moving a record between partitions, or dropping it for its age, is no change to tell of
+    // (the settings are put back as they were after)
+    let was = tx
+        .query_one(
+            "SELECT coalesce(current_setting('slonbase.realtime', true), ''),
+                    coalesce(current_setting('slonbase.history', true), '')",
+            &[],
+        )
+        .await?;
+    let (realtime, history): (String, String) = (was.get(0), was.get(1));
     tx.batch_execute("SET LOCAL slonbase.realtime = off; SET LOCAL slonbase.history = off")
         .await?;
     let table = table_ref(&c.name);
@@ -146,22 +142,20 @@ pub(crate) async fn upkeep(tx: &Transaction<'_>, c: &Collection) -> anyhow::Resu
 
     let now = Utc::now();
     // records before this are past the retention
-    let cutoff = (options.retention_days > 0)
+    let cutoff = (retain && options.retention_days > 0)
         .then(|| now - chrono::Duration::days(options.retention_days.into()));
     let expired = |start: NaiveDate| {
         cutoff.is_some_and(|cutoff| {
-            next(interval, start)
+            interval
+                .next(start)
                 .and_hms_opt(0, 0, 0)
                 .is_some_and(|end| end.and_utc() <= cutoff)
         })
     };
     let mut removed = false;
     for start in have.iter().copied().filter(|s| expired(*s)) {
-        tx.batch_execute(&format!(
-            "DROP TABLE slonbase.{}",
-            quote_ident(&partition_name(c, start))
-        ))
-        .await?;
+        tx.batch_execute(&format!("DROP TABLE {}", partition_ref(c, start)))
+            .await?;
         removed = true;
     }
     if let Some(cutoff) = cutoff {
@@ -174,11 +168,7 @@ pub(crate) async fn upkeep(tx: &Transaction<'_>, c: &Collection) -> anyhow::Resu
             > 0;
     }
 
-    let unit = match interval {
-        Interval::Day => "day",
-        Interval::Week => "week",
-        Interval::Month => "month",
-    };
+    let unit = interval.unit();
     let strays = tx
         .query(
             &format!(
@@ -205,22 +195,27 @@ pub(crate) async fn upkeep(tx: &Transaction<'_>, c: &Collection) -> anyhow::Resu
         .filter(|s| !have.contains(s) && !expired(*s))
     {
         // made on its own, filled from the default partition, then attached: PostgreSQL
-        // refuses a partition the default one holds records for
-        let partition = format!("slonbase.{}", quote_ident(&partition_name(c, start)));
-        let (from, to) = (bound(start), bound(next(interval, start)));
+        // refuses a partition the default one holds records for. The records move in one
+        // statement, so that one written meanwhile is either moved or stays in the default
+        // partition, where it makes the attach fail (and the run is tried again)
+        let partition = partition_ref(c, start);
+        let (from, to) = (bound(start), bound(interval.next(start)));
         let range = format!("{time} >= {from} AND {time} < {to}");
         tx.batch_execute(&format!(
             "CREATE TABLE {partition} (LIKE {table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS \
              INCLUDING GENERATED);
-             INSERT INTO {partition} ({columns}) SELECT {columns} FROM {default} WHERE {range};
-             DELETE FROM {default} WHERE {range};
+             WITH moved AS (DELETE FROM {default} WHERE {range} RETURNING {columns})
+             INSERT INTO {partition} ({columns}) SELECT {columns} FROM moved;
              ALTER TABLE {table} ATTACH PARTITION {partition} FOR VALUES FROM ({from}) TO ({to})"
         ))
         .await
         .with_context(|| format!("failed to make the partition from {start}"))?;
     }
-    tx.batch_execute("SET LOCAL slonbase.realtime = on; SET LOCAL slonbase.history = on")
-        .await?;
+    tx.execute(
+        "SELECT set_config('slonbase.realtime', $1, true), set_config('slonbase.history', $2, true)",
+        &[&realtime, &history],
+    )
+    .await?;
     Ok(removed)
 }
 
@@ -243,10 +238,11 @@ pub async fn maintain(core: &Core, id: &str) -> anyhow::Result<()> {
     let Some(c) = registry.by_id(id) else {
         return Ok(());
     };
-    let removed = upkeep(&tx, c).await?;
+    let removed = upkeep(&tx, c, true).await?;
     tx.commit().await?;
+    // (no event tells the other instances: their list totals are told to go stale)
     if removed {
-        crate::realtime::written_to(core, [id]);
+        core.data_changed_everywhere(&client).await;
     }
     Ok(())
 }
@@ -300,10 +296,10 @@ mod tests {
     fn periods() {
         // (a Sunday: weeks start on Mondays)
         let d = day("2026-03-01");
-        assert_eq!(start_of(Interval::Day, d), d);
-        assert_eq!(start_of(Interval::Week, d), day("2026-02-23"));
-        assert_eq!(start_of(Interval::Month, day("2026-03-31")), d);
-        assert_eq!(next(Interval::Month, day("2026-12-01")), day("2027-01-01"));
-        assert_eq!(next(Interval::Week, day("2026-02-23")), day("2026-03-02"));
+        assert_eq!(Interval::Day.start_of(d), d);
+        assert_eq!(Interval::Week.start_of(d), day("2026-02-23"));
+        assert_eq!(Interval::Month.start_of(day("2026-03-31")), d);
+        assert_eq!(Interval::Month.next(day("2026-12-01")), day("2027-01-01"));
+        assert_eq!(Interval::Week.next(day("2026-02-23")), day("2026-03-02"));
     }
 }

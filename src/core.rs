@@ -514,6 +514,13 @@ impl Core {
         true
     }
 
+    /// Keeps list totals for `ttl` (see [`crate::count_cache::TTL`]), for tests that must
+    /// tell a total made stale from one that expired.
+    #[doc(hidden)]
+    pub fn set_count_cache_ttl_for_tests(&self, ttl: std::time::Duration) {
+        self.counts.set_ttl(ttl);
+    }
+
     /// Reads the settings again from the database, as the instance does once a minute.
     #[doc(hidden)]
     pub async fn refresh_settings(self: &Arc<Self>) -> bool {

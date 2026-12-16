@@ -46,8 +46,9 @@ struct Entry {
     count: i64,
 }
 
-#[derive(Default)]
 pub struct CountCache {
+    /// How long an entry is trusted at most, in milliseconds ([`TTL`] but in tests).
+    ttl: AtomicU64,
     /// The generation of all data.
     generation: AtomicU64,
     /// The generation of each collection's data, by id (0 until it changes).
@@ -55,7 +56,27 @@ pub struct CountCache {
     entries: Mutex<HashMap<String, Entry>>,
 }
 
+impl Default for CountCache {
+    fn default() -> Self {
+        Self {
+            ttl: AtomicU64::new(TTL.as_millis() as u64),
+            generation: AtomicU64::default(),
+            collections: Mutex::default(),
+            entries: Mutex::default(),
+        }
+    }
+}
+
 impl CountCache {
+    /// Trusts entries for `ttl` instead of [`TTL`] (for tests that must not see an entry
+    /// expire on its own).
+    pub fn set_ttl(&self, ttl: Duration) {
+        self.ttl.store(
+            ttl.as_millis().try_into().unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// The current generations of a count over `collections` (ids), read before counting
     /// (see the module docs).
     pub fn stamp(&self, collections: &[String]) -> Stamp {
@@ -109,7 +130,8 @@ impl CountCache {
     }
 
     fn current(&self, entry: &Entry) -> bool {
-        entry.at.elapsed() < TTL && entry.stamp == self.stamp(&entry.collections)
+        let ttl = Duration::from_millis(self.ttl.load(Ordering::Relaxed));
+        entry.at.elapsed() < ttl && entry.stamp == self.stamp(&entry.collections)
     }
 
     pub fn get(&self, key: &str) -> Option<i64> {

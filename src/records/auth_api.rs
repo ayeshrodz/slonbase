@@ -625,11 +625,16 @@ pub async fn auth_with_password(
         let Some(field) = c.field(name) else { continue };
         let column = format!("{ALIAS}.{}", quote_ident(&field.name));
         // (a unique index with COLLATE NOCASE makes the identity case-insensitive, as in
-        // PocketBase)
-        let nocase = c.indexes.iter().filter_map(|raw| Index::parse(raw).ok()).any(|i| {
-            i.unique
-                && matches!(i.columns.as_slice(), [only] if only.name == field.name && only.nocase)
-        });
+        // PocketBase, when it holds every account that can sign in with it: with a condition
+        // such as `verified = TRUE`, "Ada" and "ada" can be two accounts)
+        let nocase = c
+            .indexes
+            .iter()
+            .filter_map(|raw| Index::parse(raw).ok())
+            .any(|i| {
+                i.unique_on(&field.name).is_some_and(|item| item.nocase)
+                    && i.covers_non_empty(&field.name)
+            });
         let condition = if field.name == FIELD_EMAIL || nocase {
             format!("lower({column}) = lower($1::text)")
         } else {

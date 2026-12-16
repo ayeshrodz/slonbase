@@ -118,10 +118,12 @@ pub(crate) async fn find_by_filter_in(
     if offset > 0 {
         sql.push_str(&format!(" OFFSET {offset}"));
     }
-    let rows = client
-        .query_text(&sql, &sql_params)
-        .await
-        .map_err(db_error)?;
+    let rows = if client.in_transaction() && crate::filter::sort::sorts_by_nearest(sort) {
+        crate::filter::sort::query_nearest(client, &sql, &sql_params).await
+    } else {
+        client.query_text(&sql, &sql_params).await
+    }
+    .map_err(db_error)?;
     Ok(rows
         .iter()
         .map(|row| into_record(record_json(c, row_values(&fields, row))))
@@ -192,6 +194,7 @@ pub(crate) async fn save_in(
         data.remove("id");
         update_in(&ctx, tx, c, &id, data, uploads, effects).await?
     } else {
+        super::api::refuse_chosen_id(c, &data)?;
         create_in(&ctx, tx, c, data, uploads, effects).await?
     };
     Ok(into_record(record))
@@ -258,9 +261,24 @@ impl Core {
         params: &Map<String, Value>,
     ) -> Result<Vec<Record>, ApiError> {
         let c = self.collection(collection)?;
-        let client = self.client().await?;
-        find_by_filter_in(
-            &client,
+        let mut client = self.client().await?;
+        if !crate::filter::sort::sorts_by_nearest(sort) {
+            return find_by_filter_in(
+                &client,
+                self.registry(),
+                &c,
+                filter,
+                sort,
+                limit,
+                offset,
+                params,
+            )
+            .await;
+        }
+        // (in a transaction, for the index scan's settings: see `query_nearest`)
+        let tx = client.transaction().await.map_err(db_error)?;
+        let records = find_by_filter_in(
+            &tx,
             self.registry(),
             &c,
             filter,
@@ -269,7 +287,9 @@ impl Core {
             offset,
             params,
         )
-        .await
+        .await?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(records)
     }
 
     /// The first record matching a filter, or `None`.

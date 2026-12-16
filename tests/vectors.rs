@@ -107,6 +107,16 @@ async fn vectors_are_stored_searched_and_indexed() {
         titles(&app, &nearest).await,
         ["near", "middle", "far", "none"]
     );
+    // (and with `-`, still last)
+    let farthest = format!("sort={}", encoded("-@nearest(embedding,[1,0,0])"));
+    assert_eq!(
+        titles(&app, &farthest).await,
+        ["far", "middle", "near", "none"]
+    );
+    // a JSON string isn't taken for no vector
+    let body = json!({ "title": "bad", "embedding": "\"x\"" });
+    let (status, res) = call(&app, &token, "POST", RECORDS, Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     let filter = encoded("vectorDistance(embedding, \"[1,0,0]\") < 3");
     assert_eq!(
         titles(&app, &format!("filter={filter}&{nearest}")).await,
@@ -183,6 +193,69 @@ async fn vectors_are_stored_searched_and_indexed() {
     let (status, res) = call(&app, &token, "POST", "/api/backups/b.zip/restore", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     assert_eq!(titles(&app, &nearest).await[..3], ["near", "middle", "far"]);
+    tdb.drop_db().await;
+}
+
+/// An index scan for `@nearest` goes on past its first candidates (`hnsw.ef_search`), so later
+/// pages are full.
+#[tokio::test]
+async fn nearest_pages_go_past_the_index_candidates() {
+    let Some(tdb) = database().await else {
+        return;
+    };
+    // (few candidates, no iterative scans as before pgvector 1.0, and the index used even for
+    // few records)
+    let settings = format!(
+        "ALTER DATABASE {0} SET hnsw.ef_search = 10; \
+         ALTER DATABASE {0} SET hnsw.iterative_scan = off; \
+         ALTER DATABASE {0} SET enable_seqscan = off",
+        tdb.name
+    );
+    admin_exec(&tdb.admin_url, &settings).await;
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let mut collection = docs();
+    collection["indexes"] = json!(["CREATE INDEX i_emb ON docs USING hnsw (embedding)"]);
+    ok(&app, &token, "POST", "/api/collections", collection).await;
+    for i in 0..45 {
+        let body = json!({ "title": i.to_string(), "embedding": [i, 0, 0] });
+        ok(&app, &token, "POST", RECORDS, body).await;
+    }
+    let nearest = encoded("@nearest(embedding,[0,0,0])");
+    let mut seen = Vec::new();
+    for page in 1..=3 {
+        let query = format!("sort={nearest}&perPage=15&page={page}");
+        let found = titles(&app, &query).await;
+        assert_eq!(found.len(), 15, "page {page}: {found:?}");
+        seen.extend(found);
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 45, "{seen:?}");
+
+    // the same for hooks' $app.findRecordsByFilter
+    let core = app.core().unwrap();
+    let sort = "@nearest(embedding,[0,0,0])";
+    let params = Default::default();
+    let found = core
+        .find_records_by_filter("docs", "", sort, 15, 30, &params)
+        .await
+        .unwrap();
+    let found: Vec<_> = found.iter().map(|r| r["title"].clone()).collect();
+    assert_eq!(found.len(), 15, "{found:?}");
+
+    // in a transaction under way, the settings are gone after the query
+    let mut client = core.pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let setting = "SELECT current_setting('hnsw.iterative_scan')";
+    let none = slonbase::filter::Params::default();
+    let rows = slonbase::filter::sort::query_nearest(&tx, setting, &none)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].get::<_, String>(0), "strict_order");
+    let after = tx.query_one(setting, &[]).await.unwrap();
+    assert_eq!(after.get::<_, String>(0), "off");
+    tx.commit().await.unwrap();
+    drop(client);
     tdb.drop_db().await;
 }
 

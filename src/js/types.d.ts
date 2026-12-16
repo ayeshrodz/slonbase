@@ -243,7 +243,9 @@ declare namespace slonbase {
     recordQuery(collection: string | Collection): SelectQuery;
     delete(model: RecordModel | Collection): void;
     runInTransaction(fn: (txApp: App) => void): void;
-    /** Publishes to the subscribers of the realtime topic `custom/<topic>`. */
+    /** `publish` sends to the subscribers of the realtime topic `custom/<topic>`. */
+    realtime(): { publish(topic: string, data?: any): void };
+    /** An alias of `realtime().publish`. */
     publish(topic: string, data?: any): void;
     db(): Builder;
     settings(): Settings;
