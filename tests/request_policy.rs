@@ -181,7 +181,14 @@ async fn a_batch_is_held_to_its_own_limit_not_the_upload_limit() {
         &token,
         json!({
             "security": { "maxUploadMb": 1 },
-            "batch": { "enabled": true, "maxRequests": 5, "maxBodySize": 4 * 1024 * 1024 },
+            // (the time limit is not under test, and hashing the password in a debug build on a
+            // loaded machine can take longer than the default 3 seconds)
+            "batch": {
+                "enabled": true,
+                "maxRequests": 5,
+                "maxBodySize": 4 * 1024 * 1024,
+                "timeout": 60,
+            },
         }),
     )
     .await;
