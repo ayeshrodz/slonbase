@@ -971,6 +971,8 @@ mod tests {
             json!({ "name": "a", "type": "text", "caseInsensitive": true }),
             json!({ "name": "a", "type": "editor" }),
             json!({ "name": "a", "type": "number" }),
+            json!({ "name": "a", "type": "number", "storage": "bigint" }),
+            json!({ "name": "a", "type": "number", "storage": "decimal", "scale": 2 }),
             json!({ "name": "a", "type": "bool" }),
             json!({ "name": "a", "type": "email" }),
             json!({ "name": "a", "type": "url" }),

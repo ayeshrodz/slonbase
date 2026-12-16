@@ -235,6 +235,54 @@ async fn an_exclusion_compares_a_case_insensitive_field_in_any_case() {
 }
 
 #[tokio::test]
+async fn constraints_hold_exact_numbers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    extension(&tdb).await;
+    let decimal = |name: &str| json!({ "name": name, "type": "number", "storage": "decimal", "precision": 20, "scale": 2 });
+    let schema = json!({
+        "name": "slots",
+        "fields": [
+            { "name": "shelf", "type": "number", "storage": "bigint" },
+            decimal("from"),
+            decimal("to"),
+            decimal("cap"),
+        ],
+        "constraints": [
+            { "name": "capped", "type": "check", "expression": "to <= cap" },
+            { "name": "one_slot", "type": "exclude", "equal": ["shelf"], "overlap": ["from", "to"] },
+        ],
+    });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(schema)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let records = "/api/collections/slots/records";
+    let create = async |shelf: &str, from: &str, to: &str| {
+        let body = json!({ "shelf": shelf, "from": from, "to": to, "cap": "9000000000000000.60" });
+        admin(&app, &token, "POST", records, Some(body)).await
+    };
+
+    // values a float would round are compared as written
+    let (status, res) = create("1", "0.10", "9000000000000000.61").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(res["data"]["cap"]["code"], "validation_constraint", "{res}");
+    let (status, res) = create("9007199254740993", "0.10", "0.20").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = create("9007199254740992", "0.10", "0.20").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = create("9007199254740993", "0.19", "0.30").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["shelf"]["code"], "validation_constraint",
+        "{res}"
+    );
+    let (status, res) = create("9007199254740993", "0.20", "0.30").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn exclusion_names_are_unique_across_collections() {
     let Some(tdb) = TestDb::create().await else {
         return;

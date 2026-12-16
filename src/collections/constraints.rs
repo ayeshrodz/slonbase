@@ -77,7 +77,14 @@ impl Constraint {
                     Ok(field.storage())
                 };
                 for name in &mut self.equal {
-                    if !matches!(own(name)?, Storage::Text | Storage::Number | Storage::Bool) {
+                    if !matches!(
+                        own(name)?,
+                        Storage::Text
+                            | Storage::Number
+                            | Storage::Integer
+                            | Storage::Decimal
+                            | Storage::Bool
+                    ) {
                         return Err(format!(
                             "equal takes single text, number or bool fields ({name:?})."
                         ));
@@ -86,11 +93,10 @@ impl Constraint {
                 let [from, to] = self.overlap.as_mut_slice() else {
                     return Err("overlap takes the start and the end field.".into());
                 };
+                let number = |s: Storage| s == Storage::Number || s.is_exact();
                 let kinds = (own(from)?, own(to)?);
-                if !matches!(
-                    kinds,
-                    (Storage::Date, Storage::Date) | (Storage::Number, Storage::Number)
-                ) {
+                if !(kinds == (Storage::Date, Storage::Date) || number(kinds.0) && number(kinds.1))
+                {
                     return Err("overlap takes two date or two number fields.".into());
                 }
                 Ok(())
@@ -269,7 +275,16 @@ fn row_only(c: &Collection, operand: &Operand) -> Result<(), String> {
         (_, Some("lon" | "lat"), None) if geo => Ok(()),
         (Storage::Multi, None, Some("length")) => Ok(()),
         (Storage::Text, None, Some("lower")) => Ok(()),
-        (Storage::Text | Storage::Number | Storage::Bool | Storage::Date, None, None) => Ok(()),
+        (
+            Storage::Text
+            | Storage::Number
+            | Storage::Integer
+            | Storage::Decimal
+            | Storage::Bool
+            | Storage::Date,
+            None,
+            None,
+        ) => Ok(()),
         _ => refused(),
     }
 }
@@ -349,6 +364,9 @@ mod tests {
                 { "id": "f4", "name": "price", "type": "number" },
                 { "id": "f5", "name": "meta", "type": "json" },
                 { "id": "f6", "name": "tags", "type": "select", "values": ["a"], "maxSelect": 2 },
+                { "id": "f7", "name": "seats", "type": "number", "storage": "bigint" },
+                { "id": "f8", "name": "fee", "type": "number", "storage": "decimal",
+                  "precision": 10, "scale": 2 },
             ]
         }))
         .unwrap()
@@ -380,6 +398,20 @@ mod tests {
         ] {
             assert!(check(refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn exact_numbers_are_numbers() {
+        assert!(check("seats > 0 && fee <= price").is_ok());
+        let mut constraint: Constraint = serde_json::from_value(json!({
+            "name": "once", "type": "exclude", "equal": ["seats", "fee"], "overlap": ["seats", "fee"]
+        }))
+        .unwrap();
+        constraint.prepare(&collection()).unwrap();
+        assert_eq!(
+            constraint.sql(&collection()).unwrap(),
+            r#"EXCLUDE USING gist ("seats" WITH =, "fee" WITH =, numrange("seats"::numeric, "fee"::numeric) WITH &&)"#
+        );
     }
 
     #[test]
