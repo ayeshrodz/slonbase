@@ -219,6 +219,43 @@ for (const theme of ["light", "dark"]) {
   await page.locator("tbody tr[data-row]").first().click();
   await page.waitForTimeout(800);
   await check(page, "editor", {}, theme, failures);
+  // the errors of a failed save go when the changes are discarded, and stay with their
+  // topics when one before them is removed
+  if (theme === "light") {
+    try {
+      await page.goto(`${base}/_/#/settings/security`);
+      await page.waitForLoadState("networkidle");
+      const card = page.locator(".card", { hasText: "Realtime topics" });
+      const add = card.getByRole("button", { name: "Add topic" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      const nameOf = (n) => card.locator(".field", { has: page.getByLabel(`Topic ${n}: name`) });
+      await add.click();
+      await page.getByLabel("Topic 1: name").fill("saved");
+      await save.click();
+      await save.waitFor({ state: "hidden", timeout: 10000 });
+      await page.getByLabel("Topic 1: name").fill("");
+      await save.click();
+      await nameOf(1).locator(".error").waitFor({ timeout: 10000 });
+      await page.getByRole("button", { name: "Discard" }).click();
+      if (await card.locator(".error").count()) failures.push("realtime topics: errors stay after the changes are discarded");
+      for (const name of ["", "next"]) {
+        await add.click();
+        await page.getByLabel(/^Topic \d+: name$/).last().fill(name);
+      }
+      await save.click();
+      await nameOf(2).locator(".error").waitFor({ timeout: 10000 });
+      await card.getByRole("button", { name: "Remove" }).first().click();
+      if (!(await nameOf(1).locator(".error").count())) failures.push("realtime topics: the blank name's error went when the topic before it was removed");
+      if (await nameOf(2).locator(".error").count()) failures.push("realtime topics: removing a topic moved another's error onto the topic after it");
+      // (the settings as they were)
+      await page.getByRole("button", { name: "Discard" }).click();
+      await card.getByRole("button", { name: "Remove" }).first().click();
+      await save.click();
+      await save.waitFor({ state: "hidden", timeout: 10000 });
+    } catch (err) {
+      failures.push(`realtime topics: ${String(err).split("\n")[0]}`);
+    }
+  }
   await context.close();
 }
 // A time zone that is off by half an hour: the hours the server groups by (UTC) are not the
