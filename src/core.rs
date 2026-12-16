@@ -31,6 +31,11 @@ pub struct Core {
     /// How many heavy writes (`/api/batch`, uploads) may run at once: the pool's size less one.
     /// The others wait here rather than for a connection (see `http_policy`).
     pub(crate) heavy_writes: tokio::sync::Semaphore,
+    /// How many writes that set a password may hold a connection at once: half of the API pool.
+    /// Hashing is slow on purpose and waits for a free CPU, so a burst of sign-ups would
+    /// otherwise take every connection; the others wait here (see
+    /// `records::api::password_turn`).
+    pub(crate) password_writes: tokio::sync::Semaphore,
     /// How many `$app.runInTransaction` calls of hooks may run at once: half of the API pool
     /// (`database.max_connections` less the job reserve), none when it has one connection only,
     /// so that they never take all of it (and how many that is). Other requests, and the job
@@ -259,6 +264,7 @@ impl Core {
         // but one, so everything else (the dashboard, health checks) always finds one free
         let heavy_writes =
             tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
+        let password_writes = tokio::sync::Semaphore::new((pool.status().max_size / 2).max(1));
         let hook_transaction_slots = pool.status().max_size / 2;
         let mut handlers = crate::queue::Handlers::default();
         crate::cron_jobs::register(&mut handlers);
@@ -271,6 +277,7 @@ impl Core {
             queue: crate::queue::Queue::new(handlers),
             maintenance_ticks: Default::default(),
             heavy_writes,
+            password_writes,
             hook_transactions: Arc::new(tokio::sync::Semaphore::new(hook_transaction_slots)),
             hook_transaction_slots,
             registry: RwLock::new((0, Arc::new(registry))),

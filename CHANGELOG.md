@@ -85,6 +85,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
+  password held its connection while it waited for a CPU to hash it. Such writes, batches
+  included, now hold at most half of the pool; the others wait without a connection. A write
+  to a collection with a password field whose `onRecordCreate` or `onRecordUpdate` hook (or, in
+  a batch, request hook) could set one counts as such a write.
 - **The dashboard's logs page no longer counts every matching log on each load (#328).** It asked
   for a total only to decide whether to show "Load more", which took longer as the logs grew.
   When the matching logs fill the last page exactly, "Load more" loads nothing once more before
