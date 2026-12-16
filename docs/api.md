@@ -145,12 +145,15 @@ and return a list of numbers, or `null`.
 - `vectorDistance(embedding, "[0.1,0.2,…]")` in filters and rules is the distance from a vector:
   `filter=vectorDistance(embedding, "[…]") < 0.4`. With the SDKs,
   `pb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
-- `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first. A long vector makes a long
-  URL: check your proxy's limit.
+- `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first (`-@nearest(…)`, the
+  farthest), records without a vector last. Records at the same distance are in no particular
+  order. A long vector makes a long URL: check your proxy's limit.
 - An index makes `@nearest` fast on many records:
   `CREATE INDEX i ON docs USING hnsw (embedding)` (or `ivfflat`); the operator class follows the
-  metric. Such indexes are approximate, and with a rule or filter may return fewer results than
-  asked (see pgvector on iterative index scans).
+  metric. Such indexes are approximate, and leave out records without a vector. slonbase turns
+  on pgvector's iterative index scans (0.8 and later) for `@nearest`, so that later pages and
+  filtered lists are filled; still, a scan stops after `hnsw.max_scan_tuples` or
+  `ivfflat.max_probes`, and with `ivfflat` the results may be slightly out of order.
 - Both take only fields of the collection itself, not of related records, and vector fields
   can't be sorted or compared otherwise.
 

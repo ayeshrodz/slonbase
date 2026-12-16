@@ -864,14 +864,16 @@ fn coerce_vector(field: &Field, raw: &Value) -> Result<Value, String> {
     };
     let parsed;
     let value = match raw {
-        Value::String(text) if !text.trim().is_empty() => {
+        Value::String(text) if text.trim().is_empty() => return Ok(Value::Null),
+        // (so a JSON string in it is refused below, as no list)
+        Value::String(text) => {
             parsed = serde_json::from_str(text).map_err(|_| "Must be a list of numbers.")?;
             &parsed
         }
         other => other,
     };
     let items = match value {
-        Value::Null | Value::String(_) => return Ok(Value::Null),
+        Value::Null => return Ok(Value::Null),
         Value::Array(items) if items.is_empty() => return Ok(Value::Null),
         Value::Array(items) => items,
         _ => return Err("Must be a list of numbers.".into()),
@@ -1130,6 +1132,35 @@ mod tests {
         );
         assert_eq!(values["note"], "plain");
         assert_eq!(values["views"], json!(0));
+    }
+
+    #[test]
+    fn vectors_from_lists_and_text() {
+        let field: Field = serde_json::from_value(
+            json!({ "id": "v", "name": "e", "type": "vector", "dimensions": 2 }),
+        )
+        .unwrap();
+        for (raw, want) in [
+            (json!([1, 2.5]), json!([1, 2.5])),
+            (json!("[1, 2.5]"), json!([1, 2.5])),
+            (json!(""), Value::Null),
+            (json!("  "), Value::Null),
+            (json!([]), Value::Null),
+            (Value::Null, Value::Null),
+        ] {
+            assert_eq!(normalize(&field, &raw), Ok(want), "{raw}");
+        }
+        // a JSON string in the text is no list, not an empty one
+        for raw in [
+            json!("\"abc\""),
+            json!("\"\""),
+            json!("abc"),
+            json!([1]),
+            json!({}),
+            json!([1, "x"]),
+        ] {
+            assert!(normalize(&field, &raw).is_err(), "{raw}");
+        }
     }
 
     #[test]

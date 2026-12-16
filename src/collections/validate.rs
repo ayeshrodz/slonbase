@@ -690,9 +690,6 @@ fn validate_options(
                     format!("Must be 1 to {MAX_DIMENSIONS}."),
                 );
             }
-            if !matches!(o.metric.as_str(), "" | "cosine" | "l2" | "ip") {
-                errors.invalid(path("metric"), "Must be cosine, l2 or ip.");
-            }
         }
         FieldKind::Json(o) => {
             if o.max_size < 0 {

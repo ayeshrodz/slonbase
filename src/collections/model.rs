@@ -447,6 +447,20 @@ impl Collection {
             .find(|f| f.name.eq_ignore_ascii_case(name))
     }
 
+    /// The vector field `name` (a hidden one only when `allow_hidden`): its column's name and
+    /// options.
+    pub fn vector_field(&self, name: &str, allow_hidden: bool) -> Option<(&str, &VectorOptions)> {
+        match self.field(name.trim()) {
+            Some(
+                f @ Field {
+                    kind: FieldKind::Vector(o),
+                    ..
+                },
+            ) if !f.hidden || allow_hidden => Some((&f.name, o)),
+            _ => None,
+        }
+    }
+
     pub fn field_by_id(&self, id: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.id == id)
     }
@@ -541,19 +555,41 @@ pub enum FieldKind {
 #[serde(default, rename_all = "camelCase")]
 pub struct VectorOptions {
     pub dimensions: u32,
-    /// What distance means: `cosine` (the default, also when empty), `l2` or `ip`.
-    pub metric: String,
+    pub metric: VectorMetric,
     pub required: bool,
+}
+
+/// What distance means for a vector field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VectorMetric {
+    #[default]
+    #[serde(alias = "")]
+    Cosine,
+    L2,
+    Ip,
 }
 
 impl VectorOptions {
     /// The distance operator, and the index operator class that serves it.
     pub fn operator(&self) -> (&'static str, &'static str) {
-        match self.metric.as_str() {
-            "l2" => ("<->", "vector_l2_ops"),
-            "ip" => ("<#>", "vector_ip_ops"),
-            _ => ("<=>", "vector_cosine_ops"),
+        match self.metric {
+            VectorMetric::Cosine => ("<=>", "vector_cosine_ops"),
+            VectorMetric::L2 => ("<->", "vector_l2_ops"),
+            VectorMetric::Ip => ("<#>", "vector_ip_ops"),
         }
+    }
+
+    /// A vector of the field's length written as `[1,2,3]`, rewritten from the numbers read (so
+    /// that it holds nothing else).
+    pub fn literal(&self, text: &str) -> Result<String, String> {
+        let numbers: Vec<f32> = serde_json::from_str(text.trim())
+            .map_err(|_| "expected a list of numbers such as [1,2,3]".to_string())?;
+        if numbers.len() != self.dimensions as usize || !numbers.iter().all(|n| n.is_finite()) {
+            return Err(format!("expected {} numbers", self.dimensions));
+        }
+        let numbers: Vec<String> = numbers.iter().map(f32::to_string).collect();
+        Ok(format!("[{}]", numbers.join(",")))
     }
 }
 

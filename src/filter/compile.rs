@@ -736,15 +736,14 @@ impl Compiler<'_, '_> {
         let [Operand::Ident(name), Operand::Text(vector)] = args else {
             return fail("vectorDistance() takes a vector field and a list of numbers as text");
         };
-        let field = self
+        let Some((column, o)) = self
             .scope
             .collection
-            .field(name)
-            .filter(|f| !f.hidden || self.scope.allow_hidden);
-        let Some((column, FieldKind::Vector(o))) = field.map(|f| (&f.name, &f.kind)) else {
+            .vector_field(name, self.scope.allow_hidden)
+        else {
             return fail(format!("{name:?} is not a vector field"));
         };
-        let literal = crate::filter::sort::vector_literal(vector, o.dimensions)?;
+        let literal = o.literal(vector).map_err(CompileError)?;
         let sql = format!(
             "({}.{} {} ({})::vector)",
             self.scope.alias,

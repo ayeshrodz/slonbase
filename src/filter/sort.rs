@@ -1,14 +1,13 @@
 //! The `sort` query parameter: `-created,title,@random`.
 
 use super::compile::{CompileError, quote_ident};
-use crate::collections::model::{
-    Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, FieldKind, Storage,
-};
+use crate::collections::model::{Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
 
 const MAX_SORT_FIELDS: usize = 8;
 
-/// Returns the `ORDER BY` items. Always ends with the insertion order, so that
-/// pagination is stable even when the sorted values repeat.
+/// Returns the `ORDER BY` items. They end with the insertion order, so that pagination is
+/// stable even when the sorted values repeat, except after `@rowid` (which is that order) and
+/// `@nearest()`: records at the same distance are in no particular order.
 pub fn compile_sort(
     raw: &str,
     collection: &Collection,
@@ -33,7 +32,7 @@ pub fn compile_sort(
             .and_then(|rest| rest.strip_suffix(')'))
         {
             items.push(nearest(args, direction, collection, alias, allow_hidden)?);
-            // (nothing may follow in the ORDER BY for a vector index to serve it)
+            // (not broken by the insertion order: a vector index serves no such ties)
             by_row = true;
             continue;
         }
@@ -99,18 +98,23 @@ fn parts(raw: &str) -> impl Iterator<Item = &str> {
     .filter(|p| !p.is_empty())
 }
 
-/// A vector of `dimensions` numbers written as `[1,2,3]`, rewritten from the numbers read.
-pub fn vector_literal(text: &str, dimensions: u32) -> Result<String, CompileError> {
-    let numbers: Vec<f32> = serde_json::from_str(text.trim())
-        .map_err(|_| CompileError("expected a list of numbers such as [1,2,3]".into()))?;
-    if numbers.len() != dimensions as usize || !numbers.iter().all(|n| n.is_finite()) {
-        return Err(CompileError(format!("expected {dimensions} numbers")));
-    }
-    let numbers: Vec<String> = numbers.iter().map(f32::to_string).collect();
-    Ok(format!("[{}]", numbers.join(",")))
+/// Whether a sort parameter (a valid one) sorts by `@nearest()`.
+pub fn sorts_by_nearest(raw: &str) -> bool {
+    parts(raw).any(|p| p.trim_start_matches(['-', '+']).starts_with("@nearest("))
 }
 
-/// `@nearest(field,[...])`: the closest first (with `-`, the farthest).
+/// Lets an index scan for `@nearest()` go on past its first candidates (pgvector's iterative
+/// index scans), so that later pages aren't cut short. Where the extension has no such
+/// settings, nothing changes.
+pub const NEAREST_SCAN: &str = "DO $$ BEGIN \
+    BEGIN PERFORM set_config('hnsw.iterative_scan', 'strict_order', true); \
+    EXCEPTION WHEN OTHERS THEN NULL; END; \
+    BEGIN PERFORM set_config('ivfflat.iterative_scan', 'relaxed_order', true); \
+    EXCEPTION WHEN OTHERS THEN NULL; END; \
+    END $$";
+
+/// `@nearest(field,[...])`: the closest first (with `-`, the farthest), records without a
+/// vector last either way.
 fn nearest(
     args: &str,
     direction: &str,
@@ -121,18 +125,15 @@ fn nearest(
     let (name, vector) = args
         .split_once(',')
         .ok_or_else(|| CompileError("@nearest takes a vector field and a list".into()))?;
-    let field = collection
-        .field(name.trim())
-        .filter(|f| !f.hidden || allow_hidden);
-    let Some((column, FieldKind::Vector(o))) = field.map(|f| (&f.name, &f.kind)) else {
-        return Err(CompileError(format!("{name:?} is not a vector field")));
-    };
+    let (column, o) = collection
+        .vector_field(name, allow_hidden)
+        .ok_or_else(|| CompileError(format!("{name:?} is not a vector field")))?;
     // (inline, as sort items take no parameters: it holds only numbers, rewritten here)
     Ok(format!(
-        "{alias}.{} {} '{}'::vector {direction}",
+        "{alias}.{} {} '{}'::vector {direction} NULLS LAST",
         quote_ident(column),
         o.operator().0,
-        vector_literal(vector, o.dimensions)?
+        o.literal(vector).map_err(CompileError)?
     ))
 }
 
@@ -149,7 +150,8 @@ mod tests {
                 default_id_field(),
                 { "id": "f1", "name": "title", "type": "text" },
                 { "id": "f2", "name": "secret", "type": "text", "hidden": true },
-                { "id": "f3", "name": "meta", "type": "json" }
+                { "id": "f3", "name": "meta", "type": "json" },
+                { "id": "f4", "name": "e", "type": "vector", "dimensions": 2, "metric": "l2" }
             ]
         }))
         .unwrap();
@@ -176,5 +178,41 @@ mod tests {
         assert!(compile_sort("nope", &c, "t", true).is_err());
         assert!(compile_sort("meta", &c, "t", true).is_err());
         assert!(compile_sort("title;drop", &c, "t", true).is_err());
+
+        // the commas inside @nearest()'s brackets don't split it; no insertion order follows
+        assert_eq!(
+            compile_sort("-@nearest(e,[1,2]), title", &c, "t", false).unwrap(),
+            vec![
+                r#"t."e" <-> '[1,2]'::vector DESC NULLS LAST"#,
+                r#"t."title" ASC"#
+            ]
+        );
+        assert_eq!(
+            compile_sort("@nearest(e, [0.5, -1e3])", &c, "t", false).unwrap(),
+            vec![r#"t."e" <-> '[0.5,-1000]'::vector ASC NULLS LAST"#]
+        );
+        assert!(sorts_by_nearest("title,+@nearest(e,[1,2])"));
+        assert!(!sorts_by_nearest("title,-created"));
+        for bad in [
+            "@nearest(e,[1,2]",
+            "@nearest(e,[1,2)",
+            "@nearest(e,1,2])",
+            "title),id",
+            "title],id",
+            "@nearest(e,[1])",
+            "@nearest(e,[1,2,3])",
+            "@nearest(e,[1,1e39])",
+            "@nearest(e,[1,\"x\"])",
+            "@nearest(e,[1,2]);drop",
+            "@nearest(title,[1,2])",
+            "@nearest(e)",
+            "e",
+        ] {
+            assert!(compile_sort(bad, &c, "t", true).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parts("a,@nearest(e,[1,2]),b)").collect::<Vec<_>>(),
+            ["a", "@nearest(e,[1,2])", "b)"]
+        );
     }
 }
