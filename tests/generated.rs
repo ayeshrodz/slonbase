@@ -118,6 +118,11 @@ async fn values_follow_the_record() {
     let body = json!({ "price": "9999999999.00", "qty": 1e30 });
     let (status, res) = admin(&app, &token, "POST", RECORDS, Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(res["data"]["total"]["code"], "validation_invalid", "{res}");
+    // and what isn't the expression's isn't blamed on it
+    let body = json!({ "first": "a\u{0}b" });
+    let (_, res) = admin(&app, &token, "POST", RECORDS, Some(body)).await;
+    assert!(res["data"].get("name").is_none(), "{res}");
     tdb.drop_db().await;
 }
 
@@ -160,6 +165,25 @@ async fn fields_and_expressions_can_change() {
     let now = read().await;
     assert_eq!(now["name"], "King, Ada", "{now}");
     assert_eq!(now["total"], "10.00", "{now}");
+
+    // the column type of a generated field itself changes
+    fields[position("total")]["precision"] = json!(22);
+    fields[position("kind")]["caseInsensitive"] = json!(true);
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "fields": fields }),
+    )
+    .await;
+    let now = read().await;
+    assert_eq!(now["total"], "10.00", "{now}");
+    assert_eq!(now["kind"], "ada", "{now}");
+    let query = "filter=kind%3D%22ADA%22";
+    let (status, res) = request(&app, "GET", &format!("{RECORDS}?{query}"), &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
 
     // the index survives its column being made again
     fields[position("handle")]["generated"] = json!("slug(last)");
@@ -327,5 +351,71 @@ async fn a_backup_restores_them() {
     let (status, res) = admin(&app, &token, "GET", &uri, None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res, line);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_pocketbase_import_computes_them() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let pb_data = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(pb_data.path().join("data.db")).unwrap();
+    let fields = json!([
+        { "id": "f_id", "name": "id", "type": "text", "system": true, "primaryKey": true,
+          "required": true, "min": 15, "max": 15, "pattern": "^[a-z0-9]+$",
+          "autogeneratePattern": "[a-z0-9]{15}" },
+        { "id": "f_qty", "name": "qty", "type": "number" },
+        { "id": "f_double", "name": "double", "type": "number", "generated": "qty * 2" },
+    ]);
+    db.execute_batch(
+        "CREATE TABLE _collections (id TEXT, system BOOLEAN, type TEXT, name TEXT, fields TEXT, \
+         indexes TEXT, listRule TEXT, viewRule TEXT, createRule TEXT, updateRule TEXT, \
+         deleteRule TEXT, options TEXT, created TEXT); \
+         CREATE TABLE lines (id TEXT, qty NUMERIC, double NUMERIC); \
+         INSERT INTO lines VALUES ('aaaaaaaaaaaaaaa', 21, 1);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO _collections VALUES ('c_lines', 0, 'base', 'lines', ?1, '[]', '', NULL, \
+         NULL, NULL, NULL, '{}', '2024-01-01')",
+        [fields.to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let core = app.core().unwrap();
+    slonbase::import_pb::run(&core, pb_data.path(), false)
+        .await
+        .unwrap();
+    let uri = format!("{RECORDS}/aaaaaaaaaaaaaaa");
+    let (status, res) = admin(&app, &token, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["double"], 42, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn case_insensitive_fields_mix_with_others() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let body = json!({
+        "name": "lines",
+        "fields": [
+            { "name": "first", "type": "text", "caseInsensitive": true },
+            { "name": "last", "type": "text" },
+            text("joined", "lower(concat(first, last))"),
+            { "name": "same", "type": "bool", "generated": "first = last" },
+        ],
+    });
+    ok(&app, &token, "POST", "/api/collections", body).await;
+    let body = json!({ "first": "Ada", "last": "ADA" });
+    let line = ok(&app, &token, "POST", RECORDS, body).await;
+    assert_eq!(line["joined"], "adaada", "{line}");
+    // (the default collation gives way, so this compares ignoring case)
+    assert_eq!(line["same"], true, "{line}");
     tdb.drop_db().await;
 }
