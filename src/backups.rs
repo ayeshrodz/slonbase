@@ -1041,12 +1041,18 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .await
         .with_context(|| format!("failed to restore _slonbase.{}", table.table))?;
     }
-    // the restored entries came with their ids: the next one comes after them
-    tx.batch_execute(
-        "SELECT setval(pg_get_serial_sequence('_slonbase.history', 'id'), max(id))
-         FROM _slonbase.history HAVING count(*) > 0",
-    )
-    .await?;
+    // the restored entries came with their ids: the next one comes after them (a restart, unlike
+    // setval, is rolled back with a restore that fails)
+    let next: Option<i64> = tx
+        .query_one("SELECT max(id) + 1 FROM _slonbase.history", &[])
+        .await?
+        .get(0);
+    if let Some(next) = next {
+        tx.batch_execute(&format!(
+            "ALTER TABLE _slonbase.history ALTER COLUMN id RESTART WITH {next}"
+        ))
+        .await?;
+    }
     // the restored secrets must open with this installation's key
     for row in tx
         .query("SELECT id, data FROM _slonbase.collections", &[])
