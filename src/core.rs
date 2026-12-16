@@ -28,9 +28,15 @@ pub struct Core {
     /// of its job history and queue: each installation counts its own, so none is skipped
     /// because another one's ticks fall on the hour.
     pub(crate) maintenance_ticks: std::sync::atomic::AtomicU32,
-    /// How many heavy writes (`/api/batch`, uploads) may run at once: the pool's size less one.
+    /// How many heavy writes (`/api/batch`, uploads, upserts) may run at once: the pool's size
+    /// less one.
     /// The others wait here rather than for a connection (see `http_policy`).
     pub(crate) heavy_writes: tokio::sync::Semaphore,
+    /// How many writes that set a password may hold a connection at once: half of the API pool.
+    /// Hashing is slow on purpose and waits for a free CPU, so a burst of sign-ups would
+    /// otherwise take every connection; the others wait here (see
+    /// `records::api::password_turn`).
+    pub(crate) password_writes: tokio::sync::Semaphore,
     /// How many `$app.runInTransaction` calls of hooks may run at once: half of the API pool
     /// (`database.max_connections` less the job reserve), none when it has one connection only,
     /// so that they never take all of it (and how many that is). Other requests, and the job
@@ -255,10 +261,11 @@ impl Core {
         let logs = crate::logs::Logger::start(pool.clone(), settings.logs.max_data_size);
         let storage = storage_for(&settings, &local_storage);
         tracing::info!(storage = %storage.describe(), "file storage");
-        // heavy writes (batches, uploads) hold a connection for a long time: they may use all
-        // but one, so everything else (the dashboard, health checks) always finds one free
+        // heavy writes (batches, uploads, upserts) hold a connection for a long time: they may use
+        // all but one, so everything else (the dashboard, health checks) always finds one free
         let heavy_writes =
             tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
+        let password_writes = tokio::sync::Semaphore::new((pool.status().max_size / 2).max(1));
         let hook_transaction_slots = pool.status().max_size / 2;
         let mut handlers = crate::queue::Handlers::default();
         crate::cron_jobs::register(&mut handlers);
@@ -272,6 +279,7 @@ impl Core {
             queue: crate::queue::Queue::new(handlers),
             maintenance_ticks: Default::default(),
             heavy_writes,
+            password_writes,
             hook_transactions: Arc::new(tokio::sync::Semaphore::new(hook_transaction_slots)),
             hook_transaction_slots,
             registry: RwLock::new((0, Arc::new(registry))),

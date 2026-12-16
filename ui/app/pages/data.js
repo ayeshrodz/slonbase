@@ -282,6 +282,8 @@ function CollectionSettings({ draft, setDraft, collection }) {
     delete copy.updated;
     copy.name = collection.name + "_copy";
     copy.indexes = [];
+    // an exclude constraint's name, like an index's, is unique among all collections
+    copy.constraints = (copy.constraints || []).filter((k) => k.type !== "exclude");
     copy.fields = copy.fields.map((f) => ({ ...f, id: "" }));
     try {
       const created = await api.post("/api/collections", copy);
