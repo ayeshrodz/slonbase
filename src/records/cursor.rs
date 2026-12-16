@@ -5,7 +5,8 @@
 //! A cursor holds the last record's values of what the list is sorted by, among them its place
 //! in the order of insertion, so it is encrypted under a key derived from the installation's
 //! secret: it says nothing to who holds it, and can't be made up or altered. It opens only for
-//! the collection and sort it was made for.
+//! the collection and sort it was made for, and for callers with the same access to hidden
+//! values (a superuser's sort can order by values the others don't see).
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -36,7 +37,7 @@ pub struct After {
 /// The keyset side of one list request.
 pub struct Keyset {
     key: LessSafeKey,
-    /// What a cursor is for: the collection and the sort.
+    /// What a cursor is for: the collection, whether hidden values are seen, and the sort.
     context: Vec<u8>,
     keys: Vec<SortKey>,
     /// Where the page starts after; `None` for the first page.
@@ -48,10 +49,12 @@ fn invalid() -> ApiError {
 }
 
 impl Keyset {
-    /// `raw` is the request's cursor: empty for the first page.
+    /// `raw` is the request's cursor: empty for the first page. `allow_hidden` is the sort's
+    /// (see [`crate::filter::Scope`]).
     pub fn new(
         secret: &[u8],
         c: &Collection,
+        allow_hidden: bool,
         sort: &str,
         keys: &[SortKey],
         raw: &str,
@@ -67,7 +70,7 @@ impl Keyset {
             .map_err(|_| ApiError::internal(anyhow::anyhow!("no cursor key")))?;
         let mut keyset = Self {
             key: LessSafeKey::new(key),
-            context: format!("{}\0{sort}", c.id).into_bytes(),
+            context: format!("{}\0{allow_hidden}\0{sort}", c.id).into_bytes(),
             keys: keys.to_vec(),
             position: None,
         };

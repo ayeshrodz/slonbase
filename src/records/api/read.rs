@@ -82,7 +82,14 @@ pub async fn list(
     // with `cursor`, a page starts after the record the last one ended with, and one row
     // more than it holds says whether there is another
     let keyset = match query.get("cursor") {
-        Some(raw) => Some(Keyset::new(&core.auth_secret(), &c, sort, &order, raw)?),
+        Some(raw) => Some(Keyset::new(
+            &core.auth_secret(),
+            &c,
+            superuser,
+            sort,
+            &order,
+            raw,
+        )?),
         None => None,
     };
     let order_by = order_by.join(", ");
@@ -97,11 +104,18 @@ pub async fn list(
             tail = after.nulls.map(|nulls| (nulls, tail_params));
         }
     }
+    // a page of the records `condition` matches (the tail query's too)
+    let items_query = |condition: &str, limit: &str| {
+        format!(
+            "SELECT {select} FROM {table} {ALIAS} WHERE {condition} ORDER BY {order_by} LIMIT {limit}::bigint"
+        )
+    };
     // as parameters, so every page shares one prepared statement
     let limit = params.push((per_page + i64::from(keyset.is_some())).to_string());
     let skip = params.push(if keyset.is_some() { 0 } else { offset }.to_string());
     let items_sql = format!(
-        "SELECT {select} FROM {table} {ALIAS} WHERE {items_where} ORDER BY {order_by} LIMIT {limit}::bigint OFFSET {skip}::bigint"
+        "{} OFFSET {skip}::bigint",
+        items_query(&items_where, &limit)
     );
     // (a cursor's pages have no number)
     let page = if keyset.is_some() { 1 } else { page };
@@ -170,9 +184,7 @@ pub async fn list(
         let wanted = per_page + 1 - rows.len() as i64;
         if wanted > 0 {
             let limit = tail_params.push(wanted.to_string());
-            let sql = format!(
-                "SELECT {select} FROM {table} {ALIAS} WHERE {where_sql} AND {nulls} ORDER BY {order_by} LIMIT {limit}::bigint"
-            );
+            let sql = items_query(&format!("{where_sql} AND {nulls}"), &limit);
             rows.extend(
                 client
                     .query_text(&sql, &tail_params)

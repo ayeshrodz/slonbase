@@ -364,8 +364,9 @@ GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=
 
 Every page costs what the first does when the first sort field is indexed, and records added or
 removed elsewhere neither repeat nor hide any. A cursor works with the same collection and `sort`
-(send the same `filter` too), can't be read or altered, and stops working if the installation's
-token secret changes. `page` is ignored, and `@random` can't be paged.
+(send the same `filter` too), and one made for a superuser only for superusers, as one made for
+anyone else only for non-superusers. It can't be read or altered, and stops working if the
+installation's token secret changes. `page` is ignored, and `@random` can't be paged.
 
 **Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
 is kept for up to 5 seconds, until any collection's data changes (from any instance or program),

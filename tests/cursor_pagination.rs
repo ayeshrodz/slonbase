@@ -158,10 +158,12 @@ async fn pages_by_cursor_list_what_one_list_does() {
         "id",
     ];
     let filter = format!("filter={}", encode("fts('title', 'post') = true"));
-    let cases = sorts
-        .iter()
-        .map(|s| format!("sort={}", encode(s)))
-        .chain([format!("{filter}&sort=-%40rank")]);
+    let cases = sorts.iter().map(|s| format!("sort={}", encode(s))).chain([
+        format!("{filter}&sort=-%40rank"),
+        // the answer that goes through expand and `fields`
+        "sort=-views&expand=author".to_string(),
+        "sort=due&fields=id".to_string(),
+    ]);
     for query in cases {
         for caller in [Some(token.as_str()), None] {
             let uri = format!("/api/collections/posts/records?{query}&perPage=500");
@@ -285,5 +287,48 @@ async fn a_view_pages_by_cursor() {
         }
         assert_eq!(found, ids(&all), "{sort}");
     }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_superusers_cursor_doesnt_open_for_a_guest() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // a superuser's `sort=email` orders by every email, a guest's only by the visible ones
+    create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({ "name": "members", "type": "auth", "listRule": "", "createRule": "" }),
+    )
+    .await;
+    for (i, visible) in [(0, true), (1, false), (2, true)] {
+        let (status, res) = request(
+            &app,
+            "POST",
+            "/api/collections/members/records",
+            &[],
+            Some(json!({
+                "email": format!("m{i}@example.com"), "password": "password123",
+                "passwordConfirm": "password123", "emailVisibility": visible,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let uri = "/api/collections/members/records?sort=email&perPage=1&cursor=";
+    let (status, res) = admin(&app, &token, "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let cursor = res["cursor"].as_str().unwrap();
+    assert!(!cursor.is_empty(), "{res}");
+
+    let uri = format!("{uri}{cursor}");
+    let (status, res) = request(&app, "GET", &uri, &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    // and the superuser's own goes on
+    let (status, res) = admin(&app, &token, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
     tdb.drop_db().await;
 }
