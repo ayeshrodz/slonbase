@@ -74,19 +74,31 @@ doesn't understand. Take a backup before upgrading, and restore it to go back.
 
 - **PostgreSQL:** every version the PostgreSQL project still supports, from 15. PostgreSQL 14
   reached end of life in November 2026. slonbase 2.8.0 and later refuse to start with it; 2.7.x
-  still runs on it. CI runs the tests on 15 and 18 for every code change, and on every version
-  from 15 to 18 for every release and every night. Support for a version can end once the
-  PostgreSQL project's ends, announced a release ahead.
+  still runs on it (see [below](#supported-environments-over-time)). CI runs the tests on 15
+  and 18 for every code change, and on every version from 15 to 18 for every release and every
+  night. Support for a version can end in a minor
+  release once the PostgreSQL project's ends, announced a release ahead; otherwise only in a new
+  major version.
 - **Platforms:** Linux on x86-64 and ARM64, as packages, binaries and the Docker image. The macOS
   (Apple silicon) and Windows (x64) archives are experimental: they are built and smoke-tested
   for every release, but not covered by this promise yet.
 
 ## Security fixes
 
-The latest minor release gets security fixes. Each earlier minor release keeps getting them
-until three months after the next minor release came out, however many releases follow in that
-time: 2.4 is supported until three months after 2.5.0, even if 2.6.0 comes out sooner. Fixes for
-an older line are released as patch versions of that line (2.4.2), never with new features.
-There are no long-term support releases. 2.5 and 2.4 were ended early (see
-the security policy). See [the security policy](../SECURITY.md)
-for reporting a vulnerability.
+Security fixes go to the newest release of the current major version, and ship as its next
+release. An older minor of the same major doesn't get them: upgrading to the newest release of
+the major is always safe (see [upgrades](#upgrades)), and CI checks it on every change. When a
+new major version comes out, the newest minor of the previous major keeps getting security fixes
+for three months: 2.x is supported until three months after 3.0.0. Those fixes are released as
+patch versions of that minor (2.9.4), never with new features. There are no long-term support
+releases. See [the security policy](../SECURITY.md) for the supported versions and for reporting
+a vulnerability.
+
+## Supported environments over time
+
+A minor or patch release never stops supporting an environment (a PostgreSQL version, a
+platform), so the upgrade within a major that the policy above relies on is always possible.
+Dropping one takes a new major version. The one exception is an environment its own project no
+longer supports: it can be dropped in a minor release, after at least one release that logs a
+deprecation warning on it. PostgreSQL 14, past its end of life in November 2026, deprecated in
+2.7.4 and refused from 2.8.0, is such a case.

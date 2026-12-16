@@ -288,3 +288,92 @@ async fn search_works_through_views_and_relations() {
     }
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn constraints_read_the_field_as_it_compares() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+        .await
+        .unwrap();
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, made) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "bookings",
+            "fields": [
+                { "name": "room", "type": "text" },
+                { "name": "start", "type": "date" },
+                { "name": "end", "type": "date" },
+            ],
+            "constraints": [
+                { "name": "a_room", "type": "check", "expression": "room ~ 'oo'" },
+                {
+                    "name": "one_booking", "type": "exclude", "equal": ["room"],
+                    "overlap": ["start", "end"]
+                },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let book = |room: &str, from: u32, to: u32| {
+        let body = json!({
+            "room": room,
+            "start": format!("2026-01-{from:02} 12:00:00.000Z"),
+            "end": format!("2026-01-{to:02} 12:00:00.000Z"),
+        });
+        admin(
+            &app,
+            &token,
+            "POST",
+            "/api/collections/bookings/records",
+            Some(body),
+        )
+    };
+    let (status, _) = book("room", 1, 3).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, later) = book("ROOM", 2, 4).await;
+    assert_eq!(status, StatusCode::OK, "{later}");
+
+    let set = |on: bool| {
+        let mut fields = made["fields"].clone();
+        fields[1]["caseInsensitive"] = json!(on);
+        json!({ "fields": fields })
+    };
+    let collection = "/api/collections/bookings";
+    // the two bookings would overlap
+    let (status, res) = admin(&app, &token, "PATCH", collection, Some(set(true))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let uri = format!("{collection}/records/{}", later["id"].as_str().unwrap());
+    let (status, _) = admin(&app, &token, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // (the check's `~` is rewritten for the field's collation, which ILIKE refuses)
+    let (status, res) = admin(&app, &token, "PATCH", collection, Some(set(true))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let (status, res) = book("Room", 2, 4).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["room"]["code"], "validation_constraint",
+        "{res}"
+    );
+    let (status, res) = book("rm", 5, 6).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, res) = book("Room", 5, 6).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let (status, res) = admin(&app, &token, "PATCH", collection, Some(set(false))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = book("ROOM", 2, 4).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}

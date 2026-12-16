@@ -221,13 +221,51 @@ accents still differ. `~` ignores case on every text field as before, though a t
 case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its official packages
 and images are).
 
-Turning the option on rewrites the column and rebuilds its indexes; it is refused while a unique
-index covers values that differ only in case. The id and an auth collection's `tokenKey` can't
+[Constraints](#constraints) that read the field compare it the same way: `Room 1` and `room 1`
+are one room to an exclude constraint.
+
+Turning the option on rewrites the column and rebuilds its indexes and constraints; it is refused
+while a unique index covers values that differ only in case, or while records would then break a
+constraint. The id and an auth collection's `tokenKey` can't
 ignore case.
 
 The option is on `text` fields only. An `email` field compares as it is, so a unique index meant
 to ignore case uses `lower(field)` or `COLLATE NOCASE` (see [Indexes](#indexes)); an auth
 collection's own `email` already has one.
+
+### Constraints
+
+A collection's `constraints` are rules across fields or records that PostgreSQL itself enforces,
+so they hold for the API, hooks, batches, imports and SQL alike:
+
+```json
+"constraints": [
+  {"name": "ends_later", "type": "check", "expression": "end > start"},
+  {"name": "one_booking", "type": "exclude", "equal": ["room"], "overlap": ["start", "end"],
+   "message": "The room is taken then."}
+]
+```
+
+- **`check`**: an expression written like a filter, over the record's own fields and literals
+  (`discount <= price`, `tags:length < 4`). It can't read other records, the request, the time or
+  JSON fields, and can't call functions. A comparison with an empty date doesn't break it.
+- **`exclude`**: refuses two records with the same `equal` fields whose ranges overlap, from the
+  first `overlap` field up to, not including, the second (two dates or two numbers), as for
+  bookings. A record with an empty start or end date, or an empty `equal` text field, isn't
+  compared. Numbers are never empty: an unset one is 0, and a range from 5 to an unset end is
+  refused as ending before it starts. With `equal` fields it needs PostgreSQL's `btree_gist`
+  extension: run `CREATE EXTENSION btree_gist` in the database first (and where a backup is
+  restored).
+
+A name is 1 to 60 letters, digits or `_`, unique within the collection, and a collection has at
+most 16 constraints. PostgreSQL builds an index for an exclude constraint, named after it, so its
+name can't be that of a collection, an index or another collection's exclude constraint, and
+doesn't start with `_`.
+
+A record that breaks one is refused with `validation_constraint` on the fields it reads, with
+`message` if given (`validation_invalid_range` for a range that ends before it starts). Adding a
+constraint that existing records break is refused. Saving one checks every record, and writes
+wait until it is done.
 
 ### Indexes
 

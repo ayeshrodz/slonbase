@@ -10,17 +10,28 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
-- **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
-  sorted and kept unique without regard to case, by PostgreSQL itself.
+- **Check and exclusion constraints (#344).** A collection's `constraints` hold rules across
+  fields (`end > start`) and across records (no overlapping bookings of a room), enforced by
+  PostgreSQL for every write and reported as field errors.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
   with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
   only `field != ''`) signs in with any case. JSON paths in filters are now written into the
   SQL, so that such an index serves them.
+- **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
+  sorted and kept unique without regard to case, by PostgreSQL itself.
 
 ### Changed
 
+- **Security fixes go to the newest 2.x release; 2.6 is no longer supported.** Each minor
+  release used to get security fixes until three months after the next one. Now the newest
+  release of the current major gets them, and upgrading within a major, which never breaks what
+  works, is how to receive them. When 3.0.0 comes out, the newest 2.x keeps getting security
+  fixes for three months. A minor or patch release no longer stops supporting a PostgreSQL
+  version or platform unless its own project already has, after a release that warns about it
+  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026:
+  upgrade to 2.7.5 or later. See [stability](docs/stability.md#security-fixes).
 - **A restore that a view or foreign key of yours stops now says which one (#329).** A
   restore drops the collection tables, so an object outside slonbase that depends on one makes
   it fail, with nothing changed. The answer was a generic server error; it is now a 400 with
@@ -87,6 +98,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
+  password held its connection while it waited for a CPU to hash it. Such writes, batches
+  included, now hold at most half of the pool; the others wait without a connection. A write
+  to a collection with a password field whose `onRecordCreate` or `onRecordUpdate` hook (or, in
+  a batch, request hook) could set one counts as such a write.
 - **The dashboard's logs page no longer counts every matching log on each load (#328).** It asked
   for a total only to decide whether to show "Load more", which took longer as the logs grew.
   When the matching logs fill the last page exactly, "Load more" loads nothing once more before

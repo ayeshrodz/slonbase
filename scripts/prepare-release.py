@@ -10,9 +10,10 @@ It
 - turns CHANGELOG.md's "Unreleased" section into the version's section (refusing an empty one),
   and rebuilds the compare links at the end of the file;
 - for a release on the newest line: points the version pins in the docs and the home page at it;
-- for a new minor or major version: adds its line to packaging/supported-lines.txt, gives the
-  previous line its end date (three months from the release, the support policy), drops lines
-  whose support has ended, and rewrites the table in SECURITY.md to match.
+- for a new minor or major version: makes it the supported line in packaging/supported-lines.txt
+  and rewrites the table in SECURITY.md to match (the support policy). A new minor replaces the
+  previous line of its major; a new major gives the previous major's line an end date, three
+  months from the release. Lines whose support has ended are dropped.
 A backport (a patch on an older line) only changes Cargo.toml and CHANGELOG.md.
 
 A release candidate (2.7.0-rc.1) is a pre-release: the Release workflow publishes it on its
@@ -177,8 +178,10 @@ def new_line(new, today):
     """A new minor or major: the file and SECURITY.md's table."""
     header, lines = read_lines()
     ends = add_months(today, 3)
+    # a minor replaces the line of its major; a major leaves the previous one three months
+    lines = [(line, until) for line, until in lines if line[0] != new[0]]
     lines = [(line, ends if until is None else until) for line, until in lines]
-    lines = [(line, until) for line, until in lines if until is None or until >= today]
+    lines = [(line, until) for line, until in lines if until >= today]
     lines.insert(0, ((new[0], new[1]), None))
     width = max(len(f"{a}.{b}") for (a, b), _ in lines)
     body = [f"{a}.{b}".ljust(width + 2) + (until.isoformat() if until else "-")
@@ -189,7 +192,7 @@ def new_line(new, today):
     rows = []
     for (a, b), until in lines:
         rows.append(f"| {a}.{b}.x | ✅ |" if until is None
-                    else f"| {a}.{b}.x | ✅ until three months after the next minor ({long_date(until)}) |")
+                    else f"| {a}.{b}.x | ✅ until {long_date(until)}, three months after {a + 1}.0.0 |")
     oldest = lines[-1][0]
     older = f"{oldest[0]}.{oldest[1] - 1}.x" if oldest[1] > 0 else f"{oldest[0] - 1}.x"
     rows.append(f"| {older} and older | ❌ |")

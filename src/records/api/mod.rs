@@ -27,6 +27,7 @@ use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
 use super::values::{self, Changes, Values};
 use crate::app::App;
 use crate::auth::RequestAuth;
+use crate::collections::constraints::Constraint;
 use crate::collections::indexes::Index;
 use crate::collections::model::{
     Collection, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED, FieldKind, RuleAction,
@@ -341,6 +342,8 @@ pub(crate) async fn create_request(
             };
             let mut effects = FileEffects::default();
             let outcome = async {
+                let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
+                let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
                 // (a create that stores files holds its record's file lock until it commits:
                 // see `files::lock_record_files`)
@@ -457,6 +460,8 @@ pub async fn update(
             };
             let mut effects = FileEffects::default();
             let outcome = async {
+                let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
+                let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
                 let tx = transaction(&mut client).await?;
                 let record =
@@ -533,6 +538,9 @@ fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> Api
     let Some(db) = err.as_db_error() else {
         return db_error(err);
     };
+    if let Some(errors) = Constraint::errors(db, c) {
+        return ApiError::invalid_data(message, &errors);
+    }
     if *db.code() != tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
         return db_error(err);
     }
