@@ -345,10 +345,14 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
     case "relation":
       input = html`<${RelationInput} field=${field} value=${value} record=${record} onChange=${onChange} />`;
       break;
-    case "vector":
-      // embeddings come from a model, not from a keyboard
-      input = html`<${TextArea} class="mono small" rows=${3} value=${value && value.length ? JSON.stringify(value) : ""} readonly />`;
+    case "vector": {
+      // embeddings come from a model, not from a keyboard: pasted once, when the record is made
+      const text = typeof value === "string" ? value : value && value.length ? JSON.stringify(value) : "";
+      input = isNew
+        ? html`<${TextArea} class="mono small" rows=${3} value=${text} invalid=${!!error} onInput=${onChange} placeholder=${`A list of ${field.dimensions} numbers`} />`
+        : html`<${TextArea} class="mono small" rows=${3} value=${text} readonly />`;
       break;
+    }
     case "geoPoint":
       input = html`<${GeoInput} value=${value} onChange=${onChange} />`;
       break;
