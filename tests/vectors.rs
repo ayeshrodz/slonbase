@@ -319,6 +319,12 @@ async fn what_is_refused() {
         let (status, res) = call(&app, &token, "PATCH", uri, Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     }
+    // a cursor can't page an order by distance
+    let sort = encoded("@nearest(embedding,[1,2,3])");
+    let uri = format!("{RECORDS}?sort={sort}&cursor=");
+    let (status, res) = call(&app, "", "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["message"].as_str().unwrap().contains("cursor"), "{res}");
     tdb.drop_db().await;
 }
 

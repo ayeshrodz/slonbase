@@ -332,6 +332,7 @@ pub async fn aggregate(
         per_page,
         mut params,
         where_sql,
+        ..
     } = listing(&c, &query, &auth, &request)?;
     if !superuser
         && (core.hooks.on_records_list_request.has_handlers(Some(&c))

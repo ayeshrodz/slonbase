@@ -923,7 +923,10 @@ async fn restore_locked(
         }
         return Err(match err.downcast::<Unreadable>() {
             Ok(Unreadable(message)) => BackupError::Invalid(message),
-            Err(err) => BackupError::Other(err),
+            Err(err) => match dependent_object(&err) {
+                Some(message) => BackupError::Invalid(message),
+                None => BackupError::Other(err),
+            },
         });
     }
     if let Some(staged) = staged {
@@ -936,6 +939,26 @@ async fn restore_locked(
     core.reload_and_notify_hooks().await?;
     tracing::info!(backup = %name, elapsed = ?started.elapsed(), "restored a backup");
     Ok(())
+}
+
+/// The message for a restore that a view, foreign key or other object outside slonbase stopped
+/// by depending on a table it drops, with PostgreSQL's detail naming the object.
+fn dependent_object(err: &anyhow::Error) -> Option<String> {
+    let db = err.downcast_ref::<tokio_postgres::Error>()?.as_db_error()?;
+    if *db.code() != tokio_postgres::error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST {
+        return None;
+    }
+    let mut message = format!(
+        "The restore can't drop a table that something else depends on: {}.",
+        db.message()
+    );
+    if let Some(detail) = db.detail() {
+        message.push(' ');
+        message.push_str(detail);
+        message.push('.');
+    }
+    message.push_str(" Nothing was changed. Drop it, restore, and create it again.");
+    Some(message)
 }
 
 /// A backup whose settings or signing secret this installation's encryption key can't read

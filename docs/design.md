@@ -1187,8 +1187,26 @@ under load (`/proc` ticks per process), instruction profiles of the server (call
   caches; each connection keeps at most 256 statements, and every connection's are dropped
   when collections change. A statement whose result type changed under it (a table altered by
   another program) is dropped and the query run unprepared. List pages pass `LIMIT` and
-  `OFFSET` as parameters, so every page of a list shares a statement. Lookups whose SQL only
-  depends on the collection (the auth record of a token) use deadpool's cache directly.
+  `OFFSET` (or a cursor's values) as parameters, so every page of a list shares a statement.
+  Lookups whose SQL only depends on the collection (the auth record of a token) use deadpool's
+  cache directly.
+- **Cursor pages** (`records::cursor`). `OFFSET` reads and drops every row before the page, so a
+  list asked with `cursor` starts after the last record's sort values instead: the first key's
+  bound on its own (`a >= $1 AND (...)`) lets an index on it start the scan there. When that key
+  has its `NULL`s after the values, they're asked for by a second query once the first runs
+  out, since an `OR a IS NULL` would make the scan start at the beginning. A page asks for one
+  row more than it holds, which says whether there is another. The cursor holds the values as
+  text with their `pg_typeof` type names, sealed with AES-256-GCM under a key derived from the
+  installation secret (HMAC-SHA256 with the label `slonbase list cursor v1`); the associated
+  data is the collection id, whether the caller is a superuser, the caller's auth collection and
+  record ids (empty for a guest), and the `sort`. What a sort orders by and which records the
+  caller can list depend on who asks (hidden fields, list rules on `@request.auth`, emails shown
+  to their owner and managers), so a cursor opens only for the caller who made it. Rules that
+  read the request's headers, query or body can't be bound this way: a cursor is meant for the
+  same request. The values are
+  bound as parameters, but the type names are inlined as casts: the only exception to "never
+  inlined" above, safe because only this server can write a cursor that opens. Changing the
+  secret ends every cursor.
 - **List totals** (`count_cache`). `count(*)` visits every matching row (2.4 ms for 10,000,
   against 0.3 ms for the page itself), so totals are kept between requests: keyed by the exact
   count SQL and parameters (the rule's, so the caller's id), valid while the generations
