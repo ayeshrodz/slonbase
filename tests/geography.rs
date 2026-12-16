@@ -151,6 +151,57 @@ async fn distance_filters_use_an_index_of_the_point_and_mean_the_same() {
     tdb.drop_db().await;
 }
 
+/// An empty point is (0, 0), and in a view it can be NULL: neither is a place.
+#[tokio::test]
+async fn a_missing_point_is_nowhere() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let places = json!({
+        "name": "places", "listRule": "",
+        "fields": [ { "name": "name", "type": "text" }, { "name": "at", "type": "geoPoint" } ],
+    });
+    ok(&app, &token, "POST", "/api/collections", places).await;
+    let uri = "/api/collections/places/records";
+    for (name, at) in [
+        ("lagos", json!({ "lon": 3.38, "lat": 6.52 })),
+        ("cairo", json!({ "lon": 31.24, "lat": 30.04 })),
+        ("none", Value::Null),
+    ] {
+        ok(&app, &token, "POST", uri, json!({ "name": name, "at": at })).await;
+    }
+    let nearest = names(&app, "places", &[("sort", "@nearest(at,[3,6])")]).await;
+    assert_eq!(nearest, ["lagos", "cairo", "none"]);
+    let farthest = names(&app, "places", &[("sort", "-@nearest(at,[3,6])")]).await;
+    assert_eq!(farthest, ["cairo", "lagos", "none"]);
+
+    // (only lagos has a place in the view: the others' are NULL)
+    let view = json!({ "name": "v", "type": "view", "listRule": "",
+        "viewQuery": "SELECT p.id, p.name, q.at FROM places p \
+                      LEFT JOIN places q ON q.id = p.id AND q.name = 'lagos'" });
+    ok(&app, &token, "POST", "/api/collections", view).await;
+    for sort in ["@nearest(at,[31,30])", "-@nearest(at,[31,30])"] {
+        let found = names(&app, "v", &[("sort", sort)]).await;
+        assert_eq!(found[0], "lagos", "{sort}");
+    }
+    // a NULL point is at no distance: neither near nor far
+    for (filter, expected) in [
+        ("geoDistance(at.lon, at.lat, 0, 0) < 21000", vec!["lagos"]),
+        ("geoDistance(at.lon, at.lat, 0, 0) > 100", vec!["lagos"]),
+        (
+            "geoDistance(at.lon, at.lat, 0, 0) = null",
+            vec!["cairo", "none"],
+        ),
+    ] {
+        let mut found = names(&app, "v", &[("filter", filter)]).await;
+        found.sort();
+        assert_eq!(found, expected, "{filter}");
+    }
+    tdb.drop_db().await;
+}
+
 fn point(lon: f64, lat: f64) -> Value {
     json!({ "type": "Point", "coordinates": [lon, lat] })
 }
@@ -230,6 +281,18 @@ async fn geography_fields_are_stored_searched_and_indexed() {
     let history = format!("{uri}/{}/history", made["id"].as_str().unwrap());
     let (_, res) = call(&app, &token, "GET", &history, None).await;
     assert_eq!(res["items"][0]["after"]["area"], made["area"], "{res}");
+    // with the coordinates written as a read writes them
+    let body = json!({ "name": "tiny", "area": point(4e-10, 0.9999999996) });
+    let tiny = ok(&app, &token, "POST", uri, body).await;
+    assert_eq!(
+        tiny["area"],
+        json!({ "type": "Point", "coordinates": [4e-10, 1] })
+    );
+    let tiny_uri = format!("{uri}/{}", tiny["id"].as_str().unwrap());
+    let (_, res) = call(&app, &token, "GET", &format!("{tiny_uri}/history"), None).await;
+    assert_eq!(res["items"][0]["after"]["area"], tiny["area"], "{res}");
+    let (status, _) = call(&app, &token, "DELETE", &tiny_uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 
     let area = square(1, 0, 2).to_string();
     let filters = [

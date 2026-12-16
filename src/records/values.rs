@@ -919,10 +919,20 @@ fn coerce_geography(field: &Field, raw: &Value) -> Result<Value, String> {
 /// Turns the values of a row as the change triggers record it into what the API sends:
 /// PostgreSQL writes a `vector` to JSON as its text, and a `geography` as its binary form.
 pub(crate) fn parse_recorded(c: &Collection, record: &mut Values) {
+    parse_recorded_with(c, record, crate::geo::from_ewkb);
+}
+
+/// [`parse_recorded`] with the coordinates of geographies as stored, not as the API writes
+/// them, for checking the row against filters.
+pub(crate) fn parse_recorded_exact(c: &Collection, record: &mut Values) {
+    parse_recorded_with(c, record, crate::geo::from_ewkb_exact);
+}
+
+fn parse_recorded_with(c: &Collection, record: &mut Values, geography: fn(&str) -> Option<Value>) {
     for field in &c.fields {
         let parse: fn(&str) -> Option<Value> = match field.storage() {
             Storage::Vector => |t| serde_json::from_str(t).ok(),
-            Storage::Geography => crate::geo::from_ewkb,
+            Storage::Geography => geography,
             _ => continue,
         };
         if let Some(value) = record.get_mut(&field.name)

@@ -55,7 +55,12 @@ fn position(value: &Value) -> Option<(f64, f64)> {
         return None;
     };
     let (lon, lat) = (lon.as_f64()?, lat.as_f64()?);
-    ((-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat)).then_some((lon, lat))
+    is_place(lon, lat).then_some((lon, lat))
+}
+
+/// Whether a longitude and a latitude, in degrees, are a place on the globe.
+pub fn is_place(lon: f64, lat: f64) -> bool {
+    (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat)
 }
 
 fn line(value: &Value) -> bool {
@@ -78,8 +83,17 @@ fn polygon(value: &Value) -> bool {
 }
 
 /// The GeoJSON of a geography as PostgreSQL writes it to JSON, which the change triggers
-/// record: hexadecimal EWKB. Coordinates have the 9 decimals `ST_AsGeoJSON` is asked for.
+/// record: hexadecimal EWKB. Coordinates are written as `ST_AsGeoJSON(…, 9)` writes them.
 pub fn from_ewkb(hex: &str) -> Option<Value> {
+    parse_ewkb(hex, true)
+}
+
+/// [`from_ewkb`] with the coordinates as stored, for what is compared with stored values.
+pub fn from_ewkb_exact(hex: &str) -> Option<Value> {
+    parse_ewkb(hex, false)
+}
+
+fn parse_ewkb(hex: &str, round: bool) -> Option<Value> {
     if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
         return None;
     }
@@ -88,7 +102,7 @@ pub fn from_ewkb(hex: &str) -> Option<Value> {
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
         .collect();
     let bytes = bytes?;
-    read(&mut bytes.as_slice())
+    read(&mut bytes.as_slice(), round)
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
@@ -97,7 +111,18 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
     Some(*head)
 }
 
-fn read(bytes: &mut &[u8]) -> Option<Value> {
+/// A coordinate as `ST_AsGeoJSON` writes it with 9 decimals: in exponent notation (9 decimals
+/// to the mantissa) up to 1e-8, else rounded to 9 decimals.
+fn rounded(n: f64) -> f64 {
+    let text = if n.abs() <= 1e-8 {
+        format!("{n:.9e}")
+    } else {
+        format!("{n:.9}")
+    };
+    text.parse().unwrap_or(n)
+}
+
+fn read(bytes: &mut &[u8], round: bool) -> Option<Value> {
     let little = take::<1>(bytes)?[0] == 1;
     let int = |bytes: &mut &[u8]| {
         let raw = take::<4>(bytes)?;
@@ -114,7 +139,7 @@ fn read(bytes: &mut &[u8]) -> Option<Value> {
         } else {
             f64::from_be_bytes(raw)
         };
-        let n = (n * 1e9).round() / 1e9;
+        let n = if round { rounded(n) } else { n };
         // (whole numbers without a decimal point, as ST_AsGeoJSON writes them)
         Some(if n.fract() == 0.0 {
             json!(n as i64)
@@ -152,39 +177,47 @@ fn read(bytes: &mut &[u8]) -> Option<Value> {
             let count = int(bytes)?;
             Value::Array(
                 (0..count)
-                    .map(|_| read(bytes).map(|part| part["coordinates"].clone()))
+                    .map(|_| read(bytes, round).map(|part| part["coordinates"].clone()))
                     .collect::<Option<_>>()?,
             )
         }
         _ => return None,
     };
-    // (the type codes follow the order of SHAPES, but for the multi shapes)
-    let name = ["Point", "LineString", "Polygon"]
-        .into_iter()
-        .chain(["MultiPoint", "MultiLineString", "MultiPolygon"])
-        .nth(kind as usize - 1)?;
+    // (the type codes follow the order of SHAPES)
+    let name = SHAPES.get((kind as usize).checked_sub(1)?)?;
     Some(json!({ "type": name, "coordinates": coordinates }))
 }
 
-/// The SQL of the great-circle distance in kilometers between two places given in degrees.
+/// The SQL of the great-circle distance in kilometers between two places given in degrees:
+/// NULL when a coordinate is.
 pub fn distance_sql(lon1: &str, lat1: &str, lon2: &str, lat2: &str) -> String {
+    // (least() passes over a NULL, which would make a missing place 20015 km away)
     format!(
-        "(2 * {EARTH_KM} * asin(least(1, sqrt(power(sin(radians({lat2} - {lat1}) / 2), 2) + \
-         cos(radians({lat1})) * cos(radians({lat2})) * power(sin(radians({lon2} - {lon1}) / 2), 2)))))"
+        "(CASE WHEN num_nulls({lon1}, {lat1}, {lon2}, {lat2}) = 0 THEN \
+         2 * {EARTH_KM} * asin(least(1, sqrt(power(sin(radians({lat2} - {lat1}) / 2), 2) + \
+         cos(radians({lat1})) * cos(radians({lat2})) * power(sin(radians({lon2} - {lon1}) / 2), 2)))) END)"
+    )
+}
+
+/// The SQL of the longitude and the latitude of a `geoPoint` column, as numbers.
+pub fn lon_lat_sql(column: &str) -> (String, String) {
+    (
+        format!("_slonbase.to_num({column} ->> 'lon')"),
+        format!("_slonbase.to_num({column} ->> 'lat')"),
     )
 }
 
 /// The SQL of the point of a `geoPoint` column, as its GiST index and the filters that use it
 /// both write it.
 pub fn point_sql(column: &str) -> String {
-    format!("point(_slonbase.to_num({column} ->> 'lon'), _slonbase.to_num({column} ->> 'lat'))")
+    let (lon, lat) = lon_lat_sql(column);
+    format!("point({lon}, {lat})")
 }
 
 /// A box of degrees holding every place within `km` of a place, as
 /// `[west, south, east, north]`. `None` when the arguments aren't a place and a distance.
 pub fn around(lon: f64, lat: f64, km: f64) -> Option<[f64; 4]> {
-    let place = (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat);
-    if !place || !(0.0..).contains(&km) {
+    if !is_place(lon, lat) || !(0.0..).contains(&km) {
         return None;
     }
     // (a little wider than asked, for the rounding of the distance)
@@ -248,6 +281,19 @@ mod tests {
             from_ewkb(point),
             Some(json!({ "type": "Point", "coordinates": [1, 2] }))
         );
+        // coordinates as ST_AsGeoJSON(…, 9) writes them, and as stored
+        let small = "0101000020E6100000BBBDD7D9DF7CFB3D4006C9FFFFFFEF3F";
+        assert_eq!(
+            from_ewkb(small),
+            Some(json!({ "type": "Point", "coordinates": [4e-10, 1] }))
+        );
+        assert_eq!(
+            from_ewkb_exact(small),
+            Some(json!({ "type": "Point", "coordinates": [4e-10, 0.9999999996] }))
+        );
+        assert_eq!(rounded(1.234567891234e-9), 1.234567891e-9);
+        assert_eq!(rounded(1.5e-8), 0.000000015);
+        assert_eq!(rounded(123.4567890125), 123.456789012);
         assert_eq!(from_ewkb("01010000"), None);
         assert_eq!(from_ewkb("zz"), None);
     }

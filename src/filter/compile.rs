@@ -767,17 +767,18 @@ impl Compiler<'_, '_> {
                     n.push(self.number_arg(val, name)?);
                 }
                 let sql = geo::distance_sql(&n[0], &n[1], &n[2], &n[3]);
+                // (NULL for a missing place, as in a view's outer join)
                 Ok(Val::Scalar {
                     sql,
                     ty: Ty::Number,
-                    nullable: false,
+                    nullable: true,
                 })
             }
             "strftime" => self.strftime(args),
             "vectorDistance" => self.vector_distance(args),
-            "geoWithin" => self.geo_relation(name, "ST_CoveredBy", args),
-            "geoIntersects" => self.geo_relation(name, "ST_Intersects", args),
-            "geoDWithin" => self.geo_relation(name, "ST_DWithin", args),
+            "geoWithin" => self.geo_relation(name, "ST_CoveredBy", false, args),
+            "geoIntersects" => self.geo_relation(name, "ST_Intersects", false, args),
+            "geoDWithin" => self.geo_relation(name, "ST_DWithin", true, args),
             other => fail(format!("unknown function {other}()")),
         }
     }
@@ -812,14 +813,14 @@ impl Compiler<'_, '_> {
     }
 
     /// `geoWithin(field, "{…}")`, `geoIntersects(…)` and `geoDWithin(field, "{…}", meters)`:
-    /// how a geography field lies to a GeoJSON geometry.
+    /// how a geography field lies to a GeoJSON geometry. `within`: the function takes meters.
     fn geo_relation(
         &mut self,
         name: &str,
         function: &str,
+        within: bool,
         args: &[Operand],
     ) -> Result<Val, CompileError> {
-        let within = function == "ST_DWithin";
         let usage = || {
             CompileError(format!(
                 "{name}() takes a geography field and GeoJSON as text{}",

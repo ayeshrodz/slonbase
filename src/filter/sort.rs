@@ -131,7 +131,7 @@ fn nearest(
     let place = || {
         serde_json::from_str::<(f64, f64)>(list.trim())
             .ok()
-            .filter(|(lon, lat)| (-180.0..=180.0).contains(lon) && (-90.0..=90.0).contains(lat))
+            .filter(|(lon, lat)| geo::is_place(*lon, *lat))
             .ok_or_else(|| CompileError("expected a place such as [23.32,42.69]".into()))
     };
     // (all inline, as sort items take no parameters: only numbers, rewritten here)
@@ -143,12 +143,16 @@ fn nearest(
         ),
         FieldKind::GeoPoint(_) => {
             let (lon, lat) = place()?;
-            geo::distance_sql(
-                &format!("_slonbase.to_num({column} ->> 'lon')"),
-                &format!("_slonbase.to_num({column} ->> 'lat')"),
+            let (column_lon, column_lat) = geo::lon_lat_sql(&column);
+            let distance = geo::distance_sql(
+                &column_lon,
+                &column_lat,
                 &format!("({lon})::double precision"),
                 &format!("({lat})::double precision"),
-            )
+            );
+            // an empty point is (0, 0) (or NULL, in a view): after the others either way
+            let empty = format!("({column_lon} = 0 AND {column_lat} = 0) IS NOT FALSE");
+            format!("{empty}, {distance}")
         }
         FieldKind::Geography(_) => {
             let (lon, lat) = place()?;

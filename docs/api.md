@@ -132,7 +132,8 @@ curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 
 A `geoPoint` field holds `{ "lon": …, "lat": … }`, filtered with `geoDistance()`.
 
-- `sort=@nearest(loc,[23.32,42.69])` lists the closest to a place (longitude, latitude) first.
+- `sort=@nearest(loc,[23.32,42.69])` lists the closest to a place (longitude, latitude) first,
+  and last the records without a point (an empty one is `{"lon": 0, "lat": 0}`).
 - A GiST index of the field, `CREATE INDEX i ON places USING gist (loc)`, narrows filters such
   as `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` to a box around the place before
   measuring. It serves a `<` or `<=` (or the same written the other way round) with the place
@@ -594,7 +595,8 @@ Filters and rules share one small expression language:
   row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
   up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
-  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](#places));
+  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](#places)); null, so no
+  comparison matches, when a coordinate is (a point a view's outer join didn't find);
 - `strftime(format, [time, modifiers...])`, which formats a date as
   [SQLite's strftime](https://sqlite.org/lang_datefunc.html) does, with its format codes and
   modifiers, e.g. `strftime('%Y-%m', created) = '2026-01'` or
