@@ -213,7 +213,7 @@ pub fn apply_body(
                     a - b
                 })
             }
-            (Modifier::Append | Modifier::Remove, Storage::Integer | Storage::Decimal) => {
+            (Modifier::Append | Modifier::Remove, storage) if storage.is_exact() => {
                 let added = matches!(modifier, Modifier::Append);
                 match exact_sum(field, &current, &incoming, added) {
                     Ok(sum) => sum,

@@ -638,6 +638,13 @@ pub enum Storage {
     Json,
 }
 
+impl Storage {
+    /// A `bigint` or `decimal` number, whose values a float would round.
+    pub fn is_exact(self) -> bool {
+        matches!(self, Storage::Integer | Storage::Decimal)
+    }
+}
+
 impl Field {
     pub fn type_name(&self) -> &'static str {
         match self.kind {
