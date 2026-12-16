@@ -1198,8 +1198,12 @@ under load (`/proc` ticks per process), instruction profiles of the server (call
   row more than it holds, which says whether there is another. The cursor holds the values as
   text with their `pg_typeof` type names, sealed with AES-256-GCM under a key derived from the
   installation secret (HMAC-SHA256 with the label `slonbase list cursor v1`); the associated
-  data is the collection id, whether the caller sees hidden values (a superuser's `sort=email`
-  orders by every email, a guest's only by the visible ones), and the `sort`. The values are
+  data is the collection id, whether the caller is a superuser, the caller's auth collection and
+  record ids (empty for a guest), and the `sort`. What a sort orders by and which records the
+  caller can list depend on who asks (hidden fields, list rules on `@request.auth`, emails shown
+  to their owner and managers), so a cursor opens only for the caller who made it. Rules that
+  read the request's headers, query or body can't be bound this way: a cursor is meant for the
+  same request. The values are
   bound as parameters, but the type names are inlined as casts: the only exception to "never
   inlined" above, safe because only this server can write a cursor that opens. Changing the
   secret ends every cursor.

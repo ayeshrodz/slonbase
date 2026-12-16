@@ -85,7 +85,7 @@ pub async fn list(
         Some(raw) => Some(Keyset::new(
             &core.auth_secret(),
             &c,
-            superuser,
+            &auth,
             sort,
             &order,
             raw,

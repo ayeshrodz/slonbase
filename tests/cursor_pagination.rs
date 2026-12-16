@@ -332,3 +332,84 @@ async fn a_superusers_cursor_doesnt_open_for_a_guest() {
     assert_eq!(status, StatusCode::OK, "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_cursor_opens_only_for_the_caller_who_made_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // each member lists only their own notes, so a cursor holds a title the others can't see
+    let members = create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({ "name": "members", "type": "auth", "listRule": "", "createRule": "" }),
+    )
+    .await;
+    create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({
+            "name": "notes",
+            "listRule": "owner = @request.auth.id",
+            "fields": [
+                { "name": "title", "type": "text" },
+                { "name": "owner", "type": "relation", "collectionId": members["id"], "maxSelect": 1 },
+            ],
+        }),
+    )
+    .await;
+    let mut tokens = Vec::new();
+    for name in ["a", "b"] {
+        let email = format!("{name}@example.com");
+        let body = json!({
+            "email": email, "password": "password123", "passwordConfirm": "password123",
+        });
+        let (status, member) = request(
+            &app,
+            "POST",
+            "/api/collections/members/records",
+            &[],
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{member}");
+        for i in 0..3 {
+            create(
+                &app,
+                &token,
+                "/api/collections/notes/records",
+                json!({ "title": format!("{name}{i}"), "owner": member["id"] }),
+            )
+            .await;
+        }
+        let (status, res) = request(
+            &app,
+            "POST",
+            "/api/collections/members/auth-with-password",
+            &[],
+            Some(json!({ "identity": email, "password": "password123" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        tokens.push(res["token"].as_str().unwrap().to_string());
+    }
+    let uri = "/api/collections/notes/records?sort=title&perPage=1&cursor=";
+    let (status, res) = admin(&app, &tokens[0], "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let cursor = res["cursor"].as_str().unwrap();
+    assert!(!cursor.is_empty(), "{res}");
+
+    let uri = format!("{uri}{cursor}");
+    let (status, res) = admin(&app, &tokens[1], "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, res) = request(&app, "GET", &uri, &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    // and its maker's goes on
+    let (status, res) = admin(&app, &tokens[0], "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["items"][0]["title"], "a1", "{res}");
+    tdb.drop_db().await;
+}

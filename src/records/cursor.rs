@@ -5,8 +5,9 @@
 //! A cursor holds the last record's values of what the list is sorted by, among them its place
 //! in the order of insertion, so it is encrypted under a key derived from the installation's
 //! secret: it says nothing to who holds it, and can't be made up or altered. It opens only for
-//! the collection and sort it was made for, and for callers with the same access to hidden
-//! values (a superuser's sort can order by values the others don't see).
+//! the collection and sort it was made for, and only for the caller who made it: what a sort
+//! orders by, and which records the last page held, depend on who asks (hidden fields, list
+//! rules on `@request.auth`, emails shown to their owner).
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -16,6 +17,7 @@ use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio_postgres::Row;
 
+use crate::auth::RequestAuth;
 use crate::collections::model::Collection;
 use crate::error::ApiError;
 use crate::filter::{Params, SortKey};
@@ -37,7 +39,7 @@ pub struct After {
 /// The keyset side of one list request.
 pub struct Keyset {
     key: LessSafeKey,
-    /// What a cursor is for: the collection, whether hidden values are seen, and the sort.
+    /// What a cursor is for: the collection, the caller and the sort.
     context: Vec<u8>,
     keys: Vec<SortKey>,
     /// Where the page starts after; `None` for the first page.
@@ -49,12 +51,11 @@ fn invalid() -> ApiError {
 }
 
 impl Keyset {
-    /// `raw` is the request's cursor: empty for the first page. `allow_hidden` is the sort's
-    /// (see [`crate::filter::Scope`]).
+    /// `raw` is the request's cursor: empty for the first page.
     pub fn new(
         secret: &[u8],
         c: &Collection,
-        allow_hidden: bool,
+        auth: &RequestAuth,
         sort: &str,
         keys: &[SortKey],
         raw: &str,
@@ -68,9 +69,18 @@ impl Keyset {
         );
         let key = UnboundKey::new(&AES_256_GCM, derived.as_ref())
             .map_err(|_| ApiError::internal(anyhow::anyhow!("no cursor key")))?;
+        // (empty for a guest)
+        let caller = auth.any_record();
         let mut keyset = Self {
             key: LessSafeKey::new(key),
-            context: format!("{}\0{allow_hidden}\0{sort}", c.id).into_bytes(),
+            context: format!(
+                "{}\0{}\0{}\0{}\0{sort}",
+                c.id,
+                auth.is_superuser(),
+                caller.map_or("", |r| r.collection.id.as_str()),
+                caller.map_or("", |r| r.id()),
+            )
+            .into_bytes(),
             keys: keys.to_vec(),
             position: None,
         };
