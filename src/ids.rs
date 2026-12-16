@@ -8,6 +8,15 @@ const ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 /// Default record id length (matches PocketBase's 15 character ids).
 pub const DEFAULT_ID_LENGTH: usize = 15;
 
+/// PocketBase's default `pattern` of a record id.
+pub const DEFAULT_ID_PATTERN: &str = "^[a-z0-9]+$";
+
+/// The length of a [`uuid_v7`].
+pub const UUID_LENGTH: usize = 36;
+
+/// [`DEFAULT_ID_PATTERN`] widened to take a [`uuid_v7`].
+pub const UUID_ID_PATTERN: &str = "^[a-z0-9-]+$";
+
 /// Returns a random `[a-z0-9]` string of the given length from a CSPRNG.
 pub fn random_id(len: usize) -> String {
     // rejection sampling keeps the distribution uniform:
@@ -344,7 +353,7 @@ mod tests {
         let ids: Vec<String> = (0..2000).map(|_| uuid_v7()).collect();
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         for id in &ids {
-            assert_eq!(id.len(), 36);
+            assert_eq!(id.len(), UUID_LENGTH);
             assert_eq!(&id[14..15], "7", "{id}");
             assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"), "{id}");
         }

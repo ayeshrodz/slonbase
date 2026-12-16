@@ -224,7 +224,7 @@ pub async fn infer_fields(
             field.kind = FieldKind::Text(super::model::TextOptions {
                 primary_key: true,
                 required: true,
-                pattern: "^[a-z0-9]+$".into(),
+                pattern: crate::ids::DEFAULT_ID_PATTERN.into(),
                 ..Default::default()
             });
             field.system = true;

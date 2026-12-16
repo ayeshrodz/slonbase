@@ -19,8 +19,9 @@ changes, listed in its **Upgrading** section.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
-  with `COLLATE NOCASE` now import, and an identity field indexed that way signs in with any case.
-  JSON paths in filters are now written into the SQL, so that such an index serves them.
+  with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
+  only `field != ''`) signs in with any case. JSON paths in filters are now written into the
+  SQL, so that such an index serves them.
 
 ### Changed
 
