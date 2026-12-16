@@ -204,6 +204,22 @@ async fn upserts_match_on_exact_numbers() {
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res["ean"], json!(1), "{res}");
     assert_eq!(count(&app, &token).await, 3);
+
+    // a key the column can't hold is refused as a write refuses it
+    for (field, value) in [
+        ("ean", json!("9223372036854775808")),
+        ("weight", json!("123456789.01")),
+        ("ean", json!(9007199254740993.0)),
+    ] {
+        let body = json!({ field: value });
+        let (status, res) = put(&app, &format!("?onConflict={field}"), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+        assert_eq!(
+            res["data"][field]["code"], "validation_not_a_number",
+            "{body}: {res}"
+        );
+    }
+    assert_eq!(count(&app, &token).await, 3);
     tdb.drop_db().await;
 }
 
