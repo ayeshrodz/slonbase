@@ -125,6 +125,7 @@ impl<'a> ConflictKey<'a> {
         for (field, nocase) in &self.fields {
             let value = body.get(&field.name);
             // a number is written as its `f64`, so `12`, `12.0` and `"12 "` lock the same key
+            // (and `-0` the key of `0`)
             let number = match value {
                 Some(Value::Number(n)) => n.as_f64(),
                 Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
@@ -132,7 +133,9 @@ impl<'a> ConflictKey<'a> {
             };
             let value = match (field.storage(), value) {
                 (Storage::Text, Some(Value::String(s))) if !s.is_empty() => Some(s.clone()),
-                (Storage::Number, _) => number.filter(|n| n.is_finite()).map(|n| n.to_string()),
+                (Storage::Number, _) => number
+                    .filter(|n| n.is_finite())
+                    .map(|n| (n + 0.0).to_string()),
                 _ => None,
             }
             .ok_or_else(|| {
@@ -250,5 +253,6 @@ mod tests {
             assert_eq!(lock(n), twelve);
         }
         assert_ne!(lock(json!(12.5)), twelve);
+        assert_eq!(lock(json!(-0.0)), lock(json!(0)));
     }
 }
