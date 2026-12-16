@@ -812,7 +812,7 @@ pub fn default_id_field() -> Field {
         kind: FieldKind::Text(TextOptions {
             min: 15,
             max: 15,
-            pattern: "^[a-z0-9]+$".into(),
+            pattern: crate::ids::DEFAULT_ID_PATTERN.into(),
             autogenerate_pattern: "[a-z0-9]{15}".into(),
             required: true,
             primary_key: true,

@@ -635,13 +635,18 @@ fn validate_options(
                 AUTOGENERATE_UUIDV7 => {
                     let value = serde_json::Value::String(ids::uuid_v7());
                     if let Err(e) = crate::records::values::validate_value(field, &value) {
-                        errors.invalid(
+                        errors.add(
                             path("autogenerate"),
+                            "validation_invalid_autogenerate_value",
                             format!("The field doesn't accept such a value: {}", e.1),
                         );
                     }
                 }
-                _ => errors.invalid(path("autogenerate"), "Must be \"uuidv7\" or empty."),
+                _ => errors.add(
+                    path("autogenerate"),
+                    "validation_invalid_autogenerate",
+                    "Must be \"uuidv7\" or empty.",
+                ),
             }
             let FieldKind::Text(o) = &field.kind else {
                 return;
@@ -962,8 +967,9 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
     Ok(())
 }
 
-/// PocketBase's limits on an id are for its own 15 characters: an id generated as a UUID gets
-/// ones that hold it, and still the ids already there.
+/// PocketBase's default limits on an id are for its own 15 characters: an id generated as a
+/// UUID gets ones that hold it, and still the ids already there. Limits of the collection's
+/// own are kept (and refused if they can't hold a UUID).
 fn widen_for_uuids(field: &mut Field) {
     let FieldKind::Text(o) = &mut field.kind else {
         return;
@@ -971,11 +977,12 @@ fn widen_for_uuids(field: &mut Field) {
     if !o.primary_key || o.autogenerate != AUTOGENERATE_UUIDV7 {
         return;
     }
-    if o.pattern.is_empty() || o.pattern == "^[a-z0-9]+$" {
-        o.pattern = "^[a-z0-9-]+$".into();
+    // (no pattern and no maximum already hold one)
+    if o.pattern == ids::DEFAULT_ID_PATTERN {
+        o.pattern = ids::UUID_ID_PATTERN.into();
     }
-    if o.max == 0 || o.max == ids::DEFAULT_ID_LENGTH {
-        o.max = 36;
+    if o.max == ids::DEFAULT_ID_LENGTH {
+        o.max = ids::UUID_LENGTH;
     }
 }
 
