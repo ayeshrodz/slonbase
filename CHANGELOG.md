@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
+  week or month, with old partitions dropped after `retentionDays`.
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL
   (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the
   `realtime.topics` setting says who receives.

@@ -140,6 +140,7 @@ fn prepare_inner(
     prepare_fields(c, old, registry, &mut errors);
     validate_rules(c, registry, &mut errors);
     prepare_indexes(c, old, registry, &mut errors);
+    validate_time_series(c, old, registry, &mut errors);
     prepare_constraints(c, registry, &mut errors);
     validate_auth_options(c, registry, &mut errors);
 
@@ -841,6 +842,130 @@ fn validate_options(
     }
 }
 
+/// The longest collection id a time-series collection can have: its partitions' names, which
+/// start with it, have to fit PostgreSQL's limit.
+const MAX_PARTITIONED_ID: usize = 40;
+/// The fewest random bits in a generated id of a time series.
+const MIN_ID_BITS: f64 = 64.0;
+
+fn validate_time_series(
+    c: &Collection,
+    old: Option<&Collection>,
+    registry: &Registry,
+    errors: &mut Errors,
+) {
+    let was = old.and_then(|o| o.time_series.as_ref());
+    if old.is_some() && was.is_some() != c.time_series.is_some() {
+        errors.invalid(
+            "timeSeries",
+            "A collection is made as a time series or not: this can't change.",
+        );
+        return;
+    }
+    // (a time series may point to itself, which isn't in the registry when it is made)
+    let to_time_series = c.fields.iter().any(|f| {
+        matches!(&f.kind, FieldKind::Relation(o) if (o.collection_id == c.id
+            && c.time_series.is_some())
+            || registry
+                .by_id(&o.collection_id)
+                .is_some_and(|t| t.time_series.is_some()))
+    });
+    if to_time_series {
+        errors.invalid(
+            "fields",
+            "Relations can't point to a time series: its old records go without notice.",
+        );
+    }
+    let Some(options) = &c.time_series else {
+        return;
+    };
+    if c.kind != CollectionKind::Base || c.system {
+        errors.invalid("timeSeries", "Only base collections can be time series.");
+        return;
+    }
+    if c.id.len() > MAX_PARTITIONED_ID {
+        errors.invalid(
+            "id",
+            format!("A time series' id is at most {MAX_PARTITIONED_ID} characters."),
+        );
+    }
+    if let Some(was) = was
+        && (was.field != options.field || was.interval != options.interval)
+    {
+        errors.invalid("timeSeries", "The field and the interval can't change.");
+    }
+    let time = c.fields.iter().find(|f| f.name == options.field);
+    let fixed = time.is_some_and(|f| match &f.kind {
+        FieldKind::Autodate(o) => o.on_create && !o.on_update,
+        FieldKind::Date(o) => o.required,
+        _ => false,
+    });
+    if !fixed || time.is_some_and(|f| !f.generated.is_empty()) {
+        errors.invalid(
+            "timeSeries.field",
+            "Name a required date field, or an autodate field set on create only.",
+        );
+    }
+    // the column the table is partitioned by is that of the field it was made with
+    if let Some(old) = old
+        && let Some(made) = old.field(&options.field)
+        && time.is_none_or(|f| f.id != made.id)
+    {
+        errors.invalid("timeSeries.field", "The time field can't be replaced.");
+    }
+    // nothing keeps two records of different times from having one id: it has to be too
+    // random to repeat
+    if let Some((i, FieldKind::Text(o))) = c
+        .fields
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.is_primary_key())
+        .map(|(i, f)| (i, &f.kind))
+        && o.autogenerate != AUTOGENERATE_UUIDV7
+        && ids::pattern_bits(&o.autogenerate_pattern).is_none_or(|bits| bits < MIN_ID_BITS)
+    {
+        errors.invalid(
+            format!("fields.{i}.autogeneratePattern"),
+            format!(
+                "A time series' ids are generated: autogenerate \"uuidv7\", or a pattern like \
+                 [a-z0-9]{{15}} giving at least {MIN_ID_BITS} random bits."
+            ),
+        );
+    }
+    if options.retention_days > MAX_RETENTION_DAYS {
+        errors.invalid(
+            "timeSeries.retentionDays",
+            format!("Must be at most {MAX_RETENTION_DAYS}."),
+        );
+    }
+    if c.fields
+        .iter()
+        .any(|f| matches!(f.kind, FieldKind::File(_)))
+    {
+        errors.invalid(
+            "timeSeries",
+            "A time series can't have file fields: the files of dropped records would stay.",
+        );
+    }
+    for (i, raw) in c.indexes.iter().enumerate() {
+        if let Ok(index) = Index::parse(raw)
+            && index.unique
+            && !index
+                .columns
+                .iter()
+                .any(|column| column.name == options.field)
+        {
+            errors.invalid(
+                format!("indexes.{i}"),
+                format!(
+                    "A unique index of a time series includes {}.",
+                    options.field
+                ),
+            );
+        }
+    }
+}
+
 /// The longest history retention, in days (a hundred years).
 const MAX_RETENTION_DAYS: u32 = 36_500;
 
@@ -1062,6 +1187,12 @@ fn prepare_constraints(c: &mut Collection, registry: &Registry, errors: &mut Err
         }
         if !names.insert(constraint.name.to_lowercase()) {
             errors.invalid(&path, "Another constraint has this name.");
+        } else if constraint.kind == ConstraintKind::Exclude && c.time_series.is_some() {
+            // (its index would hold within each partition only)
+            errors.invalid(
+                &path,
+                "A time-series collection can't have exclude constraints.",
+            );
         } else if constraint.kind == ConstraintKind::Exclude {
             // (as index names: the system's own indexes start with one)
             if constraint.name.starts_with('_') {

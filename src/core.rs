@@ -273,6 +273,7 @@ impl Core {
         crate::backups::register_jobs(&mut handlers);
         crate::templates::register_jobs(&mut handlers);
         crate::matviews::register_jobs(&mut handlers);
+        crate::collections::time_series::register_jobs(&mut handlers);
         let core = Arc::new(Self {
             connections: crate::connections::Connections::new(pool.clone()),
             pool,
@@ -519,6 +520,13 @@ impl Core {
         self.replace_settings(settings);
         *current += 1;
         true
+    }
+
+    /// Keeps list totals for `ttl` (see [`crate::count_cache::TTL`]), for tests that must
+    /// tell a total made stale from one that expired.
+    #[doc(hidden)]
+    pub fn set_count_cache_ttl_for_tests(&self, ttl: std::time::Duration) {
+        self.counts.set_ttl(ttl);
     }
 
     /// Reads the settings again from the database, as the instance does once a minute.

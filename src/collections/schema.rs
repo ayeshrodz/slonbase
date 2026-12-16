@@ -4,6 +4,7 @@ use super::indexes::{Index, Pred};
 use super::model::{
     CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
 };
+use super::time_series;
 use crate::filter::quote_ident;
 
 /// Schema holding the user collection tables.
@@ -28,6 +29,11 @@ pub fn token_key_index_name(collection_id: &str) -> String {
 }
 
 fn column_def(c: &Collection, field: &Field) -> String {
+    // (a partitioned table's key has to include what it is partitioned by: the table declares
+    // it)
+    if field.is_primary_key() && c.time_series.is_some() {
+        return format!("{} TEXT", quote_ident(&field.name));
+    }
     let column_type = field.column_type();
     if !field.is_generated() {
         return format!("{} {column_type}", quote_ident(&field.name));
@@ -223,11 +229,25 @@ pub fn create(c: &Collection) -> Vec<String> {
     }
     let table = table_ref(&c.name);
     let mut columns: Vec<String> = c.fields.iter().map(|f| column_def(c, f)).collect();
-    columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
+    let partitioned = match &c.time_series {
+        Some(options) => {
+            columns.push(time_series::sequence_column(c));
+            let time = quote_ident(&options.field);
+            columns.push(format!("PRIMARY KEY (\"id\", {time})"));
+            format!(" PARTITION BY RANGE ({time})")
+        }
+        None => {
+            columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
+            String::new()
+        }
+    };
 
     let mut statements = collations(c);
+    if c.time_series.is_some() {
+        statements.push(time_series::create_sequence(c));
+    }
     statements.extend([
-        format!("CREATE TABLE {table} ({})", columns.join(", ")),
+        format!("CREATE TABLE {table} ({}){partitioned}", columns.join(", ")),
         format!(
             "CREATE INDEX {} ON {table} (_seq)",
             quote_ident(&seq_index_name(&c.id))
@@ -245,6 +265,9 @@ pub fn create(c: &Collection) -> Vec<String> {
             "CREATE UNIQUE INDEX {} ON {table} (lower({email})) WHERE {email} <> ''",
             quote_ident(&email_index_name(&c.id))
         ));
+    }
+    if let Some(options) = &c.time_series {
+        statements.extend(time_series::partitions(c, options));
     }
     statements.extend(parsed_indexes(c).iter().map(|i| i.to_postgres_sql(&table)));
     statements.extend(
@@ -558,6 +581,28 @@ mod tests {
                  _slonbase.record_change('pbc_1', '{}', '{\"created\"}')",
             ]
         );
+    }
+
+    #[test]
+    fn a_time_series_keys_by_id_and_time() {
+        let c = collection(json!({
+            "id": "pbc_1",
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "day" },
+            "fields": [
+                default_id_field(),
+                { "id": "f1", "name": "at", "type": "date", "required": true },
+                { "id": "f2", "name": "label", "type": "text",
+                  "generated": "'TEXT PRIMARY KEY'" }
+            ]
+        }));
+        let table = &create(&c)[1];
+        assert!(
+            table.starts_with("CREATE TABLE slonbase.\"readings\" (\"id\" TEXT, "),
+            "{table}"
+        );
+        assert!(table.contains("'TEXT PRIMARY KEY'"), "{table}");
+        assert!(table.contains("PRIMARY KEY (\"id\", \"at\")"), "{table}");
     }
 
     #[test]

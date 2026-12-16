@@ -452,6 +452,7 @@ async fn js_hooks() {
             "cron.notice",
             "cron.user",
             "template.send",
+            "timeseries.upkeep",
             "view.refresh"
         ]
     );

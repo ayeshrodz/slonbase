@@ -2224,6 +2224,7 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                         crate::backups::run_scheduled(&core).await;
                                         crate::hooks::run_scheduled_crons(&core).await;
                                         crate::matviews::run_scheduled(&core).await;
+                                        crate::collections::time_series::run_scheduled(&core).await;
                                     }
                                     _ = prune.tick() => {
                                         let Some(core) = weak.upgrade() else { return };

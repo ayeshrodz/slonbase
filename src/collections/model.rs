@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -40,6 +41,8 @@ pub struct Collection {
     pub refresh_cron: String,
     /// Set when the changes of its records are kept.
     pub history: Option<HistoryOptions>,
+    /// Set when the table is partitioned by a date field.
+    pub time_series: Option<TimeSeriesOptions>,
 }
 
 /// The `history` option of a collection: its records' changes are kept.
@@ -50,6 +53,60 @@ pub struct HistoryOptions {
     pub rule: Option<String>,
     /// How long changes are kept (0: for good).
     pub retention_days: u32,
+}
+
+/// The `timeSeries` option of a collection: its table is partitioned by ranges of a date
+/// field (see [`crate::collections::time_series`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeSeriesOptions {
+    /// The date or autodate field that says when a record is from.
+    #[serde(default)]
+    pub field: String,
+    /// How long a period each partition holds.
+    #[serde(default)]
+    pub interval: Interval,
+    /// How long records are kept (0: for good).
+    #[serde(default)]
+    pub retention_days: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Interval {
+    Day,
+    Week,
+    #[default]
+    Month,
+}
+
+impl Interval {
+    /// The first day of the period `day` is in.
+    pub fn start_of(self, day: NaiveDate) -> NaiveDate {
+        match self {
+            Interval::Day => day,
+            Interval::Week => day - Days::new(day.weekday().num_days_from_monday().into()),
+            Interval::Month => day.with_day(1).expect("every month has a first day"),
+        }
+    }
+
+    /// The first day of the period after the one starting on `start`.
+    pub fn next(self, start: NaiveDate) -> NaiveDate {
+        match self {
+            Interval::Day => start + Days::new(1),
+            Interval::Week => start + Days::new(7),
+            Interval::Month => start + Months::new(1),
+        }
+    }
+
+    /// Its unit in PostgreSQL's `date_trunc`.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Interval::Day => "day",
+            Interval::Week => "week",
+            Interval::Month => "month",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,6 +143,8 @@ pub struct RawCollection {
     /// Left out when off: PocketBase has no record history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_series: Option<TimeSeriesOptions>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -142,6 +201,7 @@ impl TryFrom<RawCollection> for Collection {
             materialized,
             refresh_cron,
             history: raw.history,
+            time_series: raw.time_series,
         })
     }
 }
@@ -177,6 +237,7 @@ impl From<Collection> for RawCollection {
             created: c.created,
             updated: c.updated,
             history: c.history,
+            time_series: c.time_series,
             extra,
         }
     }

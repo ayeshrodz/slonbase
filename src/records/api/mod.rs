@@ -390,6 +390,7 @@ pub(crate) async fn create_request(
     let c = find_collection(&registry, collection)?;
     ensure_allowed(&c, RuleAction::Create, &auth)?;
     input.normalize_form_values(&c);
+    refuse_chosen_id(&c, &input.data)?;
     values::resolve_autogenerate(&c, &mut input.data);
     let mut request = request_info(method, query, headers, Some(&input.data), &auth, &registry);
     request.context = context;
@@ -611,6 +612,29 @@ pub async fn delete(
         .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
 }
 
+/// Whether `value`, given for an id (or its `id:autogenerate` prefix), chooses one: null and
+/// `""` leave it to be generated.
+pub(crate) fn chooses_id(value: &Value) -> bool {
+    !matches!(value, Value::Null) && value.as_str() != Some("")
+}
+
+/// A time series makes its records' ids itself: a key over several partitions can't keep the
+/// ids a client chooses apart.
+pub(crate) fn refuse_chosen_id(c: &Collection, data: &Map<String, Value>) -> Result<(), ApiError> {
+    let chosen = ["id", "id:autogenerate"]
+        .iter()
+        .any(|key| data.get(*key).is_some_and(chooses_id));
+    if c.time_series.is_none() || !chosen {
+        return Ok(());
+    }
+    let mut errors = Errors::new();
+    errors.invalid(
+        "id",
+        "The ids of a time series are generated: leave it out.",
+    );
+    Err(ApiError::invalid_data("Failed to create record.", &errors))
+}
+
 /// Maps unique violations to field errors (like PocketBase's "Value must be unique."), and
 /// what a generated expression raises to errors on the generated fields.
 pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
@@ -635,21 +659,42 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
     if let Some(errors) = Constraint::errors(db, c) {
         return ApiError::invalid_data(message, &errors);
     }
-    if *db.code() != SqlState::UNIQUE_VIOLATION {
+    if *db.code() != SqlState::UNIQUE_VIOLATION
+        && db.constraint() != Some(crate::collections::time_series::FIXED_TIME)
+    {
         return db_error(err);
     }
     let constraint = db.constraint().unwrap_or_default();
     let mut errors = Errors::new();
-    if constraint.ends_with("_pkey") {
+    if constraint == crate::collections::time_series::FIXED_TIME
+        && let Some(options) = &c.time_series
+    {
+        errors.invalid(
+            &options.field,
+            "The time of a time-series record can't change.",
+        );
+    } else if constraint.ends_with("_pkey") {
         errors.add("id", "validation_not_unique", "Value must be unique.");
     } else if constraint == crate::collections::schema::email_index_name(&c.id) {
         errors.add("email", "validation_not_unique", "Value must be unique.");
     } else if constraint == crate::collections::schema::token_key_index_name(&c.id) {
         errors.add("tokenKey", "validation_not_unique", "Value must be unique.");
     } else {
+        // (each partition of a time series has indexes of its own names: the key that was
+        // taken, as PostgreSQL lists it, says which was declared)
+        let key: Option<Vec<&str>> = db
+            .detail()
+            .filter(|_| c.time_series.is_some())
+            .and_then(|detail| detail.split_once('(')?.1.split_once(")=("))
+            .map(|(columns, _)| columns.split(", ").map(|c| c.trim_matches('"')).collect());
         for raw in &c.indexes {
             if let Ok(index) = Index::parse(raw) {
-                if index.name == constraint {
+                let taken = key.as_ref().is_some_and(|key| {
+                    index.unique
+                        && key.len() == index.columns.len()
+                        && index.columns.iter().zip(key).all(|(c, k)| c.name == *k)
+                });
+                if index.name == constraint || taken {
                     for column in &index.columns {
                         errors.add(
                             column.name.clone(),

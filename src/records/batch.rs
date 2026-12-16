@@ -560,6 +560,8 @@ async fn run_request(
         // multipart batches carry JSON field values as text
         form_values(&c, &mut body);
     }
+    // (asked before an id is generated; an upsert may still turn out to update that record)
+    let chosen_id = super::api::refuse_chosen_id(&c, &body);
     crate::records::values::resolve_autogenerate(&c, &mut body);
     // the record an upsert's `onConflict` fields match keeps its id: the body's `id` is set
     // aside, so the update's rules and hooks don't see it, and put back for a create
@@ -637,6 +639,9 @@ async fn run_request(
         }
         other => other,
     };
+    if matches!(action, Action::Create) {
+        chosen_id?;
+    }
     let hooks = &core.hooks;
     let (hook, rule) = match &action {
         Action::Create => (&hooks.on_record_create_request, RuleAction::Create),

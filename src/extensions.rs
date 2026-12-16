@@ -35,6 +35,7 @@ fn kind_title(kind: &str) -> &'static str {
         crate::hooks::CRON_QUEUE_KIND => "A run of a cron job registered by code",
         crate::backups::QUEUE_KIND => "The automatic backup",
         crate::matviews::QUEUE_KIND => "A scheduled refresh of a materialized view",
+        crate::collections::time_series::QUEUE_KIND => "Upkeep of a time series' partitions",
         crate::templates::SEND_KIND => "An email of a template sent through the API",
         _ => "",
     }
@@ -281,8 +282,9 @@ mod tests {
         crate::backups::register_jobs(&mut handlers);
         crate::templates::register_jobs(&mut handlers);
         crate::matviews::register_jobs(&mut handlers);
+        crate::collections::time_series::register_jobs(&mut handlers);
         let queue = crate::queue::Queue::new(handlers);
-        assert_eq!(queue.kinds().len(), 6);
+        assert_eq!(queue.kinds().len(), 7);
         for kind in queue.kinds() {
             assert!(!kind_title(kind).is_empty(), "{kind}");
         }

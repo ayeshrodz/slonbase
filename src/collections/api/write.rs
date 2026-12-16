@@ -154,6 +154,8 @@ pub async fn update(
     // rules doesn't put back the query it read, and needs no owner)
     // `history` is left out when off, which the save would take for "keep what is stored"
     let history_off = old.history.is_some() && submitted.get("history").is_none();
+    // (the same for `timeSeries`, so that asking to drop it is refused rather than ignored)
+    let time_series_off = old.time_series.is_some() && submitted.get("timeSeries").is_none();
     let query_kept = old.is_view();
     let read_query = old.view_query.clone();
     request_hook(
@@ -171,6 +173,9 @@ pub async fn update(
             }
             if history_off && !definition.contains_key("history") {
                 definition.insert("history".into(), Value::Null);
+            }
+            if time_series_off && !definition.contains_key("timeSeries") {
+                definition.insert("timeSeries".into(), Value::Null);
             }
             let saved = update_collection(&e.core, &id, definition).await?;
             let json = to_json(&saved);
