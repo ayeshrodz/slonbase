@@ -214,7 +214,8 @@ on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute
 
 - The rows are as of the last refresh: on the `refreshCron` schedule (one instance runs it), and
   by `POST /api/collections/{collection}/refresh` (superusers). Reads go on during a refresh and
-  see the old rows until it is done.
+  see the old rows until it is done. A scheduled refresh that comes while another refresh of the
+  view is still running is skipped; one asked for waits for it.
 - Ids must be unique. Such a view can have [indexes](#indexes); rules work as for any view, and
   like views it sends no realtime events. A change elsewhere that would take away a field one of
   its indexes uses is refused: change the indexes first.
