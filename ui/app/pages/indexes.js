@@ -44,7 +44,8 @@ export function parseIndex(sql) {
 }
 
 function build(collection, { unique, name, method, columns, rest }) {
-  const cols = columns.map((c) => (/^\w+$/.test(c) ? "`" + c + "`" : c)).join(", ");
+  // quotes the field an item starts with (`created DESC`); expressions are quoted already
+  const cols = columns.map((c) => c.replace(/^\w+(?=$| )/, "`$&`")).join(", ");
   const using = method === "btree" ? "" : `USING ${method} `;
   return `CREATE ${unique ? "UNIQUE " : ""}INDEX \`${name}\` ON \`${collection}\` ${using}(${cols})${rest ? " " + rest : ""}`;
 }
