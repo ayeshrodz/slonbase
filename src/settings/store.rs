@@ -164,17 +164,19 @@ where
 
 /// [`apply_patch`] in a transaction that someone else commits (a hook's): the settings are read
 /// under the lock, as stored, only the sections that changed are written, and who watches for
-/// record changes follows. The caller publishes the result once the transaction commits.
+/// record changes follows. Topic rules are checked against `registry`, the collections as the
+/// transaction has them. The caller publishes the result once the transaction commits.
 pub(crate) async fn patch_in(
     core: &Core,
     tx: &deadpool_postgres::Transaction<'_>,
+    registry: &crate::collections::store::Registry,
     body: Map<String, Value>,
 ) -> Result<(Settings, u32), ApiError> {
     lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
     let current = Settings::load(tx, core.secrets_key())
         .await
         .map_err(ApiError::internal)?;
-    let mut next = prepare_patch(&current, body, &core.registry())?;
+    let mut next = prepare_patch(&current, body, registry)?;
     crate::assets::check_uses(tx, &next).await?;
     next.revision = next
         .save(tx, core.secrets_key(), Some(&current))
