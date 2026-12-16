@@ -257,12 +257,15 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         alter.clear();
     }
 
+    // (a column made again already has its new type)
+    let remade = |field: &Field| regenerated.iter().any(|r| r.id == field.id);
+
     // renames go through temporary names so that fields can swap names
     let renamed: Vec<(&Field, &Field)> = new
         .fields
         .iter()
         .filter_map(|f| old.field_by_id(&f.id).map(|o| (o, f)))
-        .filter(|(o, f)| o.name != f.name && !regenerated.iter().any(|r| r.id == f.id))
+        .filter(|(o, f)| o.name != f.name && !remade(f))
         .collect();
     for (old_field, field) in &renamed {
         statements.push(format!(
@@ -284,6 +287,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         let column = quote_ident(&field.name);
         match (old_field.storage(), field.storage()) {
             (Storage::Text, Storage::Multi) => alter.push(format!(
@@ -306,6 +312,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         if old_field.is_case_insensitive() != field.is_case_insensitive() {
             let collation = if field.is_case_insensitive() {
                 CASE_COLLATION
@@ -324,6 +333,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         if let (FieldKind::Number(before), FieldKind::Number(after)) =
             (&old_field.kind, &field.kind)
             && before.precision != after.precision
@@ -362,7 +374,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
 
     // then the generated columns, over the columns as they are now
     for field in new.fields.iter().filter(|f| f.is_generated()) {
-        if old.field_by_id(&field.id).is_none() || regenerated.iter().any(|f| f.id == field.id) {
+        if old.field_by_id(&field.id).is_none() || remade(field) {
             statements.push(format!(
                 "ALTER TABLE {table} ADD COLUMN {}",
                 column_def(new, field)

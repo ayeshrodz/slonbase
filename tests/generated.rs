@@ -161,6 +161,25 @@ async fn fields_and_expressions_can_change() {
     assert_eq!(now["name"], "King, Ada", "{now}");
     assert_eq!(now["total"], "10.00", "{now}");
 
+    // the column type of a generated field itself changes
+    fields[position("total")]["precision"] = json!(22);
+    fields[position("kind")]["caseInsensitive"] = json!(true);
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "fields": fields }),
+    )
+    .await;
+    let now = read().await;
+    assert_eq!(now["total"], "10.00", "{now}");
+    assert_eq!(now["kind"], "ada", "{now}");
+    let query = "filter=kind%3D%22ADA%22";
+    let (status, res) = request(&app, "GET", &format!("{RECORDS}?{query}"), &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
+
     // the index survives its column being made again
     fields[position("handle")]["generated"] = json!("slug(last)");
     ok(
