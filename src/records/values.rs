@@ -897,8 +897,8 @@ fn coerce_vector(field: &Field, raw: &Value) -> Result<Value, String> {
     Ok(value.clone())
 }
 
-/// Turns the vectors of a row as the change triggers record it (PostgreSQL writes a `vector`
-/// to JSON as its text) into the lists the API sends.
+/// Turns the vectors of a row as the history trigger records it (PostgreSQL writes a `vector`
+/// to JSON as its text) into the lists the API sends. (Its keys follow the fields' renames.)
 pub(crate) fn parse_vectors(c: &Collection, record: &mut Values) {
     for field in c.fields.iter().filter(|f| f.storage() == Storage::Vector) {
         if let Some(value) = record.get_mut(&field.name)

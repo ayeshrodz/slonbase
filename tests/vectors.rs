@@ -100,6 +100,29 @@ async fn vectors_are_stored_searched_and_indexed() {
         json!([1, 2, 0.5]),
         "{res}"
     );
+    // and so do the changes waiting for realtime and automations, whatever the field is
+    // called by the time they are read
+    let client = app.core().unwrap().db().get().await.unwrap();
+    let events: Vec<Value> = client
+        .query(
+            "SELECT record->'embedding' FROM _slonbase.events WHERE record ? 'embedding' \
+             ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            json!([1, 0, 0]),
+            json!([0, 9, 0]),
+            json!([1, 2, 0.5]),
+            Value::Null
+        ]
+    );
 
     let nearest = format!("sort={}", encoded("@nearest(embedding,[1,0,0])"));
     // (a record without a vector comes last)

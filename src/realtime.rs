@@ -1227,14 +1227,13 @@ async fn prepare(
     core: &Arc<Core>,
     collection_id: &str,
     action: Action,
-    mut record: Values,
+    record: Values,
     xid: u64,
 ) -> Vec<(Target, Message)> {
     let registry = core.registry();
     let Some(c) = registry.by_id(collection_id).cloned() else {
         return Vec::new();
     };
-    values::parse_vectors(&c, &mut record);
     let record_id = record
         .get("id")
         .and_then(Value::as_str)
