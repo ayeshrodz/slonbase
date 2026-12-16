@@ -9,7 +9,7 @@ pub use compile::{
     CompileError, Params, RequestContext, RequestInfo, Scope, compile, json_key, json_text,
     quote_ident,
 };
-pub use parser::{Expr, ParseError, parse, parse_with_params};
+pub use parser::{Expr, Operand, ParseError, parse, parse_with_params};
 pub use sort::compile_sort;
 
 /// The paths the `jsonPath()` calls of an expression are given; empty if it doesn't parse.
