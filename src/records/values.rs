@@ -254,6 +254,10 @@ pub fn apply_body(
 }
 
 const TOO_LARGE: &str = "The number is too large for the field.";
+const SEND_AS_TEXT: &str = "Too large to be exact as a JSON number: send it as a string.";
+
+/// 2^53: a double holds every integer below it, and rounds some above it.
+const MAX_EXACT_DOUBLE: f64 = 9_007_199_254_740_992.0;
 
 /// The value of an exact field from its units of `10^-scale`, if the column holds it.
 fn exact_value(field: &Field, units: i128) -> Result<Value, String> {
@@ -349,10 +353,13 @@ pub fn normalize(field: &Field, raw: &Value) -> Result<Value, String> {
                 Value::Null => "0".to_string(),
                 Value::String(s) if s.trim().is_empty() => "0".to_string(),
                 Value::String(s) => s.clone(),
-                // (integers keep every digit; a JSON number with a point is a float already,
-                // whose shortest form is what was written unless it was very long)
+                // (integers keep every digit; a JSON number with a point or an exponent is a
+                // double already, which past 2^53 may have lost digits, so it is refused there)
                 Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
-                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN).to_string(),
+                Value::Number(n) => match n.as_f64() {
+                    Some(f) if f.abs() < MAX_EXACT_DOUBLE => f.to_string(),
+                    _ => return Err(SEND_AS_TEXT.into()),
+                },
                 Value::Bool(b) => u8::from(*b).to_string(),
                 _ => return Err("Must be a number.".into()),
             };
