@@ -131,8 +131,12 @@ async fn records_are_kept_in_partitions_by_time() {
         .await
         .unwrap()
         .get(0);
+    // (the records' entries: turning history on also marks when it started)
     let entries: i64 = client
-        .query_one("SELECT count(*) FROM _slonbase.history", &[])
+        .query_one(
+            "SELECT count(*) FROM _slonbase.history WHERE record_id <> ''",
+            &[],
+        )
         .await
         .unwrap()
         .get(0);

@@ -249,16 +249,10 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
     }
 
     // identity fields must be unique, otherwise a login could match several records
-    let unique_columns: Vec<String> = c
+    let indexes: Vec<Index> = c
         .indexes
         .iter()
         .filter_map(|raw| Index::parse(raw).ok())
-        .filter(|i| {
-            i.unique
-                && i.columns.len() == 1
-                && !matches!(i.columns[0].expression, Expression::Json(_))
-        })
-        .map(|i| i.columns[0].name.to_ascii_lowercase())
         .collect();
     if auth.password_auth.identity_fields.is_empty() && auth.password_auth.enabled {
         errors.add(
@@ -271,7 +265,7 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         let ok = match c.field(name) {
             Some(f) if f.name == FIELD_EMAIL => true,
             Some(f) if f.storage() == Storage::Text && !f.is_secret() => {
-                unique_columns.contains(&f.name.to_ascii_lowercase())
+                indexes.iter().any(|i| i.unique_on(&f.name).is_some())
             }
             _ => false,
         };
@@ -509,6 +503,7 @@ fn prepare_fields(
     let mut names = HashSet::new();
     let mut field_ids = HashSet::new();
     let collection_id = c.id.clone();
+    let is_auth = c.is_auth();
 
     for (i, field) in c.fields.iter_mut().enumerate() {
         let path = |key: &str| format!("fields.{i}.{key}");
@@ -568,7 +563,7 @@ fn prepare_fields(
         }
 
         widen_for_uuids(field);
-        validate_options(field, &collection_id, registry, &path, errors);
+        validate_options(field, &collection_id, is_auth, registry, &path, errors);
 
         // existing fields keep their type
         if let Some(previous) = old.and_then(|o| o.field_by_id(&field.id)) {
@@ -634,6 +629,7 @@ fn prepare_fields(
 fn validate_options(
     field: &mut Field,
     collection_id: &str,
+    is_auth: bool,
     registry: &Registry,
     path: &dyn Fn(&str) -> String,
     errors: &mut Errors,
@@ -646,7 +642,9 @@ fn validate_options(
             if !o.pattern.is_empty() && regex::Regex::new(&o.pattern).is_err() {
                 errors.invalid(path("pattern"), "Invalid regular expression.");
             }
-            if o.case_insensitive && (o.primary_key || field.name == FIELD_TOKEN_KEY) {
+            // the id and an auth collection's token key
+            let exact = o.primary_key || (is_auth && field.name == FIELD_TOKEN_KEY);
+            if o.case_insensitive && exact {
                 errors.invalid(path("caseInsensitive"), "This field is compared as it is.");
             }
             match o.autogenerate.as_str() {
@@ -654,13 +652,18 @@ fn validate_options(
                 AUTOGENERATE_UUIDV7 => {
                     let value = serde_json::Value::String(ids::uuid_v7());
                     if let Err(e) = crate::records::values::validate_value(field, &value) {
-                        errors.invalid(
+                        errors.add(
                             path("autogenerate"),
+                            "validation_invalid_autogenerate_value",
                             format!("The field doesn't accept such a value: {}", e.1),
                         );
                     }
                 }
-                _ => errors.invalid(path("autogenerate"), "Must be \"uuidv7\" or empty."),
+                _ => errors.add(
+                    path("autogenerate"),
+                    "validation_invalid_autogenerate",
+                    "Must be \"uuidv7\" or empty.",
+                ),
             }
             let FieldKind::Text(o) = &field.kind else {
                 return;
@@ -1153,7 +1156,7 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
 /// Generated expressions are checked once every field is in place, as they read each other.
 fn check_generated(c: &Collection, old: Option<&Collection>, errors: &mut Errors) {
     for (index, field) in c.fields.iter().enumerate() {
-        if field.generated.is_empty() || c.is_view() {
+        if !field.is_generated() || c.is_view() {
             continue;
         }
         let path = format!("fields.{index}.generated");
@@ -1162,7 +1165,7 @@ fn check_generated(c: &Collection, old: Option<&Collection>, errors: &mut Errors
             Some("This field can't be generated.".to_string())
         } else if field.required() {
             Some("A generated field can't be required.".to_string())
-        } else if previous.is_some_and(|p| p.generated.is_empty()) {
+        } else if previous.is_some_and(|p| !p.is_generated()) {
             // (its stored values would be replaced)
             Some("An existing field can't become generated: add a new one.".to_string())
         } else {
@@ -1174,8 +1177,9 @@ fn check_generated(c: &Collection, old: Option<&Collection>, errors: &mut Errors
     }
 }
 
-/// PocketBase's limits on an id are for its own 15 characters: an id generated as a UUID gets
-/// ones that hold it, and still the ids already there.
+/// PocketBase's default limits on an id are for its own 15 characters: an id generated as a
+/// UUID gets ones that hold it, and still the ids already there. Limits of the collection's
+/// own are kept (and refused if they can't hold a UUID).
 fn widen_for_uuids(field: &mut Field) {
     let FieldKind::Text(o) = &mut field.kind else {
         return;
@@ -1183,11 +1187,12 @@ fn widen_for_uuids(field: &mut Field) {
     if !o.primary_key || o.autogenerate != AUTOGENERATE_UUIDV7 {
         return;
     }
-    if o.pattern.is_empty() || o.pattern == "^[a-z0-9]+$" {
-        o.pattern = "^[a-z0-9-]+$".into();
+    // (no pattern and no maximum already hold one)
+    if o.pattern == ids::DEFAULT_ID_PATTERN {
+        o.pattern = ids::UUID_ID_PATTERN.into();
     }
-    if o.max == 0 || o.max == ids::DEFAULT_ID_LENGTH {
-        o.max = 36;
+    if o.max == ids::DEFAULT_ID_LENGTH {
+        o.max = ids::UUID_LENGTH;
     }
 }
 

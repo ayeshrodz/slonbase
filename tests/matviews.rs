@@ -151,7 +151,19 @@ async fn a_scheduled_refresh_and_a_restore() {
     post(&app, &token, "/api/collections", body).await;
     sale(&app, &token, "a", 2).await;
     let core = app.core().unwrap();
+    let refreshes = async || -> i64 {
+        let client = tdb.pool().get().await.unwrap();
+        let sql = "SELECT count(*) FROM _slonbase.jobs WHERE kind = 'view.refresh'";
+        client.query_one(sql, &[]).await.unwrap().get(0)
+    };
+    // (each instance queues it, and one runs it: here twice in the same minute)
+    let minute = || chrono::Utc::now().format("%H:%M").to_string();
+    let before = minute();
     slonbase::matviews::run_scheduled(&core).await;
+    slonbase::matviews::run_scheduled(&core).await;
+    if minute() == before {
+        assert_eq!(refreshes().await, 1);
+    }
     for _ in 0..200 {
         if totals(&app).await == ["a:3"] {
             break;
@@ -159,6 +171,24 @@ async fn a_scheduled_refresh_and_a_restore() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(totals(&app).await, ["a:3"]);
+
+    // nothing is queued while jobs are paused
+    let body = json!({ "schedule": { "pauseJobs": true } });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "DELETE FROM _slonbase.jobs WHERE kind = 'view.refresh'",
+            &[],
+        )
+        .await
+        .unwrap();
+    slonbase::matviews::run_scheduled(&core).await;
+    assert_eq!(refreshes().await, 0);
+    let body = json!({ "schedule": { "pauseJobs": false } });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
 
     let body = json!({ "name": "b.zip" });
     let (status, res) = admin(&app, &token, "POST", "/api/backups", Some(body)).await;
@@ -194,5 +224,92 @@ async fn what_is_refused() {
     body["viewQuery"] = json!("SELECT 'x' AS id, amount FROM sales");
     let (status, res) = create(body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_rules_change_leaves_the_views_that_read_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    post(&app, &token, "/api/collections", view(true)).await;
+    let body = json!({
+        "name": "top",
+        "type": "view",
+        "listRule": "",
+        "materialized": true,
+        "viewQuery": "SELECT id, shop FROM totals WHERE total > 2",
+    });
+    post(&app, &token, "/api/collections", body).await;
+    let top = async || {
+        let uri = "/api/collections/top/records";
+        let (status, res) = request(&app, "GET", uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["totalItems"].clone()
+    };
+    assert_eq!(top().await, 0);
+
+    sale(&app, &token, "a", 5).await;
+    refresh(&app, &token, "totals").await;
+    // (top isn't refreshed: it still has none)
+    let body = json!({ "viewRule": "" });
+    let uri = "/api/collections/totals";
+    let (status, res) = admin(&app, &token, "PATCH", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(top().await, 0);
+    // a change of its query makes the views that read it again
+    let body = json!({ "viewQuery": "SELECT min(id) AS id, shop, sum(amount) AS total FROM sales GROUP BY 2" });
+    let (status, res) = admin(&app, &token, "PATCH", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(top().await, 1);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn an_index_on_a_field_the_view_loses() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    let body = json!({
+        "name": "plain",
+        "type": "view",
+        "viewQuery": "SELECT id, shop, amount FROM sales",
+    });
+    post(&app, &token, "/api/collections", body).await;
+    // the field in the key, in INCLUDE, and in the condition of a partial index
+    for index in [
+        "CREATE INDEX i_amount ON copy (amount)",
+        "CREATE INDEX i_amount ON copy (shop) INCLUDE (amount)",
+        "CREATE INDEX i_amount ON copy (shop) WHERE amount > 0",
+    ] {
+        let body = json!({
+            "name": "copy",
+            "type": "view",
+            "materialized": true,
+            "viewQuery": "SELECT p.* FROM plain p",
+            "indexes": [index],
+        });
+        post(&app, &token, "/api/collections", body).await;
+
+        // the view it reads renames the field: its query still works, but not the index
+        let body = json!({ "viewQuery": "SELECT id, shop, amount AS price FROM sales" });
+        let uri = "/api/collections/plain";
+        let (status, res) = admin(&app, &token, "PATCH", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{index}: {res}");
+        let message =
+            res["message"].as_str().unwrap_or_default().to_string() + &res["data"].to_string();
+        assert!(
+            message.contains("copy") && message.contains("amount"),
+            "{index}: {res}"
+        );
+        let (status, res) = admin(&app, &token, "DELETE", "/api/collections/copy", None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    }
     tdb.drop_db().await;
 }

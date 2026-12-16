@@ -40,14 +40,18 @@ async fn ids_are_time_ordered_uuids() {
     let body = json!({
         "name": "events",
         "fields": [
-            { "name": "id", "type": "text", "primaryKey": true, "autogenerate": "uuidv7" },
+            // (PocketBase's limits, widened to hold a UUID)
+            { "name": "id", "type": "text", "primaryKey": true, "autogenerate": "uuidv7",
+              "max": 15, "pattern": "^[a-z0-9]+$" },
             { "name": "n", "type": "number" },
+            { "name": "code", "type": "text", "autogenerate": "uuidv7" },
         ],
     });
     let (status, made) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{made}");
     assert_eq!(made["fields"][0]["autogenerate"], "uuidv7", "{made}");
     assert_eq!(made["fields"][0]["max"], 36, "{made}");
+    assert_eq!(made["fields"][0]["pattern"], "^[a-z0-9-]+$", "{made}");
 
     let mut ids = Vec::new();
     for n in 0..30 {
@@ -76,6 +80,53 @@ async fn ids_are_time_ordered_uuids() {
     assert_eq!(res["id"], "abcdefghij12345");
     let (status, res) = add(&app, &token, json!({ "id": "not/an/id/at/all" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+
+    // `:autogenerate` appends a UUID too
+    let (status, res) = add(&app, &token, json!({ "code:autogenerate": "ORD-" })).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let code = res["code"].as_str().unwrap();
+    assert!(code.strip_prefix("ORD-").is_some_and(is_uuidv7), "{code}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn custom_id_limits_are_kept() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // no pattern and no maximum already take UUIDs, and the caller's own ids
+    let body = json!({
+        "name": "events",
+        "fields": [{ "name": "id", "type": "text", "primaryKey": true, "autogenerate": "uuidv7",
+                     "pattern": "", "max": 0 }],
+    });
+    let (status, made) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["fields"][0]["pattern"], "", "{made}");
+    assert_eq!(made["fields"][0]["max"], 0, "{made}");
+    let (status, res) = add(&app, &token, json!({ "id": "Order_2024_ABC" })).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = add(&app, &token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(is_uuidv7(res["id"].as_str().unwrap()), "{res}");
+
+    // limits of the caller's own that can't hold a UUID are refused, not changed
+    for limits in [json!({ "max": 20 }), json!({ "pattern": "^[a-z0-9]{15}$" })] {
+        let mut id =
+            json!({ "name": "id", "type": "text", "primaryKey": true, "autogenerate": "uuidv7" });
+        id.as_object_mut()
+            .unwrap()
+            .extend(limits.as_object().unwrap().clone());
+        let body = json!({ "name": "short", "fields": [id] });
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{limits} {res}");
+        assert_eq!(
+            res["data"]["fields"]["0"]["autogenerate"]["code"],
+            "validation_invalid_autogenerate_value",
+            "{limits} {res}"
+        );
+    }
     tdb.drop_db().await;
 }
 
@@ -98,6 +149,8 @@ async fn an_existing_collection_can_switch() {
     let body = json!({ "fields": fields });
     let (status, res) = admin(&app, &token, "PATCH", collection, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["fields"][0]["max"], 36, "{res}");
+    assert_eq!(res["fields"][0]["pattern"], "^[a-z0-9-]+$", "{res}");
     let (_, new) = add(&app, &token, json!({ "n": 2 })).await;
     assert!(is_uuidv7(new["id"].as_str().unwrap()), "{new}");
     // the old record can still be written
@@ -110,14 +163,18 @@ async fn an_existing_collection_can_switch() {
     let body = json!({ "fields": fields });
     let (status, res) = admin(&app, &token, "PATCH", collection, Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["fields"]["0"]["autogenerate"]["code"], "validation_invalid_autogenerate",
+        "{res}"
+    );
     let body = json!({
         "name": "short",
         "fields": [{ "name": "ref", "type": "text", "autogenerate": "uuidv7", "max": 20 }],
     });
     let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
-    assert!(
-        res["data"]["fields"]["1"]["autogenerate"].is_object(),
+    assert_eq!(
+        res["data"]["fields"]["1"]["autogenerate"]["code"], "validation_invalid_autogenerate_value",
         "{res}"
     );
     tdb.drop_db().await;
