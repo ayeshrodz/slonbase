@@ -534,9 +534,9 @@ fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> Api
         return db_error(err);
     };
     // a generated expression that can't take these values (an overflow)
-    if db.code().code().starts_with("22") && c.fields.iter().any(|f| !f.generated.is_empty()) {
+    if db.code().code().starts_with("22") && c.fields.iter().any(|f| f.is_generated()) {
         let mut errors = Errors::new();
-        for field in c.fields.iter().filter(|f| !f.generated.is_empty()) {
+        for field in c.fields.iter().filter(|f| f.is_generated()) {
             errors.invalid(&field.name, format!("Can't be computed: {}.", db.message()));
         }
         return ApiError::invalid_data(message, &errors);

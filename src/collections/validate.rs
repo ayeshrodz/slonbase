@@ -998,7 +998,7 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
 /// Generated expressions are checked once every field is in place, as they read each other.
 fn check_generated(c: &Collection, old: Option<&Collection>, errors: &mut Errors) {
     for (index, field) in c.fields.iter().enumerate() {
-        if field.generated.is_empty() || c.is_view() {
+        if !field.is_generated() || c.is_view() {
             continue;
         }
         let path = format!("fields.{index}.generated");
@@ -1007,7 +1007,7 @@ fn check_generated(c: &Collection, old: Option<&Collection>, errors: &mut Errors
             Some("This field can't be generated.".to_string())
         } else if field.required() {
             Some("A generated field can't be required.".to_string())
-        } else if previous.is_some_and(|p| p.generated.is_empty()) {
+        } else if previous.is_some_and(|p| !p.is_generated()) {
             // (its stored values would be replaced)
             Some("An existing field can't become generated: add a new one.".to_string())
         } else {

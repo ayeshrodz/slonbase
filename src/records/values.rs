@@ -147,7 +147,7 @@ pub fn apply_body(
             continue;
         }
         // PostgreSQL computes it
-        if !field.generated.is_empty() {
+        if field.is_generated() {
             continue;
         }
         // token keys are managed by slonbase
@@ -440,7 +440,7 @@ pub fn validate(
 ) {
     for field in &c.fields {
         // computed from the others, after this
-        if !field.generated.is_empty() {
+        if field.is_generated() {
             continue;
         }
         if errors.contains(&field.name) {

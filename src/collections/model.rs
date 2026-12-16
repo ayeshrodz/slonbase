@@ -666,6 +666,11 @@ impl Field {
         matches!(&self.kind, FieldKind::Text(o) if o.primary_key)
     }
 
+    /// Computed by PostgreSQL from its `generated` expression rather than written.
+    pub fn is_generated(&self) -> bool {
+        !self.generated.is_empty()
+    }
+
     pub fn is_multi(&self) -> bool {
         match &self.kind {
             FieldKind::Select(o) => o.max_select > 1,

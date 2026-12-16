@@ -308,7 +308,7 @@ impl Parser<'_> {
             .iter()
             .find(|f| f.name == name)
             .ok_or_else(|| format!("There is no field {name:?}."))?;
-        if !source.generated.is_empty() {
+        if source.is_generated() {
             return Err(format!("{name:?} is generated itself and can't be read."));
         }
         if source.is_secret() {
