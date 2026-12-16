@@ -313,3 +313,115 @@ async fn an_index_on_a_field_the_view_loses() {
     }
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_restore_fills_a_view_once_its_tables_have_rows() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    // (the query fails over an empty table)
+    let body = json!({
+        "name": "ratio",
+        "type": "view",
+        "listRule": "",
+        "materialized": true,
+        "viewQuery": "SELECT 'summary' AS id, 100 / count(*) AS ratio FROM sales",
+    });
+    post(&app, &token, "/api/collections", body).await;
+    let body = json!({ "name": "b.zip" });
+    let (status, res) = admin(&app, &token, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let uri = "/api/backups/b.zip/restore";
+    let (status, res) = admin(&app, &token, "POST", uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let uri = "/api/collections/ratio/records";
+    let (status, res) = request(&app, "GET", uri, &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["items"][0]["ratio"], 100, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn long_ids_get_their_own_index() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    // (the same first 54 characters, past what fits in a name)
+    for (id, name) in [("x", "totals"), ("y", "others")] {
+        let mut body = view(true);
+        body["id"] = json!(format!("{}{id}", "a".repeat(54)));
+        body["name"] = json!(name);
+        post(&app, &token, "/api/collections", body).await;
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_refresh_that_makes_the_same_row_twice() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    let mut body = view(true);
+    body["viewQuery"] = json!("SELECT 'x' AS id, amount FROM sales");
+    post(&app, &token, "/api/collections", body).await;
+    sale(&app, &token, "b", 1).await;
+    let (status, res) = refresh(&app, &token, "totals").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_scheduled_refresh_skips_a_view_being_refreshed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    let mut body = view(true);
+    body["refreshCron"] = json!("* * * * *");
+    let made = post(&app, &token, "/api/collections", body).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    sale(&app, &token, "a", 2).await;
+
+    // another refresh of it is running (it holds the view's lock)
+    let mut client = tdb.pool().get().await.unwrap();
+    let busy = client.transaction().await.unwrap();
+    busy.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('slonbase.view:' || $1, 0))",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    let core = app.core().unwrap();
+    slonbase::matviews::run_scheduled(&core).await;
+    let state = async || -> Option<String> {
+        let client = tdb.pool().get().await.unwrap();
+        let sql = "SELECT state FROM _slonbase.jobs WHERE kind = 'view.refresh'";
+        client.query_opt(sql, &[]).await.unwrap().map(|r| r.get(0))
+    };
+    for _ in 0..200 {
+        if state().await.as_deref() == Some("done") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(state().await.as_deref(), Some("done"));
+    assert_eq!(totals(&app).await, ["a:1"]);
+    busy.rollback().await.unwrap();
+
+    // and is refreshed as usual once it is free
+    let (status, res) = refresh(&app, &token, "totals").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(totals(&app).await, ["a:3"]);
+    tdb.drop_db().await;
+}
