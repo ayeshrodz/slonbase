@@ -953,7 +953,7 @@ impl Field {
             && !matches!(self.kind, FieldKind::GeoPoint(_))
             && matches!(
                 self.storage(),
-                Storage::Date | Storage::Json | Storage::Vector
+                Storage::Date | Storage::Json | Storage::Vector | Storage::Geography
             )
     }
 
@@ -1186,6 +1186,7 @@ mod tests {
             json!({ "name": "a", "type": "file" }),
             json!({ "name": "a", "type": "geoPoint" }),
             json!({ "name": "a", "type": "vector", "dimensions": 3 }),
+            json!({ "name": "a", "type": "geography" }),
         ]
         .into_iter()
         .map(|f| serde_json::from_value(f).unwrap())
