@@ -126,8 +126,7 @@ pub fn sort_keys(
                     .ok_or_else(|| CompileError(format!("unknown sort field {name:?}")))?;
                 let column = format!("{alias}.{}", quote_ident(&field.name));
                 // (a view's columns may be anything)
-                let nullable = collection.is_view()
-                    || !(field.is_primary_key() || field.column_type().contains("NOT NULL"));
+                let nullable = collection.is_view() || field.nullable();
                 // a client sorting by email would learn the hidden ones' order
                 if !allow_hidden && collection.is_auth() && field.name == FIELD_EMAIL {
                     let visible = quote_ident(FIELD_EMAIL_VISIBILITY);
