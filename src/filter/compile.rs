@@ -873,10 +873,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     (x, y) if x == y => (a, b, if x == Ty::Dyn { Ty::Text } else { x }),
                     (Ty::Number, Ty::Dyn) => (a, to_num(&b), Ty::Number),
                     (Ty::Dyn, Ty::Number) => (to_num(&a), b, Ty::Number),
-                    (Ty::Exact, Ty::Number) => (a, format!("({b})::numeric"), Ty::Exact),
-                    (Ty::Number, Ty::Exact) => (format!("({a})::numeric"), b, Ty::Exact),
-                    (Ty::Exact, Ty::Dyn) => (a, format!("({})::numeric", to_num(&b)), Ty::Exact),
-                    (Ty::Dyn, Ty::Exact) => (format!("({})::numeric", to_num(&a)), b, Ty::Exact),
+                    (Ty::Exact, Ty::Number) => (a, float_numeric(&b), Ty::Exact),
+                    (Ty::Number, Ty::Exact) => (float_numeric(&a), b, Ty::Exact),
+                    (Ty::Exact, Ty::Dyn) => (a, text_numeric(&b), Ty::Exact),
+                    (Ty::Dyn, Ty::Exact) => (text_numeric(&a), b, Ty::Exact),
                     _ => (scalar_text(&a, ta), scalar_text(&b, tb), Ty::Text),
                 })
             }
@@ -2224,6 +2224,20 @@ fn scalar_text(sql: &str, ty: Ty) -> String {
 
 fn to_num(sql: &str) -> String {
     format!("_slonbase.to_num({sql})")
+}
+
+/// A double as an exact number, through its text: that keeps every digit the double holds,
+/// where a cast to `numeric` keeps 15.
+fn float_numeric(sql: &str) -> String {
+    format!("({sql})::text::numeric")
+}
+
+/// A text as an exact number, NULL when it isn't a number (`to_num` without the double, which
+/// would round it). As in [`numeric_text`], the digits and the exponent are kept far below
+/// numeric's limits, so that the cast can't fail.
+fn text_numeric(sql: &str) -> String {
+    let pattern = r"^\s*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?\s*$";
+    format!("(CASE WHEN length({sql}) <= 1000 AND ({sql}) ~ '{pattern}' THEN ({sql})::numeric END)")
 }
 
 fn escape_like(s: &str) -> String {
