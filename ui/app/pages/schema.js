@@ -78,6 +78,7 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
         ${n("min", "Min length")}${n("max", "Max length", "0 for no limit")}
         ${t("pattern", "Pattern", "A regular expression the value must match", { mono: true, placeholder: "^[a-z]+$" })}
         ${t("autogeneratePattern", "Autogenerate", "A regular expression new values are generated from when empty, e.g. INV-[0-9]{6}", { mono: true })}
+        ${!field.primaryKey && !(field.system && field.name === "tokenKey") && html`<div class="field"><span class="label">Case</span><${Switch} checked=${field.caseInsensitive} onChange=${(v) => set({ caseInsensitive: v })} label="Ignore case (equality, unique indexes, sorting)" /></div>`}
       </div>`;
     case "editor":
       return html`<div class="grid-2">${n("maxSize", "Max size (bytes)", "0 for the default")}

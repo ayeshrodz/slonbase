@@ -31,6 +31,8 @@ changes, listed in its **Upgrading** section.
   with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
   only `field != ''`) signs in with any case. JSON paths in filters are now written into the
   SQL, so that such an index serves them.
+- **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
+  sorted and kept unique without regard to case, by PostgreSQL itself.
 
 ### Changed
 

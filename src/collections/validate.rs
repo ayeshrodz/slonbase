@@ -503,6 +503,7 @@ fn prepare_fields(
     let mut names = HashSet::new();
     let mut field_ids = HashSet::new();
     let collection_id = c.id.clone();
+    let is_auth = c.is_auth();
 
     for (i, field) in c.fields.iter_mut().enumerate() {
         let path = |key: &str| format!("fields.{i}.{key}");
@@ -561,7 +562,7 @@ fn prepare_fields(
             }
         }
 
-        validate_options(field, &collection_id, registry, &path, errors);
+        validate_options(field, &collection_id, is_auth, registry, &path, errors);
 
         // existing fields keep their type
         if let Some(previous) = old.and_then(|o| o.field_by_id(&field.id)) {
@@ -615,6 +616,7 @@ fn prepare_fields(
 fn validate_options(
     field: &mut Field,
     collection_id: &str,
+    is_auth: bool,
     registry: &Registry,
     path: &dyn Fn(&str) -> String,
     errors: &mut Errors,
@@ -626,6 +628,11 @@ fn validate_options(
             }
             if !o.pattern.is_empty() && regex::Regex::new(&o.pattern).is_err() {
                 errors.invalid(path("pattern"), "Invalid regular expression.");
+            }
+            // the id and an auth collection's token key
+            let exact = o.primary_key || (is_auth && field.name == FIELD_TOKEN_KEY);
+            if o.case_insensitive && exact {
+                errors.invalid(path("caseInsensitive"), "This field is compared as it is.");
             }
             if !o.autogenerate_pattern.is_empty() {
                 check_autogenerate(field, path, errors);

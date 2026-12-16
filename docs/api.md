@@ -213,6 +213,27 @@ replaces the password while password sign-in is off.
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
 
+### Case-insensitive text
+
+A `text` field with `"caseInsensitive": true` ignores case everywhere, because PostgreSQL itself
+compares it that way (with an ICU non-deterministic collation): `=`, `!=`, ordering comparisons,
+sorting, unique indexes, sign-in by it and SQL. `Ann` and `ANN` can't both be in a unique field;
+accents still differ. `~` ignores case on every text field as before, though a trigram index on a
+case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its official packages
+and images are).
+
+[Constraints](#constraints) that read the field compare it the same way: `Room 1` and `room 1`
+are one room to an exclude constraint.
+
+Turning the option on rewrites the column and rebuilds its indexes and constraints; it is refused
+while a unique index covers values that differ only in case, or while records would then break a
+constraint. The id and an auth collection's `tokenKey` can't
+ignore case.
+
+The option is on `text` fields only. An `email` field compares as it is, so a unique index meant
+to ignore case uses `lower(field)` or `COLLATE NOCASE` (see [Indexes](#indexes)); an auth
+collection's own `email` already has one.
+
 ### Constraints
 
 A collection's `constraints` are rules across fields or records that PostgreSQL itself enforces,
@@ -512,9 +533,10 @@ PUT /api/collections/products/records?onConflict=sku
 ```
 
 - The fields must be exactly those of a unique index (`onConflict=shop,code`), of text or number
-  type; a `COLLATE NOCASE` index matches in any case. A partial index counts only if its
-  condition is `field != ''` on one of them. Hidden fields are for superusers only. An index
-  covers each field once: one on `(a, lower(a))` isn't a key of `a,b`.
+  type; a `COLLATE NOCASE` index, or one on a [case-insensitive](#case-insensitive-text)
+  field, matches in any case. A partial index counts only if its condition is `field != ''` on
+  one of them. Hidden fields are for superusers only. An index covers each field once: one on
+  `(a, lower(a))` isn't a key of `a,b`.
 - On an auth collection, `onConflict=email` matches the email in any case. A record whose email
   the caller may not see (not theirs, not `emailVisibility`, not one they manage) counts as
   absent, as it does in a filter.

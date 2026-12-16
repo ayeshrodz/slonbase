@@ -1,7 +1,7 @@
 //! DDL for collection tables, which live in the `slonbase` schema.
 
 use super::indexes::Index;
-use super::model::{Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, Storage};
+use super::model::{CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, Storage};
 use crate::filter::quote_ident;
 
 /// Schema holding the user collection tables.
@@ -71,6 +71,17 @@ fn parsed_indexes(c: &Collection) -> Vec<Index> {
         .collect()
 }
 
+/// Makes the collation the collection's columns use, if any does and it isn't there yet.
+fn collations(c: &Collection) -> Vec<String> {
+    if !c.fields.iter().any(Field::is_case_insensitive) {
+        return Vec::new();
+    }
+    vec![format!(
+        "CREATE COLLATION IF NOT EXISTS {CASE_COLLATION} \
+         (provider = icu, locale = 'und-u-ks-level2', deterministic = false)"
+    )]
+}
+
 /// Each constraint's name and definition.
 fn constraint_definitions(c: &Collection) -> Vec<(String, String)> {
     // constraints are validated before reaching here
@@ -95,13 +106,14 @@ pub fn create(c: &Collection) -> Vec<String> {
     let mut columns: Vec<String> = c.fields.iter().map(column_def).collect();
     columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
 
-    let mut statements = vec![
+    let mut statements = collations(c);
+    statements.extend([
         format!("CREATE TABLE {table} ({})", columns.join(", ")),
         format!(
             "CREATE INDEX {} ON {table} (_seq)",
             quote_ident(&seq_index_name(&c.id))
         ),
-    ];
+    ]);
     if c.is_auth() {
         statements.push(format!(
             "CREATE UNIQUE INDEX {} ON {table} ({})",
@@ -140,7 +152,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         statements.extend(super::view::create(new));
         return statements;
     }
-    let mut statements = Vec::new();
+    let mut statements = collations(new);
     let table = table_ref(&new.name);
 
     if old.name != new.name {
@@ -227,6 +239,24 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
                  ALTER COLUMN {column} SET DEFAULT ''"
             )),
             _ => {}
+        }
+    }
+
+    // a field that starts or stops ignoring case (which also checks its unique indexes)
+    for field in &new.fields {
+        let Some(old_field) = old.field_by_id(&field.id) else {
+            continue;
+        };
+        if old_field.is_case_insensitive() != field.is_case_insensitive() {
+            let collation = if field.is_case_insensitive() {
+                CASE_COLLATION
+            } else {
+                "\"default\""
+            };
+            alter.push(format!(
+                "ALTER COLUMN {} TYPE TEXT COLLATE {collation}",
+                quote_ident(&field.name)
+            ));
         }
     }
 
