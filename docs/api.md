@@ -168,7 +168,8 @@ With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (versi
 and `code:autogenerate` appends one: ids then sort by creation and keep the index compact. On
 the `id` field, PocketBase's default length (15) and pattern (`^[a-z0-9]+$`) are widened to
 hold them (36, `^[a-z0-9-]+$`); a length or pattern of the collection's own is kept, and refused
-if it can't hold a UUID. Ids already there stay as they are, and relations need no change. Ids made by one server process are strictly increasing; across processes they
+if it can't hold a UUID. Ids already there stay as they are, and relations need no change. Ids
+made by one server process are strictly increasing; across processes they
 are ordered to the millisecond.
 
 **Auth collections** add the `password`, `tokenKey`, `email`, `emailVisibility` and `verified`
