@@ -513,7 +513,14 @@ pub struct TextOptions {
     /// (Left out when off: PocketBase has no such option.)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub case_insensitive: bool,
+    /// `"uuidv7"`: a new value left empty is a time-ordered UUID, whatever the
+    /// `autogeneratePattern`. (Left out when unset: PocketBase has no such option.)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub autogenerate: String,
 }
+
+/// The [`TextOptions::autogenerate`] of time-ordered UUIDs.
+pub const AUTOGENERATE_UUIDV7: &str = "uuidv7";
 
 /// The collation of case-insensitive text fields: ICU's root locale comparing letters and
 /// their accents but not their case. Non-deterministic, so that PostgreSQL itself treats
@@ -819,11 +826,12 @@ pub fn default_id_field() -> Field {
         kind: FieldKind::Text(TextOptions {
             min: 15,
             max: 15,
-            pattern: "^[a-z0-9]+$".into(),
+            pattern: crate::ids::DEFAULT_ID_PATTERN.into(),
             autogenerate_pattern: "[a-z0-9]{15}".into(),
             required: true,
             primary_key: true,
             case_insensitive: false,
+            autogenerate: String::new(),
         }),
     }
 }
@@ -908,6 +916,7 @@ mod tests {
         let fields: Vec<Field> = [
             json!({ "name": "id", "type": "text", "primaryKey": true }),
             json!({ "name": "a", "type": "text" }),
+            json!({ "name": "a", "type": "text", "caseInsensitive": true }),
             json!({ "name": "a", "type": "editor" }),
             json!({ "name": "a", "type": "number" }),
             json!({ "name": "a", "type": "bool" }),

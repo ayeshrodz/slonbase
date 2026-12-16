@@ -208,6 +208,33 @@ async fn constraints_change_with_the_collection() {
 }
 
 #[tokio::test]
+async fn an_exclusion_compares_a_case_insensitive_field_in_any_case() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    extension(&tdb).await;
+    let mut schema = bookings(json!([both()[1]]));
+    schema["fields"][0]["caseInsensitive"] = json!(true);
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(schema)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let records = "/api/collections/bookings/records";
+    let create = async |body: Value| admin(&app, &token, "POST", records, Some(body)).await;
+
+    let (status, res) = create(booking("Room A", 1, 5)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = create(booking("room a", 2, 3)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["room"]["code"], "validation_constraint",
+        "{res}"
+    );
+    let (status, res) = create(booking("room b", 2, 3)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn exclusion_names_are_unique_across_collections() {
     let Some(tdb) = TestDb::create().await else {
         return;

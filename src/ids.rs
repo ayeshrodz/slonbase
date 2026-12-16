@@ -1,9 +1,21 @@
 //! Random identifiers and secrets.
 
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 const ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Default record id length (matches PocketBase's 15 character ids).
 pub const DEFAULT_ID_LENGTH: usize = 15;
+
+/// PocketBase's default `pattern` of a record id.
+pub const DEFAULT_ID_PATTERN: &str = "^[a-z0-9]+$";
+
+/// The length of a [`uuid_v7`].
+pub const UUID_LENGTH: usize = 36;
+
+/// [`DEFAULT_ID_PATTERN`] widened to take a [`uuid_v7`].
+pub const UUID_ID_PATTERN: &str = "^[a-z0-9-]+$";
 
 /// Returns a random `[a-z0-9]` string of the given length from a CSPRNG.
 pub fn random_id(len: usize) -> String {
@@ -25,6 +37,40 @@ pub fn random_id(len: usize) -> String {
         }
     }
     out
+}
+
+/// A time-ordered UUID (version 7, RFC 9562): 48 bits of Unix milliseconds, then random
+/// bits. Those made by one process are strictly increasing: within a millisecond (or after
+/// the clock steps back) the previous value is counted up.
+pub fn uuid_v7() -> String {
+    static LAST: Mutex<u128> = Mutex::new(0);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut random = [0u8; 10];
+    rand::fill(&mut random[..]);
+    let random = random.iter().fold(0u128, |n, &b| (n << 8) | u128::from(b));
+    // the 122 bits that aren't the version or variant, as one number
+    const RANDOM_BITS: u32 = 74;
+    let value = (millis << RANDOM_BITS) | (random & ((1 << RANDOM_BITS) - 1));
+    let value = {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = value.max(*last + 1);
+        *last
+    };
+    let millis = value >> RANDOM_BITS;
+    let high = (value >> 62) & 0xfff;
+    let low = value & ((1 << 62) - 1);
+    let uuid = (millis << 80) | (0x7 << 76) | (high << 64) | (0b10 << 62) | low;
+    let hex = format!("{uuid:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 /// Generates a value for an `autogeneratePattern`: a random string the regular expression
@@ -297,6 +343,23 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uuids_are_version_7_and_increasing() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let ids: Vec<String> = (0..2000).map(|_| uuid_v7()).collect();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        for id in &ids {
+            assert_eq!(id.len(), UUID_LENGTH);
+            assert_eq!(&id[14..15], "7", "{id}");
+            assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"), "{id}");
+        }
+        let first = u128::from_str_radix(&ids[0].replace('-', "")[..12], 16).unwrap();
+        assert!(first >= now && first < now + 60_000, "{first} {now}");
+    }
 
     #[test]
     fn ids_have_expected_shape() {

@@ -165,6 +165,14 @@ and `tags-` removes from it; `views+` / `views-` add to / subtract from a number
 empty, and `code:autogenerate` (text fields only) sets it to the given value followed by a generated
 one.
 
+With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead,
+and `code:autogenerate` appends one: ids then sort by creation and keep the index compact. On
+the `id` field, PocketBase's default length (15) and pattern (`^[a-z0-9]+$`) are widened to
+hold them (36, `^[a-z0-9-]+$`); a length or pattern of the collection's own is kept, and refused
+if it can't hold a UUID. Ids already there stay as they are, and relations need no change. Ids
+made by one server process are strictly increasing; across processes they
+are ordered to the millisecond.
+
 **Auth collections** add the `password`, `tokenKey`, `email`, `emailVisibility` and `verified`
 system fields, and auth options: `authRule`, `manageRule`, `passwordAuth`, `oauth2`,
 `otp`, `mfa`, `authAlert`, token durations, and email templates. Users sign up by creating a
@@ -253,10 +261,10 @@ so they hold for the API, hooks, batches, imports and SQL alike:
 - **`exclude`**: refuses two records with the same `equal` fields whose ranges overlap, from the
   first `overlap` field up to, not including, the second (two dates or two numbers), as for
   bookings. A record with an empty start or end date, or an empty `equal` text field, isn't
-  compared. Numbers are never empty: an unset one is 0, and a range from 5 to an unset end is
-  refused as ending before it starts. With `equal` fields it needs PostgreSQL's `btree_gist`
-  extension: run `CREATE EXTENSION btree_gist` in the database first (and where a backup is
-  restored).
+  compared, and a `caseInsensitive` text field is the same in any case. Numbers are never empty: an
+  unset one is 0, and a range from 5 to an unset end is refused as ending before it starts. With
+  `equal` fields it needs PostgreSQL's `btree_gist` extension: run `CREATE EXTENSION btree_gist` in
+  the database first (and where a backup is restored).
 
 A name is 1 to 60 letters, digits or `_`, unique within the collection, and a collection has at
 most 16 constraints. PostgreSQL builds an index for an exclude constraint, named after it, so its

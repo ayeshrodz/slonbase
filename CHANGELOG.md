@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Time-ordered ids (#348).** A text field with `autogenerate: "uuidv7"` fills empty values
+  with UUIDv7, so ids sort by creation.
 - **Cursor pagination (#339).** A record list asked with `?cursor=` answers with a `cursor` for
   the next page, which starts after the last record rather than after a number of rows. Deep
   pages stay fast and don't shift while records are added. `page` works as before.
