@@ -197,3 +197,24 @@ test("superuser auth", async () => {
   const forbidden = await failure(client().collections.getFullList());
   assert.equal(forbidden.status, 401);
 });
+
+test("an identity field with a NOCASE unique index signs in with any case", async () => {
+  for (const [collate, signsIn] of [[" COLLATE NOCASE", true], ["", false]]) {
+    const name = uid("handles");
+    await pb.collections.create({
+      name,
+      type: "auth",
+      createRule: "",
+      fields: [{ name: "username", type: "text" }],
+      indexes: [`CREATE UNIQUE INDEX idx_${name} ON ${name} (username${collate})`],
+      passwordAuth: { enabled: true, identityFields: ["username"] },
+    });
+    await client()
+      .collection(name)
+      .create({ username: "Ada", email: `${name}@example.com`, password: "password-123", passwordConfirm: "password-123" });
+    const signIn = client().collection(name).authWithPassword("aDA", "password-123");
+    if (signsIn) assert.equal((await signIn).record.username, "Ada");
+    else assert.equal((await failure(signIn)).status, 400);
+    await pb.collections.delete(name);
+  }
+});

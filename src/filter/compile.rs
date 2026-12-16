@@ -1000,13 +1000,10 @@ impl Compiler<'_, '_> {
         if !rest.is_empty() {
             return match field.kind {
                 FieldKind::Json(_) => {
-                    for key in &rest {
-                        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                            return fail(format!("invalid JSON path {path:?}"));
-                        }
+                    if !rest.iter().all(|k| json_key(k)) {
+                        return fail(format!("invalid JSON path {path:?}"));
                     }
-                    let json_path = format!("{{{}}}", rest.join(","));
-                    let sql = format!("({column} #>> ({})::text[])", self.params.push(json_path));
+                    let sql = json_text(&column, &rest);
                     self.apply_modifier(
                         Val::Scalar {
                             sql,
@@ -1178,13 +1175,10 @@ impl Compiler<'_, '_> {
                     }
                     FieldKind::Json(_) => {
                         let keys = &rest[i + 1..];
-                        if keys.iter().any(|k| {
-                            k.is_empty() || !k.chars().all(|c| c.is_alphanumeric() || c == '_')
-                        }) {
+                        if !keys.iter().all(|k| json_key(k)) {
                             return fail("invalid JSON path");
                         }
-                        let path = self.params.push(format!("{{{}}}", keys.join(",")));
-                        break (format!("({column} #>> ({path})::text[])"), Ty::Dyn);
+                        break (json_text(&column, keys), Ty::Dyn);
                     }
                     // a related record's location: `venue.location.lon`
                     FieldKind::GeoPoint(_) => match &rest[i + 1..] {
@@ -1521,6 +1515,20 @@ fn link(alias: &str, relation_column: &str, multi: bool) -> String {
     } else {
         format!("{alias}.\"id\" = {relation_column}")
     }
+}
+
+/// Whether `key` can be a key of a JSON path: letters, digits and `_`.
+pub fn json_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// The text at a JSON path. The path is written into the SQL, not bound, so that the planner
+/// can match it with an expression index, which is built from this too (see
+/// [`crate::collections::indexes`]). The keys pass [`json_key`], as the callers have checked;
+/// each is quoted, so that a key such as `null` isn't read as a NULL element.
+pub fn json_text(column: &str, keys: &[impl AsRef<str>]) -> String {
+    let keys: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.as_ref())).collect();
+    format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
 }
 
 fn text_or_null(value: Option<&String>) -> Val {
@@ -1863,10 +1871,14 @@ mod tests {
         let (sql, params) = compile_str("meta.a.b = 5", false).unwrap();
         assert_eq!(
             sql,
-            r#"(_slonbase.to_num((t."meta" #>> ($1::text)::text[])) = ($2::text)::double precision)"#
+            r#"(_slonbase.to_num((t."meta" #>> '{"a","b"}'::text[])) = ($1::text)::double precision)"#
         );
-        assert_eq!(params[0].as_deref(), Some("{a,b}"));
+        // the path is in the SQL, so only the value is bound
+        assert_eq!(params, [Some("5".to_string())]);
         assert!(compile_str("meta.a-b = 1", false).is_err());
+        // a key named `null` is a key, not a NULL element of the array
+        let (sql, _) = compile_str("meta.null = 'x'", false).unwrap();
+        assert!(sql.contains(r#"#>> '{"null"}'::text[]"#), "{sql}");
     }
 
     #[test]

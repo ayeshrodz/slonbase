@@ -158,6 +158,16 @@ impl From<tokio_postgres::Error> for WriteError {
             {
                 return WriteError::Conflict(db.message().to_string());
             }
+            // e.g. an index method without an operator class for the column's type, or an
+            // operator class of an extension the database doesn't have
+            if *code == SqlState::UNDEFINED_OBJECT || *code == SqlState::WRONG_OBJECT_TYPE {
+                let hint = if db.message().contains("_trgm_ops") {
+                    "; it comes with the pg_trgm extension: run CREATE EXTENSION pg_trgm in this database"
+                } else {
+                    ""
+                };
+                return WriteError::Conflict(format!("{}{hint}", db.message()));
+            }
             // e.g. dropping a column or table a view collection uses
             if *code == SqlState::DEPENDENT_OBJECTS_STILL_EXIST {
                 let detail = db.detail().map(|d| format!(" ({d})")).unwrap_or_default();
