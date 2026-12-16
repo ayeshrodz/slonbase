@@ -22,8 +22,9 @@ use crate::collections::indexes::{Expression, Index, Pred};
 use crate::collections::model::{Collection, FIELD_EMAIL, Field, Storage};
 use crate::error::ApiError;
 use crate::filter::{Params, RequestContext, RequestInfo, quote_ident};
-use crate::records::decimal;
 use crate::records::store::ALIAS;
+use crate::records::values;
+use crate::validation::Errors;
 
 /// The first of the two numbers of an upsert's advisory lock ("upsr").
 const LOCK_SPACE: i32 = 0x7570_7372;
@@ -149,10 +150,22 @@ impl<'a> ConflictKey<'a> {
                 (Storage::Number, _) => number
                     .filter(|n| n.is_finite())
                     .map(|n| (n + 0.0).to_string()),
-                // an exact number is written with its scale's decimals, as the column holds it
-                (storage, Some(value)) if storage.is_exact() => exact_text(value)
-                    .and_then(|text| decimal::parse(&text, field.scale()).ok())
-                    .map(|units| decimal::format(units, field.scale())),
+                // an exact number is read as a write reads it (and refused as a write refuses
+                // it), so it is written with its scale's decimals, as the column holds it
+                (storage, Some(value)) if storage.is_exact() && !is_blank(value) => {
+                    match values::normalize(field, value) {
+                        Ok(Value::String(text)) => Some(text),
+                        Ok(value) => Some(value.to_string()),
+                        Err(message) => {
+                            let mut errors = Errors::new();
+                            errors.add(&field.name, "validation_not_a_number", message);
+                            return Err(ApiError::invalid_data(
+                                "An error occurred while validating the submitted data.",
+                                &errors,
+                            ));
+                        }
+                    }
+                }
                 _ => None,
             }
             .ok_or_else(|| {
@@ -186,14 +199,12 @@ impl<'a> ConflictKey<'a> {
     }
 }
 
-/// The text of an exact number's value, read as a write reads it: integers with every digit,
-/// other JSON numbers through `f64`.
-fn exact_text(value: &Value) -> Option<String> {
+/// Whether a value says nothing: a key needs one.
+fn is_blank(value: &Value) -> bool {
     match value {
-        Value::Number(n) if n.is_i64() || n.is_u64() => Some(n.to_string()),
-        Value::Number(n) => n.as_f64().map(|n| n.to_string()),
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        _ => None,
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -318,7 +329,7 @@ mod tests {
             "id": "c1", "name": "items", "type": "base",
             "fields": [
                 { "name": "id", "type": "text", "primaryKey": true },
-                { "name": "n", "type": "number", "storage": "decimal", "scale": 2 },
+                { "name": "n", "type": "number", "storage": "decimal", "precision": 10, "scale": 2 },
                 { "name": "b", "type": "number", "storage": "bigint" },
             ],
             "indexes": [
