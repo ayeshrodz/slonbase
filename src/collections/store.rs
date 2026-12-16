@@ -198,6 +198,21 @@ async fn rebuild_view(
                 view.name
             ))
         })?;
+    // the indexes of a materialized view were checked against the fields it had
+    let missing = view.indexes.iter().find_map(|raw| {
+        let index = super::indexes::Index::parse(raw).ok()?;
+        index
+            .columns
+            .into_iter()
+            .find(|column| !fields.iter().any(|f| f.name == column.name))
+            .map(|column| column.name)
+    });
+    if let Some(column) = missing {
+        return Err(WriteError::Conflict(format!(
+            "it would break an index of the view collection {:?} (it has no field {column:?}); change its indexes first",
+            view.name
+        )));
+    }
     let changed = fields != view.fields;
     view.fields = fields;
     for statement in schema::create(view) {
@@ -416,7 +431,13 @@ pub async fn apply_in_with_views_pending(
     let changed_views: Vec<(&Collection, &Collection)> = changes
         .iter()
         .filter_map(|change| match change {
-            Change::Update { old, new } if new.is_view() && *old != *new => Some((*old, *new)),
+            // (one that stays as it is in PostgreSQL, a materialized view whose rules alone
+            // change, isn't made again)
+            Change::Update { old, new }
+                if new.is_view() && *old != *new && !schema::update(old, new).is_empty() =>
+            {
+                Some((*old, *new))
+            }
             _ => None,
         })
         .collect();
