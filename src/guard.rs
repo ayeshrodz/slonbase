@@ -72,7 +72,7 @@ fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
         ("GET", ["records"]) => &["list"],
         // (totals over what a list shows: the same budget; a HEAD runs the query too)
         ("GET" | "HEAD", ["aggregate"]) => &["list"],
-        ("GET", ["records", _, "history"]) => &["view"],
+        ("GET" | "HEAD", ["records", _, "history"]) => &["view"],
         ("POST", ["records"]) => &["create"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],
@@ -1032,6 +1032,21 @@ mod tests {
         let head = labels(&Method::HEAD, "/api/collections/posts/aggregate");
         assert_eq!(&head.0.concat()[..2], &["posts:list", "*:list"]);
         assert_eq!(head.1, key);
+    }
+
+    #[test]
+    fn a_history_counts_as_a_view() {
+        let labels = |method: &Method, path: &str| labels(method, path, path, &registry());
+        let path = "/api/collections/posts/records/aaa/history";
+        for method in [Method::GET, Method::HEAD] {
+            let (history, key) = labels(&method, path);
+            assert_eq!(
+                &history.concat()[..2],
+                &["posts:view", "*:view"],
+                "{method}"
+            );
+            assert!(key.is_some(), "{method}");
+        }
     }
 
     #[test]
