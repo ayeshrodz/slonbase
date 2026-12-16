@@ -60,8 +60,8 @@ pub async fn list(
         conditions.join(" AND ")
     };
     // the count only uses the WHERE parameters (unused ones would fail to prepare)
-    let count_params = params.clone();
-    let order = compile_sort(
+    let count_params = params;
+    let (order, mut params) = compile_sort(
         query.get("sort").map(String::as_str).unwrap_or_default(),
         &Scope {
             collection: &c,
@@ -69,7 +69,7 @@ pub async fn list(
             request: &request,
             allow_hidden: superuser,
         },
-        &mut params,
+        &count_params,
         filter.as_ref(),
     )
     .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}.")))?;

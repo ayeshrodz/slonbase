@@ -10,6 +10,8 @@
 //! behaves like a single empty string.
 
 use std::collections::HashMap;
+use std::iter::Peekable;
+use std::str::Chars;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use serde_json::Value;
@@ -189,13 +191,7 @@ fn fail<T>(msg: impl Into<String>) -> Result<T, CompileError> {
 }
 
 pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String, CompileError> {
-    let mut compiler = Compiler {
-        scope,
-        params,
-        aliases: 0,
-        lookups: Vec::new(),
-        json_values: false,
-    };
+    let mut compiler = Compiler::new(scope, params);
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
 }
@@ -207,13 +203,7 @@ pub(super) fn search_rank(
     params: &mut Params,
     filter: Option<&Expr>,
 ) -> Result<String, CompileError> {
-    let mut compiler = Compiler {
-        scope,
-        params,
-        aliases: 0,
-        lookups: Vec::new(),
-        json_values: false,
-    };
+    let mut compiler = Compiler::new(scope, params);
     let ranks = filter
         .map(|filter| super::calls(filter, "fts"))
         .unwrap_or_default()
@@ -237,11 +227,8 @@ pub(super) fn sort_value(
     path: &str,
 ) -> Result<String, CompileError> {
     let mut compiler = Compiler {
-        scope,
-        params,
-        aliases: 0,
-        lookups: Vec::new(),
         json_values: true,
+        ..Compiler::new(scope, params)
     };
     match compiler.field_value(path, None)? {
         Val::Scalar { sql, .. } => Ok(sql),
@@ -311,8 +298,8 @@ enum Val {
     Set {
         rows: String,
         ty: Ty,
-        /// A JSONB array column of the record that holds every value `rows` can return (the
-        /// relation itself, for `relation.id`).
+        /// A JSONB array (a column of the record, or the caller's value) holding every value
+        /// `rows` can return: the relation itself, for `relation.id`.
         within: Option<String>,
     },
 }
@@ -327,7 +314,17 @@ struct Compiler<'a, 'p> {
     json_values: bool,
 }
 
-impl Compiler<'_, '_> {
+impl<'a, 'p> Compiler<'a, 'p> {
+    fn new(scope: &'a Scope<'a>, params: &'p mut Params) -> Self {
+        Self {
+            scope,
+            params,
+            aliases: 0,
+            lookups: Vec::new(),
+            json_values: false,
+        }
+    }
+
     /// The compiled expression, with its `@collection` lookups joined.
     fn finish(&self, sql: String) -> String {
         if self.lookups.is_empty() {
@@ -373,12 +370,9 @@ impl Compiler<'_, '_> {
             allow_hidden: true,
         };
         let mut inner = Compiler {
-            scope: &scope,
-            params: &mut *self.params,
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
-            lookups: Vec::new(),
-            json_values: false,
+            ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -433,11 +427,8 @@ impl Compiler<'_, '_> {
             allow_hidden: true,
         };
         let mut inner = Compiler {
-            scope: &scope,
-            params: &mut *self.params,
             aliases: self.aliases,
-            lookups: Vec::new(),
-            json_values: false,
+            ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -556,11 +547,9 @@ impl Compiler<'_, '_> {
             return Err(invalid());
         };
         let column = format!("{alias}.{}", quote_ident(&field.name));
-        let is_path_key =
-            |k: &&str| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_');
         match field.storage() {
             Storage::Json if keys.is_empty() => Ok(column),
-            Storage::Json if keys.iter().all(is_path_key) => Ok(json_value(&column, &keys)),
+            Storage::Json if keys.iter().all(|k| json_key(k)) => Ok(json_value(&column, &keys)),
             Storage::Multi if keys.is_empty() => Ok(column),
             _ => Err(invalid()),
         }
@@ -579,8 +568,13 @@ impl Compiler<'_, '_> {
             }
             _ => return fail("jsonContains() takes its value as a JSON literal"),
         };
-        if serde_json::from_str::<Value>(&wanted).is_err() {
-            return fail(format!("jsonContains(): {wanted:?} is not JSON"));
+        match serde_json::from_str::<Value>(&wanted) {
+            Err(_) => return fail(format!("jsonContains(): {wanted:?} is not JSON")),
+            // (which `jsonb` refuses)
+            Ok(value) if holds_nul(&value) => {
+                return fail("jsonContains() can't take the character U+0000");
+            }
+            Ok(_) => {}
         }
         let wanted = self.params.push(wanted);
         Ok(condition(format!("({target} @> ({wanted})::jsonb)")))
@@ -593,7 +587,7 @@ impl Compiler<'_, '_> {
         };
         let target = self.json_arg(target, "jsonPath")?;
         // a client's regular expression could keep the database busy
-        if !self.scope.allow_hidden && path.contains("like_regex") {
+        if !self.scope.allow_hidden && uses_like_regex(path) {
             return fail("jsonPath() can't use like_regex in a request's filter");
         }
         let path = self.params.push(path.clone());
@@ -626,18 +620,19 @@ impl Compiler<'_, '_> {
         any: bool,
         right: Val,
     ) -> Result<String, CompileError> {
-        // for `=` with a text, the comparison can only hold when a column lists that text: said
-        // first, in a form a GIN index serves (the comparison itself decides, as before)
-        let holds = match (&left, &right) {
+        // for `=` with a text, the comparison can only hold when the operand's array lists that
+        // text: said first, in a form a GIN index serves (the comparison itself decides, as
+        // before); the pair is the array and the text
+        let containment = match (&left, &right) {
             (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
                 if op == Op::Eq && !text.is_empty() =>
             {
                 match values {
                     Val::Multi { source } => Some((source.clone(), text.clone())),
                     Val::Set {
-                        within: Some(column),
+                        within: Some(array),
                         ..
-                    } => Some((column.clone(), text.clone())),
+                    } => Some((array.clone(), text.clone())),
                     _ => None,
                 }
             }
@@ -652,10 +647,10 @@ impl Compiler<'_, '_> {
             (None, Some((from, item))) => self.compare_items(from, item, op, any, left, true),
             (None, None) => self.compare_scalars(left, op, right),
         }?;
-        Ok(match holds {
-            Some((column, text)) => {
+        Ok(match containment {
+            Some((array, text)) => {
                 let text = self.params.push(text);
-                format!("({column} @> jsonb_build_array({text}) AND {compared})")
+                format!("({array} @> jsonb_build_array({text}) AND {compared})")
             }
             None => compared,
         })
@@ -1253,10 +1248,8 @@ impl Compiler<'_, '_> {
         if !rest.is_empty() {
             return match field.kind {
                 FieldKind::Json(_) => {
-                    for key in &rest {
-                        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                            return fail(format!("invalid JSON path {path:?}"));
-                        }
+                    if !rest.iter().all(|k| json_key(k)) {
+                        return fail(format!("invalid JSON path {path:?}"));
                     }
                     let sql = if self.json_values {
                         json_value(&column, &rest)
@@ -1434,9 +1427,7 @@ impl Compiler<'_, '_> {
                     }
                     FieldKind::Json(_) => {
                         let keys = &rest[i + 1..];
-                        if keys.iter().any(|k| {
-                            k.is_empty() || !k.chars().all(|c| c.is_alphanumeric() || c == '_')
-                        }) {
+                        if !keys.iter().all(|k| json_key(k)) {
                             return fail("invalid JSON path");
                         }
                         let value = if self.json_values {
@@ -1786,16 +1777,28 @@ fn link(alias: &str, relation_column: &str, multi: bool) -> String {
     }
 }
 
+/// Whether `key` can be a key of a JSON path: letters, digits and `_`.
+pub fn json_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// The text at a JSON path. The path is written into the SQL, not bound, so that the planner
-/// can match it with an expression index (see [`crate::collections::indexes`]); its keys are
-/// letters, digits and `_` only, as the callers have checked.
-fn json_text(column: &str, keys: &[&str]) -> String {
-    format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
+/// can match it with an expression index, which is built from this too (see
+/// [`crate::collections::indexes`]). The keys pass [`json_key`], as the callers have checked;
+/// each is quoted, so that a key such as `null` isn't read as a NULL element.
+pub fn json_text(column: &str, keys: &[impl AsRef<str>]) -> String {
+    format!("({column} #>> {})", path_literal(keys))
 }
 
 /// The JSON at a path, written into the SQL like [`json_text`].
 fn json_value(column: &str, keys: &[&str]) -> String {
-    format!("({column} #> '{{{}}}'::text[])", keys.join(","))
+    format!("({column} #> {})", path_literal(keys))
+}
+
+/// A JSON path's keys as a `text[]` literal, each quoted.
+fn path_literal(keys: &[impl AsRef<str>]) -> String {
+    let keys: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.as_ref())).collect();
+    format!("'{{{}}}'::text[]", keys.join(","))
 }
 
 /// A boolean a `json*()` function answers with.
@@ -1805,6 +1808,58 @@ fn condition(sql: String) -> Val {
         ty: Ty::Bool,
         nullable: true,
     }
+}
+
+/// Whether a JSON value has U+0000 in one of its strings or keys.
+fn holds_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(holds_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+        _ => false,
+    }
+}
+
+/// Whether a SQL/JSON path may use `like_regex`. PostgreSQL reads the keyword in any case and
+/// with escapes in it (`like\u005fregex`), so the path is read the same way first; a string
+/// that only mentions the word counts too.
+fn uses_like_regex(path: &str) -> bool {
+    let mut plain = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            plain.push(c.to_ascii_lowercase());
+            continue;
+        }
+        let decoded = match chars.next() {
+            Some('u') if chars.next_if_eq(&'{').is_some() => {
+                let c = hex_char(&mut chars, 6);
+                chars.next_if_eq(&'}');
+                c
+            }
+            Some('u') => hex_char(&mut chars, 4),
+            Some('x') => hex_char(&mut chars, 2),
+            Some('b' | 'f' | 'n' | 'r' | 't' | 'v') => Some(' '),
+            other => other,
+        };
+        if let Some(c) = decoded {
+            plain.push(c.to_ascii_lowercase());
+        }
+    }
+    plain.contains("like_regex")
+}
+
+/// The character written with up to `len` hex digits, as in an escape.
+fn hex_char(chars: &mut Peekable<Chars>, len: usize) -> Option<char> {
+    let mut digits = String::new();
+    while digits.len() < len
+        && let Some(d) = chars.next_if(char::is_ascii_hexdigit)
+    {
+        digits.push(d);
+    }
+    u32::from_str_radix(&digits, 16)
+        .ok()
+        .and_then(char::from_u32)
 }
 
 fn text_or_null(value: Option<&String>) -> Val {
@@ -2158,11 +2213,14 @@ mod tests {
         let (sql, params) = compile_str("meta.a.b = 5", false).unwrap();
         assert_eq!(
             sql,
-            r#"(_slonbase.to_num((t."meta" #>> '{a,b}'::text[])) = ($1::text)::double precision)"#
+            r#"(_slonbase.to_num((t."meta" #>> '{"a","b"}'::text[])) = ($1::text)::double precision)"#
         );
         // the path is in the SQL, so only the value is bound
         assert_eq!(params, [Some("5".to_string())]);
         assert!(compile_str("meta.a-b = 1", false).is_err());
+        // a key named `null` is a key, not a NULL element of the array
+        let (sql, _) = compile_str("meta.null = 'x'", false).unwrap();
+        assert!(sql.contains(r#"#>> '{"null"}'::text[]"#), "{sql}");
     }
 
     #[test]

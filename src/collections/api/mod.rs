@@ -377,10 +377,10 @@ async fn filtered(
     } else {
         crate::filter::to_sql(filter, &scope, &mut params).map_err(invalid)?
     };
-    let mut order = if sort.is_empty() {
-        Vec::new()
+    let (mut order, mut params) = if sort.is_empty() {
+        (Vec::new(), params)
     } else {
-        crate::filter::compile_sort(sort, &scope, &mut params, None).map_err(invalid)?
+        crate::filter::compile_sort(sort, &scope, &params, None).map_err(invalid)?
     };
     order.push(format!("{alias}.\"name\""));
     let rows: Vec<Value> = all

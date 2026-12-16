@@ -10,14 +10,17 @@ const MAX_SORT_FIELDS: usize = 8;
 /// pagination is stable even when the sorted values repeat.
 ///
 /// A dotted name (`meta.price`, `author.name`) sorts by a path, and may add parameters for the
-/// rules of the collections it goes through. `@rank` orders by how well a record matches the
-/// `fts()` calls of `filter`.
+/// rules of the collections it goes through. So the sort comes with the parameters of a query
+/// that uses it: `params` (the WHERE clause's) and its own. `params` is left as it is, for a
+/// count of the same rows, which must not get parameters it doesn't use. `@rank` orders by how
+/// well a record matches the `fts()` calls of `filter`.
 pub fn compile_sort(
     raw: &str,
     scope: &Scope,
-    params: &mut Params,
+    params: &Params,
     filter: Option<&Expr>,
-) -> Result<Vec<String>, CompileError> {
+) -> Result<(Vec<String>, Params), CompileError> {
+    let mut params = params.clone();
     let (collection, alias, allow_hidden) = (scope.collection, scope.alias, scope.allow_hidden);
     let mut items = Vec::new();
     let mut by_row = false;
@@ -34,7 +37,7 @@ pub fn compile_sort(
         };
         let item = match name {
             "@random" => "random()".to_string(),
-            "@rank" => format!("{} {direction}", search_rank(scope, params, filter)?),
+            "@rank" => format!("{} {direction}", search_rank(scope, &mut params, filter)?),
             "@rowid" => {
                 by_row = true;
                 format!(
@@ -44,7 +47,7 @@ pub fn compile_sort(
             }
             // (empty values first ascending, as PocketBase sorts them)
             _ if name.contains('.') => {
-                let value = sort_value(scope, params, name)?;
+                let value = sort_value(scope, &mut params, name)?;
                 format!("{value} {direction} NULLS {}", nulls(direction))
             }
             _ => {
@@ -75,7 +78,7 @@ pub fn compile_sort(
             crate::records::store::row_order(collection, alias)
         ));
     }
-    Ok(items)
+    Ok((items, params))
 }
 
 fn nulls(direction: &str) -> &'static str {
@@ -96,7 +99,7 @@ mod tests {
             request: &request,
             allow_hidden,
         };
-        compile_sort(raw, &scope, &mut Params::default(), None)
+        compile_sort(raw, &scope, &Params::default(), None).map(|(order, _)| order)
     }
 
     #[test]
@@ -132,7 +135,12 @@ mod tests {
         );
         assert_eq!(
             sorted("-meta.price", &c, true).unwrap()[0],
-            r#"(t."meta" #> '{price}'::text[]) DESC NULLS LAST"#
+            r#"(t."meta" #> '{"price"}'::text[]) DESC NULLS LAST"#
+        );
+        // a key named `null` is a key, not a NULL element of the path
+        assert_eq!(
+            sorted("meta.null", &c, true).unwrap()[0],
+            r#"(t."meta" #> '{"null"}'::text[]) ASC NULLS FIRST"#
         );
         assert!(sorted("secret.x", &c, false).is_err());
         assert!(sorted("title.x", &c, true).is_err());

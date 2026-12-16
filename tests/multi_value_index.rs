@@ -9,6 +9,7 @@ use common::*;
 use serde_json::{Value, json};
 use slonbase::app::App;
 use slonbase::filter::{Params, RequestInfo, Scope, to_sql};
+use slonbase::records::expand::back_relation_condition;
 
 async fn admin(
     app: &Arc<App>,
@@ -143,6 +144,132 @@ async fn filters_on_multiple_values_select_the_same_records() {
     tdb.drop_db().await;
 }
 
+/// The ids of the records a list request returns.
+async fn listed(app: &Arc<App>, token: &str, collection: &str, filter: &str) -> Vec<String> {
+    let encoded: String = form_urlencoded::byte_serialize(filter.as_bytes()).collect();
+    let uri = format!("/api/collections/{collection}/records?sort=@rowid&filter={encoded}");
+    let (status, res) = admin(app, token, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{filter}: {res}");
+    res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `relation.id` looks at the related records that exist and that the caller may see, which the
+/// relation can list more of: a missing record, or one a rule hides.
+#[tokio::test]
+async fn relation_ids_leave_out_missing_and_hidden_records() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // users see only themselves
+    let users = create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({
+            "name": "users", "type": "auth",
+            "listRule": "id = @request.auth.id", "viewRule": "id = @request.auth.id",
+        }),
+    )
+    .await;
+    create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({
+            "name": "teams",
+            "listRule": "members ?= @request.auth.id",
+            "fields": [
+                { "name": "members", "type": "relation", "collectionId": users["id"], "maxSelect": 3 },
+            ],
+            "indexes": ["CREATE INDEX i_team_members ON teams USING gin (members)"],
+        }),
+    )
+    .await;
+    let mut people = Vec::new();
+    for email in ["ann@example.com", "bo@example.com"] {
+        let user = create(
+            &app,
+            &token,
+            "/api/collections/users/records",
+            json!({ "email": email, "password": "password-123", "passwordConfirm": "password-123" }),
+        )
+        .await;
+        let (status, signed) = request(
+            &app,
+            "POST",
+            "/api/collections/users/auth-with-password",
+            &[],
+            Some(json!({ "identity": email, "password": "password-123" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{signed}");
+        people.push((
+            user["id"].as_str().unwrap().to_string(),
+            signed["token"].as_str().unwrap().to_string(),
+        ));
+    }
+    let (ann, ann_token) = (people[0].0.as_str(), people[0].1.as_str());
+    let bo = people[1].0.as_str();
+    let missing = "missingid000001";
+    let mut teams = Vec::new();
+    for members in [json!([ann]), json!([ann, bo]), json!([bo]), json!([ann])] {
+        let team = create(
+            &app,
+            &token,
+            "/api/collections/teams/records",
+            json!({ "members": members }),
+        )
+        .await;
+        teams.push(team["id"].as_str().unwrap().to_string());
+    }
+    // the last one also lists a record that doesn't exist (one deleted outside the API)
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE slonbase.teams SET members = jsonb_build_array($1::text, $2::text) WHERE id = $3",
+            &[&ann, &missing, &teams[3]],
+        )
+        .await
+        .unwrap();
+
+    // (filter, the teams it selects for a superuser, and for ann, by position)
+    let cases: Vec<(String, Vec<usize>, Vec<usize>)> = vec![
+        ("".into(), vec![0, 1, 2, 3], vec![0, 1, 3]),
+        (format!("members ?= '{ann}'"), vec![0, 1, 3], vec![0, 1, 3]),
+        (format!("members = '{ann}'"), vec![0], vec![0]),
+        (format!("members ?= '{missing}'"), vec![3], vec![3]),
+        (
+            format!("members.id ?= '{ann}'"),
+            vec![0, 1, 3],
+            vec![0, 1, 3],
+        ),
+        // bo is hidden from ann: her teams list only her
+        (format!("members.id = '{ann}'"), vec![0, 3], vec![0, 1, 3]),
+        (format!("members.id ?= '{bo}'"), vec![1, 2], vec![]),
+        (format!("members.id ?= '{missing}'"), vec![], vec![]),
+        (format!("members.id ?!= '{ann}'"), vec![1, 2], vec![]),
+    ];
+    for (filter, as_superuser, as_ann) in cases {
+        for (caller, expected) in [(token.as_str(), as_superuser), (ann_token, as_ann)] {
+            let expected: Vec<&str> = expected.iter().map(|i| teams[*i].as_str()).collect();
+            assert_eq!(
+                listed(&app, caller, "teams", &filter).await,
+                expected,
+                "{filter}"
+            );
+        }
+    }
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn a_gin_index_serves_membership_filters() {
     let Some(tdb) = TestDb::create().await else {
@@ -155,6 +282,15 @@ async fn a_gin_index_serves_membership_filters() {
     let db = tdb.pool().get().await.unwrap();
     // (with a handful of rows a scan is cheaper: only say whether an index can be used)
     db.batch_execute("SET enable_seqscan = off").await.unwrap();
+    let mut request = RequestInfo::new("GET");
+    request.registry = Some(registry.clone());
+    let scope = Scope {
+        collection: &things,
+        alias: "t",
+        request: &request,
+        allow_hidden: true,
+    };
+    let mut conditions = Vec::new();
     for (filter, index) in [
         ("labels ?= 'a'".to_string(), "i_labels"),
         ("labels = 'a'".to_string(), "i_labels"),
@@ -169,16 +305,15 @@ async fn a_gin_index_serves_membership_filters() {
             "i_labels",
         ),
     ] {
-        let mut request = RequestInfo::new("GET");
-        request.registry = Some(registry.clone());
-        let scope = Scope {
-            collection: &things,
-            alias: "t",
-            request: &request,
-            allow_hidden: true,
-        };
         let mut params = Params::default();
         let condition = to_sql(&filter, &scope, &mut params).unwrap();
+        conditions.push((filter, condition, params, index));
+    }
+    // expanding `things_via_members`
+    let mut params = Params::default();
+    let condition = back_relation_condition(r#"t."members""#, true, &people, &mut params);
+    conditions.push(("things_via_members".into(), condition, params, "i_members"));
+    for (what, condition, params, index) in conditions {
         let plan: Vec<String> = db
             .query_typed(
                 &format!("EXPLAIN SELECT 1 FROM slonbase.things t WHERE {condition}"),
@@ -190,7 +325,7 @@ async fn a_gin_index_serves_membership_filters() {
             .map(|row| row.get(0))
             .collect();
         let plan = plan.join("\n");
-        assert!(plan.contains(index), "{filter}:\n{condition}\n{plan}");
+        assert!(plan.contains(index), "{what}:\n{condition}\n{plan}");
     }
     tdb.drop_db().await;
 }

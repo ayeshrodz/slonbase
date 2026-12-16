@@ -245,7 +245,9 @@ needs it there too). Only `btree` indexes can be unique.
 
 A unique index with `COLLATE NOCASE` refuses values that differ only in case, and an identity
 field with one signs in with any case, as in PocketBase. (slonbase folds every letter's case;
-PocketBase folds ASCII only.)
+PocketBase folds ASCII only.) A partial index does this only when its condition is
+`field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
+case, so the identity is matched exactly.
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
 
@@ -328,7 +330,9 @@ Filters and rules share one small expression language:
 - `fts(fields, words)`: full-text search, e.g. `fts('title,body', 'quick fox') = true`
   (see [Full-text search](#full-text-search));
 - `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.
-  `jsonContains(meta, '{"tags":["new"]}') = true`;
+  `jsonContains(meta, '{"tags":["new"]}') = true` or `jsonContains(tags, '["a","b"]') = true`.
+  The `json*()` functions take a JSON or multi-valued field of the record itself, or a path in
+  a JSON field (`meta.tags`), not a relation path such as `author.meta`;
 - `jsonPath(field, path)`: the [SQL/JSON path](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-SQLJSON-PATH)
   finds something, e.g. `jsonPath(meta, '$.sizes[*] ? (@ > 40)') = true` (`like_regex` only in
   rules and for superusers);
