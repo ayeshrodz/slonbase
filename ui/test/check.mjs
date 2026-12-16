@@ -252,6 +252,22 @@ for (const theme of ["light", "dark"]) {
     await page.waitForSelector(".bars", { timeout: 15000 });
     const entries = Number((await page.locator(".bars").locator("xpath=..").locator("b").first().innerText()).replace(/\D/g, "") || 0);
     if (!(entries > 0)) failures.push(`logs in Asia/Kolkata: ${entries} entries in the last 48 hours, the seeding made some`);
+    // 120 matching logs (some may be dropped under load): "Load more" is there after each full
+    // page of 50 and gone after the short last one
+    for (let i = 0; i < 120; i++) await api("GET", `/api/collections/load-more-probe-${i}`);
+    await page.fill(".filter-box input", "data.url ~ 'load-more-probe'");
+    await page.click(".filter-box button[type=submit]");
+    const more = page.getByRole("button", { name: "Load more" });
+    const rows = () => page.locator("tbody tr").count();
+    await more.waitFor({ timeout: 15000 });
+    if ((await rows()) !== 50) failures.push(`logs: ${await rows()} rows after the first page, expected 50`);
+    await more.click();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 100, null, { timeout: 15000 });
+    await more.waitFor({ timeout: 15000 });
+    await more.click();
+    await more.waitFor({ state: "hidden", timeout: 15000 });
+    const last = await rows();
+    if (!(last > 100 && last < 150)) failures.push(`logs: ${last} rows after the last page, expected 101 to 149`);
   } catch (err) {
     const seen = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
     failures.push(`Asia/Kolkata: ${String(err).split("\n")[0]} (at ${page.url()}: ${seen})`);

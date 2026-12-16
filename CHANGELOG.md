@@ -72,6 +72,8 @@ changes, listed in its **Upgrading** section.
 
 - **The dashboard's logs page no longer counts every matching log on each load (#328).** It asked
   for a total only to decide whether to show "Load more", which took longer as the logs grew.
+  When the matching logs fill the last page exactly, "Load more" loads nothing once more before
+  it goes away.
 - **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
   index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
   pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
