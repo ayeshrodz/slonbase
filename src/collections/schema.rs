@@ -29,7 +29,7 @@ pub fn token_key_index_name(collection_id: &str) -> String {
 
 fn column_def(c: &Collection, field: &Field) -> String {
     let column_type = field.column_type();
-    if field.generated.is_empty() {
+    if !field.is_generated() {
         return format!("{} {column_type}", quote_ident(&field.name));
     }
     // (checked when the collection was saved; were it not to compile, a subquery is something
@@ -61,7 +61,7 @@ fn regenerated<'a>(old: &Collection, new: &'a Collection) -> Vec<&'a Field> {
     new.fields
         .iter()
         .filter(|f| {
-            !f.generated.is_empty()
+            f.is_generated()
                 && old.field_by_id(&f.id).is_some_and(|o| {
                     o.generated != f.generated
                         || o.column_type() != f.column_type()
@@ -258,7 +258,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
             Some(kept) => regenerated.iter().any(|f| f.id == kept.id),
             None => true,
         };
-        if goes && !field.generated.is_empty() {
+        if goes && field.is_generated() {
             statements.push(format!(
                 "ALTER TABLE {table} DROP COLUMN {}",
                 quote_ident(&field.name)
@@ -267,7 +267,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     }
 
     for field in &old.fields {
-        if field.generated.is_empty() && new.field_by_id(&field.id).is_none() {
+        if !field.is_generated() && new.field_by_id(&field.id).is_none() {
             alter.push(format!("DROP COLUMN {}", quote_ident(&field.name)));
         }
     }
@@ -276,12 +276,15 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         alter.clear();
     }
 
+    // (a column made again already has its new type)
+    let remade = |field: &Field| regenerated.iter().any(|r| r.id == field.id);
+
     // renames go through temporary names so that fields can swap names
     let renamed: Vec<(&Field, &Field)> = new
         .fields
         .iter()
         .filter_map(|f| old.field_by_id(&f.id).map(|o| (o, f)))
-        .filter(|(o, f)| o.name != f.name && !regenerated.iter().any(|r| r.id == f.id))
+        .filter(|(o, f)| o.name != f.name && !remade(f))
         .collect();
     for (old_field, field) in &renamed {
         statements.push(format!(
@@ -303,6 +306,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         let column = quote_ident(&field.name);
         match (old_field.storage(), field.storage()) {
             (Storage::Text, Storage::Multi) => alter.push(format!(
@@ -325,6 +331,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         if old_field.is_case_insensitive() != field.is_case_insensitive() {
             let collation = if field.is_case_insensitive() {
                 CASE_COLLATION
@@ -343,6 +352,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
+        if remade(field) {
+            continue;
+        }
         if let (FieldKind::Number(before), FieldKind::Number(after)) =
             (&old_field.kind, &field.kind)
             && before.precision != after.precision
@@ -361,7 +373,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
         let Some(old_field) = old.field_by_id(&field.id) else {
             continue;
         };
-        if !old_field.generated.is_empty() && field.generated.is_empty() {
+        if old_field.is_generated() && !field.is_generated() {
             let column = quote_ident(&field.name);
             alter.push(format!("ALTER COLUMN {column} DROP EXPRESSION"));
             if let Some((_, default)) = field.column_type().split_once(" DEFAULT ") {
@@ -371,7 +383,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     }
 
     for field in &new.fields {
-        if field.generated.is_empty() && old.field_by_id(&field.id).is_none() {
+        if !field.is_generated() && old.field_by_id(&field.id).is_none() {
             alter.push(format!("ADD COLUMN {}", column_def(new, field)));
         }
     }
@@ -380,8 +392,8 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     }
 
     // then the generated columns, over the columns as they are now
-    for field in new.fields.iter().filter(|f| !f.generated.is_empty()) {
-        if old.field_by_id(&field.id).is_none() || regenerated.iter().any(|f| f.id == field.id) {
+    for field in new.fields.iter().filter(|f| f.is_generated()) {
+        if old.field_by_id(&field.id).is_none() || remade(field) {
             statements.push(format!(
                 "ALTER TABLE {table} ADD COLUMN {}",
                 column_def(new, field)

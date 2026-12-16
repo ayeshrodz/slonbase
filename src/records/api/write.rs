@@ -543,7 +543,7 @@ pub(super) async fn insert_record<C: TextQuery>(
     let mut params = Params::default();
     let mut columns = Vec::new();
     let mut placeholders = Vec::new();
-    for field in c.fields.iter().filter(|f| f.generated.is_empty()) {
+    for field in c.fields.iter().filter(|f| !f.is_generated()) {
         let value = values
             .get(&field.name)
             .cloned()
@@ -830,7 +830,7 @@ pub(super) async fn update_record(
     for field in c
         .fields
         .iter()
-        .filter(|f| !f.is_primary_key() && f.generated.is_empty())
+        .filter(|f| !f.is_primary_key() && !f.is_generated())
     {
         let value = values
             .get(&field.name)
@@ -871,11 +871,7 @@ async fn read_generated(
     id: &str,
     values: &mut Values,
 ) -> Result<(), ApiError> {
-    let fields: Vec<&Field> = c
-        .fields
-        .iter()
-        .filter(|f| !f.generated.is_empty())
-        .collect();
+    let fields: Vec<&Field> = c.fields.iter().filter(|f| f.is_generated()).collect();
     if fields.is_empty() {
         return Ok(());
     }

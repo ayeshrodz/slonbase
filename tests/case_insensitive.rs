@@ -168,7 +168,7 @@ async fn the_option_can_change() {
     assert_eq!(status, StatusCode::OK, "{res}");
     assert!(names(&filtered(&app, "handle = 'DAN'").await).is_empty());
 
-    // the id and the token key are compared as they are
+    // the id is compared as it is
     let mut fields = made["fields"].clone();
     fields[0]["caseInsensitive"] = json!(true);
     let (status, res) = admin(
@@ -180,6 +180,53 @@ async fn the_option_can_change() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn only_an_auth_token_key_is_compared_as_it_is() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, users) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "users", "type": "auth" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{users}");
+    let mut fields = users["fields"].clone();
+    for field in fields.as_array_mut().unwrap() {
+        if field["name"] == "tokenKey" {
+            field["caseInsensitive"] = json!(true);
+        }
+    }
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "fields": fields })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["data"]["fields"]
+            .to_string()
+            .contains("caseInsensitive"),
+        "{res}"
+    );
+
+    // a base collection's own field of that name is an ordinary text field
+    let base = json!({
+        "name": "keys",
+        "fields": [{ "name": "tokenKey", "type": "text", "caseInsensitive": true }],
+    });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(base)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
     tdb.drop_db().await;
 }
 

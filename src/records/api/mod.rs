@@ -122,6 +122,61 @@ fn bad_filter(e: impl std::fmt::Display) -> ApiError {
     ApiError::bad_request(format!("Invalid filter parameters: {e}."))
 }
 
+/// The rows of a collection a caller may list, and the page of them asked for.
+struct Listing {
+    page: i64,
+    per_page: i64,
+    params: Params,
+    /// The list rule and the `filter`, over the collection's rows as [`ALIAS`].
+    where_sql: String,
+}
+
+/// What a list request may read: its page, its list rule and its `filter`. Lists and
+/// aggregates both read through it, so neither can answer over rows the other hides.
+fn listing(
+    c: &Collection,
+    query: &HashMap<String, String>,
+    auth: &RequestAuth,
+    request: &RequestInfo,
+) -> Result<Listing, ApiError> {
+    let number = |name: &str| {
+        query
+            .get(name)
+            .and_then(|p| p.parse::<i64>().ok())
+            .filter(|p| *p >= 1)
+    };
+    let page = number("page").unwrap_or(1);
+    let per_page = number("perPage")
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .min(MAX_PER_PAGE);
+
+    let mut params = Params::default();
+    let mut conditions = Vec::new();
+    if let Some(rule) = rule_sql(c, RuleAction::List, auth, request, &mut params)? {
+        conditions.push(rule);
+    }
+    if let Some(filter) = query.get("filter").filter(|f| !f.trim().is_empty()) {
+        let scope = Scope {
+            collection: c,
+            alias: ALIAS,
+            request,
+            allow_hidden: auth.is_superuser(),
+        };
+        conditions.push(to_sql(filter, &scope, &mut params).map_err(bad_filter)?);
+    }
+    let where_sql = if conditions.is_empty() {
+        "TRUE".to_string()
+    } else {
+        conditions.join(" AND ")
+    };
+    Ok(Listing {
+        page,
+        per_page,
+        params,
+        where_sql,
+    })
+}
+
 /// Applies the `expand` query parameter to response records.
 #[allow(clippy::too_many_arguments)]
 async fn expand_records(
@@ -533,20 +588,28 @@ pub async fn delete(
         .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
 }
 
-/// Maps unique violations to field errors (like PocketBase's "Value must be unique.").
+/// Maps unique violations to field errors (like PocketBase's "Value must be unique."), and
+/// what a generated expression raises to errors on the generated fields.
 pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
+    use tokio_postgres::error::SqlState;
     let Some(db) = err.as_db_error() else {
         return db_error(err);
     };
-    // a generated expression that can't take these values (an overflow)
-    if db.code().code().starts_with("22") && c.fields.iter().any(|f| !f.generated.is_empty()) {
+    // a generated expression that can't take these values (written values are checked before)
+    if [
+        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+        SqlState::DIVISION_BY_ZERO,
+    ]
+    .contains(db.code())
+        && c.fields.iter().any(|f| f.is_generated())
+    {
         let mut errors = Errors::new();
-        for field in c.fields.iter().filter(|f| !f.generated.is_empty()) {
+        for field in c.fields.iter().filter(|f| f.is_generated()) {
             errors.invalid(&field.name, format!("Can't be computed: {}.", db.message()));
         }
         return ApiError::invalid_data(message, &errors);
     }
-    if *db.code() != tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
+    if *db.code() != SqlState::UNIQUE_VIOLATION {
         return db_error(err);
     }
     let constraint = db.constraint().unwrap_or_default();
