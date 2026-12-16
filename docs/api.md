@@ -295,7 +295,9 @@ Filters and rules share one small expression language:
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25`;
 - `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.
-  `jsonContains(meta, '{"tags":["new"]}') = true`;
+  `jsonContains(meta, '{"tags":["new"]}') = true` or `jsonContains(tags, '["a","b"]') = true`.
+  The `json*()` functions take a JSON or multi-valued field of the record itself, or a path in
+  a JSON field (`meta.tags`), not a relation path such as `author.meta`;
 - `jsonPath(field, path)`: the [SQL/JSON path](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-SQLJSON-PATH)
   finds something, e.g. `jsonPath(meta, '$.sizes[*] ? (@ > 40)') = true` (`like_regex` only in
   rules and for superusers);
