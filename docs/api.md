@@ -712,7 +712,7 @@ removed elsewhere neither repeat nor hide any. A cursor belongs to the caller wh
 works only for the same signed-in record (or guest), collection and `sort`, and is meant for the
 same request otherwise (send the same `filter`, and what rules read from headers, query or body).
 It can't be read or altered, and stops working if the installation's token secret changes.
-`page` is ignored, and `@random` can't be paged.
+`page` is ignored, and `@random` and `@nearest()` can't be paged.
 
 **Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
 is kept for up to 5 seconds, until any collection's data changes (from any instance or program),

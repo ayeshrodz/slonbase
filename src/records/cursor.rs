@@ -63,6 +63,13 @@ impl Keyset {
         if keys.iter().any(|k| k.random) {
             return Err(ApiError::bad_request("A cursor can't page a random order."));
         }
+        // records at the same distance have no order to go on from, and a vector index scan is
+        // approximate: pages would skip or repeat records
+        if crate::filter::sort::sorts_by_nearest(sort) {
+            return Err(ApiError::bad_request(
+                "A cursor can't page a @nearest() order: use page.",
+            ));
+        }
         let derived = hmac::sign(
             &hmac::Key::new(hmac::HMAC_SHA256, secret),
             b"slonbase list cursor v1",
