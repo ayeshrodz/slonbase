@@ -961,6 +961,15 @@ mod tests {
     }
 
     #[test]
+    fn aggregates_count_as_lists() {
+        let labels = |path: &str| labels(&Method::GET, path, path, &registry());
+        let (aggregate, key) = labels("/api/collections/posts/aggregate");
+        assert_eq!(&aggregate.concat()[..2], &["posts:list", "*:list"]);
+        assert!(key.is_some());
+        assert_eq!(key, labels("/api/collections/posts/records").1);
+    }
+
+    #[test]
     fn labels_and_rules() {
         let (create_labels, key) = labels(
             &Method::POST,

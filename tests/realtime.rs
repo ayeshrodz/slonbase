@@ -522,6 +522,42 @@ async fn listener_catches_up_after_reconnecting() {
     tdb.drop_db().await;
 }
 
+/// A bulk import sends events only when asked to.
+#[tokio::test]
+async fn bulk_imports_send_events_when_asked() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "notes", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "title", "type": "text" }],
+        })),
+    )
+    .await;
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &["notes/*"]).await;
+
+    let auth = format!("Bearer {admin}");
+    for (query, title) in [("", "quiet"), ("&realtime=true", "heard")] {
+        let uri = format!("/api/collections/notes/import?format=ndjson{query}");
+        let body = format!("{{\"title\":\"{title}\"}}\n").into_bytes();
+        let headers = [("authorization", auth.as_str())];
+        let (status, _, res) = raw_request(&app, "POST", &uri, &headers, body).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&res));
+    }
+    let (_, data) = stream.expect().await;
+    assert_eq!(data["action"], "create");
+    assert_eq!(data["record"]["title"], "heard");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn delivers_changes_made_outside_the_api() {
     let Some(tdb) = TestDb::create().await else {

@@ -21,6 +21,7 @@ use crate::collections::model::{
 use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::datetime;
+use crate::records::values;
 
 /// Where a rule is checked, as `@request.context` names it (PocketBase's names).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -176,6 +177,10 @@ impl std::fmt::Display for CompileError {
 }
 
 impl std::error::Error for CompileError {}
+
+/// What an exact number is compared with in place of a text that isn't a number: no
+/// comparison with it is true (and `!=` is).
+const NO_NUMBER: &str = "(NULL::numeric)";
 
 /// Most `@collection` lookups in one expression.
 const MAX_LOOKUPS: usize = 6;
@@ -535,7 +540,9 @@ impl Compiler<'_, '_> {
             Op::Like | Op::NotLike => unreachable!(),
         };
         // byte order for text (like SQLite), independent of the database collation; a
-        // case-insensitive field is ordered by its own
+        // case-insensitive field is ordered by its own. (An operand reads such a field when
+        // its SQL contains the column as `alias."name"`: aliases are unique per query and
+        // names are quoted, so one column's SQL isn't part of another's.)
         let ignores_case = self
             .ignoring_case
             .iter()
@@ -639,6 +646,8 @@ impl Compiler<'_, '_> {
         };
         match self.lit_as(lit, target) {
             Some(value) => (column, value, target),
+            // an exact number is never ordered as text (`10 <= '5'`)
+            None if ty == Ty::Exact => (column, NO_NUMBER.into(), Ty::Exact),
             // the literal can't be converted: compare the text forms
             None => (
                 scalar_text(&sql, ty),
@@ -1042,10 +1051,8 @@ impl Compiler<'_, '_> {
         if !rest.is_empty() {
             return match field.kind {
                 FieldKind::Json(_) => {
-                    for key in &rest {
-                        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                            return fail(format!("invalid JSON path {path:?}"));
-                        }
+                    if !rest.iter().all(|k| json_key(k)) {
+                        return fail(format!("invalid JSON path {path:?}"));
                     }
                     let sql = json_text(&column, &rest);
                     self.apply_modifier(
@@ -1225,9 +1232,7 @@ impl Compiler<'_, '_> {
                     }
                     FieldKind::Json(_) => {
                         let keys = &rest[i + 1..];
-                        if keys.iter().any(|k| {
-                            k.is_empty() || !k.chars().all(|c| c.is_alphanumeric() || c == '_')
-                        }) {
+                        if !keys.iter().all(|k| json_key(k)) {
                             return fail("invalid JSON path");
                         }
                         break (json_text(&column, keys), Ty::Dyn);
@@ -1369,17 +1374,8 @@ impl Compiler<'_, '_> {
                     }
                     _ => {}
                 }
-                match value {
-                    Some(Value::String(text)) if key == first && self.submits_exact(first) => {
-                        match self.lit_as(&Lit::Text(text.clone()), Ty::Exact) {
-                            Some(sql) => Val::Scalar {
-                                sql,
-                                ty: Ty::Exact,
-                                nullable: false,
-                            },
-                            None => json_val(value),
-                        }
-                    }
+                match (value, self.exact_field(first)) {
+                    (Some(raw), Some(field)) if key == first => self.exact_body(&field, raw),
                     _ => json_val(value),
                 }
             }
@@ -1477,13 +1473,36 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// Whether the collection's `name` is a number stored exactly, so that a submitted
-    /// `"10.5"` is compared as a number.
-    fn submits_exact(&self, name: &str) -> bool {
+    /// The collection's field `name` if it is a number stored exactly.
+    fn exact_field(&self, name: &str) -> Option<Field> {
         self.scope
             .collection
             .field(name)
-            .is_some_and(|f| matches!(f.storage(), Storage::Integer | Storage::Decimal))
+            .filter(|f| f.storage().is_exact())
+            .cloned()
+    }
+
+    /// A submitted value of an exact field as the number it is stored as (`null` and `""` as
+    /// 0), however it was sent: `10`, `"10"` and `true` alike, and an integer with every digit.
+    /// A value the field refuses (so the write fails) is still compared as a number if it is
+    /// one; anything else matches no comparison. Never compared as text.
+    fn exact_body(&mut self, field: &Field, raw: &Value) -> Val {
+        let text = match values::normalize(field, raw) {
+            Ok(Value::String(s)) => s,
+            Ok(normalized) => normalized.to_string(),
+            Err(_) => match raw {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            },
+        };
+        let sql = self
+            .lit_as(&Lit::Text(text), Ty::Exact)
+            .unwrap_or_else(|| NO_NUMBER.into());
+        Val::Scalar {
+            sql,
+            ty: Ty::Exact,
+            nullable: false,
+        }
     }
 
     fn macro_value(&mut self, name: &str) -> Result<Val, CompileError> {
@@ -1569,9 +1588,7 @@ fn convert(lit: &Lit, ty: Ty) -> Option<Converted> {
             if text.parse::<i64>().is_ok() {
                 return Some(Converted::Param(text, "::bigint"));
             }
-            let decimal = text.bytes().all(|b| b"0123456789.+-eE".contains(&b))
-                && text.parse::<f64>().is_ok_and(f64::is_finite);
-            decimal.then_some(Converted::Param(text, "::numeric"))
+            numeric_text(&text).then_some(Converted::Param(text, "::numeric"))
         }
         Ty::Bool => {
             let b = match lit {
@@ -1598,6 +1615,29 @@ fn convert(lit: &Lit, ty: Ty) -> Option<Converted> {
     }
 }
 
+/// Whether `text` is a number (`-1.5`, `.5`, `2e-3`) that PostgreSQL's `numeric` holds: its
+/// digits and exponent are kept far below numeric's limits (131072 digits before the point,
+/// 16383 after), beyond which a cast fails.
+fn numeric_text(text: &str) -> bool {
+    const MAX: usize = 1000;
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((m, e)) => (
+            m,
+            e.parse::<i32>()
+                .ok()
+                .filter(|e| e.unsigned_abs() as usize <= MAX),
+        ),
+        None => (text, Some(0)),
+    };
+    let digits = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let all_digits = |part: &str| part.len() <= MAX && part.bytes().all(|b| b.is_ascii_digit());
+    exponent.is_some()
+        && whole.len() + fraction.len() > 0
+        && all_digits(whole)
+        && all_digits(fraction)
+}
+
 /// Joins a related table (`alias`) to a relation column of the previous one.
 fn link(alias: &str, relation_column: &str, multi: bool) -> String {
     if multi {
@@ -1607,10 +1647,17 @@ fn link(alias: &str, relation_column: &str, multi: bool) -> String {
     }
 }
 
+/// Whether `key` can be a key of a JSON path: letters, digits and `_`.
+pub fn json_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// The text at a JSON path. The path is written into the SQL, not bound, so that the planner
-/// can match it with an expression index (see [`crate::collections::indexes`]); its keys are
-/// letters, digits and `_` only, as the callers have checked.
-fn json_text(column: &str, keys: &[&str]) -> String {
+/// can match it with an expression index, which is built from this too (see
+/// [`crate::collections::indexes`]). The keys pass [`json_key`], as the callers have checked;
+/// each is quoted, so that a key such as `null` isn't read as a NULL element.
+pub fn json_text(column: &str, keys: &[impl AsRef<str>]) -> String {
+    let keys: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.as_ref())).collect();
     format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
 }
 
@@ -1813,6 +1860,22 @@ mod tests {
     use crate::collections::model::*;
     use crate::filter::parse;
 
+    #[test]
+    fn numeric_text_is_what_numeric_holds() {
+        for text in [
+            "0", "-1.5", "+.5", "5.", "2e-3", "1E+3", "1e1000", "1e-1000",
+        ] {
+            assert!(numeric_text(text), "{text}");
+        }
+        let long = "9".repeat(1001);
+        for text in [
+            "", ".", "-", "e5", "1e", "1e-20000", "1e1001", "1.2.3", "0x10", "NaN",
+        ] {
+            assert!(!numeric_text(text), "{text}");
+        }
+        assert!(!numeric_text(&long));
+    }
+
     fn collection() -> Collection {
         serde_json::from_value(serde_json::json!({
             "id": "pbc_test",
@@ -1954,11 +2017,14 @@ mod tests {
         let (sql, params) = compile_str("meta.a.b = 5", false).unwrap();
         assert_eq!(
             sql,
-            r#"(_slonbase.to_num((t."meta" #>> '{a,b}'::text[])) = ($1::text)::double precision)"#
+            r#"(_slonbase.to_num((t."meta" #>> '{"a","b"}'::text[])) = ($1::text)::double precision)"#
         );
         // the path is in the SQL, so only the value is bound
         assert_eq!(params, [Some("5".to_string())]);
         assert!(compile_str("meta.a-b = 1", false).is_err());
+        // a key named `null` is a key, not a NULL element of the array
+        let (sql, _) = compile_str("meta.null = 'x'", false).unwrap();
+        assert!(sql.contains(r#"#>> '{"null"}'::text[]"#), "{sql}");
     }
 
     #[test]

@@ -198,6 +198,20 @@ async fn rebuild_view(
                 view.name
             ))
         })?;
+    // the indexes of a materialized view were checked against the fields it had
+    let missing = view.indexes.iter().find_map(|raw| {
+        let index = super::indexes::Index::parse(raw).ok()?;
+        index
+            .fields()
+            .find(|column| !fields.iter().any(|f| f.name == *column))
+            .map(str::to_string)
+    });
+    if let Some(column) = missing {
+        return Err(WriteError::Conflict(format!(
+            "it would break an index of the view collection {:?} (it has no field {column:?}); change its indexes first",
+            view.name
+        )));
+    }
     let changed = fields != view.fields;
     view.fields = fields;
     for statement in schema::create(view) {
@@ -286,6 +300,22 @@ async fn apply_one(
         tx.batch_execute(&statement).await?;
     }
     tx.batch_execute("SET LOCAL slonbase.history = on").await?;
+    // turning history on marks where what others may read starts: what was kept before, while it
+    // was off, can belong to a deleted record whose id was used again
+    let started = match change {
+        Change::Create(c) => c.history.as_ref().map(|_| &c.id),
+        Change::Update { old, new } if old.history.is_none() => {
+            new.history.as_ref().map(|_| &new.id)
+        }
+        _ => None,
+    };
+    if let Some(id) = started {
+        tx.execute(
+            "INSERT INTO _slonbase.history (collection_id, record_id, action) VALUES ($1, '', 'start')",
+            &[id],
+        )
+        .await?;
+    }
 
     match change {
         Change::Create(c) => insert_metadata_with(tx, c, key).await?,
@@ -429,7 +459,13 @@ pub async fn apply_in_with_views_pending(
     let changed_views: Vec<(&Collection, &Collection)> = changes
         .iter()
         .filter_map(|change| match change {
-            Change::Update { old, new } if new.is_view() && *old != *new => Some((*old, *new)),
+            // (one that stays as it is in PostgreSQL, a materialized view whose rules alone
+            // change, isn't made again)
+            Change::Update { old, new }
+                if new.is_view() && *old != *new && !schema::update(old, new).is_empty() =>
+            {
+                Some((*old, *new))
+            }
             _ => None,
         })
         .collect();

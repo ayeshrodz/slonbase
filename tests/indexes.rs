@@ -217,3 +217,102 @@ async fn a_nocase_identity_signs_in_with_any_case() {
     }
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_json_key_named_null_is_indexed_and_filtered() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let index = "CREATE UNIQUE INDEX i_null ON things (meta->>'null')";
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", things(&[index])).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let records = "/api/collections/things/records";
+    let meta = json!({ "meta": { "null": "x" } });
+    let (status, res) = admin(&app, &token, "POST", records, meta.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = admin(&app, &token, "POST", records, meta).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+
+    let filter = format!("{records}?filter=meta.null%3D'x'");
+    let auth = format!("Bearer {token}");
+    let (status, res) = request(&app, "GET", &filter, &[("authorization", &auth)], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn only_an_index_over_every_identity_makes_sign_in_case_insensitive() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // (the users, whether "aDA" signs in as "Ada")
+    for (name, indexes, signs_in) in [
+        // folded only for verified accounts: "Ada" and "ada" can both exist
+        (
+            "partial",
+            vec![
+                "CREATE UNIQUE INDEX u_partial ON partial (username)",
+                "CREATE UNIQUE INDEX f_partial ON partial (username COLLATE NOCASE) WHERE verified = TRUE",
+            ],
+            false,
+        ),
+        // empty usernames don't count
+        (
+            "nonempty",
+            vec![
+                "CREATE UNIQUE INDEX u_nonempty ON nonempty (username COLLATE NOCASE) WHERE username != ''",
+            ],
+            true,
+        ),
+    ] {
+        let (status, res) = admin(
+            &app,
+            &token,
+            "POST",
+            "/api/collections",
+            json!({
+                "name": name, "type": "auth",
+                "fields": [{ "name": "username", "type": "text" }],
+                "indexes": indexes,
+                "passwordAuth": { "enabled": true, "identityFields": ["username"] },
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let users: &[&str] = if signs_in { &["Ada"] } else { &["Ada", "ada"] };
+        for (i, username) in users.iter().enumerate() {
+            let (status, res) = admin(
+                &app,
+                &token,
+                "POST",
+                &format!("/api/collections/{name}/records"),
+                json!({
+                    "username": username, "email": format!("u{i}@example.com"),
+                    "password": format!("user-password-{i}"),
+                    "passwordConfirm": format!("user-password-{i}"),
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+        }
+        let uri = format!("/api/collections/{name}/auth-with-password");
+        let sign_in = |identity: &str, password: &str| {
+            let body = json!({ "identity": identity, "password": password });
+            request(&app, "POST", &uri, &[], Some(body))
+        };
+        let (status, res) = sign_in("aDA", "user-password-0").await;
+        assert_eq!(status == StatusCode::OK, signs_in, "{name}: {res}");
+        if !signs_in {
+            // each spelling is its own account
+            for (identity, password) in [("Ada", "user-password-0"), ("ada", "user-password-1")] {
+                let (status, res) = sign_in(identity, password).await;
+                assert_eq!(status, StatusCode::OK, "{name} {identity}: {res}");
+                assert_eq!(res["record"]["username"], identity, "{res}");
+            }
+        }
+    }
+    tdb.drop_db().await;
+}

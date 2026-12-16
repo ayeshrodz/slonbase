@@ -593,6 +593,12 @@ pub fn describe_pool_error(err: deadpool_postgres::PoolError) -> anyhow::Error {
     }
 }
 
+/// Whether an error is the data's doing (classes 22, data exception, and 23, integrity
+/// constraint violation): a value or a row that the statement can't take.
+pub fn is_data_error(db: &tokio_postgres::error::DbError) -> bool {
+    matches!(&db.code().code()[..2], "22" | "23")
+}
+
 pub fn describe_pg_error(err: &tokio_postgres::Error) -> String {
     if let Some(db) = err.as_db_error() {
         return format!("database error: {}", db.message());
