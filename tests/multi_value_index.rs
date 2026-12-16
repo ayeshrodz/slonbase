@@ -321,3 +321,96 @@ async fn a_gin_index_serves_membership_filters() {
     }
     tdb.drop_db().await;
 }
+
+/// An `@collection` lookup with no rows gives NULL lists: the filters on them select what they
+/// selected before an index could serve them, rules included.
+#[tokio::test]
+async fn lookups_without_rows_select_as_before() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (people, _) = seed(&app, &token).await;
+    let (ann, bo) = (people[0].as_str(), people[1].as_str());
+    let people_id = admin(&app, &token, "GET", "/api/collections/people", None)
+        .await
+        .1["id"]
+        .clone();
+    create(
+        &app,
+        &token,
+        "/api/collections",
+        json!({
+            "name": "nothing",
+            "fields": [
+                { "name": "labels", "type": "select", "values": ["a", "b"], "maxSelect": 2 },
+                { "name": "members", "type": "relation", "collectionId": people_id, "maxSelect": 2 },
+            ],
+            "indexes": ["CREATE INDEX i_nothing_labels ON nothing USING gin (labels)"],
+        }),
+    )
+    .await;
+
+    // (filter on people, the people it selects, by position)
+    let cases: Vec<(String, Vec<usize>)> = vec![
+        // no list at all holds every item equal
+        ("@collection.nothing.labels = 'a'".into(), vec![0, 1]),
+        ("'a' = @collection.nothing.labels".into(), vec![0, 1]),
+        (
+            "@collection.nothing.labels = 'a' && name = 'ann'".into(),
+            vec![0],
+        ),
+        (
+            "@collection.nothing.labels = 'a' || name = 'ann'".into(),
+            vec![0, 1],
+        ),
+        ("@collection.nothing.labels ?= 'a'".into(), vec![]),
+        (
+            "@collection.nothing.labels ?= 'a' || name = 'ann'".into(),
+            vec![0],
+        ),
+        ("@collection.nothing.labels ?!= 'a'".into(), vec![]),
+        (format!("@collection.nothing.members = '{ann}'"), vec![0, 1]),
+        (format!("@collection.nothing.members ?= '{ann}'"), vec![]),
+        (format!("@collection.nothing.members.id = '{ann}'"), vec![]),
+        (
+            format!("@collection.nothing.members.id ?= '{ann}' || name = 'bo'"),
+            vec![1],
+        ),
+        // lookups with rows
+        ("@collection.things.labels = 'a'".into(), vec![0, 1]),
+        ("@collection.things.labels = 'c'".into(), vec![]),
+        (format!("@collection.things.members = '{bo}'"), vec![0, 1]),
+        (
+            "@collection.things.members ?= id && @collection.things.labels = 'a'".into(),
+            vec![0],
+        ),
+        (
+            "@collection.things.members ?= id && @collection.things.labels ?= 'c'".into(),
+            vec![1],
+        ),
+    ];
+    for (filter, expected) in cases {
+        let expected: Vec<&str> = expected.iter().map(|i| people[*i].as_str()).collect();
+        assert_eq!(
+            listed(&app, &token, "people", &filter).await,
+            expected,
+            "{filter}"
+        );
+    }
+
+    // as a rule
+    let (status, res) = admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/people",
+        Some(json!({ "listRule": "@collection.nothing.labels = 'a'" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = request(&app, "GET", "/api/collections/people/records", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 2, "{res}");
+    tdb.drop_db().await;
+}

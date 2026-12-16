@@ -253,6 +253,8 @@ enum Val {
     /// SQL evaluating to a JSONB array of strings.
     Multi {
         source: String,
+        /// NULL when an `@collection` lookup has no row.
+        nullable: bool,
     },
     /// Literal list (from `@request.body`), kept as JSON text.
     List(String),
@@ -261,7 +263,8 @@ enum Val {
         rows: String,
         ty: Ty,
         /// A JSONB array (a column of the record, or the caller's value) holding every value
-        /// `rows` can return: the relation itself, for `relation.id`.
+        /// `rows` can return: the relation itself, for `relation.id`. (When it is NULL, `rows`
+        /// is empty and any comparison with a text is false.)
         within: Option<String>,
     },
 }
@@ -412,13 +415,17 @@ impl Compiler<'_, '_> {
     ) -> Result<String, CompileError> {
         // for `=` with a text, the comparison can only hold when the operand's array lists that
         // text: said first, in a form a GIN index serves (the comparison itself decides, as
-        // before); the pair is the array and the text
+        // before); the pair is the array and the text. A NULL array (a lookup without a row)
+        // has no items: `?=` is false either way, but `=` holds for all of none, so the
+        // containment would change its answer
         let containment = match (&left, &right) {
             (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
                 if op == Op::Eq && !text.is_empty() =>
             {
                 match values {
-                    Val::Multi { source } => Some((source.clone(), text.clone())),
+                    Val::Multi { source, nullable } if any || !nullable => {
+                        Some((source.clone(), text.clone()))
+                    }
                     Val::Set {
                         within: Some(array),
                         ..
@@ -449,7 +456,7 @@ impl Compiler<'_, '_> {
     /// The `FROM` item and the element of a multi-valued operand, `None` for scalars.
     fn set_of(&mut self, val: &Val) -> Option<(String, Val)> {
         let source = match val {
-            Val::Multi { source } => source.clone(),
+            Val::Multi { source, .. } => source.clone(),
             Val::List(json) => format!("({})::jsonb", self.params.push(json.clone())),
             Val::Set { rows, ty, .. } => {
                 self.aliases += 1;
@@ -665,7 +672,7 @@ impl Compiler<'_, '_> {
             Val::Lit(lit) => Ok(self.params.push(lit_text(&lit))),
             Val::Scalar { sql, ty, .. } => Ok(scalar_text(&sql, ty)),
             Val::Null => Ok(self.params.push("")),
-            Val::Multi { source } => Ok(format!("({source})::text")),
+            Val::Multi { source, .. } => Ok(format!("({source})::text")),
             Val::List(json) => Ok(self.params.push(json)),
             Val::Set { .. } => fail("multi-valued relation paths can't be used here"),
         }
@@ -682,7 +689,7 @@ impl Compiler<'_, '_> {
                 (_, true) => format!("({sql} IS NULL)"),
                 (_, false) => "FALSE".into(),
             },
-            Val::Multi { source } => format!("(jsonb_array_length({source}) = 0)"),
+            Val::Multi { source, .. } => format!("(jsonb_array_length({source}) = 0)"),
             Val::List(json) => if json == "[]" { "TRUE" } else { "FALSE" }.into(),
             Val::Set { rows, .. } => format!("(NOT EXISTS ({rows}))"),
         }
@@ -798,7 +805,7 @@ impl Compiler<'_, '_> {
                         within: None,
                     });
                 }
-                Val::Multi { source } => {
+                Val::Multi { source, .. } => {
                     let v = call(self, "__s.v", Ty::Text);
                     return Ok(Val::Set {
                         rows: format!(
@@ -1066,7 +1073,10 @@ impl Compiler<'_, '_> {
         let val = match field.storage() {
             Storage::Multi => {
                 return match modifier {
-                    None | Some("each") => Ok(Val::Multi { source: column }),
+                    None | Some("each") => Ok(Val::Multi {
+                        source: column,
+                        nullable: self.lookups.iter().any(|l| l.1 == base_alias),
+                    }),
                     Some("length") => Ok(Val::Scalar {
                         sql: format!("jsonb_array_length({column})"),
                         ty: Ty::Number,
