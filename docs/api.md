@@ -595,8 +595,9 @@ Filters and rules share one small expression language:
   row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
   up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
-  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](#places)); null, so no
-  comparison matches, when a coordinate is (a point a view's outer join didn't find);
+  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](#places)). It is null when a
+  coordinate is (the point of an empty relation, or of a row a view's outer join didn't find),
+  so `<`, `<=`, `>` and `>=` don't match it;
 - `strftime(format, [time, modifiers...])`, which formats a date as
   [SQLite's strftime](https://sqlite.org/lang_datefunc.html) does, with its format codes and
   modifiers, e.g. `strftime('%Y-%m', created) = '2026-01'` or

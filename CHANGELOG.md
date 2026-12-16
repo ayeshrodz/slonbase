@@ -11,9 +11,8 @@ changes, listed in its **Upgrading** section.
 ### Added
 
 - **Places (#342).** `geoPoint` fields sort with `@nearest()` and take a GiST index that narrows
-  `geoDistance()` filters; `geoDistance()` of a missing point is null rather than 20015 km.
-  With PostGIS, a `geography` field holds GeoJSON points, lines and areas, filtered with
-  `geoWithin()`, `geoIntersects()` and `geoDWithin()`.
+  `geoDistance()` filters. With PostGIS, a `geography` field holds GeoJSON points, lines and
+  areas, filtered with `geoWithin()`, `geoIntersects()` and `geoDWithin()`.
 - **Vector fields (#340).** With pgvector, a `vector` field with `vectorDistance()` filters, a
   `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
@@ -45,6 +44,11 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **`geoDistance()` of a missing place is null (#342).** A coordinate that is null, because a
+  relation is empty or a view's outer join found no row, used to count as 20015 km away, so a
+  filter or rule such as `geoDistance(venue.location.lon, venue.location.lat, 23.32, 42.69) > 10`
+  matched records with no venue. `<`, `<=`, `>` and `>=` no longer match them, as in
+  PocketBase; `= null` finds them.
 - **Truncates and cascades that need nothing done record by record are one statement
   (#237).** Truncating a collection deleted its records one by one, each with its own
   statements and its full record kept in memory until the commit, and so did the cascade to

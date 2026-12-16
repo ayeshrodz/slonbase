@@ -767,7 +767,7 @@ impl Compiler<'_, '_> {
                     n.push(self.number_arg(val, name)?);
                 }
                 let sql = geo::distance_sql(&n[0], &n[1], &n[2], &n[3]);
-                // (NULL for a missing place, as in a view's outer join)
+                // (NULL for a missing place: an empty relation, or a view's outer join)
                 Ok(Val::Scalar {
                     sql,
                     ty: Ty::Number,
