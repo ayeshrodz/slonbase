@@ -193,6 +193,33 @@ pub(super) fn validate(s: &Settings) -> Errors {
     errors
 }
 
+/// The custom realtime topics: their names, and their rules against the collections there are
+/// (a rule that doesn't read would let nobody in).
+pub(super) fn validate_realtime(
+    r: &Realtime,
+    registry: &crate::collections::store::Registry,
+    errors: &mut Errors,
+) {
+    for (i, topic) in r.topics.iter().enumerate() {
+        let key = format!("realtime.topics.{i}.name");
+        if !crate::topics::valid_pattern(&topic.name) {
+            errors.invalid(
+                key,
+                "Up to 100 letters, digits, _ . : or -, with an optional * at the end.",
+            );
+        } else if r.topics[..i].iter().any(|t| t.name == topic.name) {
+            errors.invalid(key, "The topic is listed twice.");
+        }
+        let rule = topic.rule.as_deref().unwrap_or_default();
+        if let Some(wrong) = crate::topics::check_rule(rule, registry) {
+            errors.invalid(
+                format!("realtime.topics.{i}.rule"),
+                format!("Invalid rule: {wrong}."),
+            );
+        }
+    }
+}
+
 pub(super) fn validate_login(l: &Login, errors: &mut Errors) {
     let too_long = |text: &str, max: usize| text.chars().count() > max;
     if too_long(&l.title, 80) {

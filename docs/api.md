@@ -38,7 +38,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
 | PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
 | SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser (a superuser's own, or by another superuser) |
-| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout` and `files` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
+| PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
 | SB | `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
 | PB | `POST /api/settings/test/email` | Send a test email of a template |
 | PB | `POST /api/settings/test/s3` | Check the S3 settings by writing, reading and deleting a test file |
@@ -131,6 +131,41 @@ curl -X POST localhost:8090/api/collections -H "Authorization: $TOKEN" -H 'conte
 curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: application/json' -d '{"text": "buy milk"}'
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
+
+## Custom realtime topics
+
+Besides record changes, clients can receive messages on topics of your own: subscribe to
+`custom/<name>` (with the SDKs, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish
+from SQL or a hook:
+
+```sql
+SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
+```
+
+```js
+$app.realtime().publish("room-1", { typing: "ann" }) // or $app.publish(...)
+```
+
+A message is sent when the transaction that published it commits, to the subscribers on every
+instance, and not at all if it is rolled back. A name is up to 100 letters, digits, `_`, `.`,
+`:` or `-`, and a message at most 64 KiB of JSON. Messages are not kept for clients that are not
+connected. While there is a collection called `custom`, its record topics keep `custom/<id>` and
+nothing published is sent.
+
+Who receives a topic is set in **Settings → Security → Realtime topics**, or by the settings API:
+
+```json
+{ "realtime": { "topics": [
+  { "name": "news", "rule": "" },
+  { "name": "user-*", "rule": "@request.auth.id = @request.query.match" }
+] } }
+```
+
+A rule works as an API rule, checked for each message: `""` lets anyone in, `null` nobody but
+superusers, and so does leaving a topic unlisted. It can read `@request.auth.*`,
+`@collection.*`, `@request.query.topic` (the name) and `@request.query.match` (what a final `*`
+stood for); the closest entry applies. Clients publish through a route of your own in a hook,
+which decides who may send what.
 
 ## Record history
 

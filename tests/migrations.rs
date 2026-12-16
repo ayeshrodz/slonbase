@@ -640,3 +640,31 @@ async fn removing_a_file_field_deletes_its_files() {
     drop(second);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn topic_rules_read_collections_made_earlier_in_the_migration() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _config) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    let migrations = tempfile::tempdir().unwrap();
+    let dir = migrations.path();
+    let hooks = tempfile::tempdir().unwrap();
+    write(
+        dir,
+        "1_members.js",
+        r#"migrate((app) => {
+  app.save(new Collection({ name: "members", fields: [{ name: "room", type: "text" }] }));
+  const settings = app.settings();
+  settings.realtime.topics = [
+    { name: "room-*", rule: "@collection.members.room ?= @request.auth.id" },
+  ];
+  app.save(settings);
+})"#,
+    );
+    let applied = migrate::up(&core, dir, hooks.path()).await.unwrap();
+    assert_eq!(applied, ["1_members.js"]);
+    assert_eq!(core.settings().realtime.topics.len(), 1);
+    tdb.drop_db().await;
+}

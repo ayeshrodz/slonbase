@@ -243,6 +243,10 @@ declare namespace slonbase {
     recordQuery(collection: string | Collection): SelectQuery;
     delete(model: RecordModel | Collection): void;
     runInTransaction(fn: (txApp: App) => void): void;
+    /** `publish` sends to the subscribers of the realtime topic `custom/<topic>`. */
+    realtime(): { publish(topic: string, data?: any): void };
+    /** An alias of `realtime().publish`. */
+    publish(topic: string, data?: any): void;
     db(): Builder;
     settings(): Settings;
     /** (PocketBase's signature has a context first; it is accepted and ignored.) */

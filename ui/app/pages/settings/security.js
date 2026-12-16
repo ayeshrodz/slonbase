@@ -75,6 +75,8 @@ function RuleTester({ dirty }) {
 }
 
 export function Security({ s }) {
+  const topics = s.draft.realtime.topics;
+  const setTopic = (i, patch) => s.set("realtime.topics", topics.map((t, j) => (j === i ? { ...t, ...patch } : t)));
   const d = s.draft;
   const rules = d.rateLimits.rules;
   const setRule = (i, patch) => s.set("rateLimits.rules", rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -93,6 +95,28 @@ export function Security({ s }) {
       html`<${Field} label="Message" error=${s.errors["security.maintenanceMessage"]} help="Sent with the 503 answer; empty for “Down for maintenance. Try again shortly.”">
         <${Input} value=${sec.maintenanceMessage} onInput=${(v) => s.set("security.maintenanceMessage", v)} maxlength="300" placeholder="Upgrading the database, back at 14:00 UTC." />
       </${Field}>`}
+    </${Card}>
+    <${Card} title="Realtime topics" subtitle="Who receives what SQL and hooks publish to custom/<name>" icon="zap">
+      <div class="stack tight">
+        ${topics.map(
+          (t, i) => html`<div class="row" key=${i} style="align-items:flex-start">
+            <div style="flex:1;min-width:0">
+              <${Field} error=${s.errors[`realtime.topics.${i}.name`]}>
+                <${Input} class="mono" value=${t.name} onInput=${(v) => setTopic(i, { name: v })} placeholder="room-*" aria-label=${`Topic ${i + 1}: name`} />
+              </${Field}>
+            </div>
+            <${Select} style="flex:1" aria-label=${`Topic ${i + 1}: who receives`} value=${t.rule === null ? "none" : "rule"} onChange=${(v) => setTopic(i, { rule: v === "none" ? null : "" })} options=${[{ value: "none", label: "Superusers only" }, { value: "rule", label: "By rule" }]} />
+            <div style="flex:2;min-width:0">
+              <${Field} error=${s.errors[`realtime.topics.${i}.rule`]}>
+                <${Input} class="mono" value=${t.rule || ""} disabled=${t.rule === null} onInput=${(v) => setTopic(i, { rule: v })} placeholder=${t.rule === null ? "" : "Empty: anyone"} aria-label=${`Topic ${i + 1}: rule`} />
+              </${Field}>
+            </div>
+            <${IconButton} icon="trash" label="Remove" onClick=${() => s.removeAt("realtime.topics", i)} />
+          </div>`
+        )}
+        <div><${Button} size="sm" icon="plus" onClick=${() => s.set("realtime.topics", [...topics, { name: "", rule: null }])}>Add topic</${Button}></div>
+        <div class="small muted">A name may end in <code>*</code>. A rule reads <code>@request.auth.*</code>, <code>@collection.*</code>, <code>@request.query.topic</code> and <code>@request.query.match</code> (what the <code>*</code> stood for). Topics not listed reach superusers only.</div>
+      </div>
     </${Card}>
     <${Card} title="Rate limits" subtitle="Requests per IP, per rule" icon="zap" actions=${html`<${Switch} checked=${d.rateLimits.enabled} onChange=${(v) => s.set("rateLimits.enabled", v)} label=${d.rateLimits.enabled ? "On" : "Off"} />`}>
       <div class="stack tight">

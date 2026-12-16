@@ -541,3 +541,56 @@ async fn load_errors() {
         .unwrap_err();
     assert!(err.to_string().contains("cron"), "{err}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hooks_publish_to_custom_topics() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks_dir = tempfile::tempdir().unwrap();
+    let hooks = r#"
+        routerAdd("POST", "/publish", (e) => {
+            $app.realtime().publish("jobs", { done: 1 });
+            $app.runInTransaction((txApp) => txApp.realtime().publish("jobs", { done: 2 }));
+            $app.publish("jobs", { done: 4 });
+            try {
+                $app.runInTransaction((txApp) => {
+                    txApp.publish("jobs", { done: 3 });
+                    throw new Error("no");
+                });
+            } catch (err) {}
+            return e.noContent(204);
+        });
+    "#;
+    std::fs::write(hooks_dir.path().join("main.pb.js"), hooks).unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &HooksConfig {
+            dir: hooks_dir.path().to_path_buf(),
+            watch: false,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, _token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, res) = request(&app, "POST", "/publish", &[], None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    let published: Vec<i32> = client
+        .query(
+            "SELECT (record->'data'->>'done')::int FROM _slonbase.events
+             WHERE collection_id = '@topic' ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(published, [1, 2, 4]);
+    drop(client);
+    tdb.drop_db().await;
+}

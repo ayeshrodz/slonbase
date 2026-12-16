@@ -670,8 +670,10 @@ pub(super) fn call_in_tx(
         "saveSettings" => (|| {
             let body = a.object(0);
             let core = ctx.core.clone();
+            // (rules may name collections saved earlier in the transaction)
+            let registry = ctx.registry();
             let (settings, before) = ctx.run(handle, move |tx, _| {
-                Box::pin(async move { crate::settings::patch_in(&core, tx, body).await })
+                Box::pin(async move { crate::settings::patch_in(&core, tx, &registry, body).await })
             })?;
             {
                 let mut state = ctx.state.lock().expect("state lock");

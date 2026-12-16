@@ -164,17 +164,19 @@ where
 
 /// [`apply_patch`] in a transaction that someone else commits (a hook's): the settings are read
 /// under the lock, as stored, only the sections that changed are written, and who watches for
-/// record changes follows. The caller publishes the result once the transaction commits.
+/// record changes follows. Topic rules are checked against `registry`, the collections as the
+/// transaction has them. The caller publishes the result once the transaction commits.
 pub(crate) async fn patch_in(
     core: &Core,
     tx: &deadpool_postgres::Transaction<'_>,
+    registry: &crate::collections::store::Registry,
     body: Map<String, Value>,
 ) -> Result<(Settings, u32), ApiError> {
     lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
     let current = Settings::load(tx, core.secrets_key())
         .await
         .map_err(ApiError::internal)?;
-    let mut next = prepare_patch(&current, body)?;
+    let mut next = prepare_patch(&current, body, registry)?;
     crate::assets::check_uses(tx, &next).await?;
     next.revision = next
         .save(tx, core.secrets_key(), Some(&current))
@@ -201,7 +203,7 @@ pub(crate) async fn apply_patch(
     let mut before = None;
     let settings = modify(core, |current| {
         before = Some((current.revision, current.backups.cron_max_keep));
-        prepare_patch(current, body)
+        prepare_patch(current, body, &core.registry())
     })
     .await?;
     // a save that changed nothing runs the hooks too, as in PocketBase; one that changed
@@ -244,10 +246,12 @@ pub(crate) fn reloaded(core: &Arc<Core>) {
     });
 }
 
-/// `current` with the sections of `body` merged in, validated.
+/// `current` with the sections of `body` merged in, validated (topic rules against
+/// `registry`).
 pub(crate) fn prepare_patch(
     current: &Settings,
     body: Map<String, Value>,
+    registry: &crate::collections::store::Registry,
 ) -> Result<Settings, ApiError> {
     let mut merged = serde_json::to_value(current).expect("settings serialize");
     for (section, value) in body {
@@ -270,7 +274,12 @@ pub(crate) fn prepare_patch(
     );
     let settings: Settings = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request(format!("Invalid settings: {e}.")))?;
-    let errors = validate(&settings);
+    let mut errors = validate(&settings);
+    // (only when they change: a collection deleted since a rule named it doesn't stop the
+    // other sections from being saved)
+    if settings.realtime != current.realtime {
+        validate_realtime(&settings.realtime, registry, &mut errors);
+    }
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(
             "An error occurred while validating the submitted data.",
