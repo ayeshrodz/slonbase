@@ -69,8 +69,9 @@ pub fn superuser_ip_allowed(allowlist: &[String], ip: Option<IpAddr>) -> bool {
 /// The actions of collection endpoints, as rate limit tags (PocketBase's names).
 fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
     match (method.as_str(), rest) {
-        // (totals over what a list shows: the same budget)
-        ("GET", ["records"] | ["aggregate"]) => &["list"],
+        ("GET", ["records"]) => &["list"],
+        // (totals over what a list shows: the same budget; a HEAD runs the query too)
+        ("GET" | "HEAD", ["aggregate"]) => &["list"],
         ("POST", ["records"]) => &["create"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],
@@ -1018,11 +1019,18 @@ mod tests {
 
     #[test]
     fn aggregates_count_as_lists() {
-        let labels = |path: &str| labels(&Method::GET, path, path, &registry());
-        let (aggregate, key) = labels("/api/collections/posts/aggregate");
+        let labels = |method: &Method, path: &str| labels(method, path, path, &registry());
+        let (aggregate, key) = labels(&Method::GET, "/api/collections/posts/aggregate");
         assert_eq!(&aggregate.concat()[..2], &["posts:list", "*:list"]);
         assert!(key.is_some());
-        assert_eq!(key, labels("/api/collections/posts/records").1);
+        assert_eq!(
+            key,
+            labels(&Method::GET, "/api/collections/posts/records").1
+        );
+        // a HEAD runs the same query
+        let head = labels(&Method::HEAD, "/api/collections/posts/aggregate");
+        assert_eq!(&head.0.concat()[..2], &["posts:list", "*:list"]);
+        assert_eq!(head.1, key);
     }
 
     #[test]
