@@ -272,12 +272,12 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
             }
             // the filter must compile against the collection (with its parameters as texts)
             if errors.is_empty() {
-                let params: Map<String, Value> = c
+                let filled: Map<String, Value> = c
                     .get("params")
                     .and_then(Value::as_object)
                     .map(|p| p.keys().map(|k| (k.clone(), json!(""))).collect())
                     .unwrap_or_default();
-                if let Err(err) = core.count_records(name, text(c, "filter"), &params).await {
+                if let Err(err) = core.count_records(name, text(c, "filter"), &filled).await {
                     errors.invalid("config.filter", err.message);
                 }
                 // and the sort, as the step will run it
@@ -291,8 +291,13 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
                         allow_hidden: true,
                     };
                     let params = crate::filter::Params::default();
-                    if let Err(err) = crate::filter::compile_sort(text(c, "sort"), &scope, &params)
-                    {
+                    let filter = crate::filter::parse_with_params(text(c, "filter"), &filled).ok();
+                    if let Err(err) = crate::filter::compile_sort(
+                        text(c, "sort"),
+                        &scope,
+                        &params,
+                        filter.as_ref(),
+                    ) {
                         errors.invalid("config.sort", format!("Invalid sort: {err}."));
                     }
                 }

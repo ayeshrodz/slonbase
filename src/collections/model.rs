@@ -702,6 +702,13 @@ impl Field {
         }
     }
 
+    /// Whether the column can hold `NULL` (see [`Field::column_type`]).
+    pub fn nullable(&self) -> bool {
+        !self.is_primary_key()
+            && !matches!(self.kind, FieldKind::GeoPoint(_))
+            && matches!(self.storage(), Storage::Date | Storage::Json)
+    }
+
     pub fn required(&self) -> bool {
         match &self.kind {
             FieldKind::Text(o) => o.required,
@@ -902,6 +909,36 @@ mod tests {
             collection.fields[0].kind,
             FieldKind::Text(TextOptions::default())
         );
+    }
+
+    #[test]
+    fn nullable_matches_the_column() {
+        let fields: Vec<Field> = [
+            json!({ "name": "id", "type": "text", "primaryKey": true }),
+            json!({ "name": "a", "type": "text" }),
+            json!({ "name": "a", "type": "editor" }),
+            json!({ "name": "a", "type": "number" }),
+            json!({ "name": "a", "type": "bool" }),
+            json!({ "name": "a", "type": "email" }),
+            json!({ "name": "a", "type": "url" }),
+            json!({ "name": "a", "type": "date" }),
+            json!({ "name": "a", "type": "autodate" }),
+            json!({ "name": "a", "type": "select", "values": ["x"] }),
+            json!({ "name": "a", "type": "select", "values": ["x"], "maxSelect": 2 }),
+            json!({ "name": "a", "type": "json" }),
+            json!({ "name": "a", "type": "relation", "collectionId": "c" }),
+            json!({ "name": "a", "type": "password" }),
+            json!({ "name": "a", "type": "file" }),
+            json!({ "name": "a", "type": "geoPoint" }),
+        ]
+        .into_iter()
+        .map(|f| serde_json::from_value(f).unwrap())
+        .collect();
+        for field in fields {
+            let ty = field.column_type();
+            let not_null = ty.contains("NOT NULL") || ty.contains("PRIMARY KEY");
+            assert_eq!(field.nullable(), !not_null, "{}: {ty}", field.type_name());
+        }
     }
 
     #[test]

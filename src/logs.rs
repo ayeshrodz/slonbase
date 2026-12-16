@@ -654,7 +654,7 @@ pub async fn list(
         request: &request,
         allow_hidden: true,
     };
-    let (order, sort_params) = compile_sort(&sort, &scope, &params).map_err(bad_filter)?;
+    let (order, sort_params) = compile_sort(&sort, &scope, &params, None).map_err(bad_filter)?;
 
     let client = core
         .db()

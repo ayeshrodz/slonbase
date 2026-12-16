@@ -14,6 +14,13 @@ changes, listed in its **Upgrading** section.
   with UUIDv7, so ids sort by creation.
 - **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
   sorted and kept unique without regard to case, by PostgreSQL itself.
+- **Cursor pagination (#339).** A record list asked with `?cursor=` answers with a `cursor` for
+  the next page, which starts after the last record rather than after a number of rows. Deep
+  pages stay fast and don't shift while records are added. `page` works as before.
+- **Full-text search (#337).** An index declared as
+  `USING gin (fts('english', title, body))` is searched with `fts('title,body', 'words')` in
+  filters and rules, with stemming and web-search syntax, and `sort=-@rank` orders the matches
+  by relevance.
 - **JSON filter functions, and sorting by paths (#341).** Filters and rules take
   `jsonContains()`, `jsonPath()` and `jsonType()`, and a GIN index on the field serves the first
   two. `sort` takes paths in JSON fields (`meta.price`), relation paths to one value

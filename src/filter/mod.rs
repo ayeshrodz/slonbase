@@ -10,37 +10,49 @@ pub use compile::{
     quote_ident,
 };
 pub use parser::{Expr, Operand, ParseError, parse, parse_with_params};
-pub use sort::compile_sort;
+pub use sort::{SortKey, compile_sort, sort_keys};
 
-/// The paths the `jsonPath()` calls of an expression are given; empty if it doesn't parse.
-pub(crate) fn json_paths(input: &str) -> Vec<String> {
-    fn operand(o: &parser::Operand, out: &mut Vec<String>) {
+/// The arguments of every call of `function` in an expression.
+pub(crate) fn calls<'a>(expr: &'a Expr, function: &str) -> Vec<&'a [parser::Operand]> {
+    fn operand<'a>(o: &'a parser::Operand, function: &str, out: &mut Vec<&'a [parser::Operand]>) {
         if let parser::Operand::Call { name, args } = o {
-            if name == "jsonPath"
-                && let Some(parser::Operand::Text(path)) = args.get(1)
-            {
-                out.push(path.clone());
+            if name == function {
+                out.push(args);
             }
-            args.iter().for_each(|a| operand(a, out));
+            for arg in args {
+                operand(arg, function, out);
+            }
         }
     }
-    fn walk(e: &Expr, out: &mut Vec<String>) {
+    fn walk<'a>(e: &'a Expr, function: &str, out: &mut Vec<&'a [parser::Operand]>) {
         match e {
             Expr::And(a, b) | Expr::Or(a, b) => {
-                walk(a, out);
-                walk(b, out);
+                walk(a, function, out);
+                walk(b, function, out);
             }
             Expr::Cmp(cmp) => {
-                operand(&cmp.left, out);
-                operand(&cmp.right, out);
+                operand(&cmp.left, function, out);
+                operand(&cmp.right, function, out);
             }
         }
     }
     let mut out = Vec::new();
-    if let Ok(expr) = parse(input) {
-        walk(&expr, &mut out);
-    }
+    walk(expr, function, &mut out);
     out
+}
+
+/// The paths the `jsonPath()` calls of an expression are given; empty if it doesn't parse.
+pub(crate) fn json_paths(input: &str) -> Vec<String> {
+    let Ok(expr) = parse(input) else {
+        return Vec::new();
+    };
+    calls(&expr, "jsonPath")
+        .into_iter()
+        .filter_map(|args| match args.get(1) {
+            Some(parser::Operand::Text(path)) => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Parses and compiles an expression in one step.

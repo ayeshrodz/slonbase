@@ -287,6 +287,7 @@ CREATE [UNIQUE] INDEX name ON collection [USING method] (item, ...) [INCLUDE (fi
 |---|---|
 | `method` | `btree` (the default), `gin`, `gist`, `brin` or `hash` |
 | `item` | a field, `lower(field)`, `(field->>'key')` or `JSON_EXTRACT(field, '$.a.b')`, then optionally `COLLATE NOCASE`, an operator class and `ASC` or `DESC` |
+| full text | `fts('english', title, body)`, the only item of a `gin` index |
 | operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops` |
 | `condition` | fields compared with literals, combined with `AND`, `OR`, `NOT` and parentheses |
 
@@ -313,6 +314,36 @@ PocketBase folds ASCII only.) A partial index does this only when its condition 
 case, so the identity is matched exactly.
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
+
+### Full-text search
+
+Declare a full-text index over text and editor fields, in the collection's `indexes`:
+
+```text
+CREATE INDEX posts_search ON posts USING gin (fts('english', title, body))
+```
+
+The first argument is a PostgreSQL
+[text search configuration](https://www.postgresql.org/docs/current/textsearch-configuration.html)
+(`english`, `french`, `simple` and so on), which decides how words are stemmed and which are too
+common to count. Then filter and rank:
+
+```text
+filter=fts('title,body', 'quick -brown "fox jumps"') = true
+sort=-@rank
+```
+
+`fts()` names the fields of an index, in any order; only one full-text index can cover a set of
+fields, and it can't have a `WHERE` condition. The words are a string literal, not a field or a
+`@request.*` value, and are read as a
+[web search](https://www.postgresql.org/docs/current/textsearch-controls.html#TEXTSEARCH-PARSING-QUERIES):
+quotes for a phrase, `or`, and `-` to exclude; any text is accepted, and none matches nothing.
+`@rank` orders by how well a record matches the filter's `fts()` calls, where words of the first
+four fields of the index weigh most to least, and those of the rest as the fourth. It is
+computed for every match, so keep it for searches that don't match most of a large table.
+
+Rules can search too, and apply to searches as to any request. A hidden field can be searched
+by superusers only. Password fields and an auth collection's `email` and `tokenKey` can't be indexed.
 
 ## Sign-in
 
@@ -360,6 +391,8 @@ Filters and rules share one small expression language:
   up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25`;
+- `fts(fields, words)`: full-text search, e.g. `fts('title,body', 'quick fox') = true`
+  (see [Full-text search](#full-text-search));
 - `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.
   `jsonContains(meta, '{"tags":["new"]}') = true` or `jsonContains(tags, '["a","b"]') = true`.
   The `json*()` functions take a JSON or multi-valued field of the record itself, or a path in
@@ -380,7 +413,7 @@ A rule of `null` allows superusers only, and `""` allows anyone. Filters are com
 parameterized SQL, so PostgreSQL's planner and your indexes do the work.
 
 **Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
-It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
+`@rank` orders by [full-text](#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
 relation path to one value (`author.name`, seen through the related collection's list rule as in
 a filter). Records with nothing at the path come first ascending.
 
@@ -389,6 +422,22 @@ a filter). Records with nothing at the path come first ascending.
 and checks each record against its collection's view rule. A request names at most 24
 relations (the rest are left out) and loads at most 5000 records per path, and is refused when
 the answer would hold more than 50,000 records, counting each copy of a record that many others refer to.
+
+**Cursors.** `page` skips rows, so deep pages get slower, and rows move between pages as records
+are added or removed. A list asked with `cursor` pages by position instead: ask for the first page
+with an empty `cursor`, and pass each answer's `cursor` to get the next, until it is `""`.
+
+```text
+GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=
+GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=nXb3...
+```
+
+Every page costs what the first does when the first sort field is indexed, and records added or
+removed elsewhere neither repeat nor hide any. A cursor belongs to the caller who made it: it
+works only for the same signed-in record (or guest), collection and `sort`, and is meant for the
+same request otherwise (send the same `filter`, and what rules read from headers, query or body).
+It can't be read or altered, and stops working if the installation's token secret changes.
+`page` is ignored, and `@random` can't be paged.
 
 **Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
 is kept for up to 5 seconds, until any collection's data changes (from any instance or program),
