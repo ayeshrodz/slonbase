@@ -484,8 +484,8 @@ impl Collection {
             .find(|f| f.name.eq_ignore_ascii_case(name))
     }
 
-    /// The vector field `name` (a hidden one only when `allow_hidden`): its column's name and
-    /// options.
+    /// The vector field `name` (a hidden one only when `allow_hidden`, a secret one never): its
+    /// column's name and options.
     pub fn vector_field(&self, name: &str, allow_hidden: bool) -> Option<(&str, &VectorOptions)> {
         match self.field(name.trim()) {
             Some(
@@ -493,7 +493,7 @@ impl Collection {
                     kind: FieldKind::Vector(o),
                     ..
                 },
-            ) if !f.hidden || allow_hidden => Some((&f.name, o)),
+            ) if !f.is_secret() && (!f.hidden || allow_hidden) => Some((&f.name, o)),
             _ => None,
         }
     }
@@ -1177,6 +1177,24 @@ mod tests {
             let not_null = ty.contains("NOT NULL") || ty.contains("PRIMARY KEY");
             assert_eq!(field.nullable(), !not_null, "{}: {ty}", field.type_name());
         }
+    }
+
+    #[test]
+    fn vector_field_skips_hidden_and_secret_fields() {
+        let c: Collection = serde_json::from_value(json!({
+            "name": "x", "type": "base",
+            "fields": [
+                { "name": "e", "type": "vector", "dimensions": 2 },
+                { "name": "h", "type": "vector", "dimensions": 2, "hidden": true },
+                { "name": "tokenKey", "type": "vector", "dimensions": 2, "system": true }
+            ]
+        }))
+        .unwrap();
+        assert!(c.vector_field("e", false).is_some());
+        assert!(c.vector_field("h", false).is_none());
+        assert!(c.vector_field("h", true).is_some());
+        assert!(c.vector_field("tokenKey", false).is_none());
+        assert!(c.vector_field("tokenKey", true).is_none());
     }
 
     #[test]
