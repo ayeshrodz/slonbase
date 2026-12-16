@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Materialized views (#347).** A view collection can keep its rows (`materialized`), refreshed
+  on a cron schedule or on demand.
 - **Aggregates (#338).** `GET /api/collections/{collection}/aggregate` gives counts, sums,
   averages and extremes, grouped by fields and time spans, over what the caller can list.
 - **Bulk import (#352).** `POST /api/collections/{collection}/import` and

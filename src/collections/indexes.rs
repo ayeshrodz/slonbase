@@ -331,6 +331,29 @@ impl Index {
         format!(" WHERE {}", parts.join(" "))
     }
 
+    /// The columns the index reads: in its key, in `INCLUDE` and in its condition.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        let predicate = self
+            .predicate
+            .iter()
+            .flatten()
+            .filter_map(|token| match token {
+                Pred::Column(name) => Some(name.as_str()),
+                _ => None,
+            });
+        // (an fts() item reads its other columns too)
+        let searched = self.columns.iter().flat_map(|c| match &c.expression {
+            Expression::Search { rest, .. } => rest.as_slice(),
+            _ => &[],
+        });
+        self.columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .chain(searched.map(String::as_str))
+            .chain(self.include.iter().map(String::as_str))
+            .chain(predicate)
+    }
+
     /// The PostgreSQL statement.
     pub fn to_postgres_sql(&self, table_ref: &str) -> String {
         let columns: Vec<String> = self
@@ -967,6 +990,21 @@ mod tests {
             idx.to_postgres_sql("p"),
             "CREATE INDEX \"idx\" ON p (\"title\") WHERE ( \"published\" = TRUE OR \"views\" >= 10.5 ) AND NOT \"deleted\" IS NOT NULL AND \"note\" = 'it''s; fine'"
         );
+    }
+
+    #[test]
+    fn the_fields_an_index_reads() {
+        let index = Index::parse(
+            "CREATE INDEX i ON posts (lower(a), b) INCLUDE (c) WHERE d > 0 AND e = 'f'",
+        )
+        .unwrap();
+        assert_eq!(
+            index.fields().collect::<Vec<_>>(),
+            ["a", "b", "c", "d", "e"]
+        );
+        let index = Index::parse("CREATE INDEX i ON posts USING gin (fts('english', title, body))")
+            .unwrap();
+        assert_eq!(index.fields().collect::<Vec<_>>(), ["title", "body"]);
     }
 
     #[test]

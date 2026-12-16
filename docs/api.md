@@ -49,6 +49,9 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
 | PB | `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
 | PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
+| SB | `GET /api/collections/{collection}/aggregate` | Counts, sums, averages and extremes of the records the caller can list, grouped by fields and time spans (see [aggregates](#aggregates)) |
+| SB | `POST /api/collections/{collection}/import` | Load many records from CSV or NDJSON with `COPY` (superusers; see [bulk import](#bulk-import)) |
+| SB | `POST /api/collections/{collection}/refresh` | Run a materialized view's query again (superusers; see [materialized views](#materialized-views)) |
 | PB | `GET /api/collections/meta/scaffolds` | The defaults of each collection type, for the dashboard |
 | SB | `GET /api/collections/meta/oauth2-providers` | The OAuth2 providers the dashboard offers |
 | SB | `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
@@ -128,6 +131,26 @@ curl -X POST localhost:8090/api/collections -H "Authorization: $TOKEN" -H 'conte
 curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: application/json' -d '{"text": "buy milk"}'
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
+
+## Materialized views
+
+A view collection with `"materialized": true` keeps the rows of its query instead of running it
+on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute:
+
+```json
+{ "name": "totals", "type": "view", "materialized": true, "refreshCron": "*/15 * * * *",
+  "viewQuery": "SELECT min(id) AS id, shop, sum(amount) AS total FROM sales GROUP BY shop" }
+```
+
+- The rows are as of the last refresh: on the `refreshCron` schedule (one instance runs it), and
+  by `POST /api/collections/{collection}/refresh` (superusers). Reads go on during a refresh and
+  see the old rows until it is done. A scheduled refresh that comes while another refresh of the
+  view is still running is skipped; one asked for waits for it.
+- Ids must be unique. Such a view can have [indexes](#indexes); rules work as for any view, and
+  like views it sends no realtime events. A change elsewhere that would take away a field one of
+  its indexes uses is refused: change the indexes first.
+- It is filled again when it is made again: when its query or indexes change, when any
+  collection's fields change, and after a backup is restored. A slow query makes those slow.
 
 ## Aggregates
 

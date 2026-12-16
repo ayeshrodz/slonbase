@@ -451,7 +451,8 @@ async fn js_hooks() {
             "cron.hook",
             "cron.notice",
             "cron.user",
-            "template.send"
+            "template.send",
+            "view.refresh"
         ]
     );
     assert!(

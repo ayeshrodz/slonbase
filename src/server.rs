@@ -193,6 +193,10 @@ fn app_router(app: Arc<App>) -> Router {
             post(records::bulk::handler).layer(DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/collections/{collection}/refresh",
+            post(crate::matviews::handler),
+        )
+        .route(
             "/api/collections/{collection}/truncate",
             axum::routing::delete(records::api::truncate),
         )

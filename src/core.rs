@@ -272,6 +272,7 @@ impl Core {
         crate::hooks::register_jobs(&mut handlers);
         crate::backups::register_jobs(&mut handlers);
         crate::templates::register_jobs(&mut handlers);
+        crate::matviews::register_jobs(&mut handlers);
         let core = Arc::new(Self {
             connections: crate::connections::Connections::new(pool.clone()),
             pool,

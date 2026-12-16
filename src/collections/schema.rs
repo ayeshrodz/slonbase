@@ -221,9 +221,28 @@ pub fn drop(c: &Collection) -> Vec<String> {
     vec![format!("DROP TABLE {}", table_ref(&c.name))]
 }
 
+/// Whether two view collections are the same in PostgreSQL.
+fn same_view(old: &Collection, new: &Collection) -> bool {
+    let columns = |c: &Collection| {
+        c.fields
+            .iter()
+            .map(|f| (f.name.clone(), f.storage()))
+            .collect::<Vec<_>>()
+    };
+    old.name == new.name
+        && old.view_query == new.view_query
+        && old.indexes == new.indexes
+        && columns(old) == columns(new)
+}
+
 /// Statements turning the `old` table into the `new` one. Fields are matched by id.
 pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     if new.is_view() {
+        // a materialized view is filled again when it is made again: not for a change of
+        // its rules alone
+        if old.materialized && new.materialized && same_view(old, new) {
+            return Vec::new();
+        }
         // views are recreated (their columns may change)
         let mut statements = super::view::drop(old);
         statements.extend(super::view::create(new));
@@ -557,6 +576,69 @@ mod tests {
         assert_eq!(sql.len(), 9);
 
         assert!(update(&new, &new).is_empty());
+    }
+
+    #[test]
+    fn update_materialized_view() {
+        let view = collection(json!({
+            "id": "pbc_2",
+            "name": "totals",
+            "type": "view",
+            "materialized": true,
+            "viewQuery": "SELECT id, total FROM sales",
+            "fields": [
+                default_id_field(),
+                { "id": "t", "name": "total", "type": "number" }
+            ],
+            "indexes": ["CREATE INDEX `i_total` ON `totals` (`total`)"]
+        }));
+        let sql = create(&view);
+        assert_eq!(
+            sql[1..],
+            [
+                "CREATE MATERIALIZED VIEW slonbase.\"totals\" AS SELECT COALESCE((_q.\"id\")::text, '') \
+                 AS \"id\", COALESCE((_q.\"total\")::double precision, 0) AS \"total\" \
+                 FROM (SELECT id, total FROM sales) _q",
+                "CREATE UNIQUE INDEX \"_matview_pbc_2\" ON slonbase.\"totals\" (\"id\")",
+                "CREATE INDEX \"i_total\" ON slonbase.\"totals\" (\"total\")",
+            ]
+        );
+        assert_eq!(
+            drop(&view),
+            ["DROP MATERIALIZED VIEW IF EXISTS slonbase.\"totals\""]
+        );
+
+        // a change of rules alone leaves it as it is
+        let mut new = view.clone();
+        new.list_rule = Some(String::new());
+        new.refresh_cron = "* * * * *".into();
+        assert!(update(&view, &new).is_empty());
+        // anything else makes it again (and fills it)
+        let remade = |new: &Collection| {
+            let sql = update(&view, new);
+            assert_eq!(sql[0], drop(&view)[0]);
+            assert_eq!(sql[1..], create(new)[..]);
+        };
+        let mut new = view.clone();
+        new.view_query = Some("SELECT id, total + 1 AS total FROM sales".into());
+        remade(&new);
+        let mut new = view.clone();
+        new.indexes.clear();
+        remade(&new);
+        let mut new = view.clone();
+        new.name = "sums".into();
+        remade(&new);
+        let mut new = view.clone();
+        new.fields[1].kind = FieldKind::Text(Default::default());
+        remade(&new);
+        let mut new = view.clone();
+        new.materialized = false;
+        new.indexes.clear();
+        remade(&new);
+        assert_eq!(drop(&new), ["DROP VIEW IF EXISTS slonbase.\"totals\""]);
+        let sql = update(&new, &view);
+        assert_eq!(sql[0], "DROP VIEW IF EXISTS slonbase.\"totals\"");
+        assert_eq!(sql[1..], create(&view)[..]);
     }
 
     #[test]

@@ -413,24 +413,67 @@ pub const SEARCH_PATH: &str = "SET LOCAL search_path = slonbase, public";
 
 pub fn create(c: &Collection) -> Vec<String> {
     let columns: Vec<String> = c.fields.iter().map(cast).collect();
-    vec![
+    let table = table_ref(&c.name);
+    let mut statements = vec![
         SEARCH_PATH.to_string(),
         format!(
-            "CREATE VIEW {} AS SELECT {} FROM ({}) _q",
-            table_ref(&c.name),
+            "CREATE {} {table} AS SELECT {} FROM ({}) _q",
+            kind(c),
             columns.join(", "),
             normalized(c.view_query.as_deref().unwrap_or_default())
         ),
-    ]
+    ];
+    if c.materialized {
+        // ids are unique in any collection, and a refresh that doesn't block readers needs it
+        statements.push(format!(
+            "CREATE UNIQUE INDEX {} ON {table} (\"id\")",
+            quote_ident(&id_index_name(&c.id))
+        ));
+        statements.extend(
+            c.indexes
+                .iter()
+                .filter_map(|raw| super::indexes::Index::parse(raw).ok())
+                .map(|index| index.to_postgres_sql(&table)),
+        );
+    }
+    statements
 }
 
 pub fn drop(c: &Collection) -> Vec<String> {
-    vec![format!("DROP VIEW IF EXISTS {}", table_ref(&c.name))]
+    vec![format!("DROP {} IF EXISTS {}", kind(c), table_ref(&c.name))]
+}
+
+/// The name of a materialized view's index on `id`. An id too long for a name (PostgreSQL
+/// cuts names at 63 bytes, so two could end the same) is hashed instead.
+fn id_index_name(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let name = format!("_matview_{id}");
+    if name.len() <= super::validate::MAX_NAME_LENGTH {
+        return name;
+    }
+    format!("_matview_{}", &hex::encode(Sha256::digest(id))[..32])
+}
+
+/// What the collection is in PostgreSQL.
+fn kind(c: &Collection) -> &'static str {
+    if c.materialized {
+        "MATERIALIZED VIEW"
+    } else {
+        "VIEW"
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn id_index_names_fit() {
+        assert_eq!(id_index_name("pbc_2"), "_matview_pbc_2");
+        let long = |end: &str| id_index_name(&format!("{}{end}", "a".repeat(54)));
+        assert!(long("x").len() <= 63);
+        assert_ne!(long("x"), long("y"));
+    }
 
     #[test]
     fn queries() {

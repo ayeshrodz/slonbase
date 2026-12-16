@@ -925,6 +925,11 @@ mod tests {
             "/api/collections/{collection}/import",
             Some(Role::Developer),
         ),
+        (
+            "POST",
+            "/api/collections/{collection}/refresh",
+            Some(Role::Developer),
+        ),
         ("DELETE", "/api/logs", Some(Role::Admin)),
         ("DELETE", "/api/projects/{name}", Some(Role::Owner)),
         ("DELETE", "/api/team/keys/{id}", Some(Role::Admin)),
@@ -1252,6 +1257,11 @@ mod tests {
             "POST",
             "/api/collections/{collection}/import",
             Key::Checked("key_may_not"),
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/refresh",
+            Key::Allowed,
         ),
         ("DELETE", "/api/crons/{id}", Key::Checked("require_sql")),
         ("DELETE", "/api/logs", Key::Allowed),
@@ -1811,6 +1821,12 @@ mod tests {
         (
             "POST",
             "/api/collections/{collection}/import",
+            "_externalAuths",
+            Key::Denied,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/refresh",
             "_externalAuths",
             Key::Denied,
         ),
