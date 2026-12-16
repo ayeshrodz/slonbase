@@ -440,3 +440,132 @@ async fn turning_history_on_hides_what_was_kept_before() {
     assert_eq!(res["items"][1]["after"]["title"], "ann's", "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_reused_id_hides_a_record_removed_without_a_delete_entry() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let people = json!({ "name": "people", "type": "auth" });
+    ok(&app, &admin, "POST", "/api/collections", people).await;
+    ok(&app, &admin, "POST", "/api/collections", notes()).await;
+    let (ann, ann_token) = person(&app, &admin, "ann@example.com").await;
+    let (bob, bob_token) = person(&app, &admin, "bob@example.com").await;
+    let id = "abc123456789012";
+    let uri = format!("{RECORDS}/{id}");
+    let body = json!({ "id": id, "owner": ann, "title": "ann's" });
+    ok(&app, &ann_token, "POST", RECORDS, body).await;
+    let body = json!({ "title": "ann's too" });
+    ok(&app, &ann_token, "PATCH", &uri, body).await;
+
+    // emptied in SQL: no row trigger runs, so no delete entry
+    let db = tdb.pool().get().await.unwrap();
+    db.batch_execute("TRUNCATE slonbase.notes").await.unwrap();
+    let body = json!({ "id": id, "owner": bob, "title": "bob's" });
+    ok(&app, &bob_token, "POST", RECORDS, body).await;
+
+    let (status, res) = history(&app, &bob_token, id).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
+    assert_eq!(res["items"][0]["action"], "create", "{res}");
+    assert!(!res.to_string().contains("ann's"), "{res}");
+    let (_, res) = history(&app, &admin, id).await;
+    assert_eq!(res["totalItems"], 3, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn history_is_read_as_the_record_was_when_the_rule_passed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let people = json!({ "name": "people", "type": "auth" });
+    ok(&app, &admin, "POST", "/api/collections", people).await;
+    ok(&app, &admin, "POST", "/api/collections", notes()).await;
+    let (ann, _) = person(&app, &admin, "ann@example.com").await;
+    let (bob, bob_token) = person(&app, &admin, "bob@example.com").await;
+    let body = json!({ "owner": bob, "title": "bob's" });
+    let made = ok(&app, &bob_token, "POST", RECORDS, body).await;
+    let id = made["id"].as_str().unwrap().to_string();
+
+    // the history waits on a lock, after the rule passed for bob, while the record goes to ann
+    let mut db = tdb.pool().get().await.unwrap();
+    let tx = db.transaction().await.unwrap();
+    tx.batch_execute("LOCK TABLE _slonbase.history IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let read = tokio::spawn({
+        let (app, token, id) = (app.clone(), bob_token.clone(), id.clone());
+        async move { history(&app, &token, &id).await }
+    });
+    let watch = tdb.pool().get().await.unwrap();
+    for _ in 0..500 {
+        let waiting: i64 = watch
+            .query_one(
+                "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                 WHERE NOT l.granted AND c.relname = 'history'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tx.execute(
+        "UPDATE slonbase.notes SET owner = $1, title = 'ann''s now' WHERE id = $2",
+        &[&ann, &id],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let (status, res) = read.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
+    assert!(!res.to_string().contains("ann's now"), "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_restore_that_fails_leaves_history_writable() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    ok(&app, &admin, "POST", "/api/collections", notes()).await;
+    let made = ok(&app, &admin, "POST", RECORDS, json!({ "title": "one" })).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    let uri = format!("{RECORDS}/{id}");
+
+    // a backup that this installation can't restore (settings sealed with a key it lacks)
+    let db = tdb.pool().get().await.unwrap();
+    db.batch_execute(
+        r#"INSERT INTO _slonbase.params (key, value) VALUES ('settings:unreadable', '{"sealed": "x"}')"#,
+    )
+    .await
+    .unwrap();
+    let body = json!({ "name": "b.zip" });
+    let (status, res) = call(&app, &admin, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    db.batch_execute("DELETE FROM _slonbase.params WHERE key = 'settings:unreadable'")
+        .await
+        .unwrap();
+    for title in ["two", "three", "four"] {
+        ok(&app, &admin, "PATCH", &uri, json!({ "title": title })).await;
+    }
+
+    let restore = "/api/backups/b.zip/restore";
+    let (status, res) = call(&app, &admin, "POST", restore, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    // the entry ids go on after the kept ones
+    ok(&app, &admin, "PATCH", &uri, json!({ "title": "five" })).await;
+    let (_, res) = history(&app, &admin, &id).await;
+    assert_eq!(res["totalItems"], 5, "{res}");
+    assert_eq!(res["items"][0]["after"]["title"], "five", "{res}");
+    tdb.drop_db().await;
+}

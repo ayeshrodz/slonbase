@@ -34,10 +34,19 @@ function RecordHistory({ collection: c, recordId, saved }) {
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState(null);
   useEffect(() => {
+    // a later request (after another save) replaces this one: its answer is dropped
+    let current = true;
     api
       .get(`/api/collections/${enc(c.name)}/records/${enc(recordId)}/history` + qs({ perPage: 20 }))
-      .then(setEntries)
-      .catch(setError);
+      .then((res) => {
+        if (!current) return;
+        setEntries(res);
+        setError(null);
+      })
+      .catch((err) => current && setError(err));
+    return () => {
+      current = false;
+    };
   }, [recordId, saved]);
   const who = (actor) => (actor ? `${actor.type === "record" ? "user" : actor.type === "apiKey" ? "API key" : "superuser"} ${actor.id || ""}` : "not signed in");
   const show = (value) => (value === undefined ? "—" : JSON.stringify(value));
@@ -74,6 +83,8 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     return start;
   });
   const [original, setOriginal] = useState(null);
+  // counts the saves made while the editor stays open (a record need not have an updated field)
+  const [saves, setSaves] = useState(0);
   const [files, setFiles] = useState({});
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
@@ -135,6 +146,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
       if (keepOpen && !isNew) {
         setRecord({ ...saved, expand: record.expand });
         setOriginal({ ...saved, expand: record.expand });
+        setSaves((n) => n + 1);
       }
     } catch (err) {
       setErrors(err.fieldErrors ? err.fieldErrors() : {});
@@ -299,7 +311,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
                 <span class="k">API</span>
                 <code class="tiny" style="word-break:break-all">/api/collections/${c.name}/records/${record.id}</code>
               </div>`}
-              ${!isNew && c.history && html`<${RecordHistory} collection=${c} recordId=${recordId} saved=${original?.updated} />`}
+              ${!isNew && c.history && html`<${RecordHistory} collection=${c} recordId=${recordId} saved=${saves} />`}
               <div class="tiny faint" style="margin-top:18px"><span class="kbd">Ctrl</span> <span class="kbd">↵</span> save</div>
             </aside>
           </div>`}

@@ -26,11 +26,20 @@ pub async fn history(
         return Err(ApiError::not_found());
     };
     let superuser = auth.is_superuser();
-    let client = core
+    let mut client = core
         .db()
         .get()
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    // the rule and the entries are read from one snapshot: a change committed between them
+    // can't show what the rule no longer allows
+    let client = client
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(db_error)?;
 
     // whether the account's email is shown, decided on the record as it is now, as a read does
     let mut email_shown = superuser || !c.is_auth();
@@ -76,7 +85,8 @@ pub async fn history(
     let (page, per_page) = paging(&query);
     let offset = (page - 1).saturating_mul(per_page);
     // an id can be reused: what it was before its latest delete, or before history was last
-    // turned on (a delete while it was off left no entry), is for superusers
+    // turned on (a delete while it was off left no entry), is for superusers, and so is what
+    // came before its latest create (a removal in SQL that left no entry, such as a TRUNCATE)
     let since = if superuser {
         ""
     } else {
@@ -84,7 +94,9 @@ pub async fn history(
              (SELECT max(id) FROM _slonbase.history
               WHERE collection_id = $1 AND record_id = $2 AND action = 'delete'),
              (SELECT max(id) FROM _slonbase.history
-              WHERE collection_id = $1 AND record_id = '' AND action = 'start'), 0)"
+              WHERE collection_id = $1 AND record_id = '' AND action = 'start'), 0)
+           AND id >= coalesce((SELECT max(id) FROM _slonbase.history
+              WHERE collection_id = $1 AND record_id = $2 AND action = 'create'), 0)"
     };
     let total: i64 = client
         .query_one(
@@ -108,6 +120,7 @@ pub async fn history(
         )
         .await
         .map_err(db_error)?;
+    client.commit().await.map_err(db_error)?;
 
     let shown = visible_fields(&c, superuser);
     let seen = |snapshot: Option<Value>| -> Value {
