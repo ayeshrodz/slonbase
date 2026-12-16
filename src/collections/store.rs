@@ -286,6 +286,22 @@ async fn apply_one(
         tx.batch_execute(&statement).await?;
     }
     tx.batch_execute("SET LOCAL slonbase.history = on").await?;
+    // turning history on marks where what others may read starts: what was kept before, while it
+    // was off, can belong to a deleted record whose id was used again
+    let started = match change {
+        Change::Create(c) => c.history.as_ref().map(|_| &c.id),
+        Change::Update { old, new } if old.history.is_none() => {
+            new.history.as_ref().map(|_| &new.id)
+        }
+        _ => None,
+    };
+    if let Some(id) = started {
+        tx.execute(
+            "INSERT INTO _slonbase.history (collection_id, record_id, action) VALUES ($1, '', 'start')",
+            &[id],
+        )
+        .await?;
+    }
 
     match change {
         Change::Create(c) => insert_metadata_with(tx, c, key).await?,

@@ -3,7 +3,8 @@
 //!
 //! The collection's `history.rule` says who may read it, applied to the record as it is now:
 //! once a record is deleted, only superusers can read what it was, and others see only what came
-//! after the latest delete of its id. They see the fields a read of the record would show them.
+//! after the latest delete of its id and after history was last turned on. They see the fields
+//! a read of the record would show them.
 
 use serde_json::json;
 
@@ -73,12 +74,16 @@ pub async fn history(
 
     let (page, per_page) = paging(&query);
     let offset = (page - 1).saturating_mul(per_page);
-    // an id can be reused: what it was before its latest delete is for superusers
+    // an id can be reused: what it was before its latest delete, or before history was last
+    // turned on (a delete while it was off left no entry), is for superusers
     let since = if superuser {
         ""
     } else {
-        " AND id > coalesce((SELECT max(id) FROM _slonbase.history
-             WHERE collection_id = $1 AND record_id = $2 AND action = 'delete'), 0)"
+        " AND id > greatest(
+             (SELECT max(id) FROM _slonbase.history
+              WHERE collection_id = $1 AND record_id = $2 AND action = 'delete'),
+             (SELECT max(id) FROM _slonbase.history
+              WHERE collection_id = $1 AND record_id = '' AND action = 'start'), 0)"
     };
     let total: i64 = client
         .query_one(

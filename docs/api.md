@@ -156,10 +156,11 @@ newest first:
 - `actor` is who the request was signed in as (`record`, `superuser` or `apiKey`), and `null`
   when nobody was: an anonymous request, a confirmation link, a cron job, another program.
 - After a record is deleted, only superusers can read its history; if its id is used again,
-  others see only what came after the latest delete. Others see only the fields a read would
-  show them now (an account's email included, by its current `emailVisibility`), and not which
-  superuser or key made a change. They can't read it where a record view or enrich hook could
-  change what a read shows.
+  others see only what came after the latest delete. Since a delete while `history` is off
+  leaves no entry, they also see only what came after `history` was last turned on. Others see
+  only the fields a read would show them now (an account's email included, by its current
+  `emailVisibility`), and not which superuser or key made a change. They can't read it where a
+  record view or enrich hook could change what a read shows.
 - Renaming a field renames it in the history too, and removing one removes what it held.
   Deleting the collection deletes its history. Backups include it.
 

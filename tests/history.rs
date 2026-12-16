@@ -400,3 +400,43 @@ async fn a_view_hook_keeps_history_for_superusers() {
     assert_eq!(res["items"][0]["after"]["title"], "one", "{res}");
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn turning_history_on_hides_what_was_kept_before() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let people = json!({ "name": "people", "type": "auth" });
+    ok(&app, &admin, "POST", "/api/collections", people).await;
+    ok(&app, &admin, "POST", "/api/collections", notes()).await;
+    let (ann, ann_token) = person(&app, &admin, "ann@example.com").await;
+    let (bob, bob_token) = person(&app, &admin, "bob@example.com").await;
+    let id = "abc123456789012";
+    let uri = format!("{RECORDS}/{id}");
+    let body = json!({ "id": id, "owner": ann, "title": "ann's" });
+    ok(&app, &ann_token, "POST", RECORDS, body).await;
+
+    // deleted while history is off: no delete entry
+    let off = json!({ "history": null });
+    ok(&app, &admin, "PATCH", "/api/collections/notes", off).await;
+    let (status, _) = call(&app, &ann_token, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let body = json!({ "id": id, "owner": bob, "title": "bob's" });
+    ok(&app, &bob_token, "POST", RECORDS, body).await;
+    let on = json!({ "history": { "rule": "owner = @request.auth.id" } });
+    ok(&app, &admin, "PATCH", "/api/collections/notes", on).await;
+    let body = json!({ "title": "bob's too" });
+    ok(&app, &bob_token, "PATCH", &uri, body).await;
+
+    let (status, res) = history(&app, &bob_token, id).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["totalItems"], 1, "{res}");
+    assert_eq!(res["items"][0]["action"], "update", "{res}");
+    assert!(!res.to_string().contains("ann's"), "{res}");
+    // superusers still see what was kept while it was on
+    let (_, res) = history(&app, &admin, id).await;
+    assert_eq!(res["totalItems"], 2, "{res}");
+    assert_eq!(res["items"][1]["after"]["title"], "ann's", "{res}");
+    tdb.drop_db().await;
+}
