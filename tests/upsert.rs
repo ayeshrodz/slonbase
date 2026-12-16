@@ -239,3 +239,51 @@ async fn batches_upsert_by_key() {
     assert_eq!(count(&app, &token).await, 1);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn rules_of_an_upsert_by_key_see_no_body_id_when_it_updates() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "products",
+            "listRule": "",
+            "createRule": "",
+            "updateRule": "@request.body.id:isset = false",
+            "fields": [
+                { "name": "sku", "type": "text" },
+                { "name": "price", "type": "number" },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX i_sku ON products (sku) WHERE sku != ''"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, first) = put(&app, "?onConflict=sku", json!({ "sku": "a1", "price": 1 })).await;
+    // the body's id isn't the record's, so the update rule doesn't see it
+    let (status, res) = put(
+        &app,
+        "?onConflict=sku",
+        json!({ "sku": "a1", "price": 2, "id": "otheridotheridx" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["id"], first["id"]);
+    assert_eq!(res["price"], 2);
+    // a create still takes it
+    let (status, res) = put(
+        &app,
+        "?onConflict=sku",
+        json!({ "sku": "a2", "id": "otheridotheridx" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["id"], "otheridotheridx");
+    tdb.drop_db().await;
+}

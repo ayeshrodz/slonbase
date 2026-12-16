@@ -76,7 +76,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | SB | `POST /api/team/keys`, `DELETE /api/team/keys/{id}` | API keys (the key is in the answer, once) |
 | PB | `POST /api/batch` | Several record creates, updates, upserts (`PUT`) and deletes in one transaction; off until you enable `batch` in the settings (see [batch requests](#batch-requests)) |
 | PB | `GET/POST /api/collections/{collection}/records` | List (`page`, `perPage`, `sort`, `filter`, `expand`, `fields`, `skipTotal`) and create records |
-| | `PUT /api/collections/{collection}/records` | [Upsert](#upsert) by `id` or by a unique index |
+| SB | `PUT /api/collections/{collection}/records` | [Upsert](#upsert) by `id` or by a unique index |
 | PB | `GET/PATCH/DELETE /api/collections/{collection}/records/{id}` | View, update and delete a record |
 | PB | `GET /api/health` | Health check |
 | SB | `GET /api/system/status` | The installation's status and checks, for the dashboard's Health page (superusers); `logs` has the requests, errors and warnings of the last 24 hours (`requests24h`, and `requestsPerHour`: 24 counts, oldest first), and `logging` says what the figures leave out: `enabled`, `partial` (why they count less than every request, in words) and `dropped` (log entries this instance could not write); see [what the dashboard's figures count](configuration.md#what-the-dashboards-figures-count). `instances` lists every instance seen in the last ten minutes with `id`, `host`, `version`, `uptimeSeconds`, `memoryBytes`, `pool` (`inUse`, `max`), `realtimeClients`, `sync` (`ok`, `broken` or `unknown`: whether changes from the other instances reach it), `ageSeconds`, `live` (reported in the last minute) and `current` (the one that answered); `checks` are the Health page's checks |
@@ -431,7 +431,7 @@ PUT /api/collections/products/records?onConflict=sku
   type; a `COLLATE NOCASE` index matches in any case. A partial index counts only if its
   condition is `field != ''` on one of them. Hidden fields are for superusers only.
 - The body must give each of them a value that isn't empty. An `id` in it is ignored when a
-  record is found.
+  record is found: the update's rules and hooks don't see it as `@request.body.id`.
 - The request then is an update or a create: that rule, those hooks and events. A record the
   caller may not update counts as absent, so the create fails on the taken value.
 - Two upserts of one key at the same time make one record.

@@ -586,34 +586,39 @@ async fn run_request(
         form_values(&c, &mut body);
     }
     crate::records::values::resolve_autogenerate(&c, &mut body);
-    let mut request =
-        super::api::request_info(&method, &query, &headers, Some(&body), auth, registry);
-    request.context = context;
-    let request = Arc::new(request);
+    // the record an upsert's `onConflict` fields match keeps its id: the body's `id` is set
+    // aside, so the update's rules and hooks don't see it, and put back for a create
+    let mut found = None;
+    let mut body_id = None;
+    if let (Action::Upsert, Some(raw)) = (&action, query.get("onConflict")) {
+        let key = ConflictKey::parse(&c, raw, auth.is_superuser())?.values(&c, &body)?;
+        let c = c.clone();
+        let id = tx
+            .run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
+            .await?;
+        if id.is_some() {
+            body_id = body.remove("id");
+        }
+        found = Some(id.unwrap_or_default());
+    }
+    let request_info = |body: &Map<String, Value>| {
+        let mut request =
+            super::api::request_info(&method, &query, &headers, Some(body), auth, registry);
+        request.context = context;
+        Arc::new(request)
+    };
+    let mut request = request_info(&body);
     // an upsert updates the record with the body's id (or `onConflict` fields), if it exists
     // and the caller may update it: a record they may not update looks like one that isn't
     // there (a create, with its own rule), so the upsert isn't a way to ask what is there
     let action = match action {
         Action::Upsert => {
-            let key = match query.get("onConflict") {
-                Some(raw) => {
-                    let key = ConflictKey::parse(&c, raw, auth.is_superuser())?;
-                    Some(key.values(&c, &body)?)
-                }
-                None => None,
-            };
-            let mut id = body
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if let Some(key) = key {
-                let c = c.clone();
-                let found = tx
-                    .run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
-                    .await?;
-                id = found.unwrap_or_default();
-            }
+            let id = found.unwrap_or_else(|| {
+                body.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            });
             let exists = !id.is_empty()
                 && super::api::ensure_allowed(&c, RuleAction::Update, auth).is_ok()
                 && {
@@ -644,12 +649,12 @@ async fn run_request(
                     .await?
                 };
             if exists {
-                // the record keeps its id, whatever one the body came with
-                if query.contains_key("onConflict") {
-                    body.remove("id");
-                }
                 Action::Update(id)
             } else {
+                if let Some(id) = body_id {
+                    body.insert("id".into(), id);
+                    request = request_info(&body);
+                }
                 Action::Create
             }
         }
