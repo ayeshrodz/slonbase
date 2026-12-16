@@ -109,7 +109,7 @@ pub(crate) async fn find_by_filter_in(
         request: &request,
         allow_hidden: true,
     };
-    let order = compile_sort(sort, &scope, &mut sql_params)
+    let (order, sql_params) = compile_sort(sort, &scope, &sql_params)
         .map_err(|e| ApiError::bad_request(format!("Invalid sort: {e}.")))?;
     let fields = visible_fields(c, true);
     let mut sql = format!(

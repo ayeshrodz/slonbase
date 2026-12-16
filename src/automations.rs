@@ -290,9 +290,8 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
                         request: &request,
                         allow_hidden: true,
                     };
-                    let mut params = crate::filter::Params::default();
-                    if let Err(err) =
-                        crate::filter::compile_sort(text(c, "sort"), &scope, &mut params)
+                    let params = crate::filter::Params::default();
+                    if let Err(err) = crate::filter::compile_sort(text(c, "sort"), &scope, &params)
                     {
                         errors.invalid("config.sort", format!("Invalid sort: {err}."));
                     }

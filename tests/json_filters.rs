@@ -316,5 +316,16 @@ async fn records_sort_by_json_and_relation_paths() {
         let (status, res) = request(&app, "GET", &list(sort), &[], None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{sort}: {res}");
     }
+
+    // the collections list sorts by paths too, though its fields have none
+    let uri = format!(
+        "/api/collections?filter={}&sort=-name",
+        encode("name = 'items' || name = 'people'")
+    );
+    let (status, res) = admin(&app, &token, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(names(&res), ["people", "items"]);
+    let (status, res) = admin(&app, &token, "GET", "/api/collections?sort=name.x", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     tdb.drop_db().await;
 }

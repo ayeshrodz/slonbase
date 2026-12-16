@@ -9,12 +9,15 @@ const MAX_SORT_FIELDS: usize = 8;
 /// pagination is stable even when the sorted values repeat.
 ///
 /// A dotted name (`meta.price`, `author.name`) sorts by a path, and may add parameters for the
-/// rules of the collections it goes through.
+/// rules of the collections it goes through. So the sort comes with the parameters of a query
+/// that uses it: `params` (the WHERE clause's) and its own. `params` is left as it is, for a
+/// count of the same rows, which must not get parameters it doesn't use.
 pub fn compile_sort(
     raw: &str,
     scope: &Scope,
-    params: &mut Params,
-) -> Result<Vec<String>, CompileError> {
+    params: &Params,
+) -> Result<(Vec<String>, Params), CompileError> {
+    let mut params = params.clone();
     let (collection, alias, allow_hidden) = (scope.collection, scope.alias, scope.allow_hidden);
     let mut items = Vec::new();
     let mut by_row = false;
@@ -40,7 +43,7 @@ pub fn compile_sort(
             }
             // (empty values first ascending, as PocketBase sorts them)
             _ if name.contains('.') => {
-                let value = sort_value(scope, params, name)?;
+                let value = sort_value(scope, &mut params, name)?;
                 format!("{value} {direction} NULLS {}", nulls(direction))
             }
             _ => {
@@ -71,7 +74,7 @@ pub fn compile_sort(
             crate::records::store::row_order(collection, alias)
         ));
     }
-    Ok(items)
+    Ok((items, params))
 }
 
 fn nulls(direction: &str) -> &'static str {
@@ -92,7 +95,7 @@ mod tests {
             request: &request,
             allow_hidden,
         };
-        compile_sort(raw, &scope, &mut Params::default())
+        compile_sort(raw, &scope, &Params::default()).map(|(order, _)| order)
     }
 
     #[test]
