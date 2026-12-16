@@ -231,6 +231,31 @@ async fn nearest_pages_go_past_the_index_candidates() {
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), 45, "{seen:?}");
+
+    // the same for hooks' $app.findRecordsByFilter
+    let core = app.core().unwrap();
+    let sort = "@nearest(embedding,[0,0,0])";
+    let params = Default::default();
+    let found = core
+        .find_records_by_filter("docs", "", sort, 15, 30, &params)
+        .await
+        .unwrap();
+    let found: Vec<_> = found.iter().map(|r| r["title"].clone()).collect();
+    assert_eq!(found.len(), 15, "{found:?}");
+
+    // in a transaction under way, the settings are gone after the query
+    let mut client = core.pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let setting = "SELECT current_setting('hnsw.iterative_scan')";
+    let none = slonbase::filter::Params::default();
+    let rows = slonbase::filter::sort::query_nearest(&tx, setting, &none)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].get::<_, String>(0), "strict_order");
+    let after = tx.query_one(setting, &[]).await.unwrap();
+    assert_eq!(after.get::<_, String>(0), "off");
+    tx.commit().await.unwrap();
+    drop(client);
     tdb.drop_db().await;
 }
 

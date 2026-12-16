@@ -113,6 +113,25 @@ pub const NEAREST_SCAN: &str = "DO $$ BEGIN \
     EXCEPTION WHEN OTHERS THEN NULL; END; \
     END $$";
 
+/// The rows of `sql` read with [`NEAREST_SCAN`]'s settings, on the client of a transaction
+/// under way (outside one, they would do nothing: begin one first). They are set in a
+/// savepoint rolled back after the query, which only reads, so that they don't outlast it.
+pub async fn query_nearest<C: crate::db::TextQuery>(
+    tx: &C,
+    sql: &str,
+    params: &super::Params,
+) -> Result<Vec<tokio_postgres::Row>, tokio_postgres::Error> {
+    use tokio_postgres::GenericClient as _;
+    tx.inner()
+        .batch_execute(&format!("SAVEPOINT nearest_scan; {NEAREST_SCAN}"))
+        .await?;
+    let rows = tx.query_text(sql, params).await;
+    tx.inner()
+        .batch_execute("ROLLBACK TO SAVEPOINT nearest_scan; RELEASE SAVEPOINT nearest_scan")
+        .await?;
+    rows
+}
+
 /// `@nearest(field,[...])`: the closest first (with `-`, the farthest), records without a
 /// vector last either way.
 fn nearest(
