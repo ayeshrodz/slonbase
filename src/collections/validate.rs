@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::constraints::MAX_CONSTRAINTS;
+use super::constraints::{ConstraintKind, MAX_CONSTRAINTS};
 use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
@@ -102,6 +102,11 @@ fn prepare_inner(
             "name",
             "The collection name must be unique (case insensitive).",
         );
+    } else if registry.all().iter().any(|other| {
+        other.id != c.id && exclusion_names(other).any(|n| n.eq_ignore_ascii_case(&c.name))
+    }) {
+        // an exclude constraint is an index of that name, in the tables' namespace
+        errors.invalid("name", "An exclude constraint has this name.");
     }
 
     if let Some(old) = old {
@@ -129,7 +134,7 @@ fn prepare_inner(
     prepare_fields(c, old, registry, &mut errors);
     validate_rules(c, registry, &mut errors);
     prepare_indexes(c, old, registry, &mut errors);
-    prepare_constraints(c, &mut errors);
+    prepare_constraints(c, registry, &mut errors);
     validate_auth_options(c, registry, &mut errors);
 
     errors
@@ -865,8 +870,13 @@ fn prepare_indexes(
                 || o.indexes.iter().any(|raw| {
                     Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(&index.name))
                 })
+                || exclusion_names(o).any(|name| name.eq_ignore_ascii_case(&index.name))
         });
-        if !names.insert(lower) || taken_elsewhere || index.name.eq_ignore_ascii_case(&c.name) {
+        if !names.insert(lower)
+            || taken_elsewhere
+            || index.name.eq_ignore_ascii_case(&c.name)
+            || exclusion_names(c).any(|name| name.eq_ignore_ascii_case(&index.name))
+        {
             errors.invalid(path, "The index name must be unique.");
             continue;
         }
@@ -913,7 +923,16 @@ fn prepare_indexes(
     }
 }
 
-fn prepare_constraints(c: &mut Collection, errors: &mut Errors) {
+/// The names of a collection's exclusion constraints. PostgreSQL builds an index of each, named
+/// after it, so they share one namespace with the schema's tables and indexes.
+fn exclusion_names(c: &Collection) -> impl Iterator<Item = &str> {
+    c.constraints
+        .iter()
+        .filter(|k| k.kind == ConstraintKind::Exclude)
+        .map(|k| k.name.as_str())
+}
+
+fn prepare_constraints(c: &mut Collection, registry: &Registry, errors: &mut Errors) {
     if c.constraints.is_empty() {
         return;
     }
@@ -937,9 +956,39 @@ fn prepare_constraints(c: &mut Collection, errors: &mut Errors) {
         }
         if !names.insert(constraint.name.to_lowercase()) {
             errors.invalid(&path, "Another constraint has this name.");
+        } else if constraint.kind == ConstraintKind::Exclude {
+            // (as index names: the system's own indexes start with one)
+            if constraint.name.starts_with('_') {
+                errors.invalid(
+                    &path,
+                    "Exclude constraint names must not start with an underscore.",
+                );
+            } else if exclusion_name_taken(c, registry, &constraint.name) {
+                errors.invalid(
+                    &path,
+                    "An exclude constraint's name must not be that of a collection, an index or \
+                     another collection's exclude constraint.",
+                );
+            }
         }
     }
     c.constraints = constraints;
+}
+
+/// Whether an exclusion constraint's name is a table's or an index's already (or will be one).
+fn exclusion_name_taken(c: &Collection, registry: &Registry, name: &str) -> bool {
+    let index_named = |o: &Collection| {
+        o.indexes
+            .iter()
+            .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
+    };
+    name.eq_ignore_ascii_case(&c.name)
+        || index_named(c)
+        || registry.all().iter().filter(|o| o.id != c.id).any(|o| {
+            o.name.eq_ignore_ascii_case(name)
+                || index_named(o)
+                || exclusion_names(o).any(|n| n.eq_ignore_ascii_case(name))
+        })
 }
 
 /// Checks an index item against the column it reads, and gives it the field's own name. What
@@ -1152,5 +1201,62 @@ mod tests {
         // another collection can't take the name
         let mut other = parse(json!({ "name": "POSTS" }));
         assert!(prepare(&mut other, None, &registry).contains("name"));
+    }
+
+    #[test]
+    fn exclusion_names_are_unique_in_the_schema() {
+        let rooms = |name: &str, constraint: &str, index: &str| {
+            parse(json!({
+                "name": name,
+                "fields": [
+                    { "name": "start", "type": "number" },
+                    { "name": "end", "type": "number" }
+                ],
+                "indexes": [format!("CREATE INDEX {index} ON {name} (start)")],
+                "constraints": [
+                    { "name": constraint, "type": "exclude", "overlap": ["start", "end"] },
+                    { "name": "ends_later", "type": "check", "expression": "end > start" }
+                ]
+            }))
+        };
+        let mut first = rooms("rooms_a", "one_booking", "idx_a");
+        assert!(prepare(&mut first, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![first.clone()]);
+
+        // PostgreSQL makes an index of the exclude constraint's name, so it can't be another
+        // collection's exclude constraint, index or table (check constraints are the table's own)
+        for (constraint, index) in [
+            ("ONE_BOOKING", "idx_b"),
+            ("idx_a", "idx_b"),
+            ("rooms_a", "idx_b"),
+            ("rooms_b", "idx_b"),
+            ("idx_b", "idx_b"),
+            ("_seq_x", "idx_b"),
+        ] {
+            let mut second = rooms("rooms_b", constraint, index);
+            let errors = prepare(&mut second, None, &registry);
+            assert!(errors.contains("constraints.0"), "{constraint}: {errors:?}");
+            assert!(
+                !errors.contains("constraints.1"),
+                "{constraint}: {errors:?}"
+            );
+        }
+        // nor can an index take an exclude constraint's name
+        let mut second = rooms("rooms_b", "other_booking", "one_booking");
+        let errors = prepare(&mut second, None, &registry);
+        assert_eq!(paths(&errors), ["indexes.0"], "{errors:?}");
+        let mut second = rooms("rooms_b", "other_booking", "other_booking");
+        assert!(prepare(&mut second, None, &registry).contains("indexes.0"));
+
+        // nor a collection
+        let mut second = rooms("one_booking", "other_booking", "idx_b");
+        assert_eq!(paths(&prepare(&mut second, None, &registry)), ["name"]);
+
+        let mut second = rooms("rooms_b", "other_booking", "idx_b");
+        assert!(prepare(&mut second, None, &registry).is_empty());
+        // and the collection keeps its own names on update
+        let mut renamed = first.clone();
+        renamed.name = "rooms_c".into();
+        assert!(prepare(&mut renamed, Some(&first), &registry).is_empty());
     }
 }

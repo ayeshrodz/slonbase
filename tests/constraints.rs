@@ -207,6 +207,38 @@ async fn constraints_change_with_the_collection() {
     tdb.drop_db().await;
 }
 
+#[tokio::test]
+async fn exclusion_names_are_unique_across_collections() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    extension(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(bookings(both())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // the exclude constraint's index would clash: refused as invalid, not as a failed build
+    let mut copy = bookings(both());
+    copy["name"] = json!("bookings_copy");
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(copy.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["constraints"]["1"].is_object(), "{res}");
+    assert!(res["data"]["constraints"]["0"].is_null(), "{res}");
+
+    // a check constraint is the table's own
+    copy["constraints"] = json!([both()[0]]);
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(copy)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.drop_db().await;
+}
+
 async fn res_id(app: &Arc<App>, token: &str) -> String {
     let (_, res) = admin(app, token, "GET", "/api/collections/bookings/records", None).await;
     res["items"][0]["id"].as_str().unwrap().to_string()
