@@ -667,16 +667,17 @@ impl Field {
         }
     }
 
-    /// The PostgreSQL column definition (without the name).
     /// Whether the field ignores case (see [`TextOptions::case_insensitive`]).
     pub fn is_case_insensitive(&self) -> bool {
         matches!(&self.kind, FieldKind::Text(o) if o.case_insensitive)
     }
 
+    /// The PostgreSQL column definition (without the name).
     pub fn column_type(&self) -> &'static str {
         if self.is_primary_key() {
             return "TEXT PRIMARY KEY";
         }
+        // (the collation is spelled out to keep this `&'static str`: it is CASE_COLLATION)
         if self.is_case_insensitive() {
             return "TEXT COLLATE _slonbase.case_insensitive NOT NULL DEFAULT ''";
         }
@@ -912,5 +913,15 @@ mod tests {
             "name": "x", "type": "nope"
         }));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn case_insensitive_columns_use_the_collation() {
+        let field: Field = serde_json::from_value(json!({
+            "name": "handle", "type": "text", "caseInsensitive": true
+        }))
+        .unwrap();
+        let collation = format!(" COLLATE {CASE_COLLATION} ");
+        assert!(field.column_type().contains(&collation));
     }
 }

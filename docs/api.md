@@ -230,7 +230,12 @@ case-insensitive field isn't used by it. PostgreSQL must be built with ICU (its 
 and images are).
 
 Turning the option on rewrites the column and rebuilds its indexes; it is refused while a unique
-index covers values that differ only in case.
+index covers values that differ only in case. The id and an auth collection's `tokenKey` can't
+ignore case.
+
+The option is on `text` fields only. An `email` field compares as it is, so a unique index meant
+to ignore case uses `lower(field)` or `COLLATE NOCASE` (see [Indexes](#indexes)); an auth
+collection's own `email` already has one.
 
 ### Indexes
 
@@ -263,7 +268,9 @@ needs it there too). Only `btree` indexes can be unique.
 
 A unique index with `COLLATE NOCASE` refuses values that differ only in case, and an identity
 field with one signs in with any case, as in PocketBase. (slonbase folds every letter's case;
-PocketBase folds ASCII only.)
+PocketBase folds ASCII only.) A partial index does this only when its condition is
+`field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
+case, so the identity is matched exactly.
 
 Indexes are built when the collection is saved, and writes to it wait until they are.
 
