@@ -338,3 +338,32 @@ async fn a_group_called_count_needs_another_name() {
     );
     tdb.drop_db().await;
 }
+
+/// Default names longer than PostgreSQL keeps of an identifier stay apart.
+#[tokio::test]
+async fn long_default_names_stay_apart() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // `sum_` makes each 64 bytes, and they differ only in their last byte
+    let (a, b) = (
+        format!("{}a", "n".repeat(59)),
+        format!("{}b", "n".repeat(59)),
+    );
+    let fields = json!([{ "name": a, "type": "number" }, { "name": b, "type": "number" }]);
+    let body = json!({ "name": "orders", "fields": fields });
+    admin(&app, &token, "/api/collections", body).await;
+    let body = json!({ a.as_str(): 1, b.as_str(): 2 });
+    admin(&app, &token, "/api/collections/orders/records", body).await;
+
+    let (sum_a, sum_b) = (format!("sum_{a}"), format!("sum_{b}"));
+    let query = format!("sum({a}), sum({b})");
+    let sort = format!("-{sum_b}");
+    let query = [("aggregate", query.as_str()), ("sort", sort.as_str())];
+    assert_eq!(
+        items(&app, &token, &query).await,
+        json!([{ sum_a: 1, sum_b: 2 }])
+    );
+    tdb.drop_db().await;
+}

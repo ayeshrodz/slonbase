@@ -247,16 +247,26 @@ fn value_column(c: &Collection, item: &str, superuser: bool) -> Result<Column, S
     })
 }
 
+/// The name of the `i`th column in the query: a requested name can be longer than PostgreSQL
+/// keeps of an identifier, and two such names could end up the same.
+fn alias(i: usize) -> String {
+    format!("__a.c{i}")
+}
+
 /// The `ORDER BY` of the answer: the `sort` parameter's names, else the groups.
 fn order_terms(sort: &str, columns: &[Column], groups: usize) -> Result<Vec<String>, String> {
-    let by = |column: &Column, descending: bool| {
-        let collate = if column.collate { " COLLATE \"C\"" } else { "" };
+    let by = |i: usize, descending: bool| {
+        let collate = if columns[i].collate {
+            " COLLATE \"C\""
+        } else {
+            ""
+        };
         let direction = if descending {
             "DESC NULLS LAST"
         } else {
             "ASC NULLS FIRST"
         };
-        format!("__a.{}{collate} {direction}", quote_ident(&column.name))
+        format!("{}{collate} {direction}", alias(i))
     };
     let mut terms = Vec::new();
     for item in split_items(sort) {
@@ -264,14 +274,14 @@ fn order_terms(sort: &str, columns: &[Column], groups: usize) -> Result<Vec<Stri
             Some(name) => (name, true),
             None => (item.strip_prefix('+').unwrap_or(item), false),
         };
-        let column = columns
+        let i = columns
             .iter()
-            .find(|c| c.name == name)
+            .position(|c| c.name == name)
             .ok_or_else(|| format!("{name:?} isn't a column of the answer."))?;
-        terms.push(by(column, descending));
+        terms.push(by(i, descending));
     }
     // then by the groups, so that pages don't overlap
-    terms.extend(columns[..groups].iter().map(|column| by(column, false)));
+    terms.extend((0..groups).map(|i| by(i, false)));
     Ok(terms)
 }
 
@@ -350,12 +360,14 @@ pub async fn aggregate(
 
     let inner: Vec<String> = columns
         .iter()
-        .map(|c| format!("{} AS {}", c.sql, quote_ident(&c.name)))
+        .enumerate()
+        .map(|(i, c)| format!("{} AS c{i}", c.sql))
         .collect();
     let outer: Vec<String> = columns
         .iter()
-        .map(|c| {
-            let column = format!("__a.{}", quote_ident(&c.name));
+        .enumerate()
+        .map(|(i, c)| {
+            let column = alias(i);
             match c.output {
                 Output::Plain => format!("to_jsonb({column})"),
                 Output::Exact => format!("to_jsonb({column}::text)"),
