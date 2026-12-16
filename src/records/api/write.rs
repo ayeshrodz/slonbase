@@ -32,6 +32,57 @@ pub(super) fn check_password_confirm(
     }
 }
 
+/// Whether a write of `c` may hash a password: `body` sets one, or a hook that runs inside the
+/// write may set one: the model hook (`on_record_create` or `on_record_update`), and the request
+/// hook too when it runs inside the write's transaction (a batch, an upsert). It is known
+/// before the write takes its connection, so a hook that may set a password counts as one that
+/// does.
+pub(crate) fn may_set_password(
+    core: &Core,
+    c: &Collection,
+    body: &Map<String, Value>,
+    is_create: bool,
+    request_hook_inside: bool,
+) -> bool {
+    if values::sets_password(c, body) {
+        return true;
+    }
+    if !c
+        .fields
+        .iter()
+        .any(|f| matches!(f.kind, FieldKind::Password(_)))
+    {
+        return false;
+    }
+    let hooks = &core.hooks;
+    let (model, request) = if is_create {
+        (
+            hooks.on_record_create.has_handlers(Some(c)),
+            hooks.on_record_create_request.has_handlers(Some(c)),
+        )
+    } else {
+        (
+            hooks.on_record_update.has_handlers(Some(c)),
+            hooks.on_record_update_request.has_handlers(Some(c)),
+        )
+    };
+    model || (request_hook_inside && request)
+}
+
+/// A turn to write a password, when the write may hash one (see [`may_set_password`]): taken
+/// before any connection, and kept until the write is committed (see `Core::password_writes`).
+/// Writes made from inside another one (by a hook) don't ask for one, as they already hold a
+/// connection.
+pub(crate) async fn password_turn(
+    core: &Core,
+    may_set_password: bool,
+) -> Option<tokio::sync::SemaphorePermit<'_>> {
+    if !may_set_password {
+        return None;
+    }
+    core.password_writes.acquire().await.ok()
+}
+
 /// Hashes the changed passwords into `values` and rotates the token key when needed.
 pub(super) async fn apply_secrets(
     c: &Collection,

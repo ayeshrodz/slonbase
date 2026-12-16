@@ -2,6 +2,8 @@
 //! `GET /api/collections/{collection}/records/{id}`.
 
 use super::*;
+use crate::filter::{SortKey, sort_keys};
+use crate::records::cursor::Keyset;
 
 /// `GET /api/collections/{collection}/records`
 pub async fn list(
@@ -20,36 +22,77 @@ pub async fn list(
     let Listing {
         page,
         per_page,
-        mut params,
+        params,
         where_sql,
+        filter,
     } = listing(&c, &query, &auth, &request)?;
     let skip_total = query
         .get("skipTotal")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
     let offset = (page - 1).saturating_mul(per_page);
 
-    let order = compile_sort(
-        query.get("sort").map(String::as_str).unwrap_or_default(),
-        &c,
-        ALIAS,
-        superuser,
+    // the count only uses the WHERE parameters (unused ones would fail to prepare)
+    let count_params = params;
+    let sort = query.get("sort").map(String::as_str).unwrap_or_default();
+    let (order, mut params) = sort_keys(
+        sort,
+        &Scope {
+            collection: &c,
+            alias: ALIAS,
+            request: &request,
+            allow_hidden: superuser,
+        },
+        &count_params,
+        filter.as_ref(),
     )
     .map_err(|e| ApiError::bad_request(format!("Invalid sort parameter: {e}.")))?;
 
-    // the count only uses the WHERE parameters (unused ones would fail to prepare)
-    let count_params = params.clone();
     let email_visible = email_visible_sql(&c, &auth, &request, &mut params)?;
 
     let fields = visible_fields(&c, superuser);
     let table = table_ref(&c.name);
+    let mut select = output_select(&fields, &email_visible);
+    let order_by: Vec<String> = order.iter().map(SortKey::order_by).collect();
+    // with `cursor`, a page starts after the record the last one ended with, and one row
+    // more than it holds says whether there is another
+    let keyset = match query.get("cursor") {
+        Some(raw) => Some(Keyset::new(
+            &core.auth_secret(),
+            &c,
+            &auth,
+            sort,
+            &order,
+            raw,
+        )?),
+        None => None,
+    };
+    let order_by = order_by.join(", ");
+    let mut items_where = where_sql.clone();
+    // the records a second query takes when the first one's run out (see `After::nulls`)
+    let mut tail = None;
+    if let Some(keyset) = &keyset {
+        select = format!("{select}, {}", keyset.select());
+        let tail_params = params.clone();
+        if let Some(after) = keyset.after(&mut params) {
+            items_where = format!("{where_sql} AND {}", after.condition);
+            tail = after.nulls.map(|nulls| (nulls, tail_params));
+        }
+    }
+    // a page of the records `condition` matches (the tail query's too)
+    let items_query = |condition: &str, limit: &str| {
+        format!(
+            "SELECT {select} FROM {table} {ALIAS} WHERE {condition} ORDER BY {order_by} LIMIT {limit}::bigint"
+        )
+    };
     // as parameters, so every page shares one prepared statement
-    let limit = params.push(per_page.to_string());
-    let skip = params.push(offset.to_string());
+    let limit = params.push((per_page + i64::from(keyset.is_some())).to_string());
+    let skip = params.push(if keyset.is_some() { 0 } else { offset }.to_string());
     let items_sql = format!(
-        "SELECT {} FROM {table} {ALIAS} WHERE {where_sql} ORDER BY {} LIMIT {limit}::bigint OFFSET {skip}::bigint",
-        output_select(&fields, &email_visible),
-        order.join(", ")
+        "{} OFFSET {skip}::bigint",
+        items_query(&items_where, &limit)
     );
+    // (a cursor's pages have no number)
+    let page = if keyset.is_some() { 1 } else { page };
     let count_sql = format!("SELECT count(*) FROM {table} {ALIAS} WHERE {where_sql}");
     // a total counted before, while no data changed (see `count_cache`)
     let registry = core.registry();
@@ -110,7 +153,32 @@ pub async fn list(
         None => cached.unwrap_or_default(),
     };
 
+    let mut rows = rows;
+    if let Some((nulls, mut tail_params)) = tail {
+        let wanted = per_page + 1 - rows.len() as i64;
+        if wanted > 0 {
+            let limit = tail_params.push(wanted.to_string());
+            let sql = items_query(&format!("{where_sql} AND {nulls}"), &limit);
+            rows.extend(
+                client
+                    .query_text(&sql, &tail_params)
+                    .await
+                    .map_err(db_error)?,
+            );
+        }
+    }
     drop(client);
+    let next_cursor = match &keyset {
+        Some(keyset) => {
+            let more = rows.len() as i64 > per_page;
+            rows.truncate(per_page as usize);
+            Some(match rows.last() {
+                Some(last) if more => keyset.next(last).map_err(ApiError::internal)?,
+                _ => String::new(),
+            })
+        }
+        None => None,
+    };
     let total_pages = if total < 0 {
         -1
     } else {
@@ -131,6 +199,7 @@ pub async fn list(
             per_page,
             total_items: total,
             total_pages,
+            cursor: next_cursor,
             items,
         })
         .into_response());
@@ -188,6 +257,7 @@ pub async fn list(
         per_page: e.per_page,
         total_items: e.total_items,
         total_pages: e.total_pages,
+        cursor: next_cursor,
         items,
     })
     .into_response();
@@ -205,6 +275,10 @@ pub(super) struct ListPage<T> {
     per_page: i64,
     total_items: i64,
     total_pages: i64,
+    /// What `cursor` asks for the next page with, `""` on the last; only for a request
+    /// that has `cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
     items: Vec<T>,
 }
 
