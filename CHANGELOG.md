@@ -12,8 +12,6 @@ changes, listed in its **Upgrading** section.
 
 - **Time-ordered ids (#348).** A text field with `autogenerate: "uuidv7"` fills empty values
   with UUIDv7, so ids sort by creation.
-- **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
-  sorted and kept unique without regard to case, by PostgreSQL itself.
 - **Cursor pagination (#339).** A record list asked with `?cursor=` answers with a `cursor` for
   the next page, which starts after the last record rather than after a number of rows. Deep
   pages stay fast and don't shift while records are added. `page` works as before.
@@ -38,6 +36,8 @@ changes, listed in its **Upgrading** section.
   with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
   only `field != ''`) signs in with any case. JSON paths in filters are now written into the
   SQL, so that such an index serves them.
+- **Case-insensitive text fields (#349).** A text field with `caseInsensitive` is compared,
+  sorted and kept unique without regard to case, by PostgreSQL itself.
 
 ### Changed
 
