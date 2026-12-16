@@ -202,10 +202,9 @@ async fn rebuild_view(
     let missing = view.indexes.iter().find_map(|raw| {
         let index = super::indexes::Index::parse(raw).ok()?;
         index
-            .columns
-            .into_iter()
-            .find(|column| !fields.iter().any(|f| f.name == column.name))
-            .map(|column| column.name)
+            .fields()
+            .find(|column| !fields.iter().any(|f| f.name == *column))
+            .map(str::to_string)
     });
     if let Some(column) = missing {
         return Err(WriteError::Conflict(format!(

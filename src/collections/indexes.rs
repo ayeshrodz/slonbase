@@ -263,6 +263,23 @@ impl Index {
         format!(" WHERE {}", parts.join(" "))
     }
 
+    /// The columns the index reads: in its key, in `INCLUDE` and in its condition.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        let predicate = self
+            .predicate
+            .iter()
+            .flatten()
+            .filter_map(|token| match token {
+                Pred::Column(name) => Some(name.as_str()),
+                _ => None,
+            });
+        self.columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .chain(self.include.iter().map(String::as_str))
+            .chain(predicate)
+    }
+
     /// The PostgreSQL statement.
     pub fn to_postgres_sql(&self, table_ref: &str) -> String {
         let columns: Vec<String> = self
@@ -853,6 +870,18 @@ mod tests {
         assert_eq!(
             idx.to_postgres_sql("p"),
             "CREATE INDEX \"idx\" ON p (\"title\") WHERE ( \"published\" = TRUE OR \"views\" >= 10.5 ) AND NOT \"deleted\" IS NOT NULL AND \"note\" = 'it''s; fine'"
+        );
+    }
+
+    #[test]
+    fn the_fields_an_index_reads() {
+        let index = Index::parse(
+            "CREATE INDEX i ON posts (lower(a), b) INCLUDE (c) WHERE d > 0 AND e = 'f'",
+        )
+        .unwrap();
+        assert_eq!(
+            index.fields().collect::<Vec<_>>(),
+            ["a", "b", "c", "d", "e"]
         );
     }
 }

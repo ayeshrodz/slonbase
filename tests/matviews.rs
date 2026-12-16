@@ -282,25 +282,34 @@ async fn an_index_on_a_field_the_view_loses() {
         "viewQuery": "SELECT id, shop, amount FROM sales",
     });
     post(&app, &token, "/api/collections", body).await;
-    let body = json!({
-        "name": "copy",
-        "type": "view",
-        "materialized": true,
-        "viewQuery": "SELECT p.* FROM plain p",
-        "indexes": ["CREATE INDEX i_amount ON copy (amount)"],
-    });
-    post(&app, &token, "/api/collections", body).await;
+    // the field in the key, in INCLUDE, and in the condition of a partial index
+    for index in [
+        "CREATE INDEX i_amount ON copy (amount)",
+        "CREATE INDEX i_amount ON copy (shop) INCLUDE (amount)",
+        "CREATE INDEX i_amount ON copy (shop) WHERE amount > 0",
+    ] {
+        let body = json!({
+            "name": "copy",
+            "type": "view",
+            "materialized": true,
+            "viewQuery": "SELECT p.* FROM plain p",
+            "indexes": [index],
+        });
+        post(&app, &token, "/api/collections", body).await;
 
-    // the view it reads renames the field: its query still works, but not the index
-    let body = json!({ "viewQuery": "SELECT id, shop, amount AS price FROM sales" });
-    let uri = "/api/collections/plain";
-    let (status, res) = admin(&app, &token, "PATCH", uri, Some(body)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
-    let message =
-        res["message"].as_str().unwrap_or_default().to_string() + &res["data"].to_string();
-    assert!(
-        message.contains("copy") && message.contains("amount"),
-        "{res}"
-    );
+        // the view it reads renames the field: its query still works, but not the index
+        let body = json!({ "viewQuery": "SELECT id, shop, amount AS price FROM sales" });
+        let uri = "/api/collections/plain";
+        let (status, res) = admin(&app, &token, "PATCH", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{index}: {res}");
+        let message =
+            res["message"].as_str().unwrap_or_default().to_string() + &res["data"].to_string();
+        assert!(
+            message.contains("copy") && message.contains("amount"),
+            "{index}: {res}"
+        );
+        let (status, res) = admin(&app, &token, "DELETE", "/api/collections/copy", None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    }
     tdb.drop_db().await;
 }
