@@ -261,10 +261,10 @@ so they hold for the API, hooks, batches, imports and SQL alike:
 - **`exclude`**: refuses two records with the same `equal` fields whose ranges overlap, from the
   first `overlap` field up to, not including, the second (two dates or two numbers), as for
   bookings. A record with an empty start or end date, or an empty `equal` text field, isn't
-  compared. Numbers are never empty: an unset one is 0, and a range from 5 to an unset end is
-  refused as ending before it starts. With `equal` fields it needs PostgreSQL's `btree_gist`
-  extension: run `CREATE EXTENSION btree_gist` in the database first (and where a backup is
-  restored).
+  compared, and a `caseInsensitive` text field is the same in any case. Numbers are never empty: an
+  unset one is 0, and a range from 5 to an unset end is refused as ending before it starts. With
+  `equal` fields it needs PostgreSQL's `btree_gist` extension: run `CREATE EXTENSION btree_gist` in
+  the database first (and where a backup is restored).
 
 A name is 1 to 60 letters, digits or `_`, unique within the collection, and a collection has at
 most 16 constraints. PostgreSQL builds an index for an exclude constraint, named after it, so its
