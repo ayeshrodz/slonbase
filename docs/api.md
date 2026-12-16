@@ -360,6 +360,15 @@ Filters and rules share one small expression language:
   up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25`;
+- `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.
+  `jsonContains(meta, '{"tags":["new"]}') = true` or `jsonContains(tags, '["a","b"]') = true`.
+  The `json*()` functions take a JSON or multi-valued field of the record itself, or a path in
+  a JSON field (`meta.tags`), not a relation path such as `author.meta`;
+- `jsonPath(field, path)`: the [SQL/JSON path](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-SQLJSON-PATH)
+  finds something, e.g. `jsonPath(meta, '$.sizes[*] ? (@ > 40)') = true` (`like_regex` only in
+  rules and for superusers);
+- `jsonType(field)`: `object`, `array`, `string`, `number`, `boolean` or `null`, or empty when
+  there is nothing at the path, e.g. `jsonType(meta.tags) = 'array'`;
 - `strftime(format, [time, modifiers...])`, which formats a date as
   [SQLite's strftime](https://sqlite.org/lang_datefunc.html) does, with its format codes and
   modifiers, e.g. `strftime('%Y-%m', created) = '2026-01'` or
@@ -369,6 +378,11 @@ Filters and rules share one small expression language:
 
 A rule of `null` allows superusers only, and `""` allows anyone. Filters are compiled to
 parameterized SQL, so PostgreSQL's planner and your indexes do the work.
+
+**Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
+It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
+relation path to one value (`author.name`, seen through the related collection's list rule as in
+a filter). Records with nothing at the path come first ascending.
 
 **Expand** loads related records into each record's `expand` key. It follows relation fields
 (`expand=author.org,editors`) and back-relations (`expand=comments_via_post`), up to 6 levels,
