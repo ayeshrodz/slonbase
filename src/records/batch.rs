@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -43,23 +43,23 @@ pub(crate) fn body_limit(settings: &crate::settings::Batch) -> u64 {
     }
 }
 
-enum Action {
+pub(super) enum Action {
     Create,
     Upsert,
     Update(String),
     Delete(String),
 }
 
-struct SubRequest {
-    method: Method,
-    collection: Arc<Collection>,
-    action: Action,
-    query: HashMap<String, String>,
-    headers: HeaderMap,
-    body: Map<String, Value>,
-    uploads: Vec<Upload>,
+pub(super) struct SubRequest {
+    pub(super) method: Method,
+    pub(super) collection: Arc<Collection>,
+    pub(super) action: Action,
+    pub(super) query: HashMap<String, String>,
+    pub(super) headers: HeaderMap,
+    pub(super) body: Map<String, Value>,
+    pub(super) uploads: Vec<Upload>,
     /// `batch` for a batch's requests, `default` for an upsert on its own.
-    context: RequestContext,
+    pub(super) context: RequestContext,
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -419,7 +419,7 @@ async fn run_batch(
 
 /// Runs requests in one transaction: all of them apply, or none does. An error says which
 /// request it is of, if it is of one.
-async fn transact(
+pub(super) async fn transact(
     core: &Arc<Core>,
     registry: &Arc<Registry>,
     auth: &RequestAuth,
@@ -510,52 +510,11 @@ async fn transact(
         .map_err(|e| Box::new((failed, e)))
 }
 
-/// `PUT /api/collections/{collection}/records`: a batch's upsert on its own.
-pub async fn upsert(
-    State(app): State<Arc<App>>,
-    Path(collection): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
-    method: Method,
-    headers: HeaderMap,
-    auth: RequestAuth,
-    mut input: RecordBody,
-) -> Result<Response, ApiError> {
-    let core = app.core()?;
-    let registry = core.registry();
-    let c = super::api::find_collection(&registry, &collection)?;
-    input.normalize_form_values(&c);
-    let RecordBody {
-        data,
-        uploads,
-        _budget,
-        ..
-    } = input;
-    let request = SubRequest {
-        method,
-        collection: c,
-        action: Action::Upsert,
-        query,
-        headers,
-        body: data,
-        uploads,
-        context: RequestContext::Default,
-    };
-    let done = transact(&core, &registry, &auth, vec![request], false, None)
-        .await
-        .map_err(|failed| failed.1)?;
-    let Some(Done { query, event, .. }) = done.into_iter().next() else {
-        return Err(ApiError::internal(anyhow::anyhow!(
-            "the upsert did nothing"
-        )));
-    };
-    super::api::record_response(&core, event, &query, true).await
-}
-
 /// A request of the batch that went through.
-struct Done {
-    query: HashMap<String, String>,
-    event: RecordRequestEvent,
-    deleted: bool,
+pub(super) struct Done {
+    pub(super) query: HashMap<String, String>,
+    pub(super) event: RecordRequestEvent,
+    pub(super) deleted: bool,
 }
 
 /// Runs one request of the batch: its request hooks, with the write (their `next`) in the

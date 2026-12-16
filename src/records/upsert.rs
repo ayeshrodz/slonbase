@@ -1,16 +1,27 @@
-//! What an upsert matches on: the record's `id`, or with `?onConflict=` the fields of a
-//! unique index (`sku`, `email`, `externalId`).
+//! Upserts (`PUT /api/collections/{collection}/records`, on their own or in a batch) and what
+//! they match on: the record's `id`, or with `?onConflict=` the fields of a unique index
+//! (`sku`, `email`, `externalId`).
 //!
 //! The record found by them is updated, and one is created when there is none, as an update or
 //! a create request would: their rules, hooks and events. An upsert by key holds a
 //! transaction lock on the key, so two of the same key don't both create.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method};
+use axum::response::Response;
 use serde_json::{Map, Value};
 
+use super::batch::{Action, Done, SubRequest, transact};
+use super::files::RecordBody;
+use crate::app::App;
+use crate::auth::RequestAuth;
 use crate::collections::indexes::{Expression, Index, Pred};
 use crate::collections::model::{Collection, Field, Storage};
 use crate::error::ApiError;
-use crate::filter::{Params, quote_ident};
+use crate::filter::{Params, RequestContext, quote_ident};
 
 /// The first of the two numbers of an upsert's advisory lock ("upsr").
 const LOCK_SPACE: i32 = 0x7570_7372;
@@ -28,8 +39,45 @@ pub struct KeyValues {
     params: Params,
 }
 
-fn refused(message: impl Into<String>) -> ApiError {
-    ApiError::bad_request(message)
+/// `PUT /api/collections/{collection}/records`: a batch's upsert on its own.
+pub async fn upsert(
+    State(app): State<Arc<App>>,
+    Path(collection): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    mut input: RecordBody,
+) -> Result<Response, ApiError> {
+    let core = app.core()?;
+    let registry = core.registry();
+    let c = super::api::find_collection(&registry, &collection)?;
+    input.normalize_form_values(&c);
+    let RecordBody {
+        data,
+        uploads,
+        _budget,
+        ..
+    } = input;
+    let request = SubRequest {
+        method,
+        collection: c,
+        action: Action::Upsert,
+        query,
+        headers,
+        body: data,
+        uploads,
+        context: RequestContext::Default,
+    };
+    let done = transact(&core, &registry, &auth, vec![request], false, None)
+        .await
+        .map_err(|failed| failed.1)?;
+    let Some(Done { query, event, .. }) = done.into_iter().next() else {
+        return Err(ApiError::internal(anyhow::anyhow!(
+            "the upsert did nothing"
+        )));
+    };
+    super::api::record_response(&core, event, &query, true).await
 }
 
 impl<'a> ConflictKey<'a> {
@@ -42,7 +90,9 @@ impl<'a> ConflictKey<'a> {
                 .filter(|f| !f.is_secret() && (!f.hidden || superuser))
                 .filter(|f| matches!(f.storage(), Storage::Text | Storage::Number))
                 .ok_or_else(|| {
-                    refused(format!("onConflict: {name:?} isn't a field to match on."))
+                    ApiError::bad_request(format!(
+                        "onConflict: {name:?} isn't a field to match on."
+                    ))
                 })?;
             if !fields.iter().any(|f| f.name == field.name) {
                 fields.push(field);
@@ -61,7 +111,7 @@ impl<'a> ConflictKey<'a> {
             .find_map(|index| covered(&index, &fields))
             .map(|fields| Self { fields })
             .ok_or_else(|| {
-                refused(format!(
+                ApiError::bad_request(format!(
                     "onConflict: {raw:?} needs a unique index on exactly those fields."
                 ))
             })
@@ -86,7 +136,7 @@ impl<'a> ConflictKey<'a> {
                 _ => None,
             }
             .ok_or_else(|| {
-                refused(format!(
+                ApiError::bad_request(format!(
                     "onConflict: the body needs a value for {:?}.",
                     field.name
                 ))
