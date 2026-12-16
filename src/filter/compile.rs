@@ -10,6 +10,8 @@
 //! behaves like a single empty string.
 
 use std::collections::HashMap;
+use std::iter::Peekable;
+use std::str::Chars;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use serde_json::Value;
@@ -517,7 +519,7 @@ impl Compiler<'_, '_> {
         };
         let target = self.json_arg(target, "jsonPath")?;
         // a client's regular expression could keep the database busy
-        if !self.scope.allow_hidden && path.contains("like_regex") {
+        if !self.scope.allow_hidden && uses_like_regex(path) {
             return fail("jsonPath() can't use like_regex in a request's filter");
         }
         let path = self.params.push(path.clone());
@@ -1725,6 +1727,48 @@ fn condition(sql: String) -> Val {
         ty: Ty::Bool,
         nullable: true,
     }
+}
+
+/// Whether a SQL/JSON path may use `like_regex`. PostgreSQL reads the keyword in any case and
+/// with escapes in it (`like\u005fregex`), so the path is read the same way first; a string
+/// that only mentions the word counts too.
+fn uses_like_regex(path: &str) -> bool {
+    let mut plain = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            plain.push(c.to_ascii_lowercase());
+            continue;
+        }
+        let decoded = match chars.next() {
+            Some('u') if chars.next_if_eq(&'{').is_some() => {
+                let c = hex_char(&mut chars, 6);
+                chars.next_if_eq(&'}');
+                c
+            }
+            Some('u') => hex_char(&mut chars, 4),
+            Some('x') => hex_char(&mut chars, 2),
+            Some('b' | 'f' | 'n' | 'r' | 't' | 'v') => Some(' '),
+            other => other,
+        };
+        if let Some(c) = decoded {
+            plain.push(c.to_ascii_lowercase());
+        }
+    }
+    plain.contains("like_regex")
+}
+
+/// The character written with up to `len` hex digits, as in an escape.
+fn hex_char(chars: &mut Peekable<Chars>, len: usize) -> Option<char> {
+    let mut digits = String::new();
+    while digits.len() < len
+        && let Some(d) = chars.next_if(char::is_ascii_hexdigit)
+    {
+        digits.push(d);
+    }
+    u32::from_str_radix(&digits, 16)
+        .ok()
+        .and_then(char::from_u32)
 }
 
 fn text_or_null(value: Option<&String>) -> Val {

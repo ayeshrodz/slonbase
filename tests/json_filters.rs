@@ -180,11 +180,27 @@ async fn bad_json_functions_are_refused() {
         "jsonPath(meta, '$.a ?? (') = true",
         "jsonPath(meta, '@.a') = true",
         "jsonPath(meta, '$other') = true",
-        "jsonPath(meta, '$.a ? (@ like_regex \"x\")') = true",
     ] {
         let uri = format!("/api/collections/items/records?filter={}", encode(filter));
         let (status, res) = request(&app, "GET", &uri, &[], None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {res}");
+    }
+    // a client's regular expression, however the keyword is spelled
+    for keyword in [
+        "like_regex",
+        "LIKE_REGEX",
+        "Like_Regex",
+        r"like\u005Fregex",
+        r"like\u{5f}regex",
+        r"like\x5fregex",
+        r"like\_regex",
+        r"\u006cike_regex",
+    ] {
+        let filter = format!("jsonPath(meta, '$.tags[*] ? (@ {keyword} \"^y\")') = true");
+        let uri = format!("/api/collections/items/records?filter={}", encode(&filter));
+        let (status, res) = request(&app, "GET", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {res}");
+        assert!(res.to_string().contains("like_regex"), "{filter}: {res}");
     }
 
     // a rule with a path PostgreSQL can't read isn't saved; a regular expression may be
