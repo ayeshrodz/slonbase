@@ -228,6 +228,7 @@ const TABS = (c, locked) =>
   ].filter(Boolean);
 
 function CollectionSettings({ draft, setDraft, collection }) {
+  const [refreshing, setRefreshing] = useState(false);
   const remove = async () => {
     const ok = await confirmDialog({
       title: `Delete “${collection.name}”?`,
@@ -263,11 +264,15 @@ function CollectionSettings({ draft, setDraft, collection }) {
     }
   };
   const refreshView = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
     try {
       await api.post(`/api/collections/${enc(collection.id)}/refresh`);
       toast("The view has been refreshed.");
     } catch (err) {
       toast.error(err);
+    } finally {
+      setRefreshing(false);
     }
   };
   const duplicate = async () => {
@@ -310,7 +315,7 @@ function CollectionSettings({ draft, setDraft, collection }) {
           <${Field} label="Refresh schedule" help="A cron expression, e.g. */15 * * * *. Empty: only when you ask.">
             <${Input} class="mono" value=${draft.refreshCron || ""} onInput=${(v) => setDraft({ ...draft, refreshCron: v })} placeholder="@hourly" />
           </${Field}>
-          ${collection.materialized && html`<${Button} icon="refresh" onClick=${refreshView}>Refresh now</${Button}>`}
+          ${collection.materialized && html`<${Button} icon="refresh" loading=${refreshing} onClick=${refreshView}>Refresh now</${Button}>`}
         </div>`}
       </div>
     </div>`}
