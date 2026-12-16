@@ -1063,10 +1063,9 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     }
 
     let restored = store::load_with(&tx, core.secrets_key()).await?;
-    let mut create_order: Vec<_> = restored.all().iter().collect();
-    create_order.sort_by_key(|c| c.is_view());
+    let (views, tables): (Vec<_>, Vec<_>) = restored.all().iter().partition(|c| c.is_view());
     // a view's query becomes SQL as it is: it must pass the check the API applies
-    for c in create_order.iter().filter(|c| c.is_view()) {
+    for c in &views {
         if let Err(err) =
             crate::collections::view::check_query(c.view_query.as_deref().unwrap_or_default())
         {
@@ -1077,7 +1076,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
             .into());
         }
     }
-    for c in &create_order {
+    for c in tables {
         for statement in schema::create(c) {
             tx.batch_execute(&statement).await?;
         }
@@ -1104,11 +1103,13 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     for c in restored.all() {
         crate::collections::time_series::upkeep(&tx, c, false).await?;
     }
-    // materialized views were made over empty tables
-    for c in create_order.iter().filter(|c| c.materialized) {
-        tx.batch_execute(&format!("REFRESH MATERIALIZED VIEW {}", table_ref(&c.name)))
-            .await
-            .with_context(|| format!("failed to fill the {} view", c.name))?;
+    // views once the rows are back: a materialized view runs its query when it is made
+    for c in views {
+        for statement in schema::create(c) {
+            tx.batch_execute(&statement)
+                .await
+                .with_context(|| format!("failed to restore the {} view", c.name))?;
+        }
     }
     // other instances reload when this commits
     crate::realtime::notify(&tx, "restored").await?;

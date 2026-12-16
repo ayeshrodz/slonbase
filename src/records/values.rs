@@ -925,7 +925,8 @@ fn coerce_geography(field: &Field, raw: &Value) -> Result<Value, String> {
 }
 
 /// Turns the values of a row as the change triggers record it into what the API sends:
-/// PostgreSQL writes a `vector` to JSON as its text, and a `geography` as its binary form.
+/// PostgreSQL writes a `geography` to JSON as its binary form, and a `vector` as its text
+/// (the history trigger does; the realtime one records lists, which are left as they are).
 pub(crate) fn parse_recorded(c: &Collection, record: &mut Values) {
     parse_recorded_with(c, record, crate::geo::from_ewkb);
 }
