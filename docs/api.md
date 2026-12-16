@@ -235,7 +235,8 @@ A `number` field is a double, which rounds money and integers beyond 2^53. Its `
 - Filters and rules compare exactly. A number written in a filter is a double, so quote one of
   more than 15 digits: `total = "9007199254740993"`. A rule sees `@request.body.total` as the
   number it is stored as (`null` and `""` as 0), however it was sent, and a value from the
-  request that isn't a number matches no comparison: neither is ever compared as text.
+  request that isn't a number is treated as empty, as a missing value is (only `!=` holds for
+  it): neither is ever compared as text.
 - A view keeps the type of a column it selects as it is; computed columns, such as `sum()`, are
   doubles.
 - `precision` can be raised later. In JavaScript, a `bigint` beyond 2^53 is rounded by
