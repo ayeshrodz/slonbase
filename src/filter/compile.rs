@@ -260,8 +260,8 @@ enum Val {
     Set {
         rows: String,
         ty: Ty,
-        /// A JSONB array column of the record that holds every value `rows` can return (the
-        /// relation itself, for `relation.id`).
+        /// A JSONB array (a column of the record, or the caller's value) holding every value
+        /// `rows` can return: the relation itself, for `relation.id`.
         within: Option<String>,
     },
 }
@@ -410,18 +410,19 @@ impl Compiler<'_, '_> {
         any: bool,
         right: Val,
     ) -> Result<String, CompileError> {
-        // for `=` with a text, the comparison can only hold when a column lists that text: said
-        // first, in a form a GIN index serves (the comparison itself decides, as before)
-        let holds = match (&left, &right) {
+        // for `=` with a text, the comparison can only hold when the operand's array lists that
+        // text: said first, in a form a GIN index serves (the comparison itself decides, as
+        // before); the pair is the array and the text
+        let containment = match (&left, &right) {
             (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
                 if op == Op::Eq && !text.is_empty() =>
             {
                 match values {
                     Val::Multi { source } => Some((source.clone(), text.clone())),
                     Val::Set {
-                        within: Some(column),
+                        within: Some(array),
                         ..
-                    } => Some((column.clone(), text.clone())),
+                    } => Some((array.clone(), text.clone())),
                     _ => None,
                 }
             }
@@ -436,10 +437,10 @@ impl Compiler<'_, '_> {
             (None, Some((from, item))) => self.compare_items(from, item, op, any, left, true),
             (None, None) => self.compare_scalars(left, op, right),
         }?;
-        Ok(match holds {
-            Some((column, text)) => {
+        Ok(match containment {
+            Some((array, text)) => {
                 let text = self.params.push(text);
-                format!("({column} @> jsonb_build_array({text}) AND {compared})")
+                format!("({array} @> jsonb_build_array({text}) AND {compared})")
             }
             None => compared,
         })
