@@ -415,6 +415,22 @@ and checks each record against its collection's view rule. A request names at mo
 relations (the rest are left out) and loads at most 5000 records per path, and is refused when
 the answer would hold more than 50,000 records, counting each copy of a record that many others refer to.
 
+**Cursors.** `page` skips rows, so deep pages get slower, and rows move between pages as records
+are added or removed. A list asked with `cursor` pages by position instead: ask for the first page
+with an empty `cursor`, and pass each answer's `cursor` to get the next, until it is `""`.
+
+```text
+GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=
+GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=nXb3...
+```
+
+Every page costs what the first does when the first sort field is indexed, and records added or
+removed elsewhere neither repeat nor hide any. A cursor belongs to the caller who made it: it
+works only for the same signed-in record (or guest), collection and `sort`, and is meant for the
+same request otherwise (send the same `filter`, and what rules read from headers, query or body).
+It can't be read or altered, and stops working if the installation's token secret changes.
+`page` is ignored, and `@random` can't be paged.
+
 **Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
 is kept for up to 5 seconds, until any collection's data changes (from any instance or program),
 whichever comes first. Counts over view collections, and filters that depend on the time (`@now`,
