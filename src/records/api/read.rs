@@ -19,48 +19,18 @@ pub async fn list(
     let request = request_info(&method, &query, &headers, None, &auth, &core.registry());
     let superuser = auth.is_superuser();
 
-    let page = query
-        .get("page")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(1);
-    let per_page = query
-        .get("perPage")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(DEFAULT_PER_PAGE)
-        .min(MAX_PER_PAGE);
+    let Listing {
+        page,
+        per_page,
+        params,
+        where_sql,
+        filter,
+    } = listing(&c, &query, &auth, &request)?;
     let skip_total = query
         .get("skipTotal")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
     let offset = (page - 1).saturating_mul(per_page);
 
-    let mut params = Params::default();
-    let mut conditions = Vec::new();
-    if let Some(rule) = rule_sql(&c, RuleAction::List, &auth, &request, &mut params)? {
-        conditions.push(rule);
-    }
-    // (parsed once: the sort reads its fts() calls for @rank)
-    let filter = query
-        .get("filter")
-        .filter(|f| !f.trim().is_empty())
-        .map(|f| crate::filter::parse(f))
-        .transpose()
-        .map_err(bad_filter)?;
-    if let Some(filter) = &filter {
-        let scope = Scope {
-            collection: &c,
-            alias: ALIAS,
-            request: &request,
-            allow_hidden: superuser,
-        };
-        conditions.push(compile(filter, &scope, &mut params).map_err(bad_filter)?);
-    }
-    let where_sql = if conditions.is_empty() {
-        "TRUE".to_string()
-    } else {
-        conditions.join(" AND ")
-    };
     // the count only uses the WHERE parameters (unused ones would fail to prepare)
     let count_params = params;
     let sort = query.get("sort").map(String::as_str).unwrap_or_default();

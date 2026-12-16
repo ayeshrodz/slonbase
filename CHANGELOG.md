@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Aggregates (#338).** `GET /api/collections/{collection}/aggregate` gives counts, sums,
+  averages and extremes, grouped by fields and time spans, over what the caller can list.
 - **Bulk import (#352).** `POST /api/collections/{collection}/import` and
   `slonbase import-records` load CSV or NDJSON with `COPY`, reporting the rows that fail.
 - **Generated fields (#351).** A text, number, bool or date field with a `generated`

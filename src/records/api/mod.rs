@@ -38,16 +38,18 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
+use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
 use crate::realtime::Action;
 use crate::validation::Errors;
 
+mod aggregate;
 mod cascade;
 mod hooks;
 mod read;
 mod write;
 
+pub use aggregate::aggregate;
 use cascade::*;
 use hooks::*;
 pub use read::*;
@@ -117,6 +119,70 @@ fn db_error(err: tokio_postgres::Error) -> ApiError {
 
 fn bad_filter(e: impl std::fmt::Display) -> ApiError {
     ApiError::bad_request(format!("Invalid filter parameters: {e}."))
+}
+
+/// The rows of a collection a caller may list, and the page of them asked for.
+struct Listing {
+    page: i64,
+    per_page: i64,
+    params: Params,
+    /// The list rule and the `filter`, over the collection's rows as [`ALIAS`].
+    where_sql: String,
+    /// The `filter`, parsed (the sort reads its fts() calls for @rank).
+    filter: Option<Expr>,
+}
+
+/// What a list request may read: its page, its list rule and its `filter`. Lists and
+/// aggregates both read through it, so neither can answer over rows the other hides.
+fn listing(
+    c: &Collection,
+    query: &HashMap<String, String>,
+    auth: &RequestAuth,
+    request: &RequestInfo,
+) -> Result<Listing, ApiError> {
+    let number = |name: &str| {
+        query
+            .get(name)
+            .and_then(|p| p.parse::<i64>().ok())
+            .filter(|p| *p >= 1)
+    };
+    let page = number("page").unwrap_or(1);
+    let per_page = number("perPage")
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .min(MAX_PER_PAGE);
+
+    let mut params = Params::default();
+    let mut conditions = Vec::new();
+    if let Some(rule) = rule_sql(c, RuleAction::List, auth, request, &mut params)? {
+        conditions.push(rule);
+    }
+    let filter = query
+        .get("filter")
+        .filter(|f| !f.trim().is_empty())
+        .map(|f| crate::filter::parse(f))
+        .transpose()
+        .map_err(bad_filter)?;
+    if let Some(filter) = &filter {
+        let scope = Scope {
+            collection: c,
+            alias: ALIAS,
+            request,
+            allow_hidden: auth.is_superuser(),
+        };
+        conditions.push(compile(filter, &scope, &mut params).map_err(bad_filter)?);
+    }
+    let where_sql = if conditions.is_empty() {
+        "TRUE".to_string()
+    } else {
+        conditions.join(" AND ")
+    };
+    Ok(Listing {
+        page,
+        per_page,
+        params,
+        where_sql,
+        filter,
+    })
 }
 
 /// Applies the `expand` query parameter to response records.
