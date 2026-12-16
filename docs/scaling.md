@@ -243,8 +243,8 @@ all: the API keeps at least one); 0 turns the reserve off, and jobs then take th
 connections as they come, as before 2.7. `slonbase_db_connections` and the health page count
 both pools together.
 
-Within the API's connections, batches and uploads hold at most all of them but one, and writes
-that set a password (sign-ups, password changes, a batch that imports users) at most half of
+Within the API's connections, batches, uploads and upserts hold at most all of them but one, and
+writes that set a password (sign-ups, password changes, a batch that imports users) at most half of
 them, as hashing waits for a free CPU; the others wait for their turn without a connection, so
 reads always find one.
 

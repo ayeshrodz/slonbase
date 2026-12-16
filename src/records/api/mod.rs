@@ -59,7 +59,10 @@ const DEFAULT_PER_PAGE: i64 = 30;
 const MAX_PER_PAGE: i64 = 1000;
 const MAX_CASCADE_DEPTH: usize = 32;
 
-fn find_collection(registry: &Registry, name: &str) -> Result<Arc<Collection>, ApiError> {
+pub(crate) fn find_collection(
+    registry: &Registry,
+    name: &str,
+) -> Result<Arc<Collection>, ApiError> {
     registry
         .get(name)
         .cloned()
@@ -247,7 +250,7 @@ pub(crate) async fn respond_within(
 
 /// The response of a create, update or view request: the hook's response, or the record
 /// with `expand` and `fields` applied.
-async fn record_response(
+pub(crate) async fn record_response(
     core: &Arc<Core>,
     e: RecordRequestEvent,
     query: &HashMap<String, String>,

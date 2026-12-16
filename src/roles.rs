@@ -1058,6 +1058,11 @@ mod tests {
             Some(Role::Developer),
         ),
         (
+            "PUT",
+            "/api/collections/{collection}/records",
+            Some(Role::Developer),
+        ),
+        (
             "POST",
             "/api/collections/{collection}/records/{id}/revoke-tokens",
             Some(Role::Developer),
@@ -1381,6 +1386,11 @@ mod tests {
             Key::Checked("may_write_record"),
         ),
         (
+            "PUT",
+            "/api/collections/{collection}/records",
+            Key::Checked("may_write_record"),
+        ),
+        (
             "POST",
             "/api/collections/{collection}/records/{id}/revoke-tokens",
             Key::Allowed,
@@ -1491,7 +1501,7 @@ mod tests {
                 "c.is_superusers() && ctx.auth.credential.api_key.is_some()",
             )),
             ("POST" | "PATCH" | "DELETE", "/api/batch")
-            | ("POST", "/api/collections/{collection}/records")
+            | ("POST" | "PUT", "/api/collections/{collection}/records")
             | ("PATCH" | "DELETE", "/api/collections/{collection}/records/{id}") => Some((
                 "may_write_record",
                 include_str!("records/api/write.rs"),
@@ -1674,6 +1684,11 @@ mod tests {
                 "_superusers",
             ),
             (
+                "PUT",
+                "/api/collections/{collection}/records",
+                "_superusers",
+            ),
+            (
                 "PATCH",
                 "/api/collections/{collection}/records/{id}",
                 "_superusers",
@@ -1696,6 +1711,11 @@ mod tests {
             ("PATCH", "/api/collections/{collection}", "_superusers"),
             (
                 "POST",
+                "/api/collections/{collection}/records",
+                "_externalAuths",
+            ),
+            (
+                "PUT",
                 "/api/collections/{collection}/records",
                 "_externalAuths",
             ),
@@ -1840,7 +1860,19 @@ mod tests {
             Key::Denied,
         ),
         (
+            "PUT",
+            "/api/collections/{collection}/records",
+            "_superusers",
+            Key::Denied,
+        ),
+        (
             "POST",
+            "/api/collections/{collection}/records",
+            "_externalAuths",
+            Key::Denied,
+        ),
+        (
+            "PUT",
             "/api/collections/{collection}/records",
             "_externalAuths",
             Key::Denied,

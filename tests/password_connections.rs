@@ -357,3 +357,83 @@ async fn batches_with_a_password_set_by_a_request_hook_hold_at_most_half_of_the_
         .collect();
     reads_go_on_and_writes_finish(s, writes).await;
 }
+
+/// Upserts on their own take a turn too, as an update (of the record with the body's id) and as
+/// a create (a sign-up).
+#[tokio::test]
+async fn upserts_that_set_passwords_hold_at_most_half_of_the_pool() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let (status, body) = admin(&s, "POST", USERS, signup(i)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        ids.push(body["id"].clone());
+    }
+    s.armed.store(true, Ordering::SeqCst);
+    let writes = (0..6)
+        .map(|i| {
+            let (app, token) = (s.app.clone(), s.token.clone());
+            let mut body = signup(i);
+            if let Some(id) = ids.get(i) {
+                body["id"] = id.clone();
+            }
+            tokio::spawn(async move { send(&app, "PUT", USERS, &token, Some(body)).await.0 })
+        })
+        .collect();
+    reads_go_on_and_writes_finish(s, writes).await;
+}
+
+/// And an upsert whose request hook sets a password: it runs inside the upsert's transaction.
+#[tokio::test]
+async fn upserts_with_a_password_set_by_a_request_hook_hold_at_most_half_of_the_pool() {
+    let Some(s) = setup_with(|hooks| {
+        hooks
+            .on_record_create_request
+            .add(&["users"], |mut e, next| async move {
+                for key in ["password", "passwordConfirm"] {
+                    e.record.insert(key.into(), json!("hook-password-4"));
+                }
+                next.run(e).await
+            });
+    })
+    .await
+    else {
+        return;
+    };
+    s.armed.store(true, Ordering::SeqCst);
+    let writes = (0..6)
+        .map(|i| {
+            let app = s.app.clone();
+            tokio::spawn(async move {
+                let body = signup_without_password(i);
+                send(&app, "PUT", USERS, "", Some(body)).await.0
+            })
+        })
+        .collect();
+    reads_go_on_and_writes_finish(s, writes).await;
+}
+
+/// So do upserts in a batch.
+#[tokio::test]
+async fn batched_upserts_that_set_passwords_hold_at_most_half_of_the_pool() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    let settings = json!({ "batch": { "enabled": true, "maxRequests": 5, "timeout": 60 } });
+    let (status, body) = admin(&s, "PATCH", "/api/settings", settings).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    s.armed.store(true, Ordering::SeqCst);
+    let writes = (0..6)
+        .map(|i| {
+            let (app, token) = (s.app.clone(), s.token.clone());
+            tokio::spawn(async move {
+                let request = json!({ "method": "PUT", "url": USERS, "body": signup(i) });
+                let body = json!({ "requests": [request] });
+                send(&app, "POST", "/api/batch", &token, Some(body)).await.0
+            })
+        })
+        .collect();
+    reads_go_on_and_writes_finish(s, writes).await;
+}

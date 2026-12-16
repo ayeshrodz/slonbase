@@ -33,15 +33,16 @@ pub(super) fn check_password_confirm(
 }
 
 /// Whether a write of `c` may hash a password: `body` sets one, or a hook that runs inside the
-/// write may set one: the model hook (`on_record_create` or `on_record_update`), and in a batch
-/// the request hook too. It is known before the write takes its connection, so a hook that may
-/// set a password counts as one that does.
+/// write may set one: the model hook (`on_record_create` or `on_record_update`), and the request
+/// hook too when it runs inside the write's transaction (a batch, an upsert). It is known
+/// before the write takes its connection, so a hook that may set a password counts as one that
+/// does.
 pub(crate) fn may_set_password(
     core: &Core,
     c: &Collection,
     body: &Map<String, Value>,
     is_create: bool,
-    in_batch: bool,
+    request_hook_inside: bool,
 ) -> bool {
     if values::sets_password(c, body) {
         return true;
@@ -65,7 +66,7 @@ pub(crate) fn may_set_password(
             hooks.on_record_update_request.has_handlers(Some(c)),
         )
     };
-    model || (in_batch && request)
+    model || (request_hook_inside && request)
 }
 
 /// A turn to write a password, when the write may hash one (see [`may_set_password`]): taken
