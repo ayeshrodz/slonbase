@@ -274,6 +274,9 @@ async fn search_works_through_views_and_relations() {
         ("notes", "author.handle = 'alice'"),
         ("notes", "fans.handle ?~ 'LIC'"),
         ("notes", "fans.handle ?= 'alice'"),
+        // ordered by the field's collation, not byte order (where 'A' < 'a')
+        ("notes", "author.handle > 'a'"),
+        ("notes", "fans.handle ?> 'a'"),
         ("shown", "handle ~ 'LIC'"),
         ("shown", "handle = 'alice'"),
         ("shown", "shout ~ 'lic'"),

@@ -475,8 +475,17 @@ impl Compiler<'_, '_> {
                 let from = format!(
                     "(SELECT v FROM ({rows}) AS __x UNION ALL SELECT NULL WHERE NOT EXISTS ({rows})) AS {alias}(v)"
                 );
+                let sql = format!("{alias}.v");
+                // each item compares as the case-insensitive field it reads
+                if self
+                    .ignoring_case
+                    .iter()
+                    .any(|column| rows.contains(column))
+                {
+                    self.ignoring_case.push(sql.clone());
+                }
                 let item = Val::Scalar {
-                    sql: format!("{alias}.v"),
+                    sql,
                     ty: *ty,
                     nullable: true,
                 };
@@ -569,8 +578,9 @@ impl Compiler<'_, '_> {
         };
         // byte order for text (like SQLite), independent of the database collation; a
         // case-insensitive field is ordered by its own. (An operand reads such a field when
-        // its SQL contains the column as `alias."name"`: aliases are unique per query and
-        // names are quoted, so one column's SQL isn't part of another's.)
+        // its SQL contains the column as `alias."name"`, or the item of a set of it as
+        // `alias.v`: aliases are unique per query and names are quoted, so one column's SQL
+        // isn't part of another's.)
         let ignores_case = self
             .ignoring_case
             .iter()
