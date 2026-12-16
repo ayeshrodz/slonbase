@@ -916,6 +916,7 @@ mod tests {
         let fields: Vec<Field> = [
             json!({ "name": "id", "type": "text", "primaryKey": true }),
             json!({ "name": "a", "type": "text" }),
+            json!({ "name": "a", "type": "text", "caseInsensitive": true }),
             json!({ "name": "a", "type": "editor" }),
             json!({ "name": "a", "type": "number" }),
             json!({ "name": "a", "type": "bool" }),
