@@ -482,10 +482,7 @@ async fn load(
     // only what is about the data is a row's fault
     let data = err
         .as_db_error()
-        .filter(|db| {
-            let class = &db.code().code()[..2];
-            class == "22" || class == "23"
-        })
+        .filter(|db| crate::db::is_data_error(db))
         .map(|db| db.message().to_string());
     let Some(message) = data else {
         return Err(db_error(err));
