@@ -244,10 +244,37 @@ for (const theme of ["light", "dark"]) {
     await page.waitForFunction(() => /\d/.test(document.querySelector(".hero-total").textContent), null, { timeout: 15000 });
     const requests = Number((await page.locator(".hero-total").innerText()).replace(/\D/g, "") || 0);
     if (!(requests > 0)) failures.push(`overview in Asia/Kolkata: ${requests} requests in the last 24 hours, the seeding made some`);
+    // the list shows "Load more", not a page count: counting every matching log on each load
+    // takes the server longer as the logs grow
+    const listed = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/logs", { timeout: 15000 });
     await page.goto(`${base}/_/#/logs`);
+    if (new URL((await listed).url()).searchParams.get("skipTotal") !== "1") failures.push("logs: the list asks the server to count every matching log");
     await page.waitForSelector(".bars", { timeout: 15000 });
     const entries = Number((await page.locator(".bars").locator("xpath=..").locator("b").first().innerText()).replace(/\D/g, "") || 0);
     if (!(entries > 0)) failures.push(`logs in Asia/Kolkata: ${entries} entries in the last 48 hours, the seeding made some`);
+    // 120 matching logs: "Load more" is there after each full page of 50 and gone after the
+    // short last one. The server stores request logs in batches, a moment after the request.
+    for (let i = 0; i < 120; i++) await api("GET", `/api/collections/load-more-probe-${i}`);
+    const admin = (await api("POST", "/api/collections/_superusers/auth-with-password", { identity: email, password })).json.token;
+    const probes = `/api/logs?perPage=1&filter=${encodeURIComponent("data.url ~ 'load-more-probe'")}`;
+    for (let waited = 0; (await api("GET", probes, undefined, admin)).json.totalItems < 120; waited += 250) {
+      if (waited >= 15000) throw new Error("the 120 probe requests were not logged within 15 s");
+      await page.waitForTimeout(250);
+    }
+    await page.fill(".filter-box input", "data.url ~ 'load-more-probe'");
+    await page.click(".filter-box button[type=submit]");
+    const more = page.getByRole("button", { name: "Load more" });
+    const rows = () => page.locator("tbody tr").count();
+    await more.waitFor({ timeout: 15000 });
+    if ((await rows()) !== 50) failures.push(`logs: ${await rows()} rows after the first page, expected 50`);
+    await more.click();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 100, null, { timeout: 15000 });
+    await more.waitFor({ timeout: 15000 });
+    await more.click();
+    await more.waitFor({ state: "hidden", timeout: 15000 });
+    const last = await rows();
+    // (the list's own requests match the filter too, a few more than the 120)
+    if (!(last >= 120 && last < 150)) failures.push(`logs: ${last} rows after the last page, expected 120 to 149`);
   } catch (err) {
     const seen = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
     failures.push(`Asia/Kolkata: ${String(err).split("\n")[0]} (at ${page.url()}: ${seen})`);

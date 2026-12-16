@@ -156,6 +156,25 @@ There are two complementary ways to back up:
 Test a restore before you need one. Restoring a slonbase backup replaces every collection and
 the settings on every instance, and signs everyone out, since the signing key is restored too.
 
+### Changes made in SQL
+
+A restore rebuilds each collection's table from the collection's definition and then loads the
+records. What you added to a collection table yourself, in the SQL console or in a migration, is
+not part of the definition:
+
+- **Indexes, constraints, triggers and columns** added in SQL are gone after a restore. So are
+  the values in those columns: adding a column again creates it empty, so copy the values out
+  before you restore, or use a PostgreSQL backup.
+- **A view, foreign key or other object of yours that depends on a collection table** makes the
+  restore fail, with nothing changed. Drop it, restore, and create it again.
+- **Migrations don't run again** for these: the backup holds the list of applied migrations, so
+  a migration that had run when the backup was made counts as applied after the restore.
+
+So after restoring, run the SQL again: keep it in a script of your own that is safe to run
+twice (`CREATE INDEX IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`). Indexes you can declare in the
+collection's `indexes` are rebuilt, so declare them there. A PostgreSQL backup (`pg_dump` and
+friends) keeps everything.
+
 ## Monitoring
 
 - `GET /api/health` answers `200` when the server is ready (with `"setupRequired": true` while
