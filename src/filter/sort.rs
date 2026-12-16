@@ -1,6 +1,7 @@
 //! The `sort` query parameter: `-created,title,@random`.
 
-use super::compile::{CompileError, Params, Scope, quote_ident, sort_value};
+use super::compile::{CompileError, Params, Scope, quote_ident, search_rank, sort_value};
+use super::parser::Expr;
 use crate::collections::model::{FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
 
 const MAX_SORT_FIELDS: usize = 8;
@@ -11,11 +12,13 @@ const MAX_SORT_FIELDS: usize = 8;
 /// A dotted name (`meta.price`, `author.name`) sorts by a path, and may add parameters for the
 /// rules of the collections it goes through. So the sort comes with the parameters of a query
 /// that uses it: `params` (the WHERE clause's) and its own. `params` is left as it is, for a
-/// count of the same rows, which must not get parameters it doesn't use.
+/// count of the same rows, which must not get parameters it doesn't use. `@rank` orders by how
+/// well a record matches the `fts()` calls of `filter`.
 pub fn compile_sort(
     raw: &str,
     scope: &Scope,
     params: &Params,
+    filter: Option<&Expr>,
 ) -> Result<(Vec<String>, Params), CompileError> {
     let mut params = params.clone();
     let (collection, alias, allow_hidden) = (scope.collection, scope.alias, scope.allow_hidden);
@@ -34,6 +37,7 @@ pub fn compile_sort(
         };
         let item = match name {
             "@random" => "random()".to_string(),
+            "@rank" => format!("{} {direction}", search_rank(scope, &mut params, filter)?),
             "@rowid" => {
                 by_row = true;
                 format!(
@@ -95,7 +99,7 @@ mod tests {
             request: &request,
             allow_hidden,
         };
-        compile_sort(raw, &scope, &Params::default()).map(|(order, _)| order)
+        compile_sort(raw, &scope, &Params::default(), None).map(|(order, _)| order)
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //!     [WHERE condition]
 //! item: column | lower(column) | (column->>'key') | JSON_EXTRACT(column, '$.key.key')
 //!       followed by [COLLATE NOCASE] [operator class] [ASC|DESC]
+//!     | fts('language', column, ...)
 //! ```
 //!
 //! The method is one of [`METHODS`] and the operator class one of [`OPERATOR_CLASSES`]. A
@@ -13,6 +14,9 @@
 //! with `AND`, `OR`, `NOT` and parentheses), like the ones PocketBase makes for auth
 //! collections. The SQL that runs is always regenerated from the parsed form with quoted
 //! identifiers.
+//!
+//! `fts()` is a full-text index over text columns, the only item of its `gin` index, which
+//! has no condition; the `fts()` filter function searches it.
 //!
 //! An expression is written as filters compile to, so that they use the index: `lower(column)`
 //! for `field:lower` (and `COLLATE NOCASE`), `column #>> '{"key"}'` for a JSON path.
@@ -67,6 +71,28 @@ pub enum Expression {
     Lower,
     /// The text at a path of a JSON column.
     Json(Vec<String>),
+    /// The words of the column and of `rest`, as `language` reduces them.
+    Search { language: String, rest: Vec<String> },
+}
+
+/// Most columns one full-text index covers.
+const MAX_SEARCH_COLUMNS: usize = 8;
+
+/// The `tsvector` of a full-text index over `columns` (quoted), as it is indexed and as it
+/// is searched. In a ranking, words of the first four columns weigh `A` to `D`, and those of
+/// the rest `D`.
+pub fn search_vector(language: &str, columns: &[String]) -> String {
+    let parts: Vec<String> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| {
+            let weight = ["A", "B", "C", "D"][i.min(3)];
+            format!(
+                "setweight(to_tsvector('{language}'::regconfig, coalesce({column}, '')), '{weight}')"
+            )
+        })
+        .collect();
+    parts.join(" || ")
 }
 
 /// A token of a partial index's condition.
@@ -174,6 +200,16 @@ impl Index {
             _ => return Err("unexpected text after the column list".into()),
         };
 
+        let search = columns
+            .iter()
+            .any(|c| matches!(c.expression, Expression::Search { .. }));
+        if search && (method != "gin" || columns.len() > 1) {
+            return Err("fts() must be the only item of a USING gin index".into());
+        }
+        // (a search doesn't repeat the condition, so it couldn't use the index)
+        if search && predicate.is_some() {
+            return Err("an fts() index can't have a WHERE condition".into());
+        }
         if unique && method != "btree" {
             return Err("only btree indexes can be unique".into());
         }
@@ -241,6 +277,10 @@ impl Index {
                         [key] => format!("({name}->>'{key}')"),
                         keys => format!("JSON_EXTRACT({name}, '$.{}')", keys.join(".")),
                     },
+                    Expression::Search { language, rest } => {
+                        let rest: String = rest.iter().map(|c| format!(", {}", quote(c))).collect();
+                        format!("fts('{language}', {name}{rest})")
+                    }
                 };
                 let nocase = if c.nocase { " COLLATE NOCASE" } else { "" };
                 format!("{item}{nocase}{}", c.options())
@@ -307,6 +347,12 @@ impl Index {
                         format!("lower({})", json_text(&name, path))
                     }
                     Expression::Json(path) => json_text(&name, path),
+                    Expression::Search { language, rest } => {
+                        let columns: Vec<String> = std::iter::once(name)
+                            .chain(rest.iter().map(|c| quote_ident(c)))
+                            .collect();
+                        format!("({})", search_vector(language, &columns))
+                    }
                 };
                 format!("{item}{}", c.options())
             })
@@ -372,6 +418,39 @@ fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, Strin
     };
 
     let mut i = *pos;
+    if is(i, "fts") && at(i + 1) == Some("(") {
+        // (a configuration's name, which is written into the SQL)
+        let language = string(i + 2)
+            .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .ok_or("fts() takes a language first, like fts('english', title)")?
+            .to_ascii_lowercase();
+        let mut columns: Vec<String> = Vec::new();
+        i += 3;
+        while at(i) == Some(",") {
+            let next = column(i + 1)?;
+            if columns.iter().any(|c| c.eq_ignore_ascii_case(&next)) {
+                return Err(format!("fts() names {next:?} twice"));
+            }
+            columns.push(next);
+            i += 2;
+        }
+        expect(i, ")")?;
+        if columns.is_empty() || columns.len() > MAX_SEARCH_COLUMNS {
+            return Err(format!("fts() takes 1 to {MAX_SEARCH_COLUMNS} columns"));
+        }
+        *pos = i + 1;
+        let name = columns.remove(0);
+        return Ok(IndexColumn {
+            name,
+            expression: Expression::Search {
+                language,
+                rest: columns,
+            },
+            nocase: false,
+            class: None,
+            desc: false,
+        });
+    }
     let (name, expression) = if is(i, "lower") && at(i + 1) == Some("(") {
         let name = column(i + 2)?;
         expect(i + 3, ")")?;
