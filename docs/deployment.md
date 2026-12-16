@@ -162,7 +162,9 @@ A restore rebuilds each collection's table from the collection's definition and 
 records. What you added to a collection table yourself, in the SQL console or in a migration, is
 not part of the definition:
 
-- **Indexes, constraints, triggers and columns** added in SQL are gone after a restore.
+- **Indexes, constraints, triggers and columns** added in SQL are gone after a restore. So are
+  the values in those columns: adding a column again creates it empty, so copy the values out
+  before you restore, or use a PostgreSQL backup.
 - **A view, foreign key or other object of yours that depends on a collection table** makes the
   restore fail, with nothing changed. Drop it, restore, and create it again.
 - **Migrations don't run again** for these: the backup holds the list of applied migrations, so
