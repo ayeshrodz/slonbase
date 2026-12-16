@@ -555,7 +555,10 @@ answer formats are in [batch requests](api.md#batch-requests).
 Backups (`/api/backups`, or the dashboard's Backups page) are zip files containing every
 collection, the settings, and the local files (unless files are in S3). Restoring one replaces
 all of that in one transaction, on every instance. It also restores the installation's signing
-key, so tokens issued after the backup stop working.
+key and each record's `tokenKey`, so a token issued after the backup stops working only if one
+of them had changed since: a restore is not a way to revoke tokens. Changes you made to
+collection tables in SQL are not part of a backup: see
+[changes made in SQL](deployment.md#changes-made-in-sql).
 
 Backups are kept in `--backups-path`, or in an S3 bucket (`backups.s3`). `backups.cron`
 (e.g. `0 3 * * *`) creates them automatically, and `backups.cronMaxKeep` limits how many automatic backups are
