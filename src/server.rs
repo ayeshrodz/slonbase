@@ -282,6 +282,7 @@ fn app_router(app: Arc<App>) -> Router {
             "/api/collections/{collection}/records",
             get(records::api::list)
                 .post(records::api::create)
+                .put(records::upsert::upsert)
                 .layer(upload_limit()),
         )
         .route(

@@ -10,11 +10,14 @@
 //! behaves like a single empty string.
 
 use std::collections::HashMap;
+use std::iter::Peekable;
+use std::str::Chars;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use serde_json::Value;
 
 use super::parser::{Cmp, Expr, Op, Operand};
+use crate::collections::indexes::{Expression, Index, search_vector};
 use crate::collections::model::{
     Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Field, FieldKind, Storage,
 };
@@ -193,16 +196,49 @@ fn fail<T>(msg: impl Into<String>) -> Result<T, CompileError> {
 }
 
 pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String, CompileError> {
-    let mut compiler = Compiler {
-        scope,
-        params,
-        aliases: 0,
-        lookups: Vec::new(),
-        ignoring_case: Vec::new(),
-        loose_text: false,
-    };
+    let mut compiler = Compiler::new(scope, params);
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
+}
+
+/// What `sort=@rank` orders by: how well each record matches the `fts()` calls of the
+/// filter.
+pub(super) fn search_rank(
+    scope: &Scope,
+    params: &mut Params,
+    filter: Option<&Expr>,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler::new(scope, params);
+    let ranks = filter
+        .map(|filter| super::calls(filter, "fts"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|args| {
+            let (vector, query) = compiler.search(args)?;
+            Ok(format!("ts_rank_cd({vector}, {query})"))
+        })
+        .collect::<Result<Vec<_>, CompileError>>()?;
+    if ranks.is_empty() {
+        return fail("sorting by @rank needs an fts() in the filter");
+    }
+    Ok(format!("({})", ranks.join(" + ")))
+}
+
+/// What a dotted `sort` field (`meta.price`, `author.name`) orders by: a scalar, read with the
+/// same visibility as in a filter. JSON values stay JSON, so numbers sort as numbers.
+pub(super) fn sort_value(
+    scope: &Scope,
+    params: &mut Params,
+    path: &str,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        json_values: true,
+        ..Compiler::new(scope, params)
+    };
+    match compiler.field_value(path, None)? {
+        Val::Scalar { sql, .. } => Ok(sql),
+        _ => fail(format!("can't sort by {path:?}, which has multiple values")),
+    }
 }
 
 /// Splits `@collection.name[:alias].path[:modifier]`.
@@ -262,6 +298,8 @@ enum Val {
     /// SQL evaluating to a JSONB array of strings.
     Multi {
         source: String,
+        /// NULL when an `@collection` lookup has no row.
+        nullable: bool,
     },
     /// Literal list (from `@request.body`), kept as JSON text.
     List(String),
@@ -269,6 +307,10 @@ enum Val {
     Set {
         rows: String,
         ty: Ty,
+        /// A JSONB array (a column of the record, or the caller's value) holding every value
+        /// `rows` can return: the relation itself, for `relation.id`. (When it is NULL, `rows`
+        /// is empty and any comparison with a text is false.)
+        within: Option<String>,
     },
 }
 
@@ -282,9 +324,23 @@ struct Compiler<'a, 'p> {
     ignoring_case: Vec<String>,
     /// Whether some text read may have a non-deterministic collation, which `LIKE` can't use.
     loose_text: bool,
+    /// Read JSON paths as JSON rather than as text (for sorting).
+    json_values: bool,
 }
 
-impl Compiler<'_, '_> {
+impl<'a, 'p> Compiler<'a, 'p> {
+    fn new(scope: &'a Scope<'a>, params: &'p mut Params) -> Self {
+        Self {
+            scope,
+            params,
+            aliases: 0,
+            lookups: Vec::new(),
+            json_values: false,
+            ignoring_case: Vec::new(),
+            loose_text: false,
+        }
+    }
+
     /// The compiled expression, with its `@collection` lookups joined.
     fn finish(&self, sql: String) -> String {
         if self.lookups.is_empty() {
@@ -330,13 +386,9 @@ impl Compiler<'_, '_> {
             allow_hidden: true,
         };
         let mut inner = Compiler {
-            scope: &scope,
-            params: &mut *self.params,
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
-            lookups: Vec::new(),
-            ignoring_case: Vec::new(),
-            loose_text: false,
+            ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -391,12 +443,8 @@ impl Compiler<'_, '_> {
             allow_hidden: true,
         };
         let mut inner = Compiler {
-            scope: &scope,
-            params: &mut *self.params,
             aliases: self.aliases,
-            lookups: Vec::new(),
-            ignoring_case: Vec::new(),
-            loose_text: false,
+            ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
         self.aliases = inner.aliases + 1;
@@ -412,9 +460,173 @@ impl Compiler<'_, '_> {
     }
 
     fn cmp(&mut self, cmp: &Cmp) -> Result<String, CompileError> {
+        if let Some(sql) = self.condition_cmp(cmp)? {
+            return Ok(sql);
+        }
         let left = self.operand(&cmp.left)?;
         let right = self.operand(&cmp.right)?;
         self.compare(left, cmp.op, cmp.any, right)
+    }
+
+    /// `fts(...) = true`, `jsonContains(...) = true` and the like: the condition itself, which an index can
+    /// serve, rather than a boolean compared with another.
+    fn condition_cmp(&mut self, cmp: &Cmp) -> Result<Option<String>, CompileError> {
+        let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if matches!(name.as_str(), "fts" | "jsonContains" | "jsonPath"));
+        let (call, other) = match (&cmp.left, &cmp.right) {
+            (call, other) | (other, call) if is_condition(call) => (call, other),
+            _ => return Ok(None),
+        };
+        let expected = match other {
+            Operand::Ident(v) if v == "true" => true,
+            Operand::Ident(v) if v == "false" => false,
+            _ => return Ok(None),
+        };
+        if cmp.any || !matches!(cmp.op, Op::Eq | Op::Neq) {
+            return Ok(None);
+        }
+        let Val::Scalar { sql, .. } = self.operand(call)? else {
+            unreachable!("conditions compile to a scalar");
+        };
+        Ok(Some(if expected == (cmp.op == Op::Eq) {
+            sql
+        } else {
+            // a missing path is unknown, which counts as not matching
+            format!("({sql} IS NOT TRUE)")
+        }))
+    }
+
+    /// The `tsvector` and `tsquery` of an `fts('title,body', 'words')` call, over the
+    /// collection's full-text index of those fields.
+    fn search(&mut self, args: &[Operand]) -> Result<(String, String), CompileError> {
+        let [Operand::Text(fields), Operand::Text(words)] = args else {
+            return fail("fts() takes 2 arguments: the fields, like 'title,body', and the words");
+        };
+        let collection = self.scope.collection;
+        let mut wanted: Vec<String> = fields.split(',').map(|f| f.trim().to_lowercase()).collect();
+        wanted.sort_unstable();
+        let found = collection
+            .indexes
+            .iter()
+            .filter_map(|raw| Index::parse(raw).ok())
+            .find_map(|index| {
+                let item = index.columns.into_iter().next()?;
+                let Expression::Search { language, rest } = item.expression else {
+                    return None;
+                };
+                let columns: Vec<String> = std::iter::once(item.name).chain(rest).collect();
+                let mut names: Vec<String> = columns.iter().map(|c| c.to_lowercase()).collect();
+                names.sort_unstable();
+                (names == wanted).then_some((language, columns))
+            });
+        let usable = |name: &String| {
+            collection
+                .field(name)
+                .is_some_and(|f| !f.is_secret() && (!f.hidden || self.scope.allow_hidden))
+        };
+        // (one message, so that it doesn't say which hidden fields are indexed)
+        let Some((language, columns)) = found.filter(|(_, columns)| columns.iter().all(usable))
+        else {
+            return fail(format!(
+                "fts() needs a full-text index on the fields {fields:?}"
+            ));
+        };
+        let columns: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{}.{}", self.scope.alias, quote_ident(c)))
+            .collect();
+        let words = self.params.push(words.clone());
+        Ok((
+            search_vector(&language, &columns),
+            format!("websearch_to_tsquery('{language}'::regconfig, {words})"),
+        ))
+    }
+
+    /// The JSONB value a `json*()` function works on: a JSON field or a path in one, or a
+    /// multi-valued field of the record itself.
+    fn json_arg(&mut self, arg: &Operand, function: &str) -> Result<String, CompileError> {
+        let invalid = || {
+            CompileError(format!(
+                "{function}() takes a JSON or multi-valued field, or a path in a JSON field"
+            ))
+        };
+        let Operand::Ident(ident) = arg else {
+            return Err(invalid());
+        };
+        let mut parts = ident.split('.');
+        let name = parts.next().unwrap_or_default();
+        let keys: Vec<&str> = parts.collect();
+        let (collection, alias) = (self.scope.collection, self.scope.alias);
+        let Some(field) = collection
+            .field(name)
+            .filter(|f| !f.is_secret() && (!f.hidden || self.scope.allow_hidden))
+        else {
+            return Err(invalid());
+        };
+        let column = format!("{alias}.{}", quote_ident(&field.name));
+        match field.storage() {
+            Storage::Json if keys.is_empty() => Ok(column),
+            Storage::Json if keys.iter().all(|k| json_key(k)) => Ok(json_value(&column, &keys)),
+            Storage::Multi if keys.is_empty() => Ok(column),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// `jsonContains(field, '{"a":1}')`: the value holds the given JSON (PostgreSQL's `@>`).
+    fn json_contains(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [target, wanted] = args else {
+            return fail("jsonContains() takes 2 arguments: a field and a JSON value");
+        };
+        let target = self.json_arg(target, "jsonContains")?;
+        let wanted = match wanted {
+            Operand::Text(json) | Operand::Number(json) => json.clone(),
+            Operand::Ident(word) if matches!(word.as_str(), "true" | "false" | "null") => {
+                word.clone()
+            }
+            _ => return fail("jsonContains() takes its value as a JSON literal"),
+        };
+        match serde_json::from_str::<Value>(&wanted) {
+            Err(_) => return fail(format!("jsonContains(): {wanted:?} is not JSON")),
+            // (which `jsonb` refuses)
+            Ok(value) if holds_nul(&value) => {
+                return fail("jsonContains() can't take the character U+0000");
+            }
+            Ok(_) => {}
+        }
+        let wanted = self.params.push(wanted);
+        Ok(condition(format!("({target} @> ({wanted})::jsonb)")))
+    }
+
+    /// `jsonPath(field, '$.a ? (@ > 1)')`: the SQL/JSON path finds something (`@?`).
+    fn json_path(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [target, Operand::Text(path)] = args else {
+            return fail("jsonPath() takes 2 arguments: a field and a path string");
+        };
+        let target = self.json_arg(target, "jsonPath")?;
+        // a client's regular expression could keep the database busy
+        if !self.scope.allow_hidden && uses_like_regex(path) {
+            return fail("jsonPath() can't use like_regex in a request's filter");
+        }
+        let path = self.params.push(path.clone());
+        Ok(condition(format!("({target} @? ({path})::jsonpath)")))
+    }
+
+    /// `jsonType(field.path)`: `object`, `array`, `string`, `number`, `boolean` or `null`, and
+    /// empty when there is nothing at the path.
+    fn json_type(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [target] = args else {
+            return fail("jsonType() takes 1 argument: a field");
+        };
+        // (a field that holds `null` is a NULL column)
+        let nothing = match target {
+            Operand::Ident(ident) if !ident.contains('.') => "null",
+            _ => "",
+        };
+        let target = self.json_arg(target, "jsonType")?;
+        Ok(Val::Scalar {
+            sql: format!("coalesce(jsonb_typeof({target}), '{nothing}')"),
+            ty: Ty::Text,
+            nullable: false,
+        })
     }
 
     fn compare(
@@ -424,31 +636,69 @@ impl Compiler<'_, '_> {
         any: bool,
         right: Val,
     ) -> Result<String, CompileError> {
+        // for `=` with a text, the comparison can only hold when the operand's array lists that
+        // text: said first, in a form a GIN index serves (the comparison itself decides, as
+        // before); the pair is the array and the text. A NULL array (a lookup without a row)
+        // has no items: `?=` is false either way, but `=` holds for all of none, so the
+        // containment would change its answer
+        let containment = match (&left, &right) {
+            (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
+                if op == Op::Eq && !text.is_empty() =>
+            {
+                match values {
+                    Val::Multi { source, nullable } if any || !nullable => {
+                        Some((source.clone(), text.clone()))
+                    }
+                    Val::Set {
+                        within: Some(array),
+                        ..
+                    } => Some((array.clone(), text.clone())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         // multi-valued operands are compared item by item
         let left_set = self.set_of(&left);
         let right_set = self.set_of(&right);
-        match (left_set, right_set) {
+        let compared = match (left_set, right_set) {
             (Some(_), Some(_)) => fail("both operands can't be multi-valued"),
             (Some((from, item)), None) => self.compare_items(from, item, op, any, right, false),
             (None, Some((from, item))) => self.compare_items(from, item, op, any, left, true),
             (None, None) => self.compare_scalars(left, op, right),
-        }
+        }?;
+        Ok(match containment {
+            Some((array, text)) => {
+                let text = self.params.push(text);
+                format!("({array} @> jsonb_build_array({text}) AND {compared})")
+            }
+            None => compared,
+        })
     }
 
     /// The `FROM` item and the element of a multi-valued operand, `None` for scalars.
     fn set_of(&mut self, val: &Val) -> Option<(String, Val)> {
         let source = match val {
-            Val::Multi { source } => source.clone(),
+            Val::Multi { source, .. } => source.clone(),
             Val::List(json) => format!("({})::jsonb", self.params.push(json.clone())),
-            Val::Set { rows, ty } => {
+            Val::Set { rows, ty, .. } => {
                 self.aliases += 1;
                 let alias = format!("__e{}", self.aliases);
                 // no related records behave like a single NULL value
                 let from = format!(
                     "(SELECT v FROM ({rows}) AS __x UNION ALL SELECT NULL WHERE NOT EXISTS ({rows})) AS {alias}(v)"
                 );
+                let sql = format!("{alias}.v");
+                // each item compares as the case-insensitive field it reads
+                if self
+                    .ignoring_case
+                    .iter()
+                    .any(|column| rows.contains(column))
+                {
+                    self.ignoring_case.push(sql.clone());
+                }
                 let item = Val::Scalar {
-                    sql: format!("{alias}.v"),
+                    sql,
                     ty: *ty,
                     nullable: true,
                 };
@@ -541,8 +791,9 @@ impl Compiler<'_, '_> {
         };
         // byte order for text (like SQLite), independent of the database collation; a
         // case-insensitive field is ordered by its own. (An operand reads such a field when
-        // its SQL contains the column as `alias."name"`: aliases are unique per query and
-        // names are quoted, so one column's SQL isn't part of another's.)
+        // its SQL contains the column as `alias."name"`, or the item of a set of it as
+        // `alias.v`: aliases are unique per query and names are quoted, so one column's SQL
+        // isn't part of another's.)
         let ignores_case = self
             .ignoring_case
             .iter()
@@ -672,7 +923,7 @@ impl Compiler<'_, '_> {
             Val::Lit(lit) => Ok(self.params.push(lit_text(&lit))),
             Val::Scalar { sql, ty, .. } => Ok(scalar_text(&sql, ty)),
             Val::Null => Ok(self.params.push("")),
-            Val::Multi { source } => Ok(format!("({source})::text")),
+            Val::Multi { source, .. } => Ok(format!("({source})::text")),
             Val::List(json) => Ok(self.params.push(json)),
             Val::Set { .. } => fail("multi-valued relation paths can't be used here"),
         }
@@ -689,7 +940,7 @@ impl Compiler<'_, '_> {
                 (_, true) => format!("({sql} IS NULL)"),
                 (_, false) => "FALSE".into(),
             },
-            Val::Multi { source } => format!("(jsonb_array_length({source}) = 0)"),
+            Val::Multi { source, .. } => format!("(jsonb_array_length({source}) = 0)"),
             Val::List(json) => if json == "[]" { "TRUE" } else { "FALSE" }.into(),
             Val::Set { rows, .. } => format!("(NOT EXISTS ({rows}))"),
         }
@@ -733,6 +984,13 @@ impl Compiler<'_, '_> {
                     nullable: false,
                 })
             }
+            "fts" => {
+                let (vector, query) = self.search(args)?;
+                Ok(condition(format!("(({vector}) @@ {query})")))
+            }
+            "jsonContains" => self.json_contains(args),
+            "jsonPath" => self.json_path(args),
+            "jsonType" => self.json_type(args),
             "strftime" => self.strftime(args),
             other => fail(format!("unknown function {other}()")),
         }
@@ -797,20 +1055,22 @@ impl Compiler<'_, '_> {
                 ),
                 Val::Scalar { sql, ty, .. } => (sql, ty),
                 // multi-valued: each value, as a multi-valued result
-                Val::Set { rows, ty } => {
+                Val::Set { rows, ty, .. } => {
                     let v = call(self, "__s.v", ty);
                     return Ok(Val::Set {
                         rows: format!("SELECT {v} AS v FROM ({rows}) AS __s"),
                         ty: Ty::Text,
+                        within: None,
                     });
                 }
-                Val::Multi { source } => {
+                Val::Multi { source, .. } => {
                     let v = call(self, "__s.v", Ty::Text);
                     return Ok(Val::Set {
                         rows: format!(
                             "SELECT {v} AS v FROM jsonb_array_elements_text({source}) AS __s(v)"
                         ),
                         ty: Ty::Text,
+                        within: None,
                     });
                 }
                 Val::List(json) => {
@@ -821,6 +1081,7 @@ impl Compiler<'_, '_> {
                             "SELECT {v} AS v FROM jsonb_array_elements_text(({json})::jsonb) AS __s(v)"
                         ),
                         ty: Ty::Text,
+                        within: None,
                     });
                 }
             },
@@ -1054,7 +1315,11 @@ impl Compiler<'_, '_> {
                     if !rest.iter().all(|k| json_key(k)) {
                         return fail(format!("invalid JSON path {path:?}"));
                     }
-                    let sql = json_text(&column, &rest);
+                    let sql = if self.json_values {
+                        json_value(&column, &rest)
+                    } else {
+                        json_text(&column, &rest)
+                    };
                     self.apply_modifier(
                         Val::Scalar {
                             sql,
@@ -1086,7 +1351,10 @@ impl Compiler<'_, '_> {
         let val = match field.storage() {
             Storage::Multi => {
                 return match modifier {
-                    None | Some("each") => Ok(Val::Multi { source: column }),
+                    None | Some("each") => Ok(Val::Multi {
+                        source: column,
+                        nullable: self.lookups.iter().any(|l| l.1 == base_alias),
+                    }),
                     Some("length") => Ok(Val::Scalar {
                         sql: format!("jsonb_array_length({column})"),
                         ty: Ty::Number,
@@ -1235,7 +1503,12 @@ impl Compiler<'_, '_> {
                         if !keys.iter().all(|k| json_key(k)) {
                             return fail("invalid JSON path");
                         }
-                        break (json_text(&column, keys), Ty::Dyn);
+                        let value = if self.json_values {
+                            json_value(&column, keys)
+                        } else {
+                            json_text(&column, keys)
+                        };
+                        break (value, Ty::Dyn);
                     }
                     // a related record's location: `venue.location.lon`
                     FieldKind::GeoPoint(_) => match &rest[i + 1..] {
@@ -1270,6 +1543,7 @@ impl Compiler<'_, '_> {
                 Storage::Integer | Storage::Decimal => (column, Ty::Exact),
                 Storage::Bool => (column, Ty::Bool),
                 Storage::Date => (column, Ty::Date),
+                Storage::Json if self.json_values => (column, Ty::Dyn),
                 Storage::Json => (format!("({column} #>> '{{}}')"), Ty::Dyn),
             };
         };
@@ -1282,7 +1556,9 @@ impl Compiler<'_, '_> {
             if modifier.is_some_and(|m| m != "each") {
                 return fail("modifiers are not supported on multi-valued relation paths");
             }
-            return Ok(Val::Set { rows, ty });
+            // `relation.id` returns only ids the relation column lists
+            let within = (first.is_multi() && rest == ["id"]).then_some(first_column);
+            return Ok(Val::Set { rows, ty, within });
         }
         let val = Val::Scalar {
             sql: format!("({rows} LIMIT 1)"),
@@ -1657,8 +1933,79 @@ pub fn json_key(key: &str) -> bool {
 /// [`crate::collections::indexes`]). The keys pass [`json_key`], as the callers have checked;
 /// each is quoted, so that a key such as `null` isn't read as a NULL element.
 pub fn json_text(column: &str, keys: &[impl AsRef<str>]) -> String {
+    format!("({column} #>> {})", path_literal(keys))
+}
+
+/// The JSON at a path, written into the SQL like [`json_text`].
+fn json_value(column: &str, keys: &[&str]) -> String {
+    format!("({column} #> {})", path_literal(keys))
+}
+
+/// A JSON path's keys as a `text[]` literal, each quoted.
+fn path_literal(keys: &[impl AsRef<str>]) -> String {
     let keys: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.as_ref())).collect();
-    format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
+    format!("'{{{}}}'::text[]", keys.join(","))
+}
+
+/// A boolean a `json*()` function answers with.
+fn condition(sql: String) -> Val {
+    Val::Scalar {
+        sql,
+        ty: Ty::Bool,
+        nullable: true,
+    }
+}
+
+/// Whether a JSON value has U+0000 in one of its strings or keys.
+fn holds_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(holds_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+        _ => false,
+    }
+}
+
+/// Whether a SQL/JSON path may use `like_regex`. PostgreSQL reads the keyword in any case and
+/// with escapes in it (`like\u005fregex`), so the path is read the same way first; a string
+/// that only mentions the word counts too.
+fn uses_like_regex(path: &str) -> bool {
+    let mut plain = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            plain.push(c.to_ascii_lowercase());
+            continue;
+        }
+        let decoded = match chars.next() {
+            Some('u') if chars.next_if_eq(&'{').is_some() => {
+                let c = hex_char(&mut chars, 6);
+                chars.next_if_eq(&'}');
+                c
+            }
+            Some('u') => hex_char(&mut chars, 4),
+            Some('x') => hex_char(&mut chars, 2),
+            Some('b' | 'f' | 'n' | 'r' | 't' | 'v') => Some(' '),
+            other => other,
+        };
+        if let Some(c) = decoded {
+            plain.push(c.to_ascii_lowercase());
+        }
+    }
+    plain.contains("like_regex")
+}
+
+/// The character written with up to `len` hex digits, as in an escape.
+fn hex_char(chars: &mut Peekable<Chars>, len: usize) -> Option<char> {
+    let mut digits = String::new();
+    while digits.len() < len
+        && let Some(d) = chars.next_if(char::is_ascii_hexdigit)
+    {
+        digits.push(d);
+    }
+    u32::from_str_radix(&digits, 16)
+        .ok()
+        .and_then(char::from_u32)
 }
 
 fn text_or_null(value: Option<&String>) -> Val {
@@ -1989,17 +2336,28 @@ mod tests {
     fn multi_valued_fields() {
         let all = sql("tags = 'a'");
         assert!(
-            all.starts_with("NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("),
+            // (what a GIN index serves, before the comparison)
+            all.starts_with(concat!(
+                r#"(t."tags" @> jsonb_build_array($2::text) AND "#,
+                "NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+            )),
             "{all}"
         );
         assert!(
-            all.ends_with(r#"WHERE ((__e1.v = $1::text)) IS NOT TRUE)"#),
+            all.ends_with(r#"WHERE ((__e1.v = $1::text)) IS NOT TRUE))"#),
             "{all}"
         );
+        // an empty list matches the empty text, which `@>` wouldn't find
+        assert!(!sql("tags ?= ''").contains("@>"));
 
         let any = sql("tags ?= 'a'");
-        assert!(any.starts_with("EXISTS (SELECT 1 FROM"), "{any}");
-        assert!(any.ends_with("WHERE (__e1.v = $1::text))"), "{any}");
+        assert!(
+            any.starts_with(
+                r#"(t."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1 FROM"#
+            ),
+            "{any}"
+        );
+        assert!(any.ends_with("WHERE (__e1.v = $1::text)))"), "{any}");
 
         assert_eq!(
             sql("tags:length > 1"),
