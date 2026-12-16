@@ -15,8 +15,8 @@
 //! collections. The SQL that runs is always regenerated from the parsed form with quoted
 //! identifiers.
 //!
-//! `fts()` is a full-text index over text columns, the only item of its `gin` index; the
-//! `fts()` filter function searches it.
+//! `fts()` is a full-text index over text columns, the only item of its `gin` index, which
+//! has no condition; the `fts()` filter function searches it.
 //!
 //! An expression is written as filters compile to, so that they use the index: `lower(column)`
 //! for `field:lower` (and `COLLATE NOCASE`), `column #>> '{key}'` for a JSON path.
@@ -79,7 +79,8 @@ pub enum Expression {
 const MAX_SEARCH_COLUMNS: usize = 8;
 
 /// The `tsvector` of a full-text index over `columns` (quoted), as it is indexed and as it
-/// is searched. Words of earlier columns weigh more in a ranking.
+/// is searched. In a ranking, words of the first four columns weigh `A` to `D`, and those of
+/// the rest `D`.
 pub fn search_vector(language: &str, columns: &[String]) -> String {
     let parts: Vec<String> = columns
         .iter()
@@ -204,6 +205,10 @@ impl Index {
             .any(|c| matches!(c.expression, Expression::Search { .. }));
         if search && (method != "gin" || columns.len() > 1) {
             return Err("fts() must be the only item of a USING gin index".into());
+        }
+        // (a search doesn't repeat the condition, so it couldn't use the index)
+        if search && predicate.is_some() {
+            return Err("an fts() index can't have a WHERE condition".into());
         }
         if unique && method != "btree" {
             return Err("only btree indexes can be unique".into());

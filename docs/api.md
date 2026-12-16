@@ -267,15 +267,17 @@ filter=fts('title,body', 'quick -brown "fox jumps"') = true
 sort=-@rank
 ```
 
-`fts()` names the fields of an index, in any order. The words are read as a
+`fts()` names the fields of an index, in any order; only one full-text index can cover a set of
+fields, and it can't have a `WHERE` condition. The words are a string literal, not a field or a
+`@request.*` value, and are read as a
 [web search](https://www.postgresql.org/docs/current/textsearch-controls.html#TEXTSEARCH-PARSING-QUERIES):
 quotes for a phrase, `or`, and `-` to exclude; any text is accepted, and none matches nothing.
-`@rank` orders by how well a record matches the filter's `fts()` calls, where words of the
-fields listed first in the index weigh more. It is computed for every match, so keep it for
-searches that don't match most of a large table.
+`@rank` orders by how well a record matches the filter's `fts()` calls, where words of the first
+four fields of the index weigh most to least, and those of the rest as the fourth. It is
+computed for every match, so keep it for searches that don't match most of a large table.
 
 Rules can search too, and apply to searches as to any request. A hidden field can be searched
-by superusers only, and an auth collection's `email` can't be indexed.
+by superusers only. Password fields and an auth collection's `email` and `tokenKey` can't be indexed.
 
 ## Sign-in
 

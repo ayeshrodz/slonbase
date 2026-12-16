@@ -829,6 +829,9 @@ fn prepare_indexes(
     errors: &mut Errors,
 ) {
     let mut names = HashSet::new();
+    // the fields of each fts() index: fts() finds an index by its fields, so a second one over
+    // the same fields (in another language) would never be searched
+    let mut searched = HashSet::new();
     let mut canonical = Vec::with_capacity(c.indexes.len());
 
     for (i, raw) in c.indexes.iter().enumerate() {
@@ -899,6 +902,23 @@ fn prepare_indexes(
                     errors.invalid(&path, format!("Unknown column {column:?}."));
                     ok = false;
                 }
+            }
+        }
+        if ok
+            && let Some(IndexColumn {
+                name,
+                expression: Expression::Search { rest, .. },
+                ..
+            }) = index.columns.first()
+        {
+            let mut fields: Vec<String> = std::iter::once(name)
+                .chain(rest)
+                .map(|f| f.to_lowercase())
+                .collect();
+            fields.sort_unstable();
+            if !searched.insert(fields) {
+                errors.invalid(&path, "Only one fts() index can cover a set of fields.");
+                ok = false;
             }
         }
         if ok {

@@ -34,14 +34,7 @@ pub fn compile_sort(
         };
         let item = match name {
             "@random" => "random()".to_string(),
-            "@rank" => {
-                let Some(filter) = filter else {
-                    return Err(CompileError(
-                        "sorting by @rank needs an fts() in the filter".into(),
-                    ));
-                };
-                format!("{} {direction}", search_rank(scope, params, filter)?)
-            }
+            "@rank" => format!("{} {direction}", search_rank(scope, params, filter)?),
             "@rowid" => {
                 by_row = true;
                 format!(

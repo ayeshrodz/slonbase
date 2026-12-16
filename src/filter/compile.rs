@@ -205,7 +205,7 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
 pub(super) fn search_rank(
     scope: &Scope,
     params: &mut Params,
-    filter: &Expr,
+    filter: Option<&Expr>,
 ) -> Result<String, CompileError> {
     let mut compiler = Compiler {
         scope,
@@ -214,7 +214,9 @@ pub(super) fn search_rank(
         lookups: Vec::new(),
         json_values: false,
     };
-    let ranks = super::calls(filter, "fts")
+    let ranks = filter
+        .map(|filter| super::calls(filter, "fts"))
+        .unwrap_or_default()
         .into_iter()
         .map(|args| {
             let (vector, query) = compiler.search(args)?;
