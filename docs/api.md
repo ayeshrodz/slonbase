@@ -213,6 +213,40 @@ replaces the password while password sign-in is off.
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
 
+### Constraints
+
+A collection's `constraints` are rules across fields or records that PostgreSQL itself enforces,
+so they hold for the API, hooks, batches, imports and SQL alike:
+
+```json
+"constraints": [
+  {"name": "ends_later", "type": "check", "expression": "end > start"},
+  {"name": "one_booking", "type": "exclude", "equal": ["room"], "overlap": ["start", "end"],
+   "message": "The room is taken then."}
+]
+```
+
+- **`check`**: an expression written like a filter, over the record's own fields and literals
+  (`discount <= price`, `tags:length < 4`). It can't read other records, the request, the time or
+  JSON fields, and can't call functions. A comparison with an empty date doesn't break it.
+- **`exclude`**: refuses two records with the same `equal` fields whose ranges overlap, from the
+  first `overlap` field up to, not including, the second (two dates or two numbers), as for
+  bookings. A record with an empty start or end date, or an empty `equal` text field, isn't
+  compared. Numbers are never empty: an unset one is 0, and a range from 5 to an unset end is
+  refused as ending before it starts. With `equal` fields it needs PostgreSQL's `btree_gist`
+  extension: run `CREATE EXTENSION btree_gist` in the database first (and where a backup is
+  restored).
+
+A name is 1 to 60 letters, digits or `_`, unique within the collection, and a collection has at
+most 16 constraints. PostgreSQL builds an index for an exclude constraint, named after it, so its
+name can't be that of a collection, an index or another collection's exclude constraint, and
+doesn't start with `_`.
+
+A record that breaks one is refused with `validation_constraint` on the fields it reads, with
+`message` if given (`validation_invalid_range` for a range that ends before it starts). Adding a
+constraint that existing records break is refused. Saving one checks every record, and writes
+wait until it is done.
+
 ### Indexes
 
 ```text
