@@ -131,7 +131,12 @@ mod tests {
         );
         assert_eq!(
             sorted("-meta.price", &c, true).unwrap()[0],
-            r#"(t."meta" #> '{price}'::text[]) DESC NULLS LAST"#
+            r#"(t."meta" #> '{"price"}'::text[]) DESC NULLS LAST"#
+        );
+        // a key named `null` is a key, not a NULL element of the path
+        assert_eq!(
+            sorted("meta.null", &c, true).unwrap()[0],
+            r#"(t."meta" #> '{"null"}'::text[]) ASC NULLS FIRST"#
         );
         assert!(sorted("secret.x", &c, false).is_err());
         assert!(sorted("title.x", &c, true).is_err());

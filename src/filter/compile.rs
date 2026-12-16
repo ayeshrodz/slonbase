@@ -274,8 +274,8 @@ enum Val {
     Set {
         rows: String,
         ty: Ty,
-        /// A JSONB array column of the record that holds every value `rows` can return (the
-        /// relation itself, for `relation.id`).
+        /// A JSONB array (a column of the record, or the caller's value) holding every value
+        /// `rows` can return: the relation itself, for `relation.id`.
         within: Option<String>,
     },
 }
@@ -477,11 +477,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return Err(invalid());
         };
         let column = format!("{alias}.{}", quote_ident(&field.name));
-        let is_path_key =
-            |k: &&str| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_');
         match field.storage() {
             Storage::Json if keys.is_empty() => Ok(column),
-            Storage::Json if keys.iter().all(is_path_key) => Ok(json_value(&column, &keys)),
+            Storage::Json if keys.iter().all(|k| json_key(k)) => Ok(json_value(&column, &keys)),
             Storage::Multi if keys.is_empty() => Ok(column),
             _ => Err(invalid()),
         }
@@ -552,18 +550,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
         any: bool,
         right: Val,
     ) -> Result<String, CompileError> {
-        // for `=` with a text, the comparison can only hold when a column lists that text: said
-        // first, in a form a GIN index serves (the comparison itself decides, as before)
-        let holds = match (&left, &right) {
+        // for `=` with a text, the comparison can only hold when the operand's array lists that
+        // text: said first, in a form a GIN index serves (the comparison itself decides, as
+        // before); the pair is the array and the text
+        let containment = match (&left, &right) {
             (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
                 if op == Op::Eq && !text.is_empty() =>
             {
                 match values {
                     Val::Multi { source } => Some((source.clone(), text.clone())),
                     Val::Set {
-                        within: Some(column),
+                        within: Some(array),
                         ..
-                    } => Some((column.clone(), text.clone())),
+                    } => Some((array.clone(), text.clone())),
                     _ => None,
                 }
             }
@@ -578,10 +577,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (None, Some((from, item))) => self.compare_items(from, item, op, any, left, true),
             (None, None) => self.compare_scalars(left, op, right),
         }?;
-        Ok(match holds {
-            Some((column, text)) => {
+        Ok(match containment {
+            Some((array, text)) => {
                 let text = self.params.push(text);
-                format!("({column} @> jsonb_build_array({text}) AND {compared})")
+                format!("({array} @> jsonb_build_array({text}) AND {compared})")
             }
             None => compared,
         })
@@ -1175,10 +1174,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if !rest.is_empty() {
             return match field.kind {
                 FieldKind::Json(_) => {
-                    for key in &rest {
-                        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                            return fail(format!("invalid JSON path {path:?}"));
-                        }
+                    if !rest.iter().all(|k| json_key(k)) {
+                        return fail(format!("invalid JSON path {path:?}"));
                     }
                     let sql = if self.json_values {
                         json_value(&column, &rest)
@@ -1356,9 +1353,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     FieldKind::Json(_) => {
                         let keys = &rest[i + 1..];
-                        if keys.iter().any(|k| {
-                            k.is_empty() || !k.chars().all(|c| c.is_alphanumeric() || c == '_')
-                        }) {
+                        if !keys.iter().all(|k| json_key(k)) {
                             return fail("invalid JSON path");
                         }
                         let value = if self.json_values {
@@ -1708,16 +1703,28 @@ fn link(alias: &str, relation_column: &str, multi: bool) -> String {
     }
 }
 
+/// Whether `key` can be a key of a JSON path: letters, digits and `_`.
+pub fn json_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// The text at a JSON path. The path is written into the SQL, not bound, so that the planner
-/// can match it with an expression index (see [`crate::collections::indexes`]); its keys are
-/// letters, digits and `_` only, as the callers have checked.
-fn json_text(column: &str, keys: &[&str]) -> String {
-    format!("({column} #>> '{{{}}}'::text[])", keys.join(","))
+/// can match it with an expression index, which is built from this too (see
+/// [`crate::collections::indexes`]). The keys pass [`json_key`], as the callers have checked;
+/// each is quoted, so that a key such as `null` isn't read as a NULL element.
+pub fn json_text(column: &str, keys: &[impl AsRef<str>]) -> String {
+    format!("({column} #>> {})", path_literal(keys))
 }
 
 /// The JSON at a path, written into the SQL like [`json_text`].
 fn json_value(column: &str, keys: &[&str]) -> String {
-    format!("({column} #> '{{{}}}'::text[])", keys.join(","))
+    format!("({column} #> {})", path_literal(keys))
+}
+
+/// A JSON path's keys as a `text[]` literal, each quoted.
+fn path_literal(keys: &[impl AsRef<str>]) -> String {
+    let keys: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.as_ref())).collect();
+    format!("'{{{}}}'::text[]", keys.join(","))
 }
 
 /// A boolean a `json*()` function answers with.
@@ -2132,11 +2139,14 @@ mod tests {
         let (sql, params) = compile_str("meta.a.b = 5", false).unwrap();
         assert_eq!(
             sql,
-            r#"(_slonbase.to_num((t."meta" #>> '{a,b}'::text[])) = ($1::text)::double precision)"#
+            r#"(_slonbase.to_num((t."meta" #>> '{"a","b"}'::text[])) = ($1::text)::double precision)"#
         );
         // the path is in the SQL, so only the value is bound
         assert_eq!(params, [Some("5".to_string())]);
         assert!(compile_str("meta.a-b = 1", false).is_err());
+        // a key named `null` is a key, not a NULL element of the array
+        let (sql, _) = compile_str("meta.null = 'x'", false).unwrap();
+        assert!(sql.contains(r#"#>> '{"null"}'::text[]"#), "{sql}");
     }
 
     #[test]
