@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use common::*;
@@ -310,47 +311,72 @@ async fn the_other_instances_count_what_the_retention_left() {
     let (_dir2, config2) = temp_config();
     let second = new_app(&config2, Some(tdb.url.clone()));
     second.bootstrap().await.unwrap();
+    // its totals don't expire during the test: only being told can make them stale
+    second
+        .core()
+        .unwrap()
+        .set_count_cache_ttl_for_tests(Duration::from_secs(3600));
     let mut body = readings();
     body["listRule"] = json!("");
     body["timeSeries"]["retentionDays"] = json!(30);
     let made = ok(&app, &token, "POST", "/api/collections", body).await;
     let id = made["id"].as_str().unwrap().to_string();
     let core = app.core().unwrap();
-    // (the old one goes at the next upkeep)
-    for days in [-40, 0] {
-        let (at, _) = now(&app, days).await;
-        ok(&app, &token, "POST", RECORDS, json!({ "at": at })).await;
-    }
+    // written with no events, so that nothing but the upkeep's notice reaches the second
+    // instance's totals (the old record goes at the next upkeep)
+    let client = core.db().get().await.unwrap();
+    client
+        .batch_execute(
+            "BEGIN; SET LOCAL slonbase.realtime = off;
+             INSERT INTO slonbase.readings (id, at) VALUES
+                 ('old000000000001', now() - interval '40 days'),
+                 ('new000000000001', now());
+             COMMIT",
+        )
+        .await
+        .unwrap();
+    drop(client);
 
     let total = async || {
         let (status, res) = request(&second, "GET", RECORDS, &[], None).await;
-        assert_eq!(status, StatusCode::OK, "{res}");
-        res["totalItems"].clone()
+        (status == StatusCode::OK).then(|| res["totalItems"].clone())
     };
-    let mut seen = Value::Null;
-    for _ in 0..100 {
+    // (once the second instance knows of the collection)
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = None;
+    while seen.is_none() && Instant::now() < deadline {
         seen = total().await;
-        if seen == 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(seen, 2, "the second instance counted the records");
-    // (and, once it has read the events of their creation, keeps the count)
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert_eq!(total().await, 2);
+    assert_eq!(
+        seen,
+        Some(json!(2)),
+        "the second instance counted the records"
+    );
+    // (kept, if the first count was made while the collection was being loaded)
+    assert_eq!(total().await, Some(json!(2)));
+    // another old record no one is told of: a count still at 2 is the kept one
+    let client = core.db().get().await.unwrap();
+    client
+        .batch_execute(
+            "BEGIN; SET LOCAL slonbase.realtime = off;
+             INSERT INTO slonbase.readings (id, at) VALUES ('old000000000002', now() - interval '40 days');
+             COMMIT",
+        )
+        .await
+        .unwrap();
+    drop(client);
+    assert_eq!(total().await, Some(json!(2)));
+
     slonbase::collections::time_series::maintain(&core, &id)
         .await
         .unwrap();
-    // well before the count it keeps would expire on its own
-    for _ in 0..40 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while seen == Some(json!(2)) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         seen = total().await;
-        if seen == 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(seen, 1);
+    assert_eq!(seen, Some(json!(1)), "the second instance was told");
     tdb.drop_db().await;
 }
 
