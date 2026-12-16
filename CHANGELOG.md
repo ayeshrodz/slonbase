@@ -10,6 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Bulk import (#352).** `POST /api/collections/{collection}/import` and
+  `slonbase import-records` load CSV or NDJSON with `COPY`, reporting the rows that fail.
 - **Generated fields (#351).** A text, number, bool or date field with a `generated`
   expression is computed from the other fields by PostgreSQL.
 - **Exact numbers (#348).** A number field with `storage: "bigint"` or `"decimal"` keeps every

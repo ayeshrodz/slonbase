@@ -536,7 +536,7 @@ pub async fn delete(
 
 /// Maps unique violations to field errors (like PocketBase's "Value must be unique."), and
 /// what a generated expression raises to errors on the generated fields.
-fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
+pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
     use tokio_postgres::error::SqlState;
     let Some(db) = err.as_db_error() else {
         return db_error(err);

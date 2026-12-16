@@ -14,6 +14,7 @@ slonbase [OPTIONS] [COMMAND]
 | [`health`](#health) | Check that a local server is healthy |
 | [`superuser`](#superuser) | Create, update, delete or sign in a superuser |
 | [`import-pocketbase`](#import-pocketbase) | Import a PocketBase installation |
+| [`import-records`](#import-records) | Load CSV or NDJSON into a collection |
 | [`migrate`](#migrate) | Apply, revert or write migrations |
 | [`types`](#types) | Write `types.d.ts` for your editor |
 | [`project`](#project) | Manage projects |
@@ -74,8 +75,8 @@ An option that takes `true` or `false` needs its value: `--automigrate=true`,
 | `--projects-path <dir>` | `SLONBASE_PROJECTS_PATH` | `slonbase_data/projects` |
 | `--project <name>` | `SLONBASE_PROJECT` | none |
 
-`--project <name>` makes `superuser`, `import-pocketbase`, `migrate` and `types` work on a
-project instead of the main installation. The other commands ignore it.
+`--project <name>` makes `superuser`, `import-pocketbase`, `import-records`, `migrate` and
+`types` work on a project instead of the main installation. The other commands ignore it.
 `-h`/`--help` prints help and `-V`/`--version` the version.
 
 Keep secrets (`--encryption-key`, `--backups-encryption-key`, passwords) in environment
@@ -175,6 +176,22 @@ collections. See [migrating from PocketBase](migrating-from-pocketbase.md#import
 | Option | |
 |---|---|
 | `--no-settings` | Don't import PocketBase's settings (SMTP, S3, ...) |
+
+## import-records
+
+```
+slonbase import-records [--format csv|ndjson] [--atomic] [--realtime] <collection> <file>
+```
+
+Loads the records of a file into a collection, as the [bulk import API](api.md#bulk-import)
+does, printing each row that fails. It exits with an error when one did. The server may be
+running.
+
+| Option | |
+|---|---|
+| `--format` | `csv` or `ndjson` (default: by the file's extension) |
+| `--atomic` | Load nothing if any row fails |
+| `--realtime` | Publish a realtime event for each record |
 
 ## migrate
 

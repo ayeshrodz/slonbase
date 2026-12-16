@@ -207,6 +207,7 @@ pub fn key_may_not(method: &Method, path: &str) -> bool {
                         || (rest.starts_with("records") && !rest.ends_with("/revoke-tokens"))
                         || rest.starts_with("impersonate")
                         || rest.starts_with("truncate")
+                        || rest.starts_with("import")
                     })
             || under_collection(path, externals))
 }
@@ -919,6 +920,11 @@ mod tests {
             "/api/collections/{collection}/truncate",
             Some(Role::Developer),
         ),
+        (
+            "POST",
+            "/api/collections/{collection}/import",
+            Some(Role::Developer),
+        ),
         ("DELETE", "/api/logs", Some(Role::Admin)),
         ("DELETE", "/api/projects/{name}", Some(Role::Owner)),
         ("DELETE", "/api/team/keys/{id}", Some(Role::Admin)),
@@ -1237,6 +1243,11 @@ mod tests {
             "/api/collections/{collection}/truncate",
             Key::Checked("key_may_not"),
         ),
+        (
+            "POST",
+            "/api/collections/{collection}/import",
+            Key::Checked("key_may_not"),
+        ),
         ("DELETE", "/api/crons/{id}", Key::Checked("require_sql")),
         ("DELETE", "/api/logs", Key::Allowed),
         ("DELETE", "/api/projects/{name}", Key::Allowed),
@@ -1518,7 +1529,8 @@ mod tests {
                 r#"request.uri().path() == "/api/files/token""#,
             )),
             ("PATCH" | "DELETE", "/api/collections/{collection}")
-            | ("DELETE", "/api/collections/{collection}/truncate") => Some((
+            | ("DELETE", "/api/collections/{collection}/truncate")
+            | ("POST", "/api/collections/{collection}/import") => Some((
                 "key_may_not",
                 include_str!("guard.rs"),
                 "via_key && crate::roles::key_may_not(",
@@ -1708,6 +1720,11 @@ mod tests {
                 "/api/collections/{collection}/truncate",
                 "_superusers",
             ),
+            (
+                "POST",
+                "/api/collections/{collection}/import",
+                "_superusers",
+            ),
             ("PATCH", "/api/collections/{collection}", "_superusers"),
             (
                 "POST",
@@ -1770,8 +1787,20 @@ mod tests {
             Key::Denied,
         ),
         (
+            "POST",
+            "/api/collections/{collection}/import",
+            "_superusers",
+            Key::Denied,
+        ),
+        (
             "DELETE",
             "/api/collections/{collection}/truncate",
+            "_externalAuths",
+            Key::Denied,
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/import",
             "_externalAuths",
             Key::Denied,
         ),

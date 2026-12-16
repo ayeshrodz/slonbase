@@ -129,6 +129,37 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Bulk import
+
+`POST /api/collections/{collection}/import?format=csv|ndjson` (superusers) loads many records
+with PostgreSQL's `COPY`, reading the body as it arrives: it isn't held in memory and the upload
+size limit doesn't apply. The format can also be said by the content type (`text/csv`,
+`application/x-ndjson`). The same load from the command line:
+
+```sh
+slonbase import-records posts posts.csv
+```
+
+- **CSV** has a header naming fields. Lists (multiple select and relation), JSON and points are
+  written as JSON in their cell. **NDJSON** has one record object per line.
+- Each row is checked as a new record is. `id` and the `created`/`updated` dates are kept when
+  given. Relations must point at records that exist or are earlier in the input; a row naming
+  one that fails, fails too. A row larger than 8 MB fails without being read.
+- Rows that fail are reported and the others are loaded; with `atomic=true` (`--atomic`) any
+  failure loads nothing. The import is one transaction: nothing of a request that is cut off is
+  kept.
+- No hooks or API rules run (there is no option to run hooks), and no realtime events are sent
+  unless `realtime=true` (`--realtime`).
+- Views, auth collections, system collections and file fields can't be imported into.
+
+```json
+{ "imported": 998, "failed": 2,
+  "errors": [{ "row": 7, "data": { "code": { "code": "validation_not_unique", "message": "…" } } }] }
+```
+
+`row` counts records from 1, without the CSV header; all failures are counted and the 1000 with
+the lowest `row` are listed.
+
 ## Collections
 
 Collections are `base`, `auth` or `view`. Each base and auth collection is a real PostgreSQL table
