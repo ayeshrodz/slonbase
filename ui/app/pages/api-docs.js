@@ -4,6 +4,22 @@ import { Icon } from "../lib/icons.js";
 import { Segmented, CopyButton, Callout } from "../lib/ui.js";
 import { BASE } from "../lib/api.js";
 
+// A GeoJSON geometry of the given shape, around London.
+function geometry(shape) {
+  const point = [-0.12, 51.5];
+  const line = [point, [-0.1, 51.51]];
+  const ring = [point, [-0.1, 51.5], [-0.1, 51.51], [-0.12, 51.51], point];
+  const coordinates = {
+    Point: point,
+    LineString: line,
+    Polygon: [ring],
+    MultiPoint: [point],
+    MultiLineString: [line],
+    MultiPolygon: [[ring]],
+  }[shape];
+  return { type: shape, coordinates };
+}
+
 function sample(field) {
   switch (field.type) {
     case "number":
@@ -25,7 +41,7 @@ function sample(field) {
     case "vector":
       return [0.1, 0.2, 0.3];
     case "geography":
-      return { type: "Point", coordinates: [-0.12, 51.5] };
+      return geometry(field.shape || "Point");
     case "geoPoint":
       return { lat: 51.5, lon: -0.12 };
     default:
