@@ -153,7 +153,9 @@ it too.
 | `page`, `perPage` | pages of groups (30 by default, at most 1000); no total is counted |
 
 - A column is named after its field (`created`) or function and field (`sum_amount`), or `as` a
-  name. Times are UTC.
+  name; a group of a field called `count` needs `as` unless `aggregate` is given. Times are UTC.
+- Text is ordered byte by byte, as filters compare it, by `sort` and `min`/`max`. A total too
+  large for its type answers 400.
 - Sums, least and greatest of a `decimal` field are strings; `avg` is a double. Over no records,
   `count` is 0 and the others `null`.
 - Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
