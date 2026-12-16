@@ -304,6 +304,11 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
         ${field.help && html`<span class="help">${field.help}</span>`}
       </div>`;
     case "number":
+      // exact numbers stay text: a JavaScript number would round them
+      if (field.storage) {
+        input = html`<${Input} inputmode="decimal" class="mono" value=${value} invalid=${!!error} onInput=${(v) => onChange(v === "" ? "0" : v)} />`;
+        break;
+      }
       input = html`<${Input} type="number" step=${field.onlyInt ? 1 : "any"} min=${field.min ?? undefined} max=${field.max ?? undefined} value=${value} invalid=${!!error} onInput=${(v) => onChange(v === "" ? 0 : Number(v))} />`;
       break;
     case "email":

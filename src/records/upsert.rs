@@ -23,6 +23,8 @@ use crate::collections::model::{Collection, FIELD_EMAIL, Field, Storage};
 use crate::error::ApiError;
 use crate::filter::{Params, RequestContext, RequestInfo, quote_ident};
 use crate::records::store::ALIAS;
+use crate::records::values;
+use crate::validation::Errors;
 
 /// The first of the two numbers of an upsert's advisory lock ("upsr").
 const LOCK_SPACE: i32 = 0x7570_7372;
@@ -91,7 +93,9 @@ impl<'a> ConflictKey<'a> {
             let field = c
                 .field(name)
                 .filter(|f| !f.is_secret() && (!f.hidden || superuser))
-                .filter(|f| matches!(f.storage(), Storage::Text | Storage::Number))
+                .filter(|f| {
+                    matches!(f.storage(), Storage::Text | Storage::Number) || f.storage().is_exact()
+                })
                 .ok_or_else(|| {
                     ApiError::bad_request(format!(
                         "onConflict: {name:?} isn't a field to match on."
@@ -144,6 +148,22 @@ impl<'a> ConflictKey<'a> {
                 (Storage::Number, _) => number
                     .filter(|n| n.is_finite())
                     .map(|n| (n + 0.0).to_string()),
+                // an exact number is read as a write reads it (and refused as a write refuses
+                // it), so it is written with its scale's decimals, as the column holds it
+                (storage, Some(value)) if storage.is_exact() && !is_blank(value) => {
+                    match values::normalize(field, value) {
+                        Ok(Value::String(text)) => Some(text),
+                        Ok(value) => Some(value.to_string()),
+                        Err(message) => {
+                            let mut errors = Errors::new();
+                            errors.add(&field.name, "validation_not_a_number", message);
+                            return Err(ApiError::invalid_data(
+                                "An error occurred while validating the submitted data.",
+                                &errors,
+                            ));
+                        }
+                    }
+                }
                 _ => None,
             }
             .ok_or_else(|| {
@@ -161,6 +181,8 @@ impl<'a> ConflictKey<'a> {
             let param = params.push(value);
             conditions.push(match (field.storage(), nocase) {
                 (Storage::Number, _) => format!("{column} = ({param})::double precision"),
+                (Storage::Integer, _) => format!("{column} = ({param})::bigint"),
+                (Storage::Decimal, _) => format!("{column} = ({param})::numeric"),
                 _ if collated => format!("{column} = {param}"),
                 (_, true) => format!("lower({column}) = lower({param})"),
                 (_, false) => format!("{column} = {param}"),
@@ -172,6 +194,15 @@ impl<'a> ConflictKey<'a> {
             params,
             email: c.is_auth() && self.fields.iter().any(|(f, _)| f.name == FIELD_EMAIL),
         })
+    }
+}
+
+/// Whether a value says nothing: a key needs one.
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -288,6 +319,58 @@ mod tests {
         }
         assert_ne!(lock(json!(12.5)), twelve);
         assert_eq!(lock(json!(-0.0)), lock(json!(0)));
+    }
+
+    #[test]
+    fn equal_exact_numbers_take_one_lock() {
+        let c: Collection = serde_json::from_value(json!({
+            "id": "c1", "name": "items", "type": "base",
+            "fields": [
+                { "name": "id", "type": "text", "primaryKey": true },
+                { "name": "n", "type": "number", "storage": "decimal", "precision": 10, "scale": 2 },
+                { "name": "b", "type": "number", "storage": "bigint" },
+            ],
+            "indexes": [
+                "CREATE UNIQUE INDEX i_n ON items (n)",
+                "CREATE UNIQUE INDEX i_b ON items (b)",
+            ],
+        }))
+        .unwrap();
+        let key = ConflictKey::parse(&c, "n", false).unwrap();
+        let values = |n: Value| {
+            key.values(&c, json!({ "n": n }).as_object().unwrap())
+                .unwrap()
+        };
+        let twelve = values(json!(12));
+        assert!(
+            twelve.condition.ends_with("::numeric"),
+            "{}",
+            twelve.condition
+        );
+        for n in [json!("12.0"), json!(" 12.00 "), json!(12.0)] {
+            assert_eq!(values(n).lock, twelve.lock);
+        }
+        assert_ne!(values(json!("12.01")).lock, twelve.lock);
+        assert!(
+            key.values(&c, json!({ "n": "12.001" }).as_object().unwrap())
+                .is_err()
+        );
+
+        // a bigint keeps every digit a float would round
+        let key = ConflictKey::parse(&c, "b", false).unwrap();
+        let lock = |b: Value| {
+            key.values(&c, json!({ "b": b }).as_object().unwrap())
+                .unwrap()
+                .lock
+        };
+        assert_ne!(
+            lock(json!(9007199254740993_u64)),
+            lock(json!("9007199254740992"))
+        );
+        assert_eq!(
+            lock(json!(9007199254740993_u64)),
+            lock(json!("9007199254740993"))
+        );
     }
 
     #[test]

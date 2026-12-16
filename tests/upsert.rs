@@ -138,6 +138,92 @@ async fn upserts_match_on_the_fields_of_a_unique_index() {
 }
 
 #[tokio::test]
+async fn upserts_match_on_exact_numbers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "products",
+            "listRule": "",
+            "createRule": "",
+            "updateRule": "",
+            "fields": [
+                { "name": "ean", "type": "number", "storage": "bigint" },
+                { "name": "weight", "type": "number", "storage": "decimal", "precision": 10, "scale": 2 },
+                { "name": "note", "type": "text" },
+            ],
+            "indexes": [
+                "CREATE UNIQUE INDEX i_ean ON products (ean)",
+                "CREATE UNIQUE INDEX i_weight ON products (weight)",
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // two keys a float can't tell apart are two records
+    for (ean, weight, note) in [
+        ("9007199254740993", 1, "a"),
+        ("9007199254740992", 2, "b"),
+        ("9007199254740993", 1, "c"),
+    ] {
+        let body = json!({ "ean": ean, "weight": weight, "note": note });
+        let (status, res) = put(&app, "?onConflict=ean", body).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    assert_eq!(count(&app, &token).await, 2);
+    let (_, res) = admin(
+        &app,
+        &token,
+        "GET",
+        "/api/collections/products/records?filter=(ean='9007199254740993')",
+        None,
+    )
+    .await;
+    assert_eq!(res["items"][0]["note"], "c", "{res}");
+
+    let (status, res) = put(
+        &app,
+        "?onConflict=weight",
+        json!({ "weight": "1.50", "ean": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = put(
+        &app,
+        "?onConflict=weight",
+        json!({ "weight": 1.5, "note": "d" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["ean"], json!(1), "{res}");
+    assert_eq!(count(&app, &token).await, 3);
+
+    // a key the column can't hold is refused as a write refuses it
+    for (field, value) in [
+        ("ean", json!("9223372036854775808")),
+        ("weight", json!("123456789.01")),
+        ("ean", json!(9007199254740993.0)),
+    ] {
+        let body = json!({ field: value });
+        let (status, res) = put(&app, &format!("?onConflict={field}"), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+        assert_eq!(
+            res["data"][field]["code"], "validation_not_a_number",
+            "{body}: {res}"
+        );
+    }
+    assert_eq!(count(&app, &token).await, 3);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn upsert_keys_that_cannot_match_are_refused() {
     let Some(tdb) = TestDb::create().await else {
         return;

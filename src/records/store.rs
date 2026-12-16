@@ -54,6 +54,10 @@ pub fn select_list(fields: &[&Field]) -> String {
         if date {
             out.push_str(datetime::SQL_FORMAT_SUFFIX);
         }
+        // (read as text: a float would round it)
+        if matches!(f.storage(), Storage::Decimal) {
+            out.push_str("::text");
+        }
         out.push_str(" AS ");
         push_ident(&mut out, &f.name);
     }
@@ -76,6 +80,8 @@ pub fn field_value(f: &Field, row: &Row, i: usize) -> Value {
     match f.storage() {
         Storage::Text => Value::String(row.get(i)),
         Storage::Number => values::number(row.get(i)),
+        Storage::Integer => Value::from(row.get::<_, i64>(i)),
+        Storage::Decimal => Value::String(row.get(i)),
         Storage::Bool => Value::Bool(row.get(i)),
         Storage::Date => Value::String(row.get::<_, Option<String>>(i).unwrap_or_default()),
         Storage::Multi => row.get(i),

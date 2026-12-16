@@ -381,6 +381,8 @@ fn cast(field: &Field) -> String {
     let expr = match field.storage() {
         Storage::Text => format!("COALESCE(({column})::text, '')"),
         Storage::Number => format!("COALESCE(({column})::double precision, 0)"),
+        Storage::Integer => format!("COALESCE(({column})::bigint, 0)"),
+        Storage::Decimal => format!("COALESCE(({column})::numeric, 0)"),
         Storage::Bool => format!("COALESCE(({column})::boolean, FALSE)"),
         Storage::Date => format!("({column})::timestamptz"),
         Storage::Multi => format!("COALESCE(to_jsonb({column}), '[]'::jsonb)"),

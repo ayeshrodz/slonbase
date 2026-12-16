@@ -193,6 +193,9 @@ fn field_value(field: &crate::collections::model::Field, raw: ValueRef<'_>) -> V
     }
     match field.storage() {
         Storage::Text | Storage::Date => Value::String(text()),
+        // (PocketBase has no exact numbers: only a collection made here does)
+        Storage::Integer | Storage::Decimal => values::normalize(field, &Value::String(text()))
+            .unwrap_or_else(|_| values::default_value(field)),
         Storage::Number => match raw {
             ValueRef::Integer(n) => json!(n),
             ValueRef::Real(n) => json!(n),

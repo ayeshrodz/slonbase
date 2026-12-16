@@ -4,10 +4,20 @@ import { Icon } from "../lib/icons.js";
 import { Segmented, CopyButton, Callout } from "../lib/ui.js";
 import { BASE } from "../lib/api.js";
 
+// a decimal is sent as text, and never as 0, which a required field refuses: 42 if the field
+// has the digits for it, else 1, or else its smallest step
+function decimalSample(field) {
+  const scale = field.scale || 0;
+  const whole = (field.precision || 0) - scale;
+  if (whole >= 2) return (42).toFixed(scale);
+  if (whole === 1) return (1).toFixed(scale);
+  return "0." + "0".repeat(scale - 1) + "1";
+}
+
 function sample(field) {
   switch (field.type) {
     case "number":
-      return 42;
+      return field.storage === "decimal" ? decimalSample(field) : 42;
     case "bool":
       return true;
     case "email":

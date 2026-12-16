@@ -50,7 +50,8 @@ fn field_type(field: &crate::collections::model::Field) -> String {
             }
         }
         (_, Storage::Text | Storage::Date) => "string".into(),
-        (_, Storage::Number) => "number".into(),
+        (_, Storage::Number | Storage::Integer) => "number".into(),
+        (_, Storage::Decimal) => "string".into(),
         (_, Storage::Bool) => "boolean".into(),
         (_, Storage::Multi) => "string[]".into(),
         (_, Storage::Json) if field.type_name() == "geoPoint" => {

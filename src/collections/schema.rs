@@ -1,7 +1,9 @@
 //! DDL for collection tables, which live in the `slonbase` schema.
 
 use super::indexes::Index;
-use super::model::{CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, Storage};
+use super::model::{
+    CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
+};
 use crate::filter::quote_ident;
 
 /// Schema holding the user collection tables.
@@ -33,34 +35,56 @@ fn column_def(field: &Field) -> String {
 /// see `migrations/0010_realtime_triggers.sql`), with the collection's id, its secret columns
 /// (left out of events) and its date columns (formatted as the API sends them).
 pub fn realtime_trigger(c: &Collection) -> String {
-    let (secrets, dates) = trigger_columns(c);
-    let array = |names: Vec<&str>| {
+    let columns = trigger_columns(c);
+    let array = |names: &[&str]| {
         let items: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
         format!("'{{{}}}'", items.join(",").replace('\'', "''"))
     };
+    let decimals = if columns.decimals.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", array(&columns.decimals))
+    };
     format!(
         "CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE ON {} \
-         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {})",
+         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {}{decimals})",
         table_ref(&c.name),
         c.id.replace('\'', "''"),
-        array(secrets),
-        array(dates)
+        array(&columns.secrets),
+        array(&columns.dates)
     )
 }
 
-fn trigger_columns(c: &Collection) -> (Vec<&str>, Vec<&str>) {
-    let mut secrets: Vec<&str> = Vec::new();
-    let mut dates: Vec<&str> = Vec::new();
+/// The columns the change trigger treats in their own way.
+#[derive(PartialEq, Eq)]
+struct TriggerColumns<'a> {
+    /// Left out of events.
+    secrets: Vec<&'a str>,
+    /// Written in the API's date format.
+    dates: Vec<&'a str>,
+    /// Written as text, as a JSON number would be rounded.
+    decimals: Vec<&'a str>,
+}
+
+fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
+    let mut columns = TriggerColumns {
+        secrets: Vec::new(),
+        dates: Vec::new(),
+        decimals: Vec::new(),
+    };
     for f in &c.fields {
         if f.is_secret() {
-            secrets.push(&f.name);
+            columns.secrets.push(&f.name);
         } else if f.storage() == Storage::Date {
-            dates.push(&f.name);
+            columns.dates.push(&f.name);
+        } else if f.storage() == Storage::Decimal {
+            columns.decimals.push(&f.name);
         }
     }
-    secrets.sort_unstable();
-    dates.sort_unstable();
-    (secrets, dates)
+    columns.secrets.sort_unstable();
+    columns.dates.sort_unstable();
+    columns.decimals.sort_unstable();
+    columns
 }
 
 fn parsed_indexes(c: &Collection) -> Vec<Index> {
@@ -256,6 +280,24 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
             alter.push(format!(
                 "ALTER COLUMN {} TYPE TEXT COLLATE {collation}",
                 quote_ident(&field.name)
+            ));
+        }
+    }
+
+    // a decimal with more digits (the only change its type allows)
+    for field in &new.fields {
+        let Some(old_field) = old.field_by_id(&field.id) else {
+            continue;
+        };
+        if let (FieldKind::Number(before), FieldKind::Number(after)) =
+            (&old_field.kind, &field.kind)
+            && before.precision != after.precision
+        {
+            alter.push(format!(
+                "ALTER COLUMN {} TYPE NUMERIC({}, {})",
+                quote_ident(&field.name),
+                after.precision,
+                after.scale
             ));
         }
     }

@@ -24,6 +24,7 @@ use crate::collections::model::{
 use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::datetime;
+use crate::records::values;
 
 /// Where a rule is checked, as `@request.context` names it (PocketBase's names).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -180,6 +181,10 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// What an exact number is compared with in place of a text that isn't a number: no
+/// comparison with it is true (and `!=` is).
+const NO_NUMBER: &str = "(NULL::numeric)";
+
 /// Most `@collection` lookups in one expression.
 const MAX_LOOKUPS: usize = 6;
 /// What a client's filter may join: each `@collection` alias without a condition of its own
@@ -265,6 +270,8 @@ pub fn quote_ident(name: &str) -> String {
 enum Ty {
     Text,
     Number,
+    /// `bigint` and `numeric` columns, whose values a float would round.
+    Exact,
     Bool,
     Date,
     /// Text that may hold anything (JSON values); compared as a number when needed.
@@ -866,6 +873,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     (x, y) if x == y => (a, b, if x == Ty::Dyn { Ty::Text } else { x }),
                     (Ty::Number, Ty::Dyn) => (a, to_num(&b), Ty::Number),
                     (Ty::Dyn, Ty::Number) => (to_num(&a), b, Ty::Number),
+                    (Ty::Exact, Ty::Number) => (a, float_numeric(&b), Ty::Exact),
+                    (Ty::Number, Ty::Exact) => (float_numeric(&a), b, Ty::Exact),
+                    (Ty::Exact, Ty::Dyn) => (a, text_numeric(&b), Ty::Exact),
+                    (Ty::Dyn, Ty::Exact) => (text_numeric(&a), b, Ty::Exact),
                     _ => (scalar_text(&a, ta), scalar_text(&b, tb), Ty::Text),
                 })
             }
@@ -886,6 +897,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         match self.lit_as(lit, target) {
             Some(value) => (column, value, target),
+            // an exact number is never ordered as text (`10 <= '5'`)
+            None if ty == Ty::Exact => (column, NO_NUMBER.into(), Ty::Exact),
             // the literal can't be converted: compare the text forms
             None => (
                 scalar_text(&sql, ty),
@@ -1168,6 +1181,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ..
             } => Ok(sql),
             Val::Scalar {
+                sql, ty: Ty::Exact, ..
+            } => Ok(format!("({sql})::double precision")),
+            Val::Scalar {
                 sql, ty: Ty::Dyn, ..
             } => Ok(to_num(&sql)),
             _ => fail(format!("{function}() arguments must be numbers")),
@@ -1352,6 +1368,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ty: Ty::Text,
                 nullable: false,
             },
+            Storage::Integer | Storage::Decimal => Val::Scalar {
+                sql: column,
+                ty: Ty::Exact,
+                nullable: false,
+            },
             Storage::Number => Val::Scalar {
                 sql: column,
                 ty: Ty::Number,
@@ -1519,6 +1540,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 Storage::Text => (column, Ty::Text),
                 Storage::Number => (column, Ty::Number),
+                Storage::Integer | Storage::Decimal => (column, Ty::Exact),
                 Storage::Bool => (column, Ty::Bool),
                 Storage::Date => (column, Ty::Date),
                 Storage::Json if self.json_values => (column, Ty::Dyn),
@@ -1628,7 +1650,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     _ => {}
                 }
-                json_val(value)
+                match (value, self.exact_field(first)) {
+                    (Some(raw), Some(field)) if key == first => self.exact_body(&field, raw),
+                    _ => json_val(value),
+                }
             }
             _ => return fail(format!("unknown request field @request.{path}")),
         };
@@ -1724,6 +1749,38 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
+    /// The collection's field `name` if it is a number stored exactly.
+    fn exact_field(&self, name: &str) -> Option<Field> {
+        self.scope
+            .collection
+            .field(name)
+            .filter(|f| f.storage().is_exact())
+            .cloned()
+    }
+
+    /// A submitted value of an exact field as the number it is stored as (`null` and `""` as
+    /// 0), however it was sent: `10`, `"10"` and `true` alike, and an integer with every digit.
+    /// A value the field refuses (so the write fails) is still compared as a number if it is
+    /// one; anything else matches no comparison. Never compared as text.
+    fn exact_body(&mut self, field: &Field, raw: &Value) -> Val {
+        let text = match values::normalize(field, raw) {
+            Ok(Value::String(s)) => s,
+            Ok(normalized) => normalized.to_string(),
+            Err(_) => match raw {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            },
+        };
+        let sql = self
+            .lit_as(&Lit::Text(text), Ty::Exact)
+            .unwrap_or_else(|| NO_NUMBER.into());
+        Val::Scalar {
+            sql,
+            ty: Ty::Exact,
+            nullable: false,
+        }
+    }
+
     fn macro_value(&mut self, name: &str) -> Result<Val, CompileError> {
         self.params.mark_time_dependent();
         let now = self.scope.request.now;
@@ -1795,6 +1852,20 @@ fn convert(lit: &Lit, ty: Ty) -> Option<Converted> {
             };
             Some(Converted::Param(n.to_string(), "::double precision"))
         }
+        // as text, so that nothing is rounded: an integer as a bigint, which a bigint column
+        // can use its index for
+        Ty::Exact => {
+            let text = match lit {
+                Lit::Num(n) => n.to_string(),
+                Lit::Text(s) => s.trim().to_string(),
+                Lit::Bool(b) => u8::from(*b).to_string(),
+                Lit::Date(_) => return None,
+            };
+            if text.parse::<i64>().is_ok() {
+                return Some(Converted::Param(text, "::bigint"));
+            }
+            numeric_text(&text).then_some(Converted::Param(text, "::numeric"))
+        }
         Ty::Bool => {
             let b = match lit {
                 Lit::Bool(b) => *b,
@@ -1818,6 +1889,29 @@ fn convert(lit: &Lit, ty: Ty) -> Option<Converted> {
             Some(Converted::Param(dt.to_rfc3339(), "::timestamptz"))
         }
     }
+}
+
+/// Whether `text` is a number (`-1.5`, `.5`, `2e-3`) that PostgreSQL's `numeric` holds: its
+/// digits and exponent are kept far below numeric's limits (131072 digits before the point,
+/// 16383 after), beyond which a cast fails.
+fn numeric_text(text: &str) -> bool {
+    const MAX: usize = 1000;
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((m, e)) => (
+            m,
+            e.parse::<i32>()
+                .ok()
+                .filter(|e| e.unsigned_abs() as usize <= MAX),
+        ),
+        None => (text, Some(0)),
+    };
+    let digits = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let all_digits = |part: &str| part.len() <= MAX && part.bytes().all(|b| b.is_ascii_digit());
+    exponent.is_some()
+        && whole.len() + fraction.len() > 0
+        && all_digits(whole)
+        && all_digits(fraction)
 }
 
 /// Joins a related table (`alias`) to a relation column of the previous one.
@@ -2087,13 +2181,27 @@ fn lit_text(lit: &Lit) -> String {
 fn scalar_text(sql: &str, ty: Ty) -> String {
     match ty {
         Ty::Text | Ty::Dyn => sql.to_string(),
-        Ty::Number | Ty::Bool => format!("({sql})::text"),
+        Ty::Number | Ty::Exact | Ty::Bool => format!("({sql})::text"),
         Ty::Date => datetime::sql_format(sql),
     }
 }
 
 fn to_num(sql: &str) -> String {
     format!("_slonbase.to_num({sql})")
+}
+
+/// A double as an exact number, through its text: that keeps every digit the double holds,
+/// where a cast to `numeric` keeps 15.
+fn float_numeric(sql: &str) -> String {
+    format!("({sql})::text::numeric")
+}
+
+/// A text as an exact number, NULL when it isn't a number (`to_num` without the double, which
+/// would round it). As in [`numeric_text`], the digits and the exponent are kept far below
+/// numeric's limits, so that the cast can't fail.
+fn text_numeric(sql: &str) -> String {
+    let pattern = r"^\s*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?\s*$";
+    format!("(CASE WHEN length({sql}) <= 1000 AND ({sql}) ~ '{pattern}' THEN ({sql})::numeric END)")
 }
 
 fn escape_like(s: &str) -> String {
@@ -2112,6 +2220,22 @@ mod tests {
     use super::*;
     use crate::collections::model::*;
     use crate::filter::parse;
+
+    #[test]
+    fn numeric_text_is_what_numeric_holds() {
+        for text in [
+            "0", "-1.5", "+.5", "5.", "2e-3", "1E+3", "1e1000", "1e-1000",
+        ] {
+            assert!(numeric_text(text), "{text}");
+        }
+        let long = "9".repeat(1001);
+        for text in [
+            "", ".", "-", "e5", "1e", "1e-20000", "1e1001", "1.2.3", "0x10", "NaN",
+        ] {
+            assert!(!numeric_text(text), "{text}");
+        }
+        assert!(!numeric_text(&long));
+    }
 
     fn collection() -> Collection {
         serde_json::from_value(serde_json::json!({
