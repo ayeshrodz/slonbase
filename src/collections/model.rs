@@ -934,7 +934,10 @@ impl Field {
     pub fn nullable(&self) -> bool {
         !self.is_primary_key()
             && !matches!(self.kind, FieldKind::GeoPoint(_))
-            && matches!(self.storage(), Storage::Date | Storage::Json)
+            && matches!(
+                self.storage(),
+                Storage::Date | Storage::Json | Storage::Vector
+            )
     }
 
     pub fn required(&self) -> bool {
@@ -1164,6 +1167,7 @@ mod tests {
             json!({ "name": "a", "type": "password" }),
             json!({ "name": "a", "type": "file" }),
             json!({ "name": "a", "type": "geoPoint" }),
+            json!({ "name": "a", "type": "vector", "dimensions": 3 }),
         ]
         .into_iter()
         .map(|f| serde_json::from_value(f).unwrap())
