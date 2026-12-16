@@ -522,6 +522,42 @@ async fn listener_catches_up_after_reconnecting() {
     tdb.drop_db().await;
 }
 
+/// A bulk import sends events only when asked to.
+#[tokio::test]
+async fn bulk_imports_send_events_when_asked() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "notes", "listRule": "", "viewRule": "",
+            "fields": [{ "name": "title", "type": "text" }],
+        })),
+    )
+    .await;
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &["notes/*"]).await;
+
+    let auth = format!("Bearer {admin}");
+    for (query, title) in [("", "quiet"), ("&realtime=true", "heard")] {
+        let uri = format!("/api/collections/notes/import?format=ndjson{query}");
+        let body = format!("{{\"title\":\"{title}\"}}\n").into_bytes();
+        let headers = [("authorization", auth.as_str())];
+        let (status, _, res) = raw_request(&app, "POST", &uri, &headers, body).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&res));
+    }
+    let (_, data) = stream.expect().await;
+    assert_eq!(data["action"], "create");
+    assert_eq!(data["record"]["title"], "heard");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn delivers_changes_made_outside_the_api() {
     let Some(tdb) = TestDb::create().await else {
@@ -2274,6 +2310,49 @@ async fn custom_topics_reach_those_their_rule_lets_in() {
         let (status, res) = request(&app, "PATCH", "/api/settings", &headers, Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     }
+    drop(client);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_collection_called_custom_keeps_its_record_topics() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let topics = json!({ "realtime": { "topics": [{ "name": "*", "rule": "" }] } });
+    as_admin(&app, &admin, "PATCH", "/api/settings", Some(topics)).await;
+    let custom = json!({
+        "name": "custom", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(custom)).await;
+    let uri = "/api/collections/custom/records";
+    let made = as_admin(&app, &admin, "POST", uri, Some(json!({ "title": "a" }))).await;
+    let id = made["id"].as_str().unwrap().to_string();
+
+    let mut stream = Stream::open(&app).await;
+    let record_topic = format!("custom/{id}");
+    subscribe(&app, None, &stream.client_id, &[&record_topic]).await;
+
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    client
+        .execute(
+            "SELECT _slonbase.publish($1, '{\"not\": \"a record\"}')",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    stream.expect_none().await;
+
+    // the record's own changes still arrive
+    let uri = format!("/api/collections/custom/records/{id}");
+    as_admin(&app, &admin, "PATCH", &uri, Some(json!({ "title": "b" }))).await;
+    let (event, data) = stream.expect().await;
+    assert_eq!(event, record_topic);
+    assert_eq!(data["action"], "update", "{data}");
+    assert_eq!(data["record"]["title"], "b", "{data}");
     drop(client);
     tdb.drop_db().await;
 }

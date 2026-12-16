@@ -2,16 +2,14 @@
 //! after each of its changes, newest first, and who made them.
 //!
 //! The collection's `history.rule` says who may read it, applied to the record as it is now:
-//! once a record is deleted, only superusers can read what it was. Others see the fields a
-//! read of the record would show them.
+//! once a record is deleted, only superusers can read what it was, and others see only what came
+//! after the latest delete of its id and after history was last turned on. They see the fields
+//! a read of the record would show them.
 
 use serde_json::json;
 
 use super::*;
-use crate::collections::model::{FIELD_EMAIL, FIELD_EMAIL_VISIBILITY};
-
-const DEFAULT_ENTRIES: i64 = 30;
-const MAX_ENTRIES: i64 = 500;
+use crate::collections::model::FIELD_EMAIL;
 
 pub async fn history(
     State(app): State<Arc<App>>,
@@ -33,6 +31,8 @@ pub async fn history(
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
 
+    // whether the account's email is shown, decided on the record as it is now, as a read does
+    let mut email_shown = superuser || !c.is_auth();
     if !superuser {
         let Some(rule) = options.rule.as_deref() else {
             return Err(ApiError::superusers_only());
@@ -58,31 +58,39 @@ pub async fn history(
                 .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}")))?;
             condition = format!("{condition} AND ({rule})");
         }
+        let email = email_visible_sql(&c, &auth, &request, &mut params)?;
         let sql = format!(
-            "SELECT 1 FROM {} {ALIAS} WHERE {condition} LIMIT 1",
+            "SELECT {} FROM {} {ALIAS} WHERE {condition} LIMIT 1",
+            email.as_deref().unwrap_or("FALSE"),
             table_ref(&c.name)
         );
-        client
+        let row = client
             .query_text_opt(&sql, &params)
             .await
             .map_err(db_error)?
             .ok_or_else(ApiError::not_found)?;
+        email_shown = email_shown || row.get::<_, Option<bool>>(0).unwrap_or(false);
     }
 
-    let number = |name: &str| {
-        query
-            .get(name)
-            .and_then(|p| p.parse::<i64>().ok())
-            .filter(|p| *p >= 1)
-    };
-    let page = number("page").unwrap_or(1);
-    let per_page = number("perPage")
-        .unwrap_or(DEFAULT_ENTRIES)
-        .min(MAX_ENTRIES);
+    let (page, per_page) = paging(&query);
     let offset = (page - 1).saturating_mul(per_page);
+    // an id can be reused: what it was before its latest delete, or before history was last
+    // turned on (a delete while it was off left no entry), is for superusers
+    let since = if superuser {
+        ""
+    } else {
+        " AND id > greatest(
+             (SELECT max(id) FROM _slonbase.history
+              WHERE collection_id = $1 AND record_id = $2 AND action = 'delete'),
+             (SELECT max(id) FROM _slonbase.history
+              WHERE collection_id = $1 AND record_id = '' AND action = 'start'), 0)"
+    };
     let total: i64 = client
         .query_one(
-            "SELECT count(*) FROM _slonbase.history WHERE collection_id = $1 AND record_id = $2",
+            &format!(
+                "SELECT count(*) FROM _slonbase.history
+                 WHERE collection_id = $1 AND record_id = $2{since}"
+            ),
             &[&c.id, &id],
         )
         .await
@@ -90,18 +98,16 @@ pub async fn history(
         .get(0);
     let rows = client
         .query(
-            "SELECT id, action, before, after, actor, created FROM _slonbase.history
-             WHERE collection_id = $1 AND record_id = $2 ORDER BY id DESC LIMIT $3 OFFSET $4",
+            &format!(
+                "SELECT id, action, before, after, actor, created FROM _slonbase.history
+                 WHERE collection_id = $1 AND record_id = $2{since}
+                 ORDER BY id DESC LIMIT $3 OFFSET $4"
+            ),
             &[&c.id, &id, &per_page, &offset],
         )
         .await
         .map_err(db_error)?;
 
-    // (an account's email is shown to others only if it chose so)
-    let own = auth
-        .record
-        .as_ref()
-        .is_some_and(|r| r.collection.id == c.id && r.str("id") == id);
     let shown = visible_fields(&c, superuser);
     let seen = |snapshot: Option<Value>| -> Value {
         let Some(Value::Object(mut values)) = snapshot else {
@@ -109,11 +115,8 @@ pub async fn history(
         };
         crate::records::values::parse_vectors(&c, &mut values);
         if !superuser {
-            let hidden_email = c.is_auth()
-                && !own
-                && values.get(FIELD_EMAIL_VISIBILITY) != Some(&Value::Bool(true));
             values.retain(|name, _| {
-                shown.iter().any(|f| f.name == *name) && !(hidden_email && name == FIELD_EMAIL)
+                shown.iter().any(|f| f.name == *name) && (email_shown || name != FIELD_EMAIL)
             });
         }
         Value::Object(values)

@@ -15,8 +15,8 @@ changes, listed in its **Upgrading** section.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
   week or month, with old partitions dropped after `retentionDays`.
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL
-  (`_slonbase.publish`) and hooks (`$app.publish`) publish to it, and the `realtime.topics`
-  setting says who receives.
+  (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the
+  `realtime.topics` setting says who receives.
 - **Record history (#346).** A collection with `history` keeps every change of its records, before
   and after, with who made it, readable by rule and pruned after `retentionDays`.
 - **Materialized views (#347).** A view collection can keep its rows (`materialized`), refreshed
@@ -36,8 +36,9 @@ changes, listed in its **Upgrading** section.
 - **Index methods, operator classes and expression indexes (#336).** A collection's `indexes`
   take `USING gin`, `gist`, `brin` and `hash`, `lower(field)`, JSON paths, `COLLATE NOCASE`,
   operator classes such as `jsonb_path_ops` and `gin_trgm_ops`, and `INCLUDE`. PocketBase schemas
-  with `COLLATE NOCASE` now import, and an identity field indexed that way signs in with any case.
-  JSON paths in filters are now written into the SQL, so that such an index serves them.
+  with `COLLATE NOCASE` now import, and an identity field indexed that way (with no condition, or
+  only `field != ''`) signs in with any case. JSON paths in filters are now written into the
+  SQL, so that such an index serves them.
 
 ### Changed
 

@@ -8,8 +8,9 @@ use crate::settings::TopicRule;
 
 /// What the events of published messages have as their collection (no collection's id).
 pub const EVENTS_COLLECTION: &str = "@topic";
-/// What a subscription's topic starts with.
-pub const PREFIX: &str = "custom/";
+/// What a subscription's topic starts with, before the `/` (`custom/<name>`). A collection of
+/// this name keeps its record topics: nothing published is sent while there is one.
+pub const COLLECTION: &str = "custom";
 
 const MAX_NAME: usize = 100;
 

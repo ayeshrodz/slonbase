@@ -244,7 +244,7 @@ async fn copy_records(
     .await?;
     let present: Vec<_> = fields
         .iter()
-        .filter(|f| available.contains(&f.name) && f.generated.is_empty())
+        .filter(|f| available.contains(&f.name) && !f.is_generated())
         .cloned()
         .collect();
     if present.is_empty() {

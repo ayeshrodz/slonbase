@@ -645,8 +645,7 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
     }
 }
 
-/// The core for a command that works on the database without serving (import, superuser):
-/// the main installation's, or a project's.
+/// The format of `import-records`: as asked, or else by the file's extension.
 fn import_format(
     format: Option<&str>,
     file: &std::path::Path,
@@ -702,6 +701,8 @@ async fn import_records(
     Ok(())
 }
 
+/// The core for a command that works on the database without serving (import, superuser):
+/// the main installation's, or a project's.
 async fn offline_core(
     config_path: &std::path::Path,
     overrides: Overrides,

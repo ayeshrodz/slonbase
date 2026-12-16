@@ -81,7 +81,7 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
         ${n("min", "Min length")}${n("max", "Max length", "0 for no limit")}
         ${t("pattern", "Pattern", "A regular expression the value must match", { mono: true, placeholder: "^[a-z]+$" })}
         ${t("autogeneratePattern", "Autogenerate", "A regular expression new values are generated from when empty, e.g. INV-[0-9]{6}", { mono: true })}
-        ${!field.primaryKey && html`<div class="field"><span class="label">Case</span><${Switch} checked=${field.caseInsensitive} onChange=${(v) => set({ caseInsensitive: v })} label="Ignore case (equality, unique indexes, sorting)" /></div>`}
+        ${!field.primaryKey && !(field.system && field.name === "tokenKey") && html`<div class="field"><span class="label">Case</span><${Switch} checked=${field.caseInsensitive} onChange=${(v) => set({ caseInsensitive: v })} label="Ignore case (equality, unique indexes, sorting)" /></div>`}
         <div class="field"><span class="label">Generator</span><${Switch} checked=${field.autogenerate === "uuidv7"} onChange=${(v) => set({ autogenerate: v ? "uuidv7" : "" })} label="Time-ordered UUIDs when empty" /></div>
       </div>`;
     case "editor":

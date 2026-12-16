@@ -339,7 +339,7 @@ fn record_columns(c: &Collection) -> Vec<String> {
     // (generated columns are computed again as the rows go in)
     c.fields
         .iter()
-        .filter(|f| f.generated.is_empty())
+        .filter(|f| !f.is_generated())
         .map(|f| f.name.clone())
         .collect()
 }
@@ -1098,9 +1098,11 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .await
         .with_context(|| format!("failed to restore the {} collection", table.table))?;
     }
-    // the restored records of a time series went to its default partition, but for the newest
+    // restored records of a time series with no partition yet went to its default one: upkeep
+    // moves them to their own partitions. None are dropped for their age here: the backup's
+    // records are all restored, and the next scheduled run applies the retention.
     for c in restored.all() {
-        crate::collections::time_series::upkeep(&tx, c).await?;
+        crate::collections::time_series::upkeep(&tx, c, false).await?;
     }
     // materialized views were made over empty tables
     for c in create_order.iter().filter(|c| c.materialized) {

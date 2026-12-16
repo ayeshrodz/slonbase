@@ -52,6 +52,8 @@ routerAdd("POST", "/api/js/modifiers", (e) => {
 
   r.set("code:autogenerate", "INV-");
   steps.code = r.get("code");
+  r.set("ref:autogenerate", "ORD-");
+  steps.ref = r.get("ref");
   r.set("note:autogenerate", 42);
   steps.note = r.get("note");
 
@@ -129,6 +131,7 @@ async fn record_set_modifiers() {
                 { "name": "views", "type": "number" },
                 { "name": "code", "type": "text", "autogeneratePattern": "[0-9]{4}" },
                 { "name": "note", "type": "text" },
+                { "name": "ref", "type": "text", "autogenerate": "uuidv7" },
             ],
         })),
     )
@@ -156,6 +159,10 @@ async fn record_set_modifiers() {
             && code[4..].bytes().all(|b| b.is_ascii_digit()),
         "{code}"
     );
+    // a UUID for `autogenerate: "uuidv7"`
+    let re = "^ORD-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
+    let uuid = regex::Regex::new(re).unwrap();
+    assert!(uuid.is_match(steps["ref"].as_str().unwrap()), "{res}");
     // no pattern: the value as text
     assert_eq!(steps["note"], "42");
     // keys no field takes are kept as they are; expand is the expand

@@ -67,7 +67,7 @@ const GROUPS = [
   },
   {
     label: "Protection",
-    items: [{ id: "security", label: "Security & limits", icon: "shield", sections: ["rateLimits", "superuserIPs", "trustedProxy", "batch", "security"] }],
+    items: [{ id: "security", label: "Security & limits", icon: "shield", sections: ["rateLimits", "superuserIPs", "trustedProxy", "batch", "security", "realtime"] }],
   },
   {
     label: "Data",
