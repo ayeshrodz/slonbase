@@ -783,5 +783,86 @@ async fn only_compressed_records_are_written_twice() {
     let changed = ok(&app, &token, "PATCH", &uri, json!({ "value": 90 })).await;
     assert_eq!(changed["value"], 90, "{changed}");
     assert_eq!(query_i64(&app, "SELECT count(*) FROM public.seen").await, 3);
+
+    // the changed record was taken out of its batch: the next run compresses its chunk again
+    let core = app.core().unwrap();
+    let chunk: String = core
+        .db()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT tableoid::regclass::text FROM slonbase.readings WHERE id = 'r00000000000009'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let uncompressed = format!("SELECT count(*) FROM ONLY {chunk}");
+    assert_eq!(query_i64(&app, &uncompressed).await, 1);
+    maintain(&app, &id).await;
+    assert_eq!(query_i64(&app, &uncompressed).await, 0);
+    let (_, record) = call(&app, &token, "GET", &uri, None).await;
+    assert_eq!(record["value"], 90, "{record}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_chunk_that_fails_to_compress_holds_up_no_other() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    // (a locked chunk then fails to compress rather than waits)
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET lock_timeout = '500ms'",
+            tdb.name
+        ))
+        .await
+        .unwrap();
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let Some(id) = compressed_days(&app, &token, 6).await else {
+        tdb.drop_db().await;
+        return;
+    };
+    let due = query_i64(
+        &app,
+        "SELECT count(*) FROM timescaledb_information.chunks
+         WHERE hypertable_name = 'readings' AND range_end <= now() - interval '1 day'",
+    )
+    .await;
+    assert!(due >= 4, "{due}");
+    // the oldest chunk, which is compressed first, is held by another transaction
+    let holder = tdb.pool().get().await.unwrap();
+    let oldest: String = holder
+        .query_one(
+            "SELECT format('%I.%I', chunk_schema, chunk_name) FROM timescaledb_information.chunks
+             WHERE hypertable_name = 'readings' ORDER BY range_start LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    holder
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {oldest} IN ACCESS EXCLUSIVE MODE"
+        ))
+        .await
+        .unwrap();
+    let core = app.core().unwrap();
+    let err = slonbase::collections::time_series::maintain(&core, &id)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains(&oldest), "{err:#}");
+    assert_eq!(chunks(&app, "readings").await.1, due - 1);
+
+    // and the next run compresses it
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    maintain(&app, &id).await;
+    assert_eq!(chunks(&app, "readings").await.1, due);
     tdb.drop_db().await;
 }

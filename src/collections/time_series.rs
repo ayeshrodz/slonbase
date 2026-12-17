@@ -610,12 +610,16 @@ pub async fn maintain(core: &Core, id: &str) -> anyhow::Result<()> {
         core.data_changed_everywhere(&client).await;
     }
     drop(client);
+    // a chunk that fails holds up none after it: the first failure is the run's
+    let mut failed = None;
     for chunk in to_compress.iter().take(COMPRESSED_PER_RUN) {
-        compress_one(core, id, chunk)
-            .await
-            .with_context(|| format!("failed to compress the chunk {chunk}"))?;
+        if let Err(err) = compress_one(core, id, chunk).await {
+            let err = err.context(format!("failed to compress the chunk {chunk}"));
+            tracing::warn!(collection = %id, error = %format!("{err:#}"), "chunk compression failed");
+            failed.get_or_insert(err);
+        }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// Queues the upkeep of every time-series collection, once an hour.
