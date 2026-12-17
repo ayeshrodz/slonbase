@@ -43,22 +43,16 @@ use crate::records::access::{email_visible_sql, rule_sql};
 use crate::records::store::{ALIAS, record_json, visible_fields};
 use crate::records::values::{self, Values};
 use crate::settings::Settings;
-use crate::{db, ids};
+use crate::{db, ids, scheduler};
 
 const CLIENT_BUFFER: usize = 512;
 
-/// A pooled connection unused for this long is closed.
-const IDLE_CONNECTION: Duration = Duration::from_secs(120);
 const MAX_SUBSCRIPTIONS: usize = 1000;
 const MAX_TOPIC_LENGTH: usize = 2500;
-/// Outbox rows are kept this long (for catching up after a listener reconnect).
-const EVENT_RETENTION_SECS: i64 = 300;
 /// Conditions evaluated per access check query.
 const CHECK_CHUNK: usize = 50;
 /// The topic of OAuth2 redirects (the SDKs' popup sign-in flow).
 pub const OAUTH2_TOPIC: &str = "@oauth2";
-/// OTPs and MFA sessions are removed this long after creation (their longest duration).
-const AUTH_RETENTION_SECS: i64 = 86_400;
 
 // ---------------------------------------------------------------------------
 // outbox
@@ -2475,12 +2469,11 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
 }
 
 /// Runs the listener until the core is dropped: delivers events, reloads collections and
-/// settings changed by other instances, prunes old events, and reconnects with backoff
-/// (catching up on events and changes it may have missed).
+/// settings changed by other instances, runs the [scheduler]'s clocks while connected, and
+/// reconnects with backoff (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
-    // held by the cleanup that runs, so the next one is skipped until it ends
-    let cleaning = Arc::new(tokio::sync::Mutex::new(()));
+    let cleaner = scheduler::Cleaner::default();
     let stop = core.realtime.stop_listening.clone();
     let delivery = spawn_delivery(weak.clone());
     spawn_poller(weak.clone(), delivery);
@@ -2529,9 +2522,7 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                 core.realtime.dispatch.notify_one();
             }
 
-            let mut prune = tokio::time::interval(Duration::from_secs(60));
-            // more often than once a minute, so no scheduled minute is skipped
-            let mut schedule = tokio::time::interval(Duration::from_secs(20));
+            let mut clocks = scheduler::Clocks::start();
             loop {
                 tokio::select! {
                     _ = stop.notified() => return,
@@ -2540,7 +2531,7 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                         let Some(core) = weak.upgrade() else { return };
                         handle(&core, message).await;
                     }
-                    _ = schedule.tick() => {
+                    _ = clocks.schedule.tick() => {
                         let Some(core) = weak.upgrade() else { return };
                         heartbeat(&core).await;
                         // (off the listener's task: the answer comes back through it)
@@ -2550,28 +2541,11 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                 check_sync(&core).await;
                             }
                         });
-                        crate::backups::run_scheduled(&core).await;
-                        crate::hooks::run_scheduled_crons(&core).await;
-                        crate::matviews::run_scheduled(&core).await;
-                        crate::collections::time_series::run_scheduled(&core).await;
+                        scheduler::run_due(&core).await;
                     }
-                    _ = prune.tick() => {
+                    _ = clocks.clean_up.tick() => {
                         let Some(core) = weak.upgrade() else { return };
-                        core.rate_limiter.prune();
-                        // idle connections are let go (many projects, many instances: each pool
-                        // would otherwise keep what it once needed)
-                        core.db().release_idle(IDLE_CONNECTION);
-                        // (off the listener's task: a cleanup has no time limit, and one that
-                        // waits for a lock must not hold up notifications and the schedule)
-                        if let Ok(turn) = cleaning.clone().try_lock_owned() {
-                            let cleaner = weak.clone();
-                            tokio::spawn(async move {
-                                let _turn = turn;
-                                if let Some(core) = cleaner.upgrade() {
-                                    clean_up(&core).await;
-                                }
-                            });
-                        }
+                        cleaner.run(&core);
                     }
                 }
             }
@@ -2627,50 +2601,6 @@ mod tests {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
     }
-}
-
-/// The periodic cleanups: old job runs, old logs (with `logs.max_days`) and expired rows.
-async fn clean_up(core: &Core) {
-    crate::jobs::prune_hourly(core).await;
-    let logs = core.settings().logs.clone();
-    if logs.max_days > 0 {
-        if let Err(err) = crate::logs::cleanup(&core.pool, logs.max_days, logs.max_rows).await {
-            tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
-        }
-    }
-    if let Err(err) = prune_expired(core).await {
-        tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
-    }
-}
-
-/// Deletes what has expired: the rows of instances that stopped, realtime forwards, rate limits,
-/// sent-mail marks, one-time passwords, MFA sessions and realtime events.
-pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(crate::db::describe_pool_error)?;
-    // (a backlog of a day of events may take a while)
-    let tx = client.transaction().await?;
-    tx.batch_execute(&format!(
-            "{};
-             {}
-             DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
-             DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
-             DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
-             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
-             DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.history h USING _slonbase.collections c
-             WHERE h.collection_id = c.id AND (c.data->'history'->>'retentionDays')::int > 0
-               AND h.created < now() - make_interval(days => (c.data->'history'->>'retentionDays')::int);",
-            crate::db::NO_STATEMENT_TIMEOUT,
-            crate::events::prune_sql(EVENT_RETENTION_SECS)
-        ))
-        .await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 #[cfg(test)]

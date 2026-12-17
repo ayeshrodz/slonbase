@@ -72,6 +72,7 @@ pub mod realtime;
 pub mod records;
 pub mod roles;
 pub mod s3;
+pub mod scheduler;
 pub mod secrets;
 pub mod server;
 pub mod service_status;
