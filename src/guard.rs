@@ -22,6 +22,7 @@ use crate::auth::{RequestAuth, authenticate, token_from_header};
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
+use crate::policy::{self, Caller, Operation, Refusal};
 use crate::settings::{RateLimitRule, RateLimits};
 
 /// The client's IP (from the connection or a trusted proxy header), for handlers.
@@ -847,47 +848,29 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     let Some(path) = crate::roles::canonical_path(&sent, &core.registry()) else {
         return ApiError::bad_request("Invalid collection in the request path.").into_response();
     };
-    let role_path = path.clone();
     // held until the response is ready when a superuser is deleted (see below)
     // a delete of a superuser that has committed is settled (its files, its hooks) even when the
     // client goes away while that happens
     let mut run_to_the_end = false;
-    // what the superuser's role allows (owners: everything)
+    // what the superuser's role, or the key's, allows (owners: everything but what no key may do)
     if let Some(su) = &auth.superuser {
-        // a key may expire and be limited to some addresses: if it could make or delete keys
-        // (whatever its role, an owner's too), it would make itself a key that doesn't
-        if via_key
-            && !matches!(
-                *request.method(),
-                Method::GET | Method::HEAD | Method::OPTIONS
-            )
-            && (role_path == "/api/team/keys" || role_path.starts_with("/api/team/keys/"))
-        {
-            return ApiError::forbidden("An API key can't create or delete API keys.")
-                .into_response();
-        }
-        if via_key && crate::roles::key_may_not(request.method(), &role_path) {
-            return ApiError::forbidden("An API key can't do that: change superusers or their links, impersonate them, restore backups, change members' roles or use the SQL console.")
-                .into_response();
-        }
         let role = auth
             .role
             .unwrap_or_else(|| crate::roles::role_of(&core, su.id()));
         if role != crate::roles::Role::Owner {
             auth.role = Some(role);
-            // their own password and email, and unlinking their own account from an OAuth2
-            // provider, whatever their role (never with a key, which acts for them)
-            let own_record = format!("/api/collections/_superusers/records/{}", su.id());
-            let own = !via_key
-                && match *request.method() {
-                    Method::PATCH => role_path == own_record,
-                    Method::DELETE => role_path
-                        .strip_prefix(&own_record)
-                        .and_then(|rest| rest.strip_prefix("/external-auths/"))
-                        .is_some_and(|provider| !provider.is_empty() && !provider.contains('/')),
-                    _ => false,
-                };
-            if !own && !crate::roles::allowed_for(role, request.method(), &role_path, via_key) {
+        }
+        let caller = Caller {
+            superuser: su.id(),
+            role,
+            via_key,
+        };
+        match policy::decide(&Operation::of(request.method(), &path), caller) {
+            Ok(()) => {}
+            Err(Refusal::Key(why)) => {
+                return ApiError::forbidden(why.message()).into_response();
+            }
+            Err(Refusal::Role(role)) => {
                 return ApiError::forbidden(format!(
                     "Your role ({}) doesn't allow this.",
                     role.as_str()
@@ -898,7 +881,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         // (that an owner remains is checked by the delete itself, on its own transaction: see
         // `roles::check_delete_in`)
         if request.method() == Method::DELETE
-            && role_path.starts_with("/api/collections/_superusers/records/")
+            && path.starts_with("/api/collections/_superusers/records/")
         {
             // not from an address that may not use superusers
             if !superuser_ip_allowed(&settings.superuser_ips, ip) {
