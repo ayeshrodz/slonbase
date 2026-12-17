@@ -195,10 +195,15 @@ impl FileEffects {
     }
 
     /// Takes the files stored before the transaction that `plan` saves: they become the write's
-    /// own. A file of the plan that was named but not stored then is stored by the write.
-    fn claim_staged(&mut self, plan: &mut files::FilePlan) {
+    /// own. A file of the plan that was named but not stored then, or stored in a storage the
+    /// settings have replaced since, is stored by the write (in `storage`, the current one; the
+    /// copy in the old one is left to be removed with the files no write used).
+    fn claim_staged(&mut self, plan: &mut files::FilePlan, storage: &Arc<crate::storage::Storage>) {
         for file in plan.new.iter_mut().filter(|f| f.staged.is_some()) {
-            match self.staged.iter().position(|s| s.key == file.key) {
+            let found = self.staged.iter().position(|s| {
+                s.key == file.key && s.storage.as_ref().is_some_and(|s| Arc::ptr_eq(s, storage))
+            });
+            match found {
                 Some(index) => {
                     let staged = self.staged.swap_remove(index);
                     file.storage = staged.storage.clone();
@@ -748,8 +753,9 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
             .await
             .map_err(db_error)?;
     }
-    effects.claim_staged(&mut file_plan);
-    files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
+    let storage = core.storage();
+    effects.claim_staged(&mut file_plan, &storage);
+    files::write(&storage, &mut file_plan, &mut effects.written).await?;
 
     let ctx = &WriteContext {
         request: &seen,
@@ -1026,8 +1032,9 @@ pub(super) async fn update_checked(
             .await
             .map_err(db_error)?;
     }
-    effects.claim_staged(&mut file_plan);
-    files::write(&core.storage(), &mut file_plan, &mut effects.written).await?;
+    let storage = core.storage();
+    effects.claim_staged(&mut file_plan, &storage);
+    files::write(&storage, &mut file_plan, &mut effects.written).await?;
     effects
         .replaced
         .push((c.id.clone(), id.to_string(), file_plan.removed));

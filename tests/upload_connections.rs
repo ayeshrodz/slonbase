@@ -376,6 +376,47 @@ async fn a_failed_batch_removes_the_files_stored_for_requests_it_did_not_reach()
     s.tdb.drop_db().await;
 }
 
+/// A file stored before its write in a storage the settings replace meanwhile is stored by the
+/// write in the new one, and removed from the old one.
+#[tokio::test]
+async fn a_storage_replaced_during_the_upload_gets_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let gate = s.s3.hold();
+    let write = s.send(
+        "POST",
+        DOCS.into(),
+        &s.token,
+        vec![("title", "t".to_string())],
+        vec![("file", "a.txt", b"some text".to_vec())],
+    );
+    assert!(s.s3.arrived(1).await, "the upload never started");
+    let (status, body) = s
+        .json(
+            "PATCH",
+            "/api/settings",
+            &s.token,
+            json!({ "s3": { "enabled": false } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    gate.add_permits(1000);
+    let (status, body) = write.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let uri = format!(
+        "/api/files/{}/{}/{}",
+        body["collectionId"].as_str().unwrap(),
+        body["id"].as_str().unwrap(),
+        body["file"].as_str().unwrap()
+    );
+    let (status, _, served) = raw_request(&s.app, "GET", &uri, &[], vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(served, b"some text");
+    assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
+    s.tdb.drop_db().await;
+}
+
 /// A write the caller may not make, or that is invalid, stores nothing: it is refused before its
 /// files would be transferred.
 #[tokio::test]
