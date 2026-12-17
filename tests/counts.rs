@@ -439,3 +439,75 @@ where
     }
     assert_eq!(links().await, want);
 }
+
+/// Truncates drop the cached totals of what they deleted before they answer, also when no event
+/// reports the deletes (the realtime trigger of the collections is off here, so a total that
+/// stays is one served from the cache): in one statement, and record by record (a relation
+/// refers to `notes`).
+#[tokio::test]
+async fn a_truncate_drops_the_totals_of_what_it_deleted() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let admin = Some(admin.as_str());
+    let create = |body: Value| call(&app, admin, "POST", "/api/collections", Some(body));
+    for name in ["notes", "others"] {
+        let (status, res) = create(json!({
+            "name": name, "fields": [{ "name": "title", "type": "text" }], "listRule": "",
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let (status, notes) = call(&app, admin, "GET", "/api/collections/notes", None).await;
+    assert_eq!(status, StatusCode::OK, "{notes}");
+    let (status, res) = create(json!({
+        "name": "pins",
+        "fields": [{ "name": "note", "type": "relation", "collectionId": notes["id"], "maxSelect": 1 }],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let list_total = |name: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, res) = call(
+                &app,
+                None,
+                "GET",
+                &format!("/api/collections/{name}/records?perPage=1"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+            res["totalItems"].as_i64().unwrap()
+        }
+    };
+    let client = tdb.pool().get().await.unwrap();
+    for name in ["notes", "others"] {
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE slonbase.{name} DISABLE TRIGGER _slonbase_realtime;
+                 INSERT INTO slonbase.{name} (id, title)
+                 SELECT '{name}' || lpad(g::text, 15 - length('{name}'), '0'), 'x'
+                 FROM generate_series(1, 3) g"
+            ))
+            .await
+            .unwrap();
+    }
+    notices_handled(&app, &client).await;
+
+    for name in ["notes", "others"] {
+        assert_eq!(list_total(name).await, 3, "{name}");
+        let (status, res) = call(
+            &app,
+            admin,
+            "DELETE",
+            &format!("/api/collections/{name}/truncate"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+        assert_eq!(list_total(name).await, 0, "{name}");
+    }
+    tdb.drop_db().await;
+}

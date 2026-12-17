@@ -39,7 +39,7 @@ use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
-use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
+use crate::hooks::{Change, RecordRequestEvent, RecordsListEvent};
 use crate::ledger::Ledger;
 use crate::realtime::Action;
 use crate::validation::Errors;
@@ -222,8 +222,8 @@ async fn expand_records(
     expand::apply(&ctx, c.clone(), records, &tree).await
 }
 
-/// Runs the [`Hooks::on_record_enrich`] handlers on records of `c` about to be sent to a
-/// client, in place.
+/// Runs the [`crate::hooks::Hooks::on_record_enrich`] handlers on records of `c` about to be
+/// sent to a client, in place.
 pub(crate) async fn enrich(
     core: &Arc<Core>,
     request: &RequestInfo,
@@ -742,9 +742,9 @@ async fn truncate_in_bulk(
 ) -> Result<Response, ApiError> {
     let ids = cascade::delete_in_bulk(&tx, c, "true", &[]).await?;
     tx.commit().await.map_err(db_error)?;
-    crate::ledger::deleted_from(core, [c.id.as_str()]);
-    let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
-    files::remove_deleted(core, &records).await;
+    let mut ledger = Ledger::default();
+    ledger.deleted_records(ids.into_iter().map(|id| (c.id.clone(), id)));
+    ledger.apply(core, Ok(())).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -805,10 +805,11 @@ pub async fn truncate(
     }
     walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
-    // (the cascades deleted in bulk report no change)
-    crate::ledger::deleted_from(&core, walk.visited.iter().map(|(c, _)| c.as_str()));
-    Hooks::committed(&core, walk.changes);
-
-    files::remove_deleted(&core, &walk.visited).await;
+    // (what follows a delete that committed: what the rollback of one that failed undoes is
+    // nothing the after-error hooks are told of)
+    let mut ledger = Ledger::default();
+    ledger.deleted_records(walk.visited);
+    ledger.changed_all(&mut walk.changes);
+    ledger.apply(&core, Ok(())).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

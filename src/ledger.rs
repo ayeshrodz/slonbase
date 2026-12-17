@@ -216,7 +216,7 @@ impl Ledger {
 
 /// Drops the cached totals of the collections (ids) records were deleted from, and of the
 /// OAuth2 links, which go with the accounts.
-pub(crate) fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>) {
+fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>) {
     let registry = core.registry();
     let collections: std::collections::BTreeSet<&str> = collections.into_iter().collect();
     let links = collections
