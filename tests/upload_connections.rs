@@ -284,8 +284,10 @@ async fn creates_and_updates_hold_no_connection_while_their_files_upload() {
         );
         assert!(s.s3.keys().contains(&key), "{key} not in {:?}", s.s3.keys());
     }
-    // (every file stored is one a record has)
+    // (every file stored is one a record has, and each was uploaded once: before its write,
+    // not again inside it)
     assert_eq!(s.s3.keys().len(), 3, "{:?}", s.s3.keys());
+    assert_eq!(s.s3.puts(), 3, "files uploaded again inside their writes");
     s.tdb.drop_db().await;
 }
 
@@ -347,6 +349,30 @@ async fn batches_hold_no_connection_while_their_files_upload() {
     named.sort();
     assert_eq!(named.len(), 4, "{list}");
     assert_eq!(s.s3.keys(), named);
+    assert_eq!(s.s3.puts(), 6, "files uploaded again inside their writes");
+    s.tdb.drop_db().await;
+}
+
+/// A batch that fails before a request with a file is written removes that file, which was
+/// stored before the transaction and that no write took.
+#[tokio::test]
+async fn a_failed_batch_removes_the_files_stored_for_requests_it_did_not_reach() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let payload = json!({ "requests": [
+        { "method": "PATCH", "url": "/api/collections/docs/records/missing", "body": { "title": "x" } },
+        { "method": "POST", "url": "/api/collections/docs/records", "body": { "title": "new" } },
+    ]});
+    let fields = vec![("@jsonPayload", payload.to_string())];
+    let files = vec![("requests.1.file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s
+        .send("POST", "/api/batch".into(), &s.token, fields, files)
+        .await
+        .unwrap();
+    assert!(status.is_client_error(), "{status}: {body}");
+    assert_eq!(s.s3.puts(), 1, "the file wasn't stored before the batch");
+    assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
     s.tdb.drop_db().await;
 }
 
