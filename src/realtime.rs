@@ -1229,6 +1229,9 @@ struct Target {
     client: Arc<Client>,
     auth: RequestAuth,
     topic: Topic,
+    /// Whether its account was read for this event (so its values are those of every target
+    /// signed in with the same account).
+    account_read: bool,
 }
 
 /// A published message for the subscribers of its topic who may receive it.
@@ -1254,6 +1257,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                     client: client.clone(),
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
+                    account_read: false,
                 });
             }
         }
@@ -1375,6 +1379,7 @@ async fn prepare(
                     client: client.clone(),
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
+                    account_read: false,
                 });
             }
         }
@@ -1407,6 +1412,14 @@ async fn prepare(
     render_all(core, &c, action, &record, allowed).await
 }
 
+/// The accounts of one collection that an event's subscribers are signed in with, and what was
+/// read of them (`None`: not read).
+struct Accounts {
+    collection: Arc<Collection>,
+    ids: HashSet<String>,
+    found: Option<HashMap<String, Values>>,
+}
+
 /// Removes the targets whose session has ended, so that ending a session also ends what it
 /// receives: its token has expired, its API key was deleted or has expired, or its account was
 /// deleted or had its tokens revoked (its token key changed, as when its password changes). The
@@ -1420,7 +1433,7 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
     // the accounts to read, by collection (the collection as it is now: one changed or removed
     // since the stream opened would make the read fail, and so vouch for the session, or read
     // columns that are gone)
-    let mut wanted: HashMap<String, (Arc<Collection>, HashSet<String>)> = HashMap::new();
+    let mut wanted: HashMap<String, Accounts> = HashMap::new();
     for target in targets.iter() {
         let credential = &target.auth.credential;
         let expired = credential.token_expires.is_some_and(|exp| exp <= now)
@@ -1442,25 +1455,26 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         };
         wanted
             .entry(current_collection.id.clone())
-            .or_insert_with(|| (current_collection.clone(), HashSet::new()))
-            .1
+            .or_insert_with(|| Accounts {
+                collection: current_collection.clone(),
+                ids: HashSet::new(),
+                found: None,
+            })
+            .ids
             .insert(account.id().to_string());
     }
-    // each account is read once per event, those of a collection in one query (an error: can't
-    // tell, don't cut anyone off)
-    let mut accounts: HashMap<String, (Arc<Collection>, Option<HashMap<String, Values>>)> =
-        HashMap::new();
+    // each account is read once per event, those of a collection in one query (an error, or no
+    // connection: can't tell, don't cut anyone off; the expired ones still end)
     if !wanted.is_empty() {
         let _slot = core.realtime.delivery_slot().await;
-        let Ok(client) = core.db().get().await else {
-            return;
-        };
-        for (collection_id, (collection, ids)) in wanted {
-            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-            let found = crate::records::store::find_by_ids(&client, &collection, &ids)
-                .await
-                .ok();
-            accounts.insert(collection_id, (collection, found));
+        if let Ok(client) = core.db().get().await {
+            for accounts in wanted.values_mut() {
+                let ids: Vec<&str> = accounts.ids.iter().map(String::as_str).collect();
+                accounts.found =
+                    crate::records::store::find_by_ids(&client, &accounts.collection, &ids)
+                        .await
+                        .ok();
+            }
         }
     }
     // each target's own token key is compared to its account's (two sessions of an account have
@@ -1477,10 +1491,12 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         let Some(account) = account else {
             continue;
         };
-        let Some((collection, found)) = accounts.get(&account.collection.id) else {
-            continue;
-        };
-        let Some(found) = found else {
+        let Some(Accounts {
+            collection,
+            found: Some(found),
+            ..
+        }) = wanted.get(&account.collection.id)
+        else {
             continue;
         };
         match found.get(account.id()) {
@@ -1495,6 +1511,7 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
                 if same_session {
                     account.collection = collection.clone();
                     account.values = values.clone();
+                    target.account_read = true;
                 } else {
                     ended.insert(target.client_id.clone());
                 }
@@ -1712,7 +1729,7 @@ async fn render_all(
                 spent_before,
             };
             let key = share.then(|| RenderKey {
-                viewer: viewer(&member.target.auth),
+                viewer: viewer(&member.target),
                 topic: member.target.topic.raw.clone(),
                 email_visible,
                 expand_dropped,
@@ -1781,13 +1798,17 @@ struct RenderKey {
 }
 
 /// Who a subscriber sees an event as: superuser or not, its role, and its account as it is now
-/// (as rules and `expand` read it).
-fn viewer(auth: &RequestAuth) -> String {
-    let account = auth
-        .any_record()
-        .map(|r| json!([r.collection.id, r.collection.name, r.values]));
+/// (as rules and `expand` read it). An account read for this event is the same for every target
+/// signed in with it, so its id stands for its values; one that couldn't be read keeps the values
+/// its stream started with, which are written out.
+fn viewer(target: &Target) -> String {
+    let auth = &target.auth;
     let role = auth.role.map(|r| format!("{r:?}"));
-    json!([auth.is_superuser(), role, account]).to_string()
+    let account = auth.any_record().map(|r| match target.account_read {
+        true => json!([r.collection.id, r.collection.name, r.id()]),
+        false => json!([r.collection.id, r.collection.name, r.id(), r.values]),
+    });
+    json!([auth.is_superuser(), role, target.account_read, account]).to_string()
 }
 
 /// The key a refused `expand` is remembered by on its client: the topic as subscribed (its
