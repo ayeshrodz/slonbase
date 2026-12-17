@@ -10,6 +10,10 @@ use axum::http::Method;
 
 use crate::roles::Role;
 
+use KeyRefusal::{ManagesKeys, OutsideItsLimits};
+use KeyRule::{AtLeast, Never};
+use Role::{Admin, Developer, Owner, Viewer};
+
 /// What a request does, as far as roles and API keys are concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
@@ -115,10 +119,6 @@ const fn rule(person: Role, key: KeyRule) -> Rule {
     Rule { person, key }
 }
 
-use KeyRefusal::{ManagesKeys, OutsideItsLimits};
-use KeyRule::{AtLeast, Never};
-use Role::{Admin, Developer, Owner, Viewer};
-
 /// The policy: who may do each operation. (Besides, a superuser may change their own record and
 /// unlink their own OAuth2 accounts whatever their role, but never with a key: see [`decide`].)
 pub fn rule_of(op: &Operation) -> Rule {
@@ -151,11 +151,15 @@ pub fn rule_of(op: &Operation) -> Rule {
     }
 }
 
+/// What follows `/api/collections/{name}` in `path`, when it starts so (`name` may be only the
+/// start of the collection's name).
+fn after_collection<'a>(path: &'a str, name: &str) -> Option<&'a str> {
+    path.strip_prefix("/api/collections/")?.strip_prefix(name)
+}
+
 /// Whether `path` is a collection's, or under it (`/api/collections/{name}/...`).
 fn under_collection(path: &str, name: &str) -> bool {
-    path.strip_prefix("/api/collections/")
-        .and_then(|rest| rest.strip_prefix(name))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    after_collection(path, name).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 const SUPERUSERS: &str = crate::collections::model::SUPERUSERS_COLLECTION_NAME;
@@ -163,6 +167,11 @@ const SUPERUSERS: &str = crate::collections::model::SUPERUSERS_COLLECTION_NAME;
 impl Operation {
     /// The operation of a request: `path` is the path as the handlers read it (see
     /// [`crate::roles::canonical_path`]).
+    ///
+    /// The first check below that matches decides, so their order is significant: it keeps each
+    /// superuser account action from being taken for a session request or a write to the
+    /// superusers, key management from being taken for a data write, and the superusers
+    /// collection from being taken for one whose name only starts with `_superusers`.
     pub fn of(method: &Method, path: &str) -> Self {
         if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             let backup_file = path.starts_with("/api/backups/")
@@ -176,7 +185,7 @@ impl Operation {
                 Self::Read
             };
         }
-        if let Some(rest) = path.strip_prefix("/api/collections/_superusers/") {
+        if let Some(rest) = after_collection(path, SUPERUSERS).and_then(|r| r.strip_prefix('/')) {
             // signing in and the like (ending one's sessions too: the handler allows it for
             // the superuser themselves, or an owner)
             let account = (!rest.starts_with("records") || rest.ends_with("/revoke-tokens"))
@@ -210,7 +219,7 @@ impl Operation {
             return Self::ManageKeys;
         }
         if path.starts_with("/api/collections")
-            && !path.starts_with("/api/collections/_superusers")
+            && after_collection(path, SUPERUSERS).is_none()
             && !path.contains("/impersonate/")
         {
             return Self::WriteData;
@@ -244,7 +253,8 @@ impl Operation {
             return Self::DeleteProject;
         }
         if under_collection(path, SUPERUSERS) {
-            let record = path.strip_prefix("/api/collections/_superusers/records/");
+            let record =
+                after_collection(path, SUPERUSERS).and_then(|r| r.strip_prefix("/records/"));
             if let Some(id) = record.filter(|_| *method == Method::PATCH) {
                 return Self::UpdateSuperuser { id: id.into() };
             }
@@ -260,7 +270,7 @@ impl Operation {
             }
             return Self::WriteSuperusers;
         }
-        if path.starts_with("/api/collections/_superusers") {
+        if after_collection(path, SUPERUSERS).is_some() {
             return Self::WriteNearSuperusers;
         }
         Self::Administer
