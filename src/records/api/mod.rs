@@ -415,7 +415,13 @@ pub(crate) async fn create_request(
                 request: &e.request,
             };
             let mut effects = FileEffects::default();
+            let mut uploads = uploads;
             let outcome = async {
+                // (the files are stored before the write takes its connection)
+                let staged =
+                    stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create)
+                        .await?;
+                effects.stage(staged.hand_over());
                 let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
                 let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
@@ -538,7 +544,18 @@ pub async fn update(
                 request: &e.request,
             };
             let mut effects = FileEffects::default();
+            let mut uploads = uploads;
             let outcome = async {
+                // (the files are stored before the write takes its connection)
+                let staged = stage_uploads(
+                    &ctx,
+                    &e.collection,
+                    &body,
+                    &mut uploads,
+                    Staging::Update(&id),
+                )
+                .await?;
+                effects.stage(staged.hand_over());
                 let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
                 let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;

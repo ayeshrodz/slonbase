@@ -19,8 +19,8 @@ use serde_json::{Map, Value, json};
 
 use super::txtask::TxHandle;
 
-use super::api::{WriteContext, create_in, delete_in, update_in};
-use super::files::{RecordBody, Upload};
+use super::api::{Staging, WriteContext, create_in, delete_in, plan_staging, update_in};
+use super::files::{self, FilePlan, RecordBody, Upload};
 use super::upsert::ConflictKey;
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -423,10 +423,23 @@ pub(super) async fn transact(
     core: &Arc<Core>,
     registry: &Arc<Registry>,
     auth: &RequestAuth,
-    requests: Vec<SubRequest>,
+    mut requests: Vec<SubRequest>,
     from_form: bool,
     timeout: Option<Duration>,
 ) -> Result<Vec<Done>, Box<(Option<usize>, ApiError)>> {
+    // the files are stored before the transaction takes its connection, all of them together
+    let mut plan = FilePlan::default();
+    for request in &mut requests {
+        plan.new.extend(
+            plan_request(core, registry, auth, request, from_form)
+                .await
+                .new,
+        );
+    }
+    let staged = files::store_staged(&core.storage(), plan)
+        .await
+        .map_err(|e| Box::new((None, e)))?;
+
     // (before the transaction takes its connection; the request hooks run inside it, for an
     // upsert on its own too)
     let may_set_password = requests.iter().any(|r| {
@@ -442,6 +455,7 @@ pub(super) async fn transact(
     let turn = super::api::password_turn(core, may_set_password).await;
 
     let (tx, effects, worker) = TxHandle::start(core);
+    effects.lock().await.stage(staged.hand_over());
 
     // a batch that deletes superusers takes the owners lock before anything else it does, so
     // it never holds a row another change to the owners waits for while it waits for the
@@ -524,6 +538,53 @@ pub(super) async fn transact(
         .settle(core, outcome)
         .await
         .map_err(|e| Box::new((failed, e)))
+}
+
+/// The files of a request of the batch to store before the transaction takes its connection
+/// (see `api::plan_staging`), with its body as the write will have it (see [`run_request`]). An
+/// upsert matched on `onConflict` fields stores its files in the transaction.
+async fn plan_request(
+    core: &Arc<Core>,
+    registry: &Arc<Registry>,
+    auth: &RequestAuth,
+    request: &mut SubRequest,
+    from_form: bool,
+) -> FilePlan {
+    if request.uploads.is_empty() {
+        return FilePlan::default();
+    }
+    let target = match &request.action {
+        Action::Create => Staging::Create,
+        Action::Update(id) => Staging::Update(id),
+        Action::Upsert if !request.query.contains_key("onConflict") => Staging::Upsert,
+        _ => return FilePlan::default(),
+    };
+    let c = &request.collection;
+    let mut body = request.body.clone();
+    if !auth.is_superuser() {
+        // (the request's own uploads: run_request leaves the others as they are)
+        crate::records::access::drop_hidden_input(c, &mut body, &mut request.uploads);
+    }
+    if from_form {
+        form_values(c, &mut body);
+    }
+    crate::records::values::resolve_autogenerate(c, &mut body);
+    let mut info = super::api::request_info(
+        &request.method,
+        &request.query,
+        &request.headers,
+        Some(&body),
+        auth,
+        registry,
+    );
+    info.context = request.context;
+    let ctx = WriteContext {
+        core,
+        registry,
+        auth,
+        request: &info,
+    };
+    plan_staging(&ctx, c, &body, &mut request.uploads, target).await
 }
 
 /// A request of the batch that went through.

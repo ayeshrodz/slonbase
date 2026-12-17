@@ -1,0 +1,433 @@
+//! A write that stores files transfers them before it takes a pooled connection: a slow upload
+//! to S3 holds no connection, no transaction and no lock. A write that is refused before it
+//! would store anything stores nothing, and the files of one refused later are removed.
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use common::*;
+use serde_json::{Value, json};
+use slonbase::app::App;
+use tokio::sync::Semaphore;
+
+const DOCS: &str = "/api/collections/docs/records";
+
+/// An S3 server in memory whose uploads (PUT) can be held until the test lets them go.
+#[derive(Clone, Default)]
+struct FakeS3 {
+    objects: Arc<std::sync::Mutex<HashMap<String, Bytes>>>,
+    /// The uploads that arrived (held or not).
+    puts: Arc<AtomicUsize>,
+    /// Held uploads wait for a permit when set.
+    gate: Arc<std::sync::Mutex<Option<Arc<Semaphore>>>>,
+}
+
+impl FakeS3 {
+    /// Serves on a local port; returns its endpoint.
+    async fn start(&self) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().fallback(serve).with_state(self.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    /// Holds the uploads from now on.
+    fn hold(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self.gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    fn puts(&self) -> usize {
+        self.puts.load(Ordering::SeqCst)
+    }
+
+    /// The keys stored, sorted.
+    fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.objects.lock().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Waits until `count` uploads have arrived; false if they don't within a few seconds.
+    async fn arrived(&self, count: usize) -> bool {
+        for _ in 0..500 {
+            if self.puts() >= count {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+}
+
+/// The object key of a path-style request (`/{bucket}/{key}`).
+fn object_key(path: &str) -> String {
+    path.trim_start_matches('/')
+        .split_once('/')
+        .map(|(_, key)| key.to_string())
+        .unwrap_or_default()
+}
+
+async fn serve(State(s3): State<FakeS3>, request: Request) -> Response {
+    let key = object_key(request.uri().path());
+    let listing = request
+        .uri()
+        .query()
+        .is_some_and(|q| q.contains("list-type"));
+    match *request.method() {
+        Method::PUT => {
+            s3.puts.fetch_add(1, Ordering::SeqCst);
+            let data = axum::body::to_bytes(request.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let gate = s3.gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            s3.objects.lock().unwrap().insert(key, data);
+            (StatusCode::OK, [("etag", "\"x\"")]).into_response()
+        }
+        Method::GET if listing => {
+            // (nothing listed: a removal of a record's files deletes what it named)
+            let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+            (StatusCode::OK, xml).into_response()
+        }
+        Method::GET | Method::HEAD => match s3.objects.lock().unwrap().get(&key).cloned() {
+            Some(data) => (StatusCode::OK, data).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        Method::DELETE => {
+            s3.objects.lock().unwrap().remove(&key);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Method::POST => (StatusCode::OK, "<DeleteResult></DeleteResult>").into_response(),
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+struct Setup {
+    tdb: TestDb,
+    app: Arc<App>,
+    token: String,
+    _dir: tempfile::TempDir,
+    s3: FakeS3,
+}
+
+/// An app with `connections` pooled connections (none of them kept for jobs), its files in the
+/// fake S3, and a `docs` collection with a file field.
+async fn setup(connections: usize, extensions: slonbase::Extensions) -> Option<Setup> {
+    let tdb = TestDb::create().await?;
+    let s3 = FakeS3::default();
+    let endpoint = s3.start().await;
+    let toml = format!(
+        "[database]\nmax_connections = {connections}\njob_connections = 0\n\n[storage]\ns3_allow_hosts = [\"127.0.0.1\"]\n"
+    );
+    let (app, token, dir) = ready_app_with_file_and(&tdb, &toml, extensions).await;
+    let s = Setup {
+        tdb,
+        app,
+        token,
+        _dir: dir,
+        s3,
+    };
+    let s3_settings = json!({
+        "s3": {
+            "enabled": true, "bucket": "files", "region": "us-east-1", "endpoint": endpoint,
+            "accessKey": "key", "secret": "secret", "forcePathStyle": true,
+        },
+        "batch": { "enabled": true, "maxRequests": 10 },
+    });
+    let (status, body) = s
+        .json("PATCH", "/api/settings", &s.token, s3_settings)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let docs = json!({
+        "name": "docs",
+        "type": "base",
+        "createRule": "title != 'refused'",
+        "updateRule": "@request.auth.id != ''",
+        "listRule": "",
+        "viewRule": "",
+        "fields": [
+            { "name": "title", "type": "text", "required": true },
+            { "name": "file", "type": "file", "maxSelect": 1, "maxSize": 1_000_000 },
+        ],
+    });
+    let (status, body) = s.json("POST", "/api/collections", &s.token, docs).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Some(s)
+}
+
+impl Setup {
+    async fn json(&self, method: &str, uri: &str, token: &str, body: Value) -> (StatusCode, Value) {
+        let auth = format!("Bearer {token}");
+        request(
+            &self.app,
+            method,
+            uri,
+            &[("authorization", auth.as_str())],
+            Some(body),
+        )
+        .await
+    }
+
+    /// Sends a write with a file in the background; `token` may be empty.
+    fn send(
+        &self,
+        method: &'static str,
+        uri: String,
+        token: &str,
+        fields: Vec<(&'static str, String)>,
+        files: Vec<(&'static str, &'static str, Vec<u8>)>,
+    ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        let (app, auth) = (self.app.clone(), format!("Bearer {token}"));
+        let anonymous = token.is_empty();
+        tokio::spawn(async move {
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let files: Vec<(&str, &str, &[u8])> = files
+                .iter()
+                .map(|(k, n, d)| (*k, *n, d.as_slice()))
+                .collect();
+            let (content_type, body) = multipart(&fields, &files);
+            let mut headers = vec![("content-type", content_type.as_str())];
+            if !anonymous {
+                headers.push(("authorization", auth.as_str()));
+            }
+            let (status, _, bytes) = raw_request(&app, method, &uri, &headers, body).await;
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        })
+    }
+
+    /// Pooled connections in use.
+    fn connections_in_use(&self) -> usize {
+        let status = self.app.core().unwrap().pool.status();
+        status.size.saturating_sub(status.available)
+    }
+
+    /// While `count` uploads are held: no pooled connection is in use (once what else ran, a
+    /// log written say, has given its back), and a read gets one at once.
+    async fn uploads_hold_no_connection(&self, count: usize) {
+        assert!(
+            self.s3.arrived(count).await,
+            "only {} of {count} uploads started",
+            self.s3.puts()
+        );
+        let mut in_use = self.connections_in_use();
+        for _ in 0..200 {
+            if in_use == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            in_use = self.connections_in_use();
+        }
+        assert_eq!(in_use, 0, "connections held while the files upload");
+        assert_eq!(self.s3.puts(), count, "uploads went through while held");
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.json("GET", DOCS, &self.token, Value::Null),
+        );
+        let (status, body) = read.await.expect("a read found no connection");
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    async fn create(&self, title: &str) -> String {
+        let (status, body) = self
+            .json("POST", DOCS, &self.token, json!({ "title": title }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_str().unwrap().to_string()
+    }
+}
+
+/// Writes held in their uploads (as many as take turns at once: all connections but one) hold no
+/// connection; once the uploads go through, every write is saved with its file.
+#[tokio::test]
+async fn creates_and_updates_hold_no_connection_while_their_files_upload() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let ids = [s.create("a").await];
+    let gate = s.s3.hold();
+    let mut writes = Vec::new();
+    for i in 0..2 {
+        let fields = vec![("title", format!("new {i}"))];
+        let file = vec![("file", "a.txt", format!("created {i}").into_bytes())];
+        writes.push(s.send("POST", DOCS.into(), &s.token, fields, file));
+    }
+    for (i, id) in ids.iter().enumerate() {
+        let file = vec![("file", "b.txt", format!("updated {i}").into_bytes())];
+        writes.push(s.send("PATCH", format!("{DOCS}/{id}"), &s.token, vec![], file));
+    }
+    s.uploads_hold_no_connection(3).await;
+    gate.add_permits(1000);
+    for write in writes {
+        let (status, body) = write.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let name = body["file"].as_str().unwrap();
+        let key = format!(
+            "{}/{}/{name}",
+            body["collectionId"].as_str().unwrap(),
+            body["id"].as_str().unwrap()
+        );
+        assert!(s.s3.keys().contains(&key), "{key} not in {:?}", s.s3.keys());
+    }
+    // (every file stored is one a record has)
+    assert_eq!(s.s3.keys().len(), 3, "{:?}", s.s3.keys());
+    s.tdb.drop_db().await;
+}
+
+/// So do batches: their files are stored before the batch's transaction begins.
+#[tokio::test]
+async fn batches_hold_no_connection_while_their_files_upload() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let id = s.create("a").await;
+    let gate = s.s3.hold();
+    let mut writes = Vec::new();
+    for i in 0..3 {
+        let payload = json!({ "requests": [
+            { "method": "POST", "url": "/api/collections/docs/records", "body": { "title": format!("new {i}") } },
+            { "method": "PATCH", "url": format!("/api/collections/docs/records/{id}"), "body": {} },
+        ]});
+        let fields = vec![("@jsonPayload", payload.to_string())];
+        let files = vec![
+            (
+                "requests.0.file",
+                "a.txt",
+                format!("created {i}").into_bytes(),
+            ),
+            (
+                "requests.1.file",
+                "b.txt",
+                format!("updated {i}").into_bytes(),
+            ),
+        ];
+        writes.push(s.send("POST", "/api/batch".into(), &s.token, fields, files));
+    }
+    s.uploads_hold_no_connection(6).await;
+    gate.add_permits(1000);
+    for write in writes {
+        let (status, body) = write.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // the three created records' files and the updated record's last file; the files the
+    // other updates replaced are removed
+    let (status, list) = s
+        .json("GET", &format!("{DOCS}?perPage=10"), &s.token, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let mut named: Vec<String> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["file"] != "")
+        .map(|r| {
+            format!(
+                "{}/{}/{}",
+                r["collectionId"].as_str().unwrap(),
+                r["id"].as_str().unwrap(),
+                r["file"].as_str().unwrap()
+            )
+        })
+        .collect();
+    named.sort();
+    assert_eq!(named.len(), 4, "{list}");
+    assert_eq!(s.s3.keys(), named);
+    s.tdb.drop_db().await;
+}
+
+/// A write the caller may not make, or that is invalid, stores nothing: it is refused before its
+/// files would be transferred.
+#[tokio::test]
+async fn refused_writes_store_nothing() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let id = s.create("a").await;
+    let file = || vec![("file", "a.txt", b"some text".to_vec())];
+    let title = || vec![("title", "t".to_string())];
+    let refusals = [
+        // nobody signed in: the update rule refuses it
+        s.send("PATCH", format!("{DOCS}/{id}"), "", vec![], file()),
+        // invalid: the title is required
+        s.send("POST", DOCS.into(), &s.token, vec![], file()),
+        // a file too large
+        s.send(
+            "POST",
+            DOCS.into(),
+            &s.token,
+            title(),
+            vec![("file", "big.bin", vec![b'x'; 1_000_001])],
+        ),
+        // a record that isn't there
+        s.send("PATCH", format!("{DOCS}/missing"), &s.token, vec![], file()),
+    ];
+    for refusal in refusals {
+        let (status, body) = refusal.await.unwrap();
+        assert!(status.is_client_error(), "{status}: {body}");
+    }
+    assert_eq!(s.s3.puts(), 0, "uploads made for refused writes");
+    assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
+    s.tdb.drop_db().await;
+}
+
+/// A write refused once it is made (by the create rule, checked against the inserted record)
+/// leaves none of its files.
+#[tokio::test]
+async fn the_files_of_a_write_refused_by_its_rule_are_removed() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let fields = vec![("title", "refused".to_string())];
+    let file = vec![("file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s.send("POST", DOCS.into(), "", fields, file).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(s.s3.puts(), 1);
+    assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
+    s.tdb.drop_db().await;
+}
+
+/// A hook that gives the record another id gets its file under that id: the file stored for the
+/// id made before the write is removed.
+#[tokio::test]
+async fn a_hook_that_changes_the_id_gets_the_file_under_its_own() {
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_create
+        .add(&["docs"], |mut e, next| async move {
+            e.record.insert("id".into(), json!("hookchosenid123"));
+            next.run(e).await
+        });
+    let Some(s) = setup(4, ext).await else {
+        return;
+    };
+    let fields = vec![("title", "t".to_string())];
+    let file = vec![("file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s
+        .send("POST", DOCS.into(), &s.token, fields, file)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], "hookchosenid123");
+    let key = format!(
+        "{}/hookchosenid123/{}",
+        body["collectionId"].as_str().unwrap(),
+        body["file"].as_str().unwrap()
+    );
+    assert_eq!(s.s3.keys(), [key]);
+    s.tdb.drop_db().await;
+}

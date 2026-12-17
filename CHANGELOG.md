@@ -146,6 +146,12 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A write that uploads files no longer holds a database connection while they transfer
+  (#326).** A create or update with files, batches included, opened its transaction and took the
+  record's file lock before it stored the files one by one, so slow uploads to S3 could take the
+  whole pool. The files are now stored first, a few at a time, and the connection is taken only
+  for the write; if the write fails, the files are removed. An update the update rule refuses, or
+  a request with an invalid body, still stores nothing.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write
