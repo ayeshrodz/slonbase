@@ -2396,11 +2396,13 @@ async fn a_collection_called_custom_keeps_its_record_topics() {
     tdb.drop_db().await;
 }
 
-/// A TCP relay to the database that notes the round trips its clients make: each statement
-/// ends with a `Sync` (or is one simple `Query`), and the client waits for its answer.
+/// A TCP relay to the database that notes the statements its clients run: each is executed and
+/// ends with a `Sync` (or is one simple `Query`), and the client waits for its answer. (Preparing
+/// a statement, on its first use on a connection, isn't counted: how often that happens depends
+/// on which pooled connections a task gets.)
 struct CountingRelay {
     address: std::net::SocketAddr,
-    /// The statement of each round trip.
+    /// The statements run.
     round_trips: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -2462,7 +2464,7 @@ impl CountingRelay {
         }
     }
 
-    /// The round trips made since the last call.
+    /// The statements run since the last call.
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.round_trips.lock().unwrap())
     }
@@ -2477,10 +2479,12 @@ struct FrontendMessages {
     prepared: std::collections::HashMap<String, String>,
     /// The statement of the round trip in progress.
     current: Option<String>,
+    /// Whether the round trip in progress executes it (rather than only preparing it).
+    executed: bool,
 }
 
 impl FrontendMessages {
-    /// Takes in what was sent; returns the statements of the round trips it ended.
+    /// Takes in what was sent; returns the statements it ran.
     fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
         fn text(bytes: &[u8]) -> (String, &[u8]) {
             let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
@@ -2519,8 +2523,14 @@ impl FrontendMessages {
                     let query = self.prepared.get(&name).cloned().unwrap_or(name);
                     self.current = Some(query);
                 }
+                b'E' => self.executed = true,
                 b'Q' => done.push(text(body).0),
-                b'S' => done.push(self.current.take().unwrap_or_default()),
+                b'S' => {
+                    let current = self.current.take().unwrap_or_default();
+                    if std::mem::take(&mut self.executed) {
+                        done.push(current);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2628,15 +2638,21 @@ async fn delivery_round_trips_dont_grow_with_subscribers() {
             }
         }
     }
-    let round_trips = relay.take();
-    // per event: the events read, the accounts (one collection), the access checks (one chunk)
-    // and the guests' expand, a statement's first use on a connection costing one more; and a
-    // little for the background tasks (it was about one per subscriber)
-    let bound = EVENTS * 6 + 10;
+    // what delivery ran (the background tasks, which read the events, write logs and look for
+    // automations, use the same connections): the subscribers' accounts and the guests' `expand`
+    // read `users`, and the access checks select from the event's record
+    let delivery: Vec<String> = relay
+        .take()
+        .into_iter()
+        .filter(|s| s.contains("slonbase.\"users\"") || s.contains(" FROM (SELECT "))
+        .collect();
+    // per event: the accounts (one auth collection), the access checks (one chunk) and the
+    // guests' shared `expand` (it was one per subscriber)
+    let bound = EVENTS * 3 + 4;
     assert!(
-        round_trips.len() <= bound,
-        "{} round trips for {EVENTS} events to {} subscribers (at most {bound}): {round_trips:#?}",
-        round_trips.len(),
+        delivery.len() <= bound,
+        "{} statements to deliver {EVENTS} events to {} subscribers (at most {bound}): {delivery:#?}",
+        delivery.len(),
         SIGNED_IN + GUESTS
     );
     drop((streams, app));
@@ -2794,5 +2810,115 @@ async fn subscribers_of_one_topic_each_see_what_they_may() {
         stream.expect_none().await;
     }
     drop(app);
+    tdb.drop_db().await;
+}
+
+/// Accounts of two auth collections with the same id are two viewers: what one may see isn't
+/// sent to the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_id_in_two_auth_collections_is_two_viewers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = json!({
+        "name": "users", "type": "auth", "listRule": "",
+        "viewRule": "@request.auth.collectionName = 'users'",
+    });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let staff = json!({ "name": "staff", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(staff)).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "author", "type": "relation", "collectionId": users["id"] }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let id = "sameid000000001";
+    let mut tokens = Vec::new();
+    for collection in ["users", "staff"] {
+        let body = json!({
+            "id": id, "email": format!("{collection}@example.com"),
+            "password": "secret1234", "passwordConfirm": "secret1234",
+        });
+        let uri = format!("/api/collections/{collection}/records");
+        as_admin(&app, &admin, "POST", &uri, Some(body)).await;
+        let uri = format!("/api/collections/{collection}/impersonate/{id}");
+        let token = as_admin(&app, &admin, "POST", &uri, Some(json!({}))).await;
+        tokens.push(token["token"].as_str().unwrap().to_string());
+    }
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    let mut streams = Vec::new();
+    for token in &tokens {
+        let stream = Stream::open(&app).await;
+        let status = subscribe(&app, Some(token), &stream.client_id, &[&topic]).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        streams.push(stream);
+    }
+    let body = json!({ "author": id });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    let (_, data) = streams[0].expect().await;
+    assert_eq!(data["record"]["expand"]["author"]["id"], id, "{data}");
+    let (_, data) = streams[1].expect().await;
+    assert_eq!(data["record"]["author"], id, "{data}");
+    assert!(data["record"]["expand"]["author"].is_null(), "{data}");
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
+/// While record enrich handlers run, each subscriber's event is enriched for it: the handlers may
+/// give each something else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrich_handlers_run_for_each_subscriber() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    ext.hooks
+        .on_record_enrich
+        .add(&["posts"], move |mut e, next| {
+            let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            e.record.insert("call".into(), json!(n));
+            next.run(e)
+        });
+    let (app, admin, _dir) = ready_app_with(&tdb, ext).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let mut streams = Vec::new();
+    for _ in 0..2 {
+        let stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+        streams.push(stream);
+    }
+    let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+    let body = json!({ "title": "a" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    let (_, first) = streams[0].expect().await;
+    let (_, second) = streams[1].expect().await;
+    assert_ne!(
+        first["record"]["call"], second["record"]["call"],
+        "{first} {second}"
+    );
+    // (the write's own answer, and one for each subscriber)
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst) - before, 3);
+    drop((streams, app));
     tdb.drop_db().await;
 }
