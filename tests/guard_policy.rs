@@ -286,48 +286,60 @@ async fn what_each_role_and_key_may_request() {
             slonbase::http_policy::middleware,
         ));
 
-    let paths = paths();
-    let mut cases = Vec::new();
-    for path in &paths {
-        for method in METHODS {
-            cases.push((method, path.clone()));
-        }
-    }
-    let lines: Vec<String> = futures_util::stream::iter(cases)
-        .map(|(method, path)| {
+    // one line for each path and the methods that get the same decisions there
+    let lines: Vec<String> = futures_util::stream::iter(paths())
+        .map(|path| {
             let router = router.clone();
             let principals = &principals;
             let superusers_id = &superusers_id;
             async move {
-                let mut outcomes = Vec::new();
-                for p in principals {
-                    let uri = path
-                        .replace("{me}", &p.id)
-                        .replace("{superusers}", superusers_id);
-                    let req = Request::builder()
-                        .method(method)
-                        .uri(&uri)
-                        .header("authorization", format!("Bearer {}", p.token))
-                        .body(Body::empty())
-                        .unwrap();
-                    let res = router.clone().oneshot(req).await.unwrap();
-                    let status = res.status();
-                    let body = res.into_body().collect().await.unwrap().to_bytes();
-                    outcomes.push(format!("{}={}", p.label, outcome(status, &body)));
+                let mut groups: Vec<(Vec<&str>, Vec<String>)> = Vec::new();
+                for method in METHODS {
+                    let mut outcomes = Vec::new();
+                    for p in principals {
+                        let uri = path
+                            .replace("{me}", &p.id)
+                            .replace("{superusers}", superusers_id);
+                        let req = Request::builder()
+                            .method(method)
+                            .uri(&uri)
+                            .header("authorization", format!("Bearer {}", p.token))
+                            .body(Body::empty())
+                            .unwrap();
+                        let res = router.clone().oneshot(req).await.unwrap();
+                        let status = res.status();
+                        let body = res.into_body().collect().await.unwrap().to_bytes();
+                        outcomes.push(outcome(status, &body));
+                    }
+                    match groups.iter_mut().find(|(_, same)| *same == outcomes) {
+                        Some((methods, _)) => methods.push(method),
+                        None => groups.push((vec![method], outcomes)),
+                    }
                 }
-                format!("{method} {path}  {}", outcomes.join(" "))
+                groups
+                    .into_iter()
+                    .map(|(methods, outcomes)| {
+                        format!("{} {path}  {}", methods.join(","), outcomes.join(" "))
+                    })
+                    .collect::<Vec<_>>()
             }
         })
         .buffered(16)
+        .flat_map(futures_util::stream::iter)
         .collect()
         .await;
 
-    let mut got = String::from(
+    let labels: Vec<&str> = principals.iter().map(|p| p.label).collect();
+    let mut got = format!(
         "# What the request guard decides, for each role and API key role (tests/guard_policy.rs).\n\
+         # Each line: the methods that get the same decisions, the path, and the decision for each\n\
+         # principal, in the order below (key:role: an API key of that role).\n\
          # ok: on to the handler; role: refused for the role; key: refused to any API key;\n\
          # keys: an API key can't manage keys; token: an API key can't make file tokens;\n\
          # path: the collection in the path can't be read; 403:, 400: a refusal of a HEAD request.\n\
-         # {me}: the requester's own id; {superusers}: the superusers collection's id.\n",
+         # {{me}}: the requester's own id; {{superusers}}: the superusers collection's id.\n\
+         # principals: {}\n",
+        labels.join(" ")
     );
     for line in &lines {
         got.push_str(line);
