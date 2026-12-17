@@ -28,6 +28,9 @@ pub const FIXED_TIME: &str = "_time_series_field";
 const AHEAD: usize = 3;
 /// The most past periods one run gives partitions to (the next run goes on).
 const ADOPTED_PER_RUN: i64 = 100;
+/// The most chunks one run compresses (the next run goes on). Each is compressed in a
+/// transaction of its own, and the chunk's readers wait for it.
+pub const COMPRESSED_PER_RUN: usize = 10;
 
 /// The starts of the current period and those made ahead.
 fn upcoming(interval: Interval, now: DateTime<Utc>) -> Vec<NaiveDate> {
@@ -175,6 +178,20 @@ pub fn compression_changes(old: &Collection, new: &Collection) -> (Vec<String>, 
     }
 }
 
+/// The oldest TimescaleDB taken: `create_hypertable` with `by_range` came in 2.13.
+pub const MIN_TIMESCALEDB: &str = "2.13";
+
+/// Whether a TimescaleDB version (`extversion`, such as `2.17.2` or `2.14.0-dev`) is
+/// [`MIN_TIMESCALEDB`] or later.
+pub fn timescaledb_supported(version: &str) -> bool {
+    let numbers = |v: &str| -> Vec<u32> {
+        v.split(['.', '-'])
+            .map_while(|part| part.parse().ok())
+            .collect()
+    };
+    numbers(version) >= numbers(MIN_TIMESCALEDB)
+}
+
 /// The TimescaleDB of the database: its version, and whether its build compresses (the
 /// community edition, under the Timescale License; the Apache-2 edition doesn't).
 pub async fn timescaledb(
@@ -192,7 +209,7 @@ pub async fn timescaledb(
 }
 
 /// Why the database can't keep `c` as it asks, if it can't: the `timescaledb` engine needs
-/// the extension, and compression its community edition.
+/// the extension ([`MIN_TIMESCALEDB`] or later), and compression its community edition.
 pub async fn unsupported(
     client: &impl deadpool_postgres::GenericClient,
     c: &Collection,
@@ -210,6 +227,12 @@ pub async fn unsupported(
              install the extension and run CREATE EXTENSION timescaledb in it",
             c.name
         )),
+        Some((version, _)) if !timescaledb_supported(&version) => Some(format!(
+            "The time series {:?} is kept by TimescaleDB, which has to be {MIN_TIMESCALEDB} or \
+             later; this database has {version}: run ALTER EXTENSION timescaledb UPDATE in it \
+             once the server has a later one",
+            c.name
+        )),
         Some((_, false)) if options.compress_after_days > 0 => Some(format!(
             "The time series {:?} is compressed, which this database's TimescaleDB can't do: \
              compression comes with its community edition (under the Timescale License), \
@@ -220,11 +243,13 @@ pub async fn unsupported(
     })
 }
 
-/// TimescaleDB locks no row of a compressed batch (`FOR UPDATE` fails), but it writes them: an
-/// update that changes nothing takes the rows `where_sql` selects from the table (as `alias`)
-/// out of their batches, and locks them (of a column no unique index has, which it would refuse
-/// to write in a compressed chunk), before they are locked as any others. It tells no
-/// one: realtime is off meanwhile. Nothing to do unless the table is compressed.
+/// TimescaleDB locks no row of a compressed batch (`FOR UPDATE` fails), but it writes them: when
+/// the rows `where_sql` selects from the table (as `alias`) can't be locked, an update that
+/// changes nothing takes them out of their batches, and locks them (of a column no unique index
+/// has, which it would refuse to write in a compressed chunk). It tells no one: realtime is off
+/// meanwhile. The rows are locked after; nothing to do unless the table is compressed, and
+/// rows that aren't (the recent ones, which most changes are of) are only locked.
+/// Runs in the caller's transaction.
 pub async fn unpack(
     client: &impl TextQuery,
     c: &Collection,
@@ -240,6 +265,34 @@ pub async fn unpack(
         return Ok(());
     }
     let none = Params::default();
+    let table = table_ref(&c.name);
+    client
+        .query_text("SAVEPOINT slonbase_unpack", &none)
+        .await?;
+    let locked = client
+        .query_text(
+            &format!("SELECT 1 FROM {table} {alias} WHERE {where_sql} FOR UPDATE OF {alias}"),
+            params,
+        )
+        .await;
+    match locked {
+        Ok(_) => {
+            client
+                .query_text("RELEASE SAVEPOINT slonbase_unpack", &none)
+                .await?;
+            return Ok(());
+        }
+        // ("locking compressed tuples is not supported")
+        Err(err) if err.code() == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED) => {
+            for statement in [
+                "ROLLBACK TO SAVEPOINT slonbase_unpack",
+                "RELEASE SAVEPOINT slonbase_unpack",
+            ] {
+                client.query_text(statement, &none).await?;
+            }
+        }
+        Err(err) => return Err(err),
+    }
     let was: String = client
         .query_text_one(
             "SELECT coalesce(current_setting('slonbase.realtime', true), '')",
@@ -252,10 +305,7 @@ pub async fn unpack(
         .await?;
     client
         .query_text(
-            &format!(
-                "UPDATE {} {alias} SET _seq = {alias}._seq WHERE {where_sql}",
-                table_ref(&c.name)
-            ),
+            &format!("UPDATE {table} {alias} SET _seq = {alias}._seq WHERE {where_sql}"),
             params,
         )
         .await?;
@@ -270,48 +320,135 @@ pub async fn unpack(
     Ok(())
 }
 
-/// A hypertable's upkeep: drops the chunks older than the retention and compresses those
-/// older than `compressAfterDays`. Returns whether records went.
-async fn chunk_upkeep(
+/// Drops a hypertable's chunks whose records are all older than the retention. Returns
+/// whether records went.
+async fn drop_old_chunks(
     tx: &Transaction<'_>,
     c: &Collection,
     options: &TimeSeriesOptions,
 ) -> anyhow::Result<bool> {
-    let table = table_literal(c);
-    let mut removed = false;
-    if options.retention_days > 0 {
-        let dropped: i64 = tx
-            .query_one(
-                &format!(
-                    "SELECT count(*) FROM drop_chunks({table}, \
-                     older_than => now() - INTERVAL '{} days')",
-                    options.retention_days
-                ),
-                &[],
-            )
-            .await
-            .context("failed to drop the old chunks")?
-            .get(0);
-        removed = dropped > 0;
+    if options.retention_days == 0 {
+        return Ok(false);
     }
-    if options.compress_after_days > 0 {
-        tx.execute(
+    let dropped: i64 = tx
+        .query_one(
             &format!(
-                "SELECT count(compress_chunk(c, if_not_compressed => true)) \
-                 FROM show_chunks({table}, older_than => now() - INTERVAL '{} days') c",
-                options.compress_after_days
+                "SELECT count(*) FROM drop_chunks({}, older_than => now() - INTERVAL '{} days')",
+                table_literal(c),
+                options.retention_days
             ),
             &[],
         )
         .await
-        .context("failed to compress the old chunks")?;
+        .context("failed to drop the old chunks")?
+        .get(0);
+    Ok(dropped > 0)
+}
+
+/// The chunks of a hypertable that compression has to go over, oldest first: those whose
+/// records are all older than `compressAfterDays`, and either not compressed, or compressed
+/// with rows written to them since (a change of a compressed record leaves it there).
+async fn chunks_to_compress(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    options: &TimeSeriesOptions,
+) -> anyhow::Result<Vec<String>> {
+    let days = i32::try_from(options.compress_after_days)?;
+    let rows = tx
+        .query(
+            "SELECT format('%I.%I', chunk_schema, chunk_name), is_compressed
+             FROM timescaledb_information.chunks
+             WHERE hypertable_schema = $1 AND hypertable_name = $2
+               AND range_end <= now() - make_interval(days => $3)
+             ORDER BY range_start",
+            &[&super::schema::DATA_SCHEMA, &c.name, &days],
+        )
+        .await?;
+    let compressed: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.get::<_, bool>(1))
+        .map(|row| row.get(0))
+        .collect();
+    // (a compressed chunk keeps its rows elsewhere: any in the chunk itself came after, and
+    // one statement asks of them all)
+    let written: std::collections::HashSet<String> = if compressed.is_empty() {
+        Default::default()
+    } else {
+        let asked: Vec<String> = compressed
+            .iter()
+            .map(|chunk| {
+                format!(
+                    "SELECT '{}'::text WHERE EXISTS (SELECT 1 FROM ONLY {chunk})",
+                    chunk.replace('\'', "''")
+                )
+            })
+            .collect();
+        tx.query(&asked.join(" UNION ALL "), &[])
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    };
+    Ok(rows
+        .iter()
+        .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1)))
+        .filter(|(chunk, compressed)| !compressed || written.contains(chunk))
+        .map(|(chunk, _)| chunk)
+        .collect())
+}
+
+/// Compresses one chunk of the collection `id`, in a transaction of its own: its readers wait
+/// until it commits. Under the schema lock, as a change of the collection is, so that the
+/// collection and the chunk are checked again first: the collection may have been deleted,
+/// changed or told not to compress since the chunk was listed, and the chunk dropped.
+async fn compress_one(core: &Core, id: &str, chunk: &str) -> anyhow::Result<()> {
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let tx = client.transaction().await?;
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
+    tx.execute(
+        "SELECT pg_advisory_xact_lock($1)",
+        &[&crate::migrations::SCHEMA_LOCK_KEY],
+    )
+    .await?;
+    let registry = super::store::load_with(&tx, core.secrets_key()).await?;
+    let Some((c, options)) = registry.by_id(id).and_then(|c| {
+        c.time_series
+            .as_ref()
+            .filter(|o| o.engine == Engine::Timescaledb && o.compress_after_days > 0)
+            .map(|o| (c, o))
+    }) else {
+        return Ok(());
+    };
+    let still: bool = tx
+        .query_one(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM show_chunks({}, older_than => now() - INTERVAL \
+                 '{} days') c WHERE c = to_regclass($1))",
+                table_literal(c),
+                options.compress_after_days
+            ),
+            &[&chunk],
+        )
+        .await?
+        .get(0);
+    if still {
+        tx.execute(
+            "SELECT compress_chunk($1::text::regclass, if_not_compressed => true)",
+            &[&chunk],
+        )
+        .await?;
     }
-    Ok(removed)
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Makes the partitions ahead, gives records of the default partition partitions of their
 /// own, and, if `retain`, drops what is older than the retention. Returns whether records
-/// went. (A hypertable's upkeep is only the scheduled one, `retain`: see [`chunk_upkeep`].)
+/// went. (A hypertable has none of this: see [`maintain`].)
 pub(crate) async fn upkeep(
     tx: &Transaction<'_>,
     c: &Collection,
@@ -321,12 +458,9 @@ pub(crate) async fn upkeep(
         return Ok(false);
     };
     if options.engine == Engine::Timescaledb {
-        // (TimescaleDB makes chunks as records come: a restore has nothing to move)
-        return if retain {
-            chunk_upkeep(tx, c, options).await
-        } else {
-            Ok(false)
-        };
+        // (TimescaleDB makes chunks as records come: a restore has nothing to move; the
+        // scheduled upkeep is in [`maintain`])
+        return Ok(false);
     }
     let interval = options.interval;
     // moving a record between partitions, or dropping it for its age, is no change to tell of
@@ -457,11 +591,29 @@ pub async fn maintain(core: &Core, id: &str) -> anyhow::Result<()> {
     let Some(c) = registry.by_id(id) else {
         return Ok(());
     };
-    let removed = upkeep(&tx, c, true).await?;
+    let (removed, to_compress) = match &c.time_series {
+        Some(options) if options.engine == Engine::Timescaledb => {
+            let removed = drop_old_chunks(&tx, c, options).await?;
+            let to_compress = if options.compress_after_days > 0 {
+                chunks_to_compress(&tx, c, options).await?
+            } else {
+                Vec::new()
+            };
+            (removed, to_compress)
+        }
+        _ => (upkeep(&tx, c, true).await?, Vec::new()),
+    };
+    // (the retention holds whatever becomes of the compression)
     tx.commit().await?;
     // (no event tells the other instances: their list totals are told to go stale)
     if removed {
         core.data_changed_everywhere(&client).await;
+    }
+    drop(client);
+    for chunk in to_compress.iter().take(COMPRESSED_PER_RUN) {
+        compress_one(core, id, chunk)
+            .await
+            .with_context(|| format!("failed to compress the chunk {chunk}"))?;
     }
     Ok(())
 }
@@ -509,6 +661,23 @@ mod tests {
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn timescaledb_versions() {
+        for (version, supported) in [
+            ("2.13.0", true),
+            ("2.13", true),
+            ("2.32.3", true),
+            ("2.14.0-dev", true),
+            ("3.0.0", true),
+            ("2.12.2", false),
+            ("2.9.3", false),
+            ("1.7.5", false),
+            ("", false),
+        ] {
+            assert_eq!(timescaledb_supported(version), supported, "{version}");
+        }
     }
 
     #[test]

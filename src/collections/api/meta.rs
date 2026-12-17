@@ -224,8 +224,9 @@ pub async fn oauth2_providers(
 }
 
 /// `GET /api/collections/meta/time-series`: what the database offers time series besides
-/// PostgreSQL's partitioning: `{ "timescaledb": null }`, or TimescaleDB's version and whether
-/// it compresses (`{ "timescaledb": { "version": "2.17.2", "compression": true } }`).
+/// PostgreSQL's partitioning: `{ "timescaledb": null }`, or TimescaleDB's version, whether it is
+/// recent enough to be used and whether it compresses
+/// (`{ "timescaledb": { "version": "2.17.2", "supported": true, "compression": true } }`).
 pub async fn time_series(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
@@ -240,6 +241,12 @@ pub async fn time_series(
     let timescaledb = crate::collections::time_series::timescaledb(&client)
         .await
         .map_err(|e| ApiError::internal(e.into()))?
-        .map(|(version, compression)| json!({ "version": version, "compression": compression }));
+        .map(|(version, compression)| {
+            json!({
+                "version": version,
+                "supported": crate::collections::time_series::timescaledb_supported(&version),
+                "compression": compression,
+            })
+        });
     Ok(Json(json!({ "timescaledb": timescaledb })))
 }

@@ -98,6 +98,7 @@ async fn compresses(app: &Arc<App>, token: &str) -> bool {
     let (status, res) = call(app, token, "GET", "/api/collections/meta/time-series", None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert!(res["timescaledb"]["version"].is_string(), "{res}");
+    assert_eq!(res["timescaledb"]["supported"], true, "{res}");
     res["timescaledb"]["compression"].as_bool().unwrap()
 }
 
@@ -636,5 +637,151 @@ async fn without_timescaledb_the_engine_is_refused() {
             .contains("CREATE EXTENSION timescaledb"),
         "{res}"
     );
+    tdb.drop_db().await;
+}
+
+/// A compressed series with records of each of the last `days` days, written in SQL.
+async fn compressed_days(app: &Arc<App>, token: &str, days: i32) -> Option<String> {
+    let mut body = readings();
+    body["timeSeries"]["compressAfterDays"] = json!(1);
+    if !compresses(app, token).await {
+        return None;
+    }
+    let made = ok(app, token, "POST", "/api/collections", body).await;
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO slonbase.readings (id, at, value)
+             SELECT 'r' || lpad(g::text, 14, '0'), now() - make_interval(days => g), g
+             FROM generate_series(1, $1) g",
+            &[&days],
+        )
+        .await
+        .unwrap();
+    Some(made["id"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn compression_goes_a_few_chunks_a_run() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let Some(id) = compressed_days(&app, &token, 30).await else {
+        tdb.drop_db().await;
+        return;
+    };
+    // the chunks whose records are all more than a day old
+    let due = query_i64(
+        &app,
+        "SELECT count(*) FROM timescaledb_information.chunks
+         WHERE hypertable_name = 'readings' AND range_end <= now() - interval '1 day'",
+    )
+    .await;
+    assert!(due > 20, "{due}");
+    let per_run = slonbase::collections::time_series::COMPRESSED_PER_RUN as i64;
+    let mut compressed = Vec::new();
+    for _ in 0..4 {
+        maintain(&app, &id).await;
+        compressed.push(chunks(&app, "readings").await.1);
+    }
+    assert_eq!(
+        compressed,
+        [
+            per_run,
+            2 * per_run,
+            due.min(3 * per_run),
+            due.min(4 * per_run)
+        ]
+    );
+    let (_, list) = call(&app, &token, "GET", RECORDS, None).await;
+    assert_eq!(list["totalItems"], 30, "{list}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn retention_holds_when_compression_fails() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let Some(id) = compressed_days(&app, &token, 40).await else {
+        tdb.drop_db().await;
+        return;
+    };
+    let (_, c) = call(&app, &token, "GET", COLLECTION, None).await;
+    let mut options = c["timeSeries"].clone();
+    options["retentionDays"] = json!(30);
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "timeSeries": options }),
+    )
+    .await;
+    // compression turned off behind slonbase's back: compressing fails
+    let core = app.core().unwrap();
+    core.db()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE slonbase.readings SET (timescaledb.compress = false)")
+        .await
+        .unwrap();
+    let failed = slonbase::collections::time_series::maintain(&core, &id).await;
+    assert!(failed.is_err());
+    let (_, list) = call(&app, &token, "GET", RECORDS, None).await;
+    let left = list["totalItems"].as_i64().unwrap();
+    assert!((29..=31).contains(&left), "{list}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn only_compressed_records_are_written_twice() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let Some(id) = compressed_days(&app, &token, 10).await else {
+        tdb.drop_db().await;
+        return;
+    };
+    maintain(&app, &id).await;
+    let core = app.core().unwrap();
+    // a trigger of one's own, counting the updates it sees
+    core.db()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE TABLE public.seen (n int);
+             CREATE FUNCTION public.count_update() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN INSERT INTO public.seen VALUES (1); RETURN NULL; END $$;
+             CREATE TRIGGER counted AFTER UPDATE ON slonbase.readings
+                 FOR EACH ROW EXECUTE FUNCTION public.count_update();",
+        )
+        .await
+        .unwrap();
+    let recent = ok(
+        &app,
+        &token,
+        "POST",
+        RECORDS,
+        json!({ "at": now(&app, 0).await }),
+    )
+    .await;
+    let uri = format!("{RECORDS}/{}", recent["id"].as_str().unwrap());
+    ok(&app, &token, "PATCH", &uri, json!({ "value": 1 })).await;
+    assert_eq!(query_i64(&app, "SELECT count(*) FROM public.seen").await, 1);
+    // (a record of 9 days ago, in a compressed chunk)
+    let uri = format!("{RECORDS}/r00000000000009");
+    let changed = ok(&app, &token, "PATCH", &uri, json!({ "value": 90 })).await;
+    assert_eq!(changed["value"], 90, "{changed}");
+    assert_eq!(query_i64(&app, "SELECT count(*) FROM public.seen").await, 3);
     tdb.drop_db().await;
 }

@@ -232,8 +232,8 @@ What partitioning asks in return:
 
 ### With TimescaleDB
 
-Where the database has the [TimescaleDB](https://github.com/timescale/timescaledb) extension
-(`shared_preload_libraries = 'timescaledb'` in the server's configuration, then
+Where the database has the [TimescaleDB](https://github.com/timescale/timescaledb) extension,
+2.13 or later (`shared_preload_libraries = 'timescaledb'` in the server's configuration, then
 `CREATE EXTENSION timescaledb` in the database, in a schema on the search path such as
 `public`), a time series can be kept in a TimescaleDB hypertable instead, and its old records
 compressed:
@@ -249,8 +249,12 @@ compressed:
   records come, aligned as it aligns them rather than on Mondays or the first of the month.
   `retentionDays` drops whole chunks with `drop_chunks`, from slonbase's hourly job.
 - `compressAfterDays` (`0`: never) has the hourly job compress the chunks whose records are all
-  older than that. Compressed records are read, changed and deleted as any others (a changed
-  one is kept uncompressed until the next run compresses its chunk again), and fields
+  older than that, up to 10 chunks a run, each in a transaction of its own: a table with months
+  of old chunks is compressed over the next hours. While a chunk is being compressed, reads of
+  its records wait for it. Compressed records are read, changed and deleted as any others (a
+  changed one is kept uncompressed until the next run compresses its chunk again). To change
+  or delete one, slonbase first takes it out of its compressed batch with an update that
+  changes nothing, which triggers of your own on the table see as one more `UPDATE`. Fields
   can be added, renamed and removed; but TimescaleDB can't change the type of a field of a
   compressed table, or add a computed field to it. Set `compressAfterDays` to `0` in the same
   change, which decompresses the table first (and may take a while on a large one), and set it
@@ -258,8 +262,9 @@ compressed:
 - A backup restores into a database with TimescaleDB; one without it refuses the backup and is
   left as it was. Restored chunks are compressed again at the next hourly run.
 - `GET /api/collections/meta/time-series` tells superusers whether the database has
-  TimescaleDB, its version and whether it compresses (`{ "timescaledb": null }` without it).
-  The dashboard offers the engine only where it is there.
+  TimescaleDB, its version, whether that version is supported and whether it compresses
+  (`{ "timescaledb": null }` without it). The dashboard offers the engine only where it can be
+  used. With an older TimescaleDB, the engine is refused, saying so.
 
 TimescaleDB comes in two editions with different licenses. slonbase uses hypertables,
 `show_chunks` and `drop_chunks`, which the Apache-2.0 edition has, so the `timescaledb` engine
@@ -267,12 +272,12 @@ and `retentionDays` work with either. Compression is only in the community editi
 [Timescale License](https://github.com/timescale/timescaledb/blob/main/tsl/LICENSE-TIMESCALE)
 (TSL): `SHOW timescaledb.license` says `timescale` there and `apache` in the Apache-2.0 one
 (which some hosted PostgreSQL services ship). Where it is `apache`, `compressAfterDays` is
-refused. The TSL lets you use the community edition for your own applications, but not offer
-it as a database service, and a product built on it must not let its customers define or
-change the database schema. Since slonbase's superusers define tables, check the license
-before giving superuser access to people outside your organization (a hosting offer, for
-example), or use the Apache-2.0 edition. slonbase itself doesn't ship TimescaleDB, and its own
-license is unchanged.
+refused. The TSL sets conditions on how the community edition may be used, among them on
+offering it as a service and on who may define the database schema; slonbase's superusers
+define tables. Read [the license](https://github.com/timescale/timescaledb/blob/main/tsl/LICENSE-TIMESCALE)
+for its exact terms before using compression, in particular before giving
+superuser access to people outside your organization, or use the Apache-2.0 edition. slonbase
+itself doesn't ship TimescaleDB, and its own license is unchanged.
 
 ## Custom realtime topics
 
