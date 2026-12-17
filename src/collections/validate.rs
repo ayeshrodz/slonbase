@@ -108,12 +108,14 @@ fn prepare_inner(
     }) {
         // an exclude constraint is an index of that name, in the tables' namespace
         errors.invalid("name", "An exclude constraint has this name.");
-    } else if registry
-        .all()
-        .iter()
-        .any(|other| other.id != c.id && index_named(other, &c.name))
+    } else if old.is_none_or(|old| !old.name.eq_ignore_ascii_case(&c.name))
+        && registry
+            .all()
+            .iter()
+            .any(|other| other.id != c.id && index_named(other, &c.name))
     {
-        // (so is an index)
+        // (so is an index; checked for a new name only, so that a collection saved before this
+        // check, beside an index of its name in another case, can still be changed)
         errors.invalid("name", "An index has this name.");
     }
 
@@ -1640,5 +1642,17 @@ mod tests {
 
         let mut new = parse(json!({ "name": "idx_other" }));
         assert!(prepare(&mut new, None, &registry).is_empty());
+
+        // a collection that has such a name already (saved before it was checked: PostgreSQL
+        // took it, in another case) can still be changed, as long as its name stays
+        let mut older = parse(json!({ "name": "IDX_TITLE" }));
+        assert!(prepare(&mut older, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts.clone(), older.clone()]);
+        let mut changed = older.clone();
+        changed.list_rule = Some(String::new());
+        assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
+        let mut changed = older.clone();
+        changed.name = "Idx_Title".into();
+        assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
     }
 }
