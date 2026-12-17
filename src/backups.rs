@@ -988,10 +988,10 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .await?;
 
     let current = store::load_with(&tx, core.secrets_key()).await?;
-    // views first: they depend on the tables
-    let mut drop_order: Vec<_> = current.all().iter().collect();
-    drop_order.sort_by_key(|c| !c.is_view());
-    for c in drop_order {
+    // views first: they depend on the tables (and each is dropped before the views it reads)
+    let (views, tables): (Vec<_>, Vec<_>) = current.all().iter().partition(|c| c.is_view());
+    store::drop_views(&tx, views.iter().map(|c| c.as_ref())).await?;
+    for c in tables {
         for statement in schema::drop(c) {
             tx.batch_execute(&statement).await?;
         }
@@ -1133,16 +1133,48 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         crate::collections::time_series::upkeep(&tx, c, false).await?;
     }
     // views once the rows are back: a materialized view runs its query when it is made
-    for c in views {
-        for statement in schema::create(c) {
-            tx.batch_execute(&statement)
-                .await
-                .with_context(|| format!("failed to restore the {} view", c.name))?;
-        }
-    }
+    create_views(&tx, views).await?;
     // other instances reload when this commits
     crate::realtime::notify(&tx, "restored").await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Makes the restored `views`, each after the views it reads: the collections come in the order
+/// they were made, and a view's query may have been changed since to read a later one. The ones
+/// PostgreSQL refuses wait until the others are made; a round that makes none fails with its
+/// first error.
+async fn create_views(tx: &Transaction<'_>, mut views: Vec<&Arc<Collection>>) -> Result<()> {
+    while !views.is_empty() {
+        let before = views.len();
+        let mut left = Vec::new();
+        let mut first_error = None;
+        for c in views {
+            tx.batch_execute("SAVEPOINT create_view").await?;
+            let mut made = Ok(());
+            for statement in schema::create(c) {
+                if let Err(e) = tx.batch_execute(&statement).await {
+                    made = Err(e);
+                    break;
+                }
+            }
+            match made {
+                Ok(()) => tx.batch_execute("RELEASE SAVEPOINT create_view").await?,
+                Err(e) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT create_view")
+                        .await?;
+                    tx.batch_execute("RELEASE SAVEPOINT create_view").await?;
+                    first_error.get_or_insert((c, e));
+                    left.push(c);
+                }
+            }
+        }
+        if left.len() == before {
+            let (c, e) = first_error.expect("a view left has an error");
+            return Err(e).with_context(|| format!("failed to restore the {} view", c.name));
+        }
+        views = left;
+    }
     Ok(())
 }
 

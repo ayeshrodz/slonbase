@@ -146,6 +146,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A restore makes views after the views they read (#394).** It dropped and made view
+  collections in the order they were created, so a view whose query was changed to read a later
+  view, or a view read by a later one, stopped the restore. Each view is now made after the
+  views it reads and dropped before them.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write

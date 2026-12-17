@@ -442,6 +442,53 @@ async fn a_restore_rebuilds_tables_without_changes_made_in_sql() {
 }
 
 #[tokio::test]
+async fn a_restore_makes_views_after_the_views_they_read() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let view = |name: &str, materialized: bool, query: &str| {
+        json!({
+            "name": name, "type": "view", "listRule": "",
+            "materialized": materialized, "viewQuery": query,
+        })
+    };
+    for body in [
+        json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] }),
+        // `early` is made first, and then changed to read `late`, made after it
+        view("early", false, "SELECT id, title FROM posts"),
+        view("late", true, "SELECT id, title FROM posts"),
+        // made last, and reads the first view: dropped before it
+        view("last", true, "SELECT id, title FROM early"),
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let body = json!({ "viewQuery": "SELECT id, title FROM late" });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/collections/early", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({ "title": "kept" });
+    let uri = "/api/collections/posts/records";
+    let (status, res) = admin(&app, &token, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let body = json!({ "name": "views.zip" });
+    let (status, res) = admin(&app, &token, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let uri = "/api/backups/views.zip/restore";
+    let (status, res) = admin(&app, &token, "POST", uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    for name in ["early", "late", "last"] {
+        let uri = format!("/api/collections/{name}/records");
+        let (status, res) = request(&app, "GET", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {res}");
+        assert_eq!(res["items"][0]["title"], "kept", "{name}: {res}");
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn automatic_backups() {
     let Some(tdb) = TestDb::create().await else {
         return;
