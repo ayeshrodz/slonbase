@@ -147,14 +147,17 @@ function cell(v) {
   return String(v);
 }
 
-// TimescaleDB, where the database has it: { version, compression }, or null (asked once).
-let timescale = null;
+// TimescaleDB, where the database has a version slonbase takes: { version, compression }, or
+// null (asked each time a form that offers it opens: the answer is one query, and a failed one
+// is no reason to hide it later).
 function useTimescale() {
   const [info, setInfo] = useState(null);
   useEffect(() => {
-    timescale = timescale || api.get("/api/collections/meta/time-series").then((r) => r.timescaledb).catch(() => null);
     let live = true;
-    timescale.then((v) => live && setInfo(v));
+    api
+      .get("/api/collections/meta/time-series")
+      .then((r) => live && setInfo(r.timescaledb && r.timescaledb.supported ? r.timescaledb : null))
+      .catch(() => {});
     return () => (live = false);
   }, []);
   return info;
