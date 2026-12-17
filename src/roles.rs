@@ -945,6 +945,11 @@ mod tests {
         ),
         ("GET", "/api/collections/meta/counts", Some(Role::Viewer)),
         ("GET", "/api/collections/meta/scaffolds", Some(Role::Viewer)),
+        (
+            "GET",
+            "/api/collections/meta/time-series",
+            Some(Role::Viewer),
+        ),
         ("GET", "/api/collections/{collection}", Some(Role::Viewer)),
         (
             "GET",
@@ -1286,6 +1291,7 @@ mod tests {
             Key::Allowed,
         ),
         ("GET", "/api/collections/meta/scaffolds", Key::Allowed),
+        ("GET", "/api/collections/meta/time-series", Key::Allowed),
         ("GET", "/api/collections/{collection}", Key::Allowed),
         (
             "GET",

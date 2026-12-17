@@ -771,6 +771,9 @@ pub async fn truncate(
     if cascade::deleted_in_bulk(&core, &registry, &c) {
         return truncate_in_bulk(&core, tx, &c).await;
     }
+    crate::collections::time_series::unpack(&tx, &c, "t", "TRUE", &Params::default())
+        .await
+        .map_err(db_error)?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),

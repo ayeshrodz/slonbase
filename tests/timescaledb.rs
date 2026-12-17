@@ -1,0 +1,640 @@
+//! Time series kept by TimescaleDB (`"engine": "timescaledb"`). Skipped where the server has no
+//! `timescaledb` extension; CI points `SLONBASE_TEST_TIMESCALEDB_DATABASE_URL` at one that has
+//! it. Compression is tested where the build has it (the community edition), and refused where
+//! it doesn't (the Apache-2 edition).
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use common::*;
+use serde_json::{Value, json};
+use slonbase::app::App;
+
+async fn call(
+    app: &Arc<App>,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let auth = format!("Bearer {token}");
+    request(app, method, uri, &[("authorization", auth.as_str())], body).await
+}
+
+async fn ok(app: &Arc<App>, token: &str, method: &str, uri: &str, body: Value) -> Value {
+    let (status, res) = call(app, token, method, uri, Some(body)).await;
+    assert!(status.is_success(), "{method} {uri}: {res}");
+    res
+}
+
+async fn refused(app: &Arc<App>, token: &str, method: &str, uri: &str, body: Value) -> Value {
+    let (status, res) = call(app, token, method, uri, Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}: {res}");
+    res
+}
+
+const RECORDS: &str = "/api/collections/readings/records";
+const COLLECTION: &str = "/api/collections/readings";
+
+fn readings() -> Value {
+    json!({
+        "name": "readings",
+        "listRule": "",
+        "timeSeries": { "field": "at", "interval": "day", "engine": "timescaledb" },
+        "fields": [
+            { "name": "at", "type": "date", "required": true },
+            { "name": "value", "type": "number" },
+        ],
+    })
+}
+
+/// A time `days` from now, as the API writes it.
+async fn now(app: &Arc<App>, days: i32) -> String {
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    client
+        .query_one(
+            "SELECT to_char((now() + make_interval(days => $1)) AT TIME ZONE 'UTC',
+                            'YYYY-MM-DD HH24:MI:SS.MS\"Z\"')",
+            &[&days],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn query_i64(app: &Arc<App>, sql: &str) -> i64 {
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    client.query_one(sql, &[]).await.unwrap().get(0)
+}
+
+/// The chunks of the collection's hypertable, and how many of them are compressed.
+async fn chunks(app: &Arc<App>, table: &str) -> (i64, i64) {
+    let core = app.core().unwrap();
+    let client = core.db().get().await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE is_compressed)
+             FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'slonbase' AND hypertable_name = $1",
+            &[&table],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+async fn maintain(app: &Arc<App>, id: &str) {
+    slonbase::collections::time_series::maintain(&app.core().unwrap(), id)
+        .await
+        .unwrap();
+}
+
+/// Whether the build compresses (the community edition does, the Apache-2 one doesn't).
+async fn compresses(app: &Arc<App>, token: &str) -> bool {
+    let (status, res) = call(app, token, "GET", "/api/collections/meta/time-series", None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(res["timescaledb"]["version"].is_string(), "{res}");
+    res["timescaledb"]["compression"].as_bool().unwrap()
+}
+
+#[tokio::test]
+async fn records_are_kept_in_a_hypertable() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let mut body = readings();
+    body["history"] = json!({});
+    let made = ok(&app, &token, "POST", "/api/collections", body).await;
+    assert_eq!(made["timeSeries"]["engine"], "timescaledb", "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let hypertables = query_i64(
+        &app,
+        "SELECT count(*) FROM timescaledb_information.hypertables
+         WHERE hypertable_schema = 'slonbase' AND hypertable_name = 'readings'",
+    )
+    .await;
+    assert_eq!(hypertables, 1);
+
+    let (today, old) = (now(&app, 0).await, now(&app, -40).await);
+    let first = ok(
+        &app,
+        &token,
+        "POST",
+        RECORDS,
+        json!({ "at": today, "value": 1 }),
+    )
+    .await;
+    ok(
+        &app,
+        &token,
+        "POST",
+        RECORDS,
+        json!({ "at": old, "value": 2 }),
+    )
+    .await;
+    // a chunk a day, made as the records came
+    assert_eq!(chunks(&app, "readings").await, (2, 0));
+    // the triggers of realtime and history work on its chunks
+    let events = query_i64(
+        &app,
+        &format!("SELECT count(*) FROM _slonbase.events WHERE collection_id = '{id}'"),
+    )
+    .await;
+    let entries = query_i64(
+        &app,
+        "SELECT count(*) FROM _slonbase.history WHERE record_id <> ''",
+    )
+    .await;
+    assert_eq!((events, entries), (2, 2));
+
+    // the same API: listed in the order made, updated, but never moved in time
+    let (_, list) = call(&app, &token, "GET", RECORDS, None).await;
+    assert_eq!(list["totalItems"], 2, "{list}");
+    assert_eq!(list["items"][0]["value"], 1, "{list}");
+    let uri = format!("{RECORDS}/{}", first["id"].as_str().unwrap());
+    let changed = ok(&app, &token, "PATCH", &uri, json!({ "value": 3 })).await;
+    assert_eq!(changed["value"], 3, "{changed}");
+    let res = refused(&app, &token, "PATCH", &uri, json!({ "at": old })).await;
+    assert!(res["data"]["at"].is_object(), "{res}");
+    let chosen = json!({ "id": "abcdefghij12345", "at": today });
+    let res = refused(&app, &token, "POST", RECORDS, chosen).await;
+    assert!(res["data"]["id"].is_object(), "{res}");
+
+    // retention drops whole chunks, with no events
+    let mut options = made["timeSeries"].clone();
+    options["retentionDays"] = json!(30);
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "timeSeries": options }),
+    )
+    .await;
+    maintain(&app, &id).await;
+    assert_eq!(chunks(&app, "readings").await, (1, 0));
+    let (_, list) = call(&app, &token, "GET", RECORDS, None).await;
+    assert_eq!(list["totalItems"], 1, "{list}");
+    let events = query_i64(
+        &app,
+        &format!("SELECT count(*) FROM _slonbase.events WHERE collection_id = '{id}'"),
+    )
+    .await;
+    assert_eq!(events, 3);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn old_chunks_are_compressed() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let mut body = readings();
+    body["timeSeries"]["compressAfterDays"] = json!(7);
+    if !compresses(&app, &token).await {
+        // the Apache-2 edition has no compression: refused when saved, saying why
+        let res = refused(&app, &token, "POST", "/api/collections", body).await;
+        assert!(
+            res["message"]
+                .as_str()
+                .unwrap()
+                .contains("Timescale License"),
+            "{res}"
+        );
+        tdb.drop_db().await;
+        return;
+    }
+    let made = ok(&app, &token, "POST", "/api/collections", body).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    let (today, old) = (now(&app, 0).await, now(&app, -10).await);
+    let mut ids = Vec::new();
+    for (at, value) in [(&old, 1), (&old, 2), (&today, 3)] {
+        let record = ok(
+            &app,
+            &token,
+            "POST",
+            RECORDS,
+            json!({ "at": at, "value": value }),
+        )
+        .await;
+        ids.push(record["id"].as_str().unwrap().to_string());
+    }
+    maintain(&app, &id).await;
+    assert_eq!(chunks(&app, "readings").await, (2, 1));
+
+    // compressed records are read, changed and deleted as any others
+    let uri = format!("{RECORDS}/{}", ids[0]);
+    let changed = ok(&app, &token, "PATCH", &uri, json!({ "value": 10 })).await;
+    assert_eq!(changed["value"], 10, "{changed}");
+    let (status, _) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("{RECORDS}/{}", ids[1]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = call(&app, &token, "GET", &format!("{RECORDS}?sort=value"), None).await;
+    let values: Vec<&Value> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["value"])
+        .collect();
+    assert_eq!(values, [&json!(3), &json!(10)], "{list}");
+    // (compressed again) an upsert, and a change
+    maintain(&app, &id).await;
+    assert_eq!(chunks(&app, "readings").await, (2, 1));
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        "/api/settings",
+        json!({ "batch": { "enabled": true } }),
+    )
+    .await;
+    let body = json!({ "id": ids[0], "value": 11 });
+    let batch = json!({ "requests": [{ "method": "PUT", "url": RECORDS, "body": body }] });
+    ok(&app, &token, "POST", "/api/batch", batch).await;
+    maintain(&app, &id).await;
+    let changed = ok(&app, &token, "PATCH", &uri, json!({ "value": 12 })).await;
+    assert_eq!(changed["value"], 12, "{changed}");
+    let events = query_i64(
+        &app,
+        &format!("SELECT count(*) FROM _slonbase.events WHERE collection_id = '{id}'"),
+    )
+    .await;
+    // (three creates, three changes and a delete: taking rows out of their batches tells of none)
+    assert_eq!(events, 7);
+
+    // fields are added, renamed and removed
+    let (_, c) = call(&app, &token, "GET", COLLECTION, None).await;
+    let mut fields = c["fields"].clone();
+    fields
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "note", "type": "text" }));
+    let body = json!({ "fields": fields, "indexes": ["CREATE INDEX i_note ON readings (note)"] });
+    let c = ok(&app, &token, "PATCH", COLLECTION, body).await;
+    let mut fields = c["fields"].clone();
+    fields[3]["name"] = json!("remark");
+    let body = json!({ "fields": fields, "indexes": ["CREATE INDEX i_note ON readings (remark)"] });
+    let c = ok(&app, &token, "PATCH", COLLECTION, body).await;
+    ok(&app, &token, "PATCH", &uri, json!({ "remark": "kept" })).await;
+
+    // but no new type for a field, nor a new computed field, while compressed
+    let mut retyped = c["fields"].clone();
+    retyped[3]["type"] = json!("number");
+    let res = refused(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "fields": retyped }),
+    )
+    .await;
+    assert!(res["data"]["fields"]["3"].is_object(), "{res}");
+    let mut computed = c["fields"].clone();
+    computed
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "double", "type": "number", "generated": "value * 2" }));
+    let res = refused(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "fields": computed.clone() }),
+    )
+    .await;
+    assert!(res["data"]["fields"]["4"].is_object(), "{res}");
+    // turning compression off decompresses first, in the same change
+    let mut options = c["timeSeries"].clone();
+    options["compressAfterDays"] = json!(0);
+    let c = ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "fields": computed, "timeSeries": options }),
+    )
+    .await;
+    assert_eq!(chunks(&app, "readings").await, (2, 0));
+    let (_, record) = call(&app, &token, "GET", &uri, None).await;
+    assert_eq!(record["double"], 24, "{record}");
+
+    // and on again: the next upkeep compresses
+    let mut options = c["timeSeries"].clone();
+    options["compressAfterDays"] = json!(7);
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "timeSeries": options }),
+    )
+    .await;
+    maintain(&app, &id).await;
+    assert_eq!(chunks(&app, "readings").await, (2, 1));
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_hypertable_is_restored_on_a_fresh_database() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let mut body = readings();
+    if compresses(&app, &token).await {
+        body["timeSeries"]["compressAfterDays"] = json!(7);
+    }
+    let made = ok(&app, &token, "POST", "/api/collections", body).await;
+    let id = made["id"].as_str().unwrap().to_string();
+    for days in [-40, -10, 0] {
+        let at = now(&app, days).await;
+        ok(
+            &app,
+            &token,
+            "POST",
+            RECORDS,
+            json!({ "at": at, "value": days }),
+        )
+        .await;
+    }
+    maintain(&app, &id).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "b.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, file_token) = call(&app, &token, "POST", "/api/files/token", None).await;
+    let uri = format!(
+        "/api/backups/b.zip?token={}",
+        file_token["token"].as_str().unwrap()
+    );
+    let (status, _, archive) = raw_request(&app, "GET", &uri, &[], vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let upload = async |app: &Arc<App>, token: &str| {
+        let (content_type, body) = multipart(&[], &[("file", "b.zip", &archive)]);
+        let auth = format!("Bearer {token}");
+        let (status, _, res) = raw_request(
+            app,
+            "POST",
+            "/api/backups/upload",
+            &[
+                ("content-type", content_type.as_str()),
+                ("authorization", auth.as_str()),
+            ],
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res:?}");
+        call(app, token, "POST", "/api/backups/b.zip/restore", None).await
+    };
+
+    // a database without TimescaleDB says what it needs, and is left as it was
+    if let Some(plain) = TestDb::create().await {
+        let (other, other_token, _other_dir) = ready_app(&plain).await;
+        let (status, res) = upload(&other, &other_token).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+        assert!(
+            res["message"]
+                .as_str()
+                .unwrap()
+                .contains("CREATE EXTENSION timescaledb"),
+            "{res}"
+        );
+        let (status, _) = call(&other, &other_token, "GET", COLLECTION, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        plain.drop_db().await;
+    }
+
+    // one with it gets the hypertable and every record back
+    let fresh = TestDb::create_with_timescaledb().await.unwrap();
+    let (other, other_token, _other_dir) = ready_app(&fresh).await;
+    let (status, res) = upload(&other, &other_token).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // (signed in again: the restore replaced the superusers)
+    let (status, signed_in) = request(
+        &other,
+        "POST",
+        "/api/collections/_superusers/auth-with-password",
+        &[],
+        Some(json!({ "identity": ADMIN_EMAIL, "password": ADMIN_PASSWORD })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{signed_in}");
+    let other_token = signed_in["token"].as_str().unwrap();
+    let (_, list) = call(
+        &other,
+        other_token,
+        "GET",
+        &format!("{RECORDS}?sort=value"),
+        None,
+    )
+    .await;
+    let values: Vec<&Value> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["value"])
+        .collect();
+    assert_eq!(values, [&json!(-40), &json!(-10), &json!(0)], "{list}");
+    assert_eq!(chunks(&other, "readings").await.0, 3);
+    // (compressed again by the next upkeep, and the retention applied by it)
+    let (_, c) = call(&other, other_token, "GET", COLLECTION, None).await;
+    let mut options = c["timeSeries"].clone();
+    options["retentionDays"] = json!(30);
+    ok(
+        &other,
+        other_token,
+        "PATCH",
+        COLLECTION,
+        json!({ "timeSeries": options }),
+    )
+    .await;
+    maintain(&other, &id).await;
+    let (_, list) = call(&other, other_token, "GET", RECORDS, None).await;
+    assert_eq!(list["totalItems"], 2, "{list}");
+    // and a restore over it, on the same database, drops the hypertable it replaces
+    let (status, res) = call(
+        &other,
+        other_token,
+        "POST",
+        "/api/backups/b.zip/restore",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, list) = call(&other, other_token, "GET", RECORDS, None).await;
+    assert_eq!(list["totalItems"], 3, "{list}");
+    fresh.drop_db().await;
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_hypertable_is_renamed_truncated_and_deleted() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    ok(&app, &token, "POST", "/api/collections", readings()).await;
+    let today = now(&app, 0).await;
+    ok(&app, &token, "POST", RECORDS, json!({ "at": today })).await;
+
+    // a unique index includes the time
+    let (_, c) = call(&app, &token, "GET", COLLECTION, None).await;
+    let mut fields = c["fields"].clone();
+    fields
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "note", "type": "text" }));
+    let body = json!({ "fields": fields,
+        "indexes": ["CREATE UNIQUE INDEX i_at ON readings (at, note)"] });
+    ok(&app, &token, "PATCH", COLLECTION, body).await;
+    let body = json!({ "at": today, "note": "n" });
+    ok(&app, &token, "POST", RECORDS, body.clone()).await;
+    let res = refused(&app, &token, "POST", RECORDS, body).await;
+    assert!(res["data"]["note"].is_object(), "{res}");
+
+    ok(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "name": "metrics" }),
+    )
+    .await;
+    assert_eq!(chunks(&app, "metrics").await.0, 1);
+    let uri = "/api/collections/metrics/records";
+    ok(
+        &app,
+        &token,
+        "POST",
+        uri,
+        json!({ "at": today, "note": "m" }),
+    )
+    .await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/metrics/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, list) = call(&app, &token, "GET", uri, None).await;
+    assert_eq!(list["totalItems"], 0, "{list}");
+    ok(&app, &token, "POST", uri, json!({ "at": today })).await;
+
+    let (status, res) = call(&app, &token, "DELETE", "/api/collections/metrics", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let left = query_i64(
+        &app,
+        "SELECT (SELECT count(*) FROM timescaledb_information.hypertables)
+              + (SELECT count(*) FROM timescaledb_information.chunks)",
+    )
+    .await;
+    assert_eq!(left, 0);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn what_is_refused() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let create = "/api/collections";
+    // compression is TimescaleDB's
+    let mut body = readings();
+    body["timeSeries"]["engine"] = json!("native");
+    body["timeSeries"]["compressAfterDays"] = json!(7);
+    let res = refused(&app, &token, "POST", create, body).await;
+    assert!(
+        res["data"]["timeSeries"]["compressAfterDays"].is_object(),
+        "{res}"
+    );
+    let mut body = readings();
+    body["timeSeries"]["engine"] = json!("nope");
+    refused(&app, &token, "POST", create, body).await;
+
+    // the engine is chosen when the collection is made
+    let made = ok(&app, &token, "POST", create, readings()).await;
+    let mut options = made["timeSeries"].clone();
+    options["engine"] = json!("native");
+    refused(
+        &app,
+        &token,
+        "PATCH",
+        COLLECTION,
+        json!({ "timeSeries": options }),
+    )
+    .await;
+    let mut native = readings();
+    native["name"] = json!("native");
+    native["timeSeries"]["engine"] = json!("native");
+    let made = ok(&app, &token, "POST", create, native).await;
+    assert!(made["timeSeries"].get("engine").is_none(), "{made}");
+    let mut options = made["timeSeries"].clone();
+    options["engine"] = json!("timescaledb");
+    refused(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/native",
+        json!({ "timeSeries": options }),
+    )
+    .await;
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn without_timescaledb_the_engine_is_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "GET",
+        "/api/collections/meta/time-series",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // (the usual test server may have it: then there is nothing to refuse)
+    if !res["timescaledb"].is_null() {
+        tdb.drop_db().await;
+        return;
+    }
+    let res = refused(&app, &token, "POST", "/api/collections", readings()).await;
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap()
+            .contains("CREATE EXTENSION timescaledb"),
+        "{res}"
+    );
+    tdb.drop_db().await;
+}

@@ -69,6 +69,29 @@ pub struct TimeSeriesOptions {
     /// How long records are kept (0: for good).
     #[serde(default)]
     pub retention_days: u32,
+    /// What partitions the table: PostgreSQL itself, or TimescaleDB.
+    #[serde(default, skip_serializing_if = "Engine::is_native")]
+    pub engine: Engine,
+    /// With TimescaleDB, how old a chunk's records are when it is compressed (0: never).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compress_after_days: u32,
+}
+
+/// What partitions a time series' table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// PostgreSQL's declarative partitioning.
+    #[default]
+    Native,
+    /// A TimescaleDB hypertable, where the extension is installed.
+    Timescaledb,
+}
+
+impl Engine {
+    pub fn is_native(&self) -> bool {
+        *self == Engine::Native
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +119,16 @@ impl Interval {
             Interval::Day => start + Days::new(1),
             Interval::Week => start + Days::new(7),
             Interval::Month => start + Months::new(1),
+        }
+    }
+
+    /// The length of a TimescaleDB chunk holding such a period, as a PostgreSQL interval
+    /// (TimescaleDB takes a month as 30 days).
+    pub fn length(self) -> &'static str {
+        match self {
+            Interval::Day => "1 day",
+            Interval::Week => "7 days",
+            Interval::Month => "1 month",
         }
     }
 

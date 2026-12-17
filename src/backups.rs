@@ -1105,6 +1105,11 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
             .into());
         }
     }
+    for c in &tables {
+        if let Some(reason) = crate::collections::time_series::unsupported(&tx, c).await? {
+            return Err(Unreadable(format!("The backup can't be restored here. {reason}.")).into());
+        }
+    }
     for c in tables {
         for statement in schema::create(c) {
             tx.batch_execute(&statement).await?;

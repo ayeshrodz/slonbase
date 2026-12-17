@@ -925,9 +925,51 @@ fn validate_time_series(
         );
     }
     if let Some(was) = was
-        && (was.field != options.field || was.interval != options.interval)
+        && (was.field != options.field
+            || was.interval != options.interval
+            || was.engine != options.engine)
     {
-        errors.invalid("timeSeries", "The field and the interval can't change.");
+        errors.invalid(
+            "timeSeries",
+            "The field, the interval and the engine can't change.",
+        );
+    }
+    if options.compress_after_days > 0 && options.engine != Engine::Timescaledb {
+        errors.invalid(
+            "timeSeries.compressAfterDays",
+            "Only a time series kept by TimescaleDB (engine \"timescaledb\") is compressed.",
+        );
+    }
+    if options.compress_after_days > MAX_RETENTION_DAYS {
+        errors.invalid(
+            "timeSeries.compressAfterDays",
+            format!("Must be at most {MAX_RETENTION_DAYS}."),
+        );
+    }
+    // TimescaleDB takes neither change while the table is compressed; turning compression off
+    // in the same change decompresses it first
+    let compressed = |o: &TimeSeriesOptions| o.compress_after_days > 0;
+    if let Some(old) = old
+        && was.is_some_and(compressed)
+        && compressed(options)
+    {
+        let changed: Vec<usize> = c
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| match old.field_by_id(&f.id) {
+                Some(o) => o.column_type() != f.column_type() || o.generated != f.generated,
+                None => f.is_generated(),
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for i in changed {
+            errors.invalid(
+                format!("fields.{i}"),
+                "A compressed time series takes no new type for a field, and no new computed \
+                 field: set compressAfterDays to 0 first.",
+            );
+        }
     }
     let time = c.fields.iter().find(|f| f.name == options.field);
     let fixed = time.is_some_and(|f| match &f.kind {

@@ -17,6 +17,9 @@ changes, listed in its **Upgrading** section.
   `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
   week or month, with old partitions dropped after `retentionDays`.
+- **TimescaleDB time series (#350).** Where the database has TimescaleDB, a time series made
+  with `"engine": "timescaledb"` is a hypertable, and `compressAfterDays` compresses its old
+  chunks (with TimescaleDB's community edition). PostgreSQL's partitioning stays the default.
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL
   (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the
   `realtime.topics` setting says who receives.

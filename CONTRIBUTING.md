@@ -41,6 +41,8 @@ cargo test                                   # everything: each test creates and
 
 The S3 tests also need an S3-compatible server (MinIO works):
 `SLONBASE_TEST_S3_ENDPOINT=http://127.0.0.1:9000 SLONBASE_TEST_S3_ACCESS_KEY=... SLONBASE_TEST_S3_SECRET=... cargo test`.
+The TimescaleDB tests need a server with it preloaded (the `timescale/timescaledb` image works),
+named by `SLONBASE_TEST_TIMESCALEDB_DATABASE_URL`.
 
 The compatibility suite runs the official PocketBase SDK against a running server, and is
 expected to pass against both slonbase and PocketBase:

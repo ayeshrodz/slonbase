@@ -1,6 +1,11 @@
 //! Time-series collections: the table is partitioned by ranges of a date field, so that old
 //! records go by dropping a partition. Partitions are made ahead of time; a default partition
 //! takes what none covers, until upkeep gives it one of its own.
+//!
+//! With the `timescaledb` engine the table is a TimescaleDB hypertable instead: TimescaleDB
+//! makes its chunks as records come, upkeep drops the old ones with `drop_chunks` (in the
+//! extension's Apache-2 edition too) and, if asked, compresses those past `compressAfterDays`
+//! (which needs its community edition, under the Timescale License).
 
 use std::sync::Arc;
 
@@ -9,10 +14,11 @@ use chrono::{DateTime, NaiveDate, Utc};
 use deadpool_postgres::Transaction;
 use serde_json::json;
 
-use super::model::{Collection, Interval, TimeSeriesOptions};
+use super::model::{Collection, Engine, Interval, TimeSeriesOptions};
 use super::schema::table_ref;
 use crate::core::Core;
-use crate::filter::quote_ident;
+use crate::db::TextQuery;
+use crate::filter::{Params, quote_ident};
 
 /// The queue's kind for a collection's upkeep.
 pub const QUEUE_KIND: &str = "timeseries.upkeep";
@@ -73,34 +79,239 @@ pub fn create_sequence(c: &Collection) -> String {
     format!("CREATE SEQUENCE {}", sequence_ref(c))
 }
 
+/// What follows `CREATE TABLE (...)` for a time series' table.
+pub fn partition_clause(options: &TimeSeriesOptions) -> String {
+    match options.engine {
+        Engine::Native => format!(" PARTITION BY RANGE ({})", quote_ident(&options.field)),
+        // (made a hypertable after)
+        Engine::Timescaledb => String::new(),
+    }
+}
+
+/// The table as a literal for TimescaleDB's functions, which take it as a `regclass`.
+fn table_literal(c: &Collection) -> String {
+    format!("'{}'", table_ref(&c.name).replace('\'', "''"))
+}
+
 /// The statements after the partitioned table is made.
 pub fn partitions(c: &Collection, options: &TimeSeriesOptions) -> Vec<String> {
     let table = table_ref(&c.name);
     let time = quote_ident(&options.field);
-    let mut statements = vec![
-        format!("ALTER SEQUENCE {} OWNED BY {table}._seq", sequence_ref(c)),
-        format!(
-            "CREATE TABLE {} PARTITION OF {table} DEFAULT",
-            default_partition(c)
-        ),
-    ];
-    statements.extend(
-        upcoming(options.interval, Utc::now())
-            .into_iter()
-            .map(|start| partition_of(c, options.interval, start)),
-    );
+    let mut statements = vec![format!(
+        "ALTER SEQUENCE {} OWNED BY {table}._seq",
+        sequence_ref(c)
+    )];
+    match options.engine {
+        Engine::Native => {
+            statements.push(format!(
+                "CREATE TABLE {} PARTITION OF {table} DEFAULT",
+                default_partition(c)
+            ));
+            statements.extend(
+                upcoming(options.interval, Utc::now())
+                    .into_iter()
+                    .map(|start| partition_of(c, options.interval, start)),
+            );
+        }
+        // (no index on the time of its own: as with PostgreSQL's partitions, the collection's
+        // indexes say which there are)
+        Engine::Timescaledb => statements.push(format!(
+            "SELECT create_hypertable({}, by_range('{}', INTERVAL '{}'), \
+             create_default_indexes => false)",
+            table_literal(c),
+            options.field.replace('\'', "''"),
+            options.interval.length()
+        )),
+    }
     // (to the millisecond, which is what the API reads and writes back)
     statements.push(format!(
         "CREATE TRIGGER _slonbase_time BEFORE UPDATE ON {table} FOR EACH ROW \
          WHEN (date_trunc('milliseconds', OLD.{time}) IS DISTINCT FROM \
          date_trunc('milliseconds', NEW.{time})) EXECUTE FUNCTION _slonbase.time_fixed()"
     ));
+    if options.compress_after_days > 0 {
+        statements.push(compression_on(c, options));
+    }
     statements
+}
+
+/// Has TimescaleDB compress the table's chunks (which upkeep then does), ordered by time.
+fn compression_on(c: &Collection, options: &TimeSeriesOptions) -> String {
+    let order = format!("{} DESC", quote_ident(&options.field)).replace('\'', "''");
+    format!(
+        "ALTER TABLE {} SET (timescaledb.compress, timescaledb.compress_orderby = '{order}', \
+         timescaledb.compress_segmentby = '')",
+        table_ref(&c.name)
+    )
+}
+
+/// The statements turning compression on or off, the first before the other changes of the
+/// table (a compressed chunk takes no change of a column's type) and the second after them
+/// (nor, once compression is on, a new generated column).
+pub fn compression_changes(old: &Collection, new: &Collection) -> (Vec<String>, Vec<String>) {
+    let compressed = |c: &Collection| {
+        c.time_series
+            .as_ref()
+            .filter(|o| o.engine == Engine::Timescaledb && o.compress_after_days > 0)
+            .cloned()
+    };
+    match (compressed(old), compressed(new)) {
+        (Some(_), None) => {
+            let table = table_ref(&new.name);
+            (
+                vec![
+                    format!(
+                        "SELECT count(decompress_chunk(c, if_compressed => true)) \
+                         FROM show_chunks({}) c",
+                        table_literal(new)
+                    ),
+                    format!("ALTER TABLE {table} SET (timescaledb.compress = false)"),
+                ],
+                Vec::new(),
+            )
+        }
+        (None, Some(options)) => (Vec::new(), vec![compression_on(new, &options)]),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// The TimescaleDB of the database: its version, and whether its build compresses (the
+/// community edition, under the Timescale License; the Apache-2 edition doesn't).
+pub async fn timescaledb(
+    client: &impl deadpool_postgres::GenericClient,
+) -> Result<Option<(String, bool)>, tokio_postgres::Error> {
+    let row = client
+        .query_opt(
+            "SELECT extversion::text,
+                    coalesce(current_setting('timescaledb.license', true), '') = 'timescale'
+             FROM pg_extension WHERE extname = 'timescaledb'",
+            &[],
+        )
+        .await?;
+    Ok(row.map(|row| (row.get(0), row.get(1))))
+}
+
+/// Why the database can't keep `c` as it asks, if it can't: the `timescaledb` engine needs
+/// the extension, and compression its community edition.
+pub async fn unsupported(
+    client: &impl deadpool_postgres::GenericClient,
+    c: &Collection,
+) -> Result<Option<String>, tokio_postgres::Error> {
+    let Some(options) = c
+        .time_series
+        .as_ref()
+        .filter(|o| o.engine == Engine::Timescaledb)
+    else {
+        return Ok(None);
+    };
+    Ok(match timescaledb(client).await? {
+        None => Some(format!(
+            "The time series {:?} is kept by TimescaleDB, which this database doesn't have: \
+             install the extension and run CREATE EXTENSION timescaledb in it",
+            c.name
+        )),
+        Some((_, false)) if options.compress_after_days > 0 => Some(format!(
+            "The time series {:?} is compressed, which this database's TimescaleDB can't do: \
+             compression comes with its community edition (under the Timescale License), \
+             not the Apache-2 edition",
+            c.name
+        )),
+        Some(_) => None,
+    })
+}
+
+/// TimescaleDB locks no row of a compressed batch (`FOR UPDATE` fails), but it writes them: an
+/// update that changes nothing takes the rows `where_sql` selects from the table (as `alias`)
+/// out of their batches, and locks them (of a column no unique index has, which it would refuse
+/// to write in a compressed chunk), before they are locked as any others. It tells no
+/// one: realtime is off meanwhile. Nothing to do unless the table is compressed.
+pub async fn unpack(
+    client: &impl TextQuery,
+    c: &Collection,
+    alias: &str,
+    where_sql: &str,
+    params: &Params,
+) -> Result<(), tokio_postgres::Error> {
+    let compressed = c
+        .time_series
+        .as_ref()
+        .is_some_and(|o| o.engine == Engine::Timescaledb && o.compress_after_days > 0);
+    if !compressed {
+        return Ok(());
+    }
+    let none = Params::default();
+    let was: String = client
+        .query_text_one(
+            "SELECT coalesce(current_setting('slonbase.realtime', true), '')",
+            &none,
+        )
+        .await?
+        .get(0);
+    client
+        .query_text("SELECT set_config('slonbase.realtime', 'off', true)", &none)
+        .await?;
+    client
+        .query_text(
+            &format!(
+                "UPDATE {} {alias} SET _seq = {alias}._seq WHERE {where_sql}",
+                table_ref(&c.name)
+            ),
+            params,
+        )
+        .await?;
+    let mut restore = Params::default();
+    let value = restore.push(was);
+    client
+        .query_text(
+            &format!("SELECT set_config('slonbase.realtime', {value}, true)"),
+            &restore,
+        )
+        .await?;
+    Ok(())
+}
+
+/// A hypertable's upkeep: drops the chunks older than the retention and compresses those
+/// older than `compressAfterDays`. Returns whether records went.
+async fn chunk_upkeep(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    options: &TimeSeriesOptions,
+) -> anyhow::Result<bool> {
+    let table = table_literal(c);
+    let mut removed = false;
+    if options.retention_days > 0 {
+        let dropped: i64 = tx
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM drop_chunks({table}, \
+                     older_than => now() - INTERVAL '{} days')",
+                    options.retention_days
+                ),
+                &[],
+            )
+            .await
+            .context("failed to drop the old chunks")?
+            .get(0);
+        removed = dropped > 0;
+    }
+    if options.compress_after_days > 0 {
+        tx.execute(
+            &format!(
+                "SELECT count(compress_chunk(c, if_not_compressed => true)) \
+                 FROM show_chunks({table}, older_than => now() - INTERVAL '{} days') c",
+                options.compress_after_days
+            ),
+            &[],
+        )
+        .await
+        .context("failed to compress the old chunks")?;
+    }
+    Ok(removed)
 }
 
 /// Makes the partitions ahead, gives records of the default partition partitions of their
 /// own, and, if `retain`, drops what is older than the retention. Returns whether records
-/// went.
+/// went. (A hypertable's upkeep is only the scheduled one, `retain`: see [`chunk_upkeep`].)
 pub(crate) async fn upkeep(
     tx: &Transaction<'_>,
     c: &Collection,
@@ -109,6 +320,14 @@ pub(crate) async fn upkeep(
     let Some(options) = &c.time_series else {
         return Ok(false);
     };
+    if options.engine == Engine::Timescaledb {
+        // (TimescaleDB makes chunks as records come: a restore has nothing to move)
+        return if retain {
+            chunk_upkeep(tx, c, options).await
+        } else {
+            Ok(false)
+        };
+    }
     let interval = options.interval;
     // moving a record between partitions, or dropping it for its age, is no change to tell of
     // (the settings are put back as they were after)
