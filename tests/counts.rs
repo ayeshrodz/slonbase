@@ -511,3 +511,54 @@ async fn a_truncate_drops_the_totals_of_what_it_deleted() {
     }
     tdb.drop_db().await;
 }
+
+/// An import drops the cached total of its collection before it answers (it records no
+/// realtime events, unless asked to).
+#[tokio::test]
+async fn an_import_drops_the_total_of_its_collection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let (status, res) = call(
+        &app,
+        Some(admin.as_str()),
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "notes", "fields": [{ "name": "title", "type": "text" }], "listRule": "",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    notices_handled(&app, &client).await;
+
+    assert_eq!(total_of(&app, "notes").await, 0);
+    let auth = format!("Bearer {admin}");
+    let (status, _, body) = raw_request(
+        &app,
+        "POST",
+        "/api/collections/notes/import?format=ndjson",
+        &[("authorization", auth.as_str())],
+        b"{\"title\":\"a\"}\n{\"title\":\"b\"}\n".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(total_of(&app, "notes").await, 2);
+    tdb.drop_db().await;
+}
+
+/// The total of a collection's list, as anyone sees it.
+async fn total_of(app: &Arc<App>, collection: &str) -> i64 {
+    let (status, res) = call(
+        app,
+        None,
+        "GET",
+        &format!("/api/collections/{collection}/records?perPage=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    res["totalItems"].as_i64().unwrap()
+}

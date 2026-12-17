@@ -26,6 +26,9 @@ pub(crate) struct Ledger {
     /// The files records no longer name (collection id, record id, names): removed once the
     /// transaction commits.
     replaced: Vec<(String, String, Vec<String>)>,
+    /// Collections (ids) written to in bulk, whose changes no [`Change`] reports: their cached
+    /// totals are dropped once the transaction commits.
+    written_to: Vec<String>,
     /// Records deleted (collection id, record id), cascades included: their files are removed
     /// once the transaction commits.
     deleted_records: Vec<(String, String)>,
@@ -39,6 +42,7 @@ pub(crate) struct Ledger {
 pub(crate) struct LedgerMark {
     written: usize,
     replaced: usize,
+    written_to: usize,
     deleted_records: usize,
     changes: usize,
 }
@@ -49,6 +53,7 @@ impl Ledger {
         LedgerMark {
             written: self.written.len(),
             replaced: self.replaced.len(),
+            written_to: self.written_to.len(),
             deleted_records: self.deleted_records.len(),
             changes: self.changes.len(),
         }
@@ -73,6 +78,7 @@ impl Ledger {
     /// Forgets what was recorded since `mark`, but the files stored.
     fn forget_since(&mut self, mark: &LedgerMark) {
         self.replaced.truncate(mark.replaced);
+        self.written_to.truncate(mark.written_to);
         self.deleted_records.truncate(mark.deleted_records);
         self.changes.truncate(mark.changes);
     }
@@ -142,6 +148,11 @@ impl Ledger {
             .push((collection_id.into(), record_id.into(), names));
     }
 
+    /// Notes a collection (id) written to in bulk, with no change of its own for the hooks.
+    pub(crate) fn wrote_to(&mut self, collection_id: &str) {
+        self.written_to.push(collection_id.into());
+    }
+
     /// Notes deleted records (collection id, record id), cascades included.
     pub(crate) fn deleted_records(&mut self, records: impl IntoIterator<Item = (String, String)>) {
         self.deleted_records.extend(records);
@@ -167,6 +178,7 @@ impl Ledger {
         self.written.extend(other.written);
         self.staged.extend(other.staged);
         self.replaced.extend(other.replaced);
+        self.written_to.extend(other.written_to);
         self.deleted_records.extend(other.deleted_records);
         self.changes.extend(other.changes);
         self.failed.extend(other.failed);
@@ -193,6 +205,9 @@ impl Ledger {
                 if !self.deleted_records.is_empty() {
                     // (cascades deleted in bulk report no change)
                     deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
+                }
+                if !self.written_to.is_empty() {
+                    crate::realtime::written_to(core, self.written_to.iter().map(String::as_str));
                 }
                 for (collection_id, record_id, names) in &self.replaced {
                     files::remove_replaced(core, collection_id, record_id, names).await;
