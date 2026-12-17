@@ -2,7 +2,10 @@
 
 use super::compile::{CompileError, Params, Scope, quote_ident, search_rank, sort_value};
 use super::parser::Expr;
-use crate::collections::model::{Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, Storage};
+use crate::collections::model::{
+    Collection, FIELD_EMAIL, FIELD_EMAIL_VISIBILITY, FieldKind, Storage,
+};
+use crate::geo;
 
 const MAX_SORT_FIELDS: usize = 8;
 
@@ -102,8 +105,8 @@ pub fn sort_keys(
             .strip_prefix("@nearest(")
             .and_then(|rest| rest.strip_suffix(')'))
         {
-            items.push(nearest(args, desc, collection, alias, allow_hidden)?);
-            // (not broken by the insertion order: a vector index serves no such ties)
+            items.extend(nearest(args, desc, collection, alias, allow_hidden)?);
+            // (not broken by the insertion order: an index on the distance serves no such ties)
             by_row = true;
             continue;
         }
@@ -130,9 +133,9 @@ pub fn sort_keys(
                     .field(name)
                     .filter(|f| !f.is_secret() && (!f.hidden || allow_hidden))
                     .ok_or_else(|| CompileError(format!("unknown sort field {name:?}")))?;
-                if field.storage() == Storage::Vector {
+                if matches!(field.storage(), Storage::Vector | Storage::Geography) {
                     return Err(CompileError(format!(
-                        "sort by @nearest({name},[...]), not by the vector field {name:?}"
+                        "sort by @nearest({name},[...]), not by the field {name:?}"
                     )));
                 }
                 let column = format!("{alias}.{}", quote_ident(&field.name));
@@ -214,32 +217,70 @@ pub async fn query_nearest<C: crate::db::TextQuery>(
     rows
 }
 
-/// `@nearest(field,[...])`: the closest first (with `-`, the farthest), records without a
-/// vector last either way.
+/// `@nearest(field,[...])`: the closest first (with `-`, the farthest), and last what has no
+/// value. The list is a vector for a vector field, and `[lon,lat]` for a place.
 fn nearest(
     args: &str,
     desc: bool,
     collection: &Collection,
     alias: &str,
     allow_hidden: bool,
-) -> Result<SortKey, CompileError> {
-    let (name, vector) = args
+) -> Result<Vec<SortKey>, CompileError> {
+    let (name, list) = args
         .split_once(',')
-        .ok_or_else(|| CompileError("@nearest takes a vector field and a list".into()))?;
-    let (column, o) = collection
-        .vector_field(name, allow_hidden)
-        .ok_or_else(|| CompileError(format!("{name:?} is not a vector field")))?;
-    // (inline, as sort items take no parameters: it holds only numbers, rewritten here)
-    let distance = format!(
-        "{alias}.{} {} '{}'::vector",
-        quote_ident(column),
-        o.operator().0,
-        o.literal(vector).map_err(CompileError)?
-    );
+        .ok_or_else(|| CompileError("@nearest takes a field and a list".into()))?;
+    let field = collection
+        .field(name.trim())
+        .filter(|f| !f.hidden || allow_hidden)
+        .ok_or_else(|| CompileError(format!("{name:?} is not a field")))?;
+    let column = format!("{alias}.{}", quote_ident(&field.name));
+    let place = || {
+        serde_json::from_str::<(f64, f64)>(list.trim())
+            .ok()
+            .filter(|(lon, lat)| geo::is_place(*lon, *lat))
+            .ok_or_else(|| CompileError("expected a place such as [23.32,42.69]".into()))
+    };
+    let mut keys = Vec::new();
+    // (all inline: only numbers, rewritten here)
+    let distance = match &field.kind {
+        FieldKind::Vector(o) => format!(
+            "{column} {} '{}'::vector",
+            o.operator().0,
+            o.literal(list).map_err(CompileError)?
+        ),
+        FieldKind::GeoPoint(_) => {
+            let (lon, lat) = place()?;
+            let (column_lon, column_lat) = geo::lon_lat_sql(&column);
+            let distance = geo::distance_sql(
+                &column_lon,
+                &column_lat,
+                &format!("({lon})::double precision"),
+                &format!("({lat})::double precision"),
+            );
+            // an empty point is (0, 0) (or NULL, in a view): after the others either way
+            let empty = format!("({column_lon} = 0 AND {column_lat} = 0) IS NOT FALSE");
+            keys.push(SortKey::new(empty, false, false));
+            distance
+        }
+        FieldKind::Geography(_) => {
+            let (lon, lat) = place()?;
+            format!("{column} <-> ST_SetSRID(ST_MakePoint({lon}, {lat}), 4326)::geography")
+        }
+        _ => {
+            return Err(CompileError(format!(
+                "@nearest takes a vector, geoPoint or geography field, not {name:?}"
+            )));
+        }
+    };
+    // what has no value comes last (ascending has them last already, and an index serves it
+    // written so)
     let mut key = SortKey::new(distance, desc, true);
-    key.nulls_first = false;
-    key.explicit_nulls = true;
-    Ok(key)
+    if desc {
+        key.nulls_first = false;
+        key.explicit_nulls = true;
+    }
+    keys.push(key);
+    Ok(keys)
 }
 
 #[cfg(test)]
@@ -303,6 +344,7 @@ mod tests {
         assert!(sorted("secret.x", &c, false).is_err());
         assert!(sorted("title.x", &c, true).is_err());
         assert!(sorted("title;drop", &c, true).is_err());
+
         assert!(sorted("e", &c, true).is_err());
 
         // the commas inside @nearest()'s brackets don't split it; no insertion order follows
@@ -315,7 +357,7 @@ mod tests {
         );
         assert_eq!(
             sorted("@nearest(e, [0.5, -1e3])", &c, false).unwrap(),
-            vec![r#"t."e" <-> '[0.5,-1000]'::vector ASC NULLS LAST"#]
+            vec![r#"t."e" <-> '[0.5,-1000]'::vector ASC"#]
         );
         assert!(sorts_by_nearest("title,+@nearest(e,[1,2])"));
         assert!(!sorts_by_nearest("title,-created"));

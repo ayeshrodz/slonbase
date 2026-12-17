@@ -184,6 +184,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "record_change_vectors",
         sql: include_str!("../migrations/0033_record_change_vectors.sql"),
     },
+    Migration {
+        version: 34,
+        name: "record_change_geographies",
+        sql: include_str!("../migrations/0034_record_change_geographies.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.

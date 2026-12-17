@@ -391,6 +391,7 @@ fn cast(field: &Field) -> String {
         Storage::Json => format!("to_jsonb({column})"),
         // (with its dimensions, which a vector index on a materialized view needs)
         Storage::Vector => format!("({column})::{}", field.column_type()),
+        Storage::Geography => format!("({column})::geography"),
     };
     format!("{expr} AS {}", quote_ident(&field.name))
 }
@@ -434,7 +435,7 @@ pub fn create(c: &Collection) -> Vec<String> {
         statements.extend(
             c.indexes
                 .iter()
-                .filter_map(|raw| super::indexes::Index::parse(raw).ok())
+                .filter_map(|raw| super::indexes::Index::of(c, raw))
                 .map(|index| index.to_postgres_sql(&table)),
         );
     }

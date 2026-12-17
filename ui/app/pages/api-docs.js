@@ -4,6 +4,22 @@ import { Icon } from "../lib/icons.js";
 import { Segmented, CopyButton, Callout } from "../lib/ui.js";
 import { BASE } from "../lib/api.js";
 
+// A GeoJSON geometry of the given shape, around London.
+function geometry(shape) {
+  const point = [-0.12, 51.5];
+  const line = [point, [-0.1, 51.51]];
+  const ring = [point, [-0.1, 51.5], [-0.1, 51.51], [-0.12, 51.51], point];
+  const coordinates = {
+    Point: point,
+    LineString: line,
+    Polygon: [ring],
+    MultiPoint: [point],
+    MultiLineString: [line],
+    MultiPolygon: [[ring]],
+  }[shape];
+  return { type: shape, coordinates };
+}
+
 // a decimal is sent as text, and never as 0, which a required field refuses: 42 if the field
 // has the digits for it, else 1, or else its smallest step
 function decimalSample(field) {
@@ -35,6 +51,8 @@ function sample(field) {
     case "vector":
       // (as many numbers as it has dimensions: fewer or more are refused)
       return Array.from({ length: field.dimensions || 3 }, () => 0.1);
+    case "geography":
+      return geometry(field.shape || "Point");
     case "geoPoint":
       return { lat: 51.5, lon: -0.12 };
     default:

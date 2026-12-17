@@ -97,7 +97,7 @@ pub fn compile(c: &Collection, field: &Field) -> Result<Compiled, String> {
         Storage::Decimal => format!("COALESCE(({sql})::numeric, 0)"),
         Storage::Bool => format!("COALESCE({sql}, FALSE)"),
         Storage::Date => format!("({sql})::timestamptz"),
-        Storage::Multi | Storage::Json | Storage::Vector => {
+        Storage::Multi | Storage::Json | Storage::Vector | Storage::Geography => {
             return Err("This field can't be generated.".into());
         }
     };

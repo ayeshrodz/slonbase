@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Places (#342).** `geoPoint` fields sort with `@nearest()` and take a GiST index that narrows
+  `geoDistance()` filters. With PostGIS, a `geography` field holds GeoJSON points, lines and
+  areas, filtered with `geoWithin()`, `geoIntersects()` and `geoDWithin()`.
 - **Vector fields (#340).** With pgvector, a `vector` field with `vectorDistance()` filters, a
   `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
@@ -60,6 +63,11 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **`geoDistance()` of a missing place is null (#342).** A coordinate that is null, because a
+  relation is empty or a view's outer join found no row, used to count as 20015 km away, so a
+  filter or rule such as `geoDistance(venue.location.lon, venue.location.lat, 23.32, 42.69) > 10`
+  matched records with no venue. `<`, `<=`, `>` and `>=` no longer match them, as in
+  PocketBase; `= null` finds them.
 - **Security fixes go to the newest 2.x release; 2.6 is no longer supported.** Each minor
   release used to get security fixes until three months after the next one. Now the newest
   release of the current major gets them, and upgrading within a major, which never breaks what

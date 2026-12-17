@@ -166,7 +166,9 @@ impl From<tokio_postgres::Error> for WriteError {
                 let vector = ["vector", "hnsw", "ivfflat"]
                     .iter()
                     .any(|name| db.message().contains(&format!("\"{name}\" does not exist")));
-                let hint = if vector {
+                let hint = if db.message().contains("\"geography\" does not exist") {
+                    "; it comes with the PostGIS extension: run CREATE EXTENSION postgis in this database"
+                } else if vector {
                     "; it comes with the pgvector extension: run CREATE EXTENSION vector in this database"
                 } else if db.message().contains("for access method \"gist\"")
                     && !db.message().contains("_ops")

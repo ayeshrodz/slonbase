@@ -132,6 +132,39 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Places
+
+A `geoPoint` field holds `{ "lon": …, "lat": … }`, filtered with `geoDistance()`.
+
+- `sort=@nearest(loc,[23.32,42.69])` lists the closest to a place (longitude, latitude) first,
+  and last the records without a point (an empty one is `{"lon": 0, "lat": 0}`).
+- A GiST index of the field, `CREATE INDEX i ON places USING gist (loc)`, narrows filters such
+  as `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` to a box around the place before
+  measuring. It serves a `<` or `<=` (or the same written the other way round) with the place
+  and the distance given as numbers.
+
+With the [PostGIS](https://postgis.net) extension in the database (`CREATE EXTENSION postgis`),
+a `geography` field holds points, lines and areas as [GeoJSON](https://datatracker.ietf.org/doc/html/rfc7946)
+geometries, longitude and latitude on WGS 84:
+
+```json
+{ "name": "area", "type": "geography", "shape": "Polygon" }
+```
+
+`shape` limits the field to `Point`, `LineString`, `Polygon`, `MultiPoint`, `MultiLineString` or
+`MultiPolygon`; leave it empty for any of them. Coordinates are kept to 9 decimals; altitudes and
+geometry collections aren't accepted.
+
+- `geoWithin(area, '{…}') = true`: the value lies in the geometry (its boundary included).
+- `geoIntersects(area, '{…}') = true`: they touch or overlap.
+- `geoDWithin(area, '{…}', 500) = true`: they are within 500 meters of each other.
+- `sort=@nearest(area,[23.32,42.69])`: the closest to a place first.
+- `CREATE INDEX i ON zones USING gist (area)` serves all four.
+
+The GeoJSON is a string in the filter; with the SDKs,
+`pb.filter('geoIntersects(area, {:g}) = true', { g: JSON.stringify(geometry) })`. Edges follow
+the shortest way over the globe, so a long edge of an area doesn't follow a parallel.
+
 ## Vector fields
 
 With the [pgvector](https://github.com/pgvector/pgvector) extension in the database
@@ -669,7 +702,9 @@ Filters and rules share one small expression language:
   row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
   up to 2 in a filter a client sends);
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
-  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25`;
+  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](#places)). It is null when a
+  coordinate is (the point of an empty relation, or of a row a view's outer join didn't find),
+  so `<`, `<=`, `>` and `>=` don't match it;
 - `fts(fields, words)`: full-text search, e.g. `fts('title,body', 'quick fox') = true`
   (see [Full-text search](#full-text-search));
 - `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.

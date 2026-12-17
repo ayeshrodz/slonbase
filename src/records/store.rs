@@ -52,6 +52,10 @@ pub fn select_list(fields: &[&Field]) -> String {
         if vector {
             out.push_str("to_jsonb(");
         }
+        let geography = f.storage() == Storage::Geography;
+        if geography {
+            out.push_str("ST_AsGeoJSON(");
+        }
         out.push_str(ALIAS);
         out.push('.');
         push_ident(&mut out, &f.name);
@@ -60,6 +64,9 @@ pub fn select_list(fields: &[&Field]) -> String {
         }
         if vector {
             out.push_str("::real[])");
+        }
+        if geography {
+            out.push_str(", 9)::jsonb");
         }
         // (read as text: a float would round it)
         if matches!(f.storage(), Storage::Decimal) {
@@ -92,7 +99,9 @@ pub fn field_value(f: &Field, row: &Row, i: usize) -> Value {
         Storage::Bool => Value::Bool(row.get(i)),
         Storage::Date => Value::String(row.get::<_, Option<String>>(i).unwrap_or_default()),
         Storage::Multi => row.get(i),
-        Storage::Json | Storage::Vector => row.get::<_, Option<Value>>(i).unwrap_or(Value::Null),
+        Storage::Json | Storage::Vector | Storage::Geography => {
+            row.get::<_, Option<Value>>(i).unwrap_or(Value::Null)
+        }
     }
 }
 

@@ -21,6 +21,7 @@
 //! An expression is written as filters compile to, so that they use the index: `lower(column)`
 //! for `field:lower` (and `COLLATE NOCASE`), `column #>> '{"key"}'` for a JSON path.
 
+use super::model::{Collection, FieldKind};
 use crate::filter::{json_key, json_text, quote_ident};
 
 /// The index methods (`USING`); the first is the default.
@@ -74,6 +75,9 @@ pub enum Expression {
     Lower,
     /// The text at a path of a JSON column.
     Json(Vec<String>),
+    /// The point of a `geoPoint` column. Written as the column alone, which the field's type
+    /// turns into this.
+    Point,
     /// The words of the column and of `rest`, as `language` reduces them.
     Search { language: String, rest: Vec<String> },
 }
@@ -265,6 +269,22 @@ impl Index {
         identifier(tokens.get(on + 1).map(String::as_str))
     }
 
+    /// An index of `c`, with what its columns' field types say about them.
+    pub fn of(c: &Collection, raw: &str) -> Option<Self> {
+        let mut index = Self::parse(raw).ok()?;
+        if index.method == "gist" {
+            for column in &mut index.columns {
+                if column.expression == Expression::Column
+                    && c.field(&column.name)
+                        .is_some_and(|f| matches!(f.kind, FieldKind::GeoPoint(_)))
+                {
+                    column.expression = Expression::Point;
+                }
+            }
+        }
+        Some(index)
+    }
+
     /// The canonical PocketBase-style statement stored in the collection.
     pub fn to_pocketbase_sql(&self, table: &str) -> String {
         let quote = |c: &str| format!("`{c}`");
@@ -274,7 +294,7 @@ impl Index {
             .map(|c| {
                 let name = quote(&c.name);
                 let item = match &c.expression {
-                    Expression::Column => name,
+                    Expression::Column | Expression::Point => name,
                     Expression::Lower => format!("lower({name})"),
                     Expression::Json(path) => match path.as_slice() {
                         [key] => format!("({name}->>'{key}')"),
@@ -368,6 +388,7 @@ impl Index {
                     Expression::Column if c.nocase => format!("lower({name})"),
                     Expression::Column => name,
                     Expression::Lower => format!("lower({name})"),
+                    Expression::Point => format!("({})", crate::geo::point_sql(&name)),
                     // written as filters compile to (the keys passed `json_key` when parsed)
                     Expression::Json(path) if c.nocase => {
                         format!("lower({})", json_text(&name, path))

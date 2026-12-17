@@ -36,7 +36,7 @@ pub fn default_value(field: &Field) -> Value {
         Storage::Decimal => Value::String(decimal::format(0, field.scale())),
         Storage::Bool => Value::Bool(false),
         Storage::Multi => Value::Array(vec![]),
-        Storage::Json | Storage::Vector => Value::Null,
+        Storage::Json | Storage::Vector | Storage::Geography => Value::Null,
     }
 }
 
@@ -423,6 +423,7 @@ pub fn normalize(field: &Field, raw: &Value) -> Result<Value, String> {
         }
         Storage::Json => Ok(raw.clone()),
         Storage::Vector => coerce_vector(field, raw),
+        Storage::Geography => coerce_geography(field, raw),
     }
 }
 
@@ -773,6 +774,13 @@ pub(crate) fn validate_value(field: &Field, value: &Value) -> Result<(), Failure
             }
             Ok(())
         }
+        FieldKind::Geography(o) => {
+            if o.required && value.is_null() {
+                Err(required())
+            } else {
+                Ok(())
+            }
+        }
         FieldKind::Vector(o) => {
             if o.required && value.is_null() {
                 Err(required())
@@ -861,6 +869,8 @@ pub fn sql_cast(field: &Field) -> &'static str {
         Storage::Date => "::timestamptz",
         Storage::Multi | Storage::Json => "::jsonb",
         Storage::Vector => "::vector",
+        // (the text of a GeoJSON geometry is read as a geometry)
+        Storage::Geography => "::geometry::geography",
     }
 }
 
@@ -876,7 +886,7 @@ pub fn to_param(field: &Field, value: &Value) -> Option<String> {
         Storage::Multi => Some(
             Value::Array(as_strings(value).into_iter().map(Value::String).collect()).to_string(),
         ),
-        Storage::Json | Storage::Vector => match value {
+        Storage::Json | Storage::Vector | Storage::Geography => match value {
             Value::Null => None,
             v => Some(v.to_string()),
         },
@@ -918,14 +928,54 @@ fn coerce_vector(field: &Field, raw: &Value) -> Result<Value, String> {
     Ok(value.clone())
 }
 
-/// Turns the vectors of a row as the history trigger records it (PostgreSQL writes a `vector`
-/// to JSON as its text) into the lists the API sends. (Its keys follow the fields' renames.)
-pub(crate) fn parse_vectors(c: &Collection, record: &mut Values) {
-    for field in c.fields.iter().filter(|f| f.storage() == Storage::Vector) {
-        if let Some(value) = record.get_mut(&field.name)
-            && let Some(list) = value.as_str().and_then(|t| serde_json::from_str(t).ok())
-        {
-            *value = list;
+/// A GeoJSON geometry of the field's shape, or nothing. Forms and CSV files send it as JSON
+/// text.
+fn coerce_geography(field: &Field, raw: &Value) -> Result<Value, String> {
+    let FieldKind::Geography(o) = &field.kind else {
+        return Ok(Value::Null);
+    };
+    match raw {
+        Value::Null => Ok(Value::Null),
+        Value::String(text) if text.trim().is_empty() => Ok(Value::Null),
+        Value::String(text) => {
+            let value = serde_json::from_str(text).map_err(|_| "Must be a GeoJSON geometry.")?;
+            crate::geo::geometry(&value, &o.shape)
+        }
+        value => crate::geo::geometry(value, &o.shape),
+    }
+}
+
+/// Turns the values of a row as the change triggers record it into what the API sends:
+/// PostgreSQL writes a `geography` to JSON as its binary form, and a `vector` as its text (the
+/// history trigger records them so; the realtime one records lists, left as they are, and
+/// GeoJSON with every digit, rounded here).
+pub(crate) fn parse_recorded(c: &Collection, record: &mut Values) {
+    parse_recorded_with(c, record, true);
+}
+
+/// [`parse_recorded`] with the coordinates of geographies as stored, not as the API writes
+/// them, for checking the row against filters.
+pub(crate) fn parse_recorded_exact(c: &Collection, record: &mut Values) {
+    parse_recorded_with(c, record, false);
+}
+
+fn parse_recorded_with(c: &Collection, record: &mut Values, round: bool) {
+    for field in &c.fields {
+        let Some(value) = record.get_mut(&field.name) else {
+            continue;
+        };
+        let parsed = match (field.storage(), value.as_str()) {
+            (Storage::Vector, Some(text)) => serde_json::from_str(text).ok(),
+            (Storage::Geography, Some(hex)) if round => crate::geo::from_ewkb(hex),
+            (Storage::Geography, Some(hex)) => crate::geo::from_ewkb_exact(hex),
+            (Storage::Geography, None) if round => {
+                crate::geo::round(value);
+                None
+            }
+            _ => None,
+        };
+        if let Some(parsed) = parsed {
+            *value = parsed;
         }
     }
 }

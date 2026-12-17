@@ -24,6 +24,7 @@ use crate::collections::model::{
 use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::datetime;
+use crate::geo;
 use crate::records::values;
 
 /// Where a rule is checked, as `@request.context` names it (PocketBase's names).
@@ -465,7 +466,62 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let left = self.operand(&cmp.left)?;
         let right = self.operand(&cmp.right)?;
-        self.compare(left, cmp.op, cmp.any, right)
+        let sql = self.compare(left, cmp.op, cmp.any, right)?;
+        Ok(match self.within_box(cmp) {
+            Some(narrowed) => format!("({sql} AND {narrowed})"),
+            None => sql,
+        })
+    }
+
+    /// For `geoDistance(point.lon, point.lat, lon, lat) < km` with a `geoPoint` field and
+    /// numbers: that the point is in the box around the place, which holds whenever the
+    /// comparison does and which a GiST index of the field answers.
+    fn within_box(&mut self, cmp: &Cmp) -> Option<String> {
+        let (call, radius) = match (&cmp.left, cmp.op, &cmp.right) {
+            (call, Op::Lt | Op::Lte, radius) | (radius, Op::Gt | Op::Gte, call) => (call, radius),
+            _ => return None,
+        };
+        let number = |operand: &Operand| match operand {
+            Operand::Number(n) | Operand::Text(n) => {
+                n.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+            }
+            _ => None,
+        };
+        let Operand::Call { name, args } = call else {
+            return None;
+        };
+        let [a, b, c, d] = args.as_slice() else {
+            return None;
+        };
+        if name != "geoDistance" {
+            return None;
+        }
+        // the field whose lon and lat these two are
+        let field_of = |lon: &Operand, lat: &Operand| {
+            let (Operand::Ident(lon), Operand::Ident(lat)) = (lon, lat) else {
+                return None;
+            };
+            let name = lon.strip_suffix(".lon")?;
+            if lat.strip_suffix(".lat") != Some(name) {
+                return None;
+            }
+            let field = self.scope.collection.field(name)?;
+            matches!(field.kind, FieldKind::GeoPoint(_)).then(|| field.name.clone())
+        };
+        // (the distance is the same either way around)
+        let (field, lon, lat) = match field_of(a, b) {
+            Some(field) => (field, number(c)?, number(d)?),
+            None => (field_of(c, d)?, number(a)?, number(b)?),
+        };
+        let [west, south, east, north] = geo::around(lon, lat, number(radius)?)?;
+        let mut bound = |n: f64| format!("({})::double precision", self.params.push(n.to_string()));
+        let (west, south) = (bound(west), bound(south));
+        let (east, north) = (bound(east), bound(north));
+        let column = format!("{}.{}", self.scope.alias, quote_ident(&field));
+        Some(format!(
+            "{} <@ box(point({west}, {south}), point({east}, {north}))",
+            geo::point_sql(&column)
+        ))
     }
 
     /// `fts(...) = true`, `jsonContains(...) = true` and the like: the condition itself, which an index can
@@ -970,18 +1026,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let val = self.operand(arg)?;
                     n.push(self.number_arg(val, name)?);
                 }
-                let sql = format!(
-                    "(2 * 6371 * asin(least(1, sqrt(power(sin(radians({lat2} - {lat1}) / 2), 2) + \
-                     cos(radians({lat1})) * cos(radians({lat2})) * power(sin(radians({lon2} - {lon1}) / 2), 2)))))",
-                    lon1 = n[0],
-                    lat1 = n[1],
-                    lon2 = n[2],
-                    lat2 = n[3],
-                );
+                let sql = geo::distance_sql(&n[0], &n[1], &n[2], &n[3]);
+                // (NULL for a missing place: an empty relation, or a view's outer join)
                 Ok(Val::Scalar {
                     sql,
                     ty: Ty::Number,
-                    nullable: false,
+                    nullable: true,
                 })
             }
             "fts" => {
@@ -993,6 +1043,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             "jsonType" => self.json_type(args),
             "strftime" => self.strftime(args),
             "vectorDistance" => self.vector_distance(args),
+            "geoWithin" => self.geo_relation(name, "ST_CoveredBy", false, args),
+            "geoIntersects" => self.geo_relation(name, "ST_Intersects", false, args),
+            "geoDWithin" => self.geo_relation(name, "ST_DWithin", true, args),
             other => fail(format!("unknown function {other}()")),
         }
     }
@@ -1021,6 +1074,60 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(Val::Scalar {
             sql,
             ty: Ty::Number,
+            nullable: true,
+        })
+    }
+
+    /// `geoWithin(field, "{…}")`, `geoIntersects(…)` and `geoDWithin(field, "{…}", meters)`:
+    /// how a geography field lies to a GeoJSON geometry. `within`: the function takes meters.
+    fn geo_relation(
+        &mut self,
+        name: &str,
+        function: &str,
+        within: bool,
+        args: &[Operand],
+    ) -> Result<Val, CompileError> {
+        let usage = || {
+            CompileError(format!(
+                "{name}() takes a geography field and GeoJSON as text{}",
+                if within { ", and meters" } else { "" }
+            ))
+        };
+        let (field, text, meters) = match args {
+            [Operand::Ident(field), Operand::Text(text)] if !within => (field, text, None),
+            [
+                Operand::Ident(field),
+                Operand::Text(text),
+                Operand::Number(meters) | Operand::Text(meters),
+            ] if within => (field, text, Some(meters)),
+            _ => return Err(usage()),
+        };
+        let column = self
+            .scope
+            .collection
+            .field(field)
+            .filter(|f| !f.hidden || self.scope.allow_hidden)
+            .filter(|f| matches!(f.kind, FieldKind::Geography(_)))
+            .map(|f| format!("{}.{}", self.scope.alias, quote_ident(&f.name)))
+            .ok_or_else(|| CompileError(format!("{field:?} is not a geography field")))?;
+        let value = serde_json::from_str(text).map_err(|_| usage())?;
+        let shape = geo::geometry(&value, "").map_err(CompileError)?;
+        let shape = self.params.push(shape.to_string());
+        let meters = match meters {
+            Some(meters) => {
+                let meters = meters.trim().parse::<f64>().ok();
+                let meters = meters.filter(|m| *m >= 0.0 && m.is_finite());
+                let meters = meters.ok_or_else(usage)?;
+                format!(
+                    ", ({})::double precision",
+                    self.params.push(meters.to_string())
+                )
+            }
+            None => String::new(),
+        };
+        Ok(Val::Scalar {
+            sql: format!("{function}({column}, ({shape})::geometry::geography{meters})"),
+            ty: Ty::Bool,
             nullable: true,
         })
     }
@@ -1423,7 +1530,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 nullable: true,
             },
             // (as text, which tells whether there is one; distances are vectorDistance()'s)
-            Storage::Vector => Val::Scalar {
+            Storage::Vector | Storage::Geography => Val::Scalar {
                 sql: format!("coalesce(({column})::text, '')"),
                 ty: Ty::Text,
                 nullable: false,
@@ -1580,7 +1687,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Storage::Date => (column, Ty::Date),
                 Storage::Json if self.json_values => (column, Ty::Dyn),
                 Storage::Json => (format!("({column} #>> '{{}}')"), Ty::Dyn),
-                Storage::Vector => (format!("coalesce(({column})::text, '')"), Ty::Text),
+                Storage::Vector | Storage::Geography => {
+                    (format!("coalesce(({column})::text, '')"), Ty::Text)
+                }
             };
         };
 
@@ -2491,7 +2600,10 @@ mod tests {
             sql.contains("((t.\"loc\" ->> 'lon')::double precision)"),
             "{sql}"
         );
-        assert_eq!(params.0.len(), 4, "the literals are bound");
+        // the two places, the distance and the number compared with, and the four sides of
+        // the box an index of the point answers
+        assert_eq!(params.0.len(), 8, "the literals are bound");
+        assert!(sql.contains("<@ box(point("), "{sql}");
         for bad in [
             "geoDistance(1, 2, 3) < 1",
             "geoDistance(1, 2, 3, 'x') < 1",

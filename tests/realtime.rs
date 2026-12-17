@@ -2314,6 +2314,45 @@ async fn custom_topics_reach_those_their_rule_lets_in() {
     tdb.drop_db().await;
 }
 
+/// A subscription's filter is checked against the places as stored, and the event writes
+/// their coordinates as a read does.
+#[tokio::test]
+async fn geographies_are_filtered_as_stored() {
+    let Some(tdb) = TestDb::create_with_extension("postgis").await else {
+        eprintln!("no PostGIS, skipping");
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let shapes = json!({
+        "name": "shapes", "listRule": "",
+        "fields": [ { "name": "name", "type": "text" }, { "name": "area", "type": "geography" } ],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(shapes)).await;
+    let mut all = Stream::open(&app).await;
+    let mut at_one = Stream::open(&app).await;
+    subscribe(&app, None, &all.client_id, &["shapes/*"]).await;
+    let filter = r#"geoDWithin(area, '{"type":"Point","coordinates":[1,0]}', 0) = true"#;
+    let topic = topic_with_options("shapes/*", json!({ "query": { "filter": filter } }));
+    subscribe(&app, None, &at_one.client_id, &[&topic]).await;
+
+    let uri = "/api/collections/shapes/records";
+    let point = |lon: f64, lat: f64| json!({ "type": "Point", "coordinates": [lon, lat] });
+    // (a read writes 1.0000000004 as 1, but it isn't at 1)
+    let body = json!({ "name": "beside", "area": point(1.0000000004, 0.0) });
+    let beside = as_admin(&app, &admin, "POST", uri, Some(body)).await;
+    let written = json!({ "type": "Point", "coordinates": [1, 0] });
+    assert_eq!(beside["area"], written, "{beside}");
+    let (_, data) = all.expect().await;
+    assert_eq!(data["record"]["area"], beside["area"], "{data}");
+    at_one.expect_none().await;
+
+    let body = json!({ "name": "on", "area": point(1.0, 0.0) });
+    as_admin(&app, &admin, "POST", uri, Some(body)).await;
+    let (_, data) = at_one.expect().await;
+    assert_eq!(data["record"]["name"], "on", "{data}");
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn a_collection_called_custom_keeps_its_record_topics() {
     let Some(tdb) = TestDb::create().await else {

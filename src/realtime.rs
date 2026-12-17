@@ -29,7 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::app::App;
 use crate::auth::RequestAuth;
-use crate::collections::model::{Collection, RuleAction};
+use crate::collections::model::{Collection, RuleAction, Storage};
 use crate::collections::store;
 use crate::config::DatabaseConfig;
 use crate::core::Core;
@@ -1227,13 +1227,24 @@ async fn prepare(
     core: &Arc<Core>,
     collection_id: &str,
     action: Action,
-    record: Values,
+    mut record: Values,
     xid: u64,
 ) -> Vec<(Target, Message)> {
     let registry = core.registry();
     let Some(c) = registry.by_id(collection_id).cloned() else {
         return Vec::new();
     };
+    // (the rules see the coordinates as stored; the API rounds them)
+    let exact = c
+        .fields
+        .iter()
+        .any(|f| f.storage() == Storage::Geography)
+        .then(|| {
+            let mut exact = record.clone();
+            values::parse_recorded_exact(&c, &mut exact);
+            exact
+        });
+    values::parse_recorded(&c, &mut record);
     let record_id = record
         .get("id")
         .and_then(Value::as_str)
@@ -1263,7 +1274,7 @@ async fn prepare(
     // what each client has had expanded for this event: one budget for all of its topics
     let mut spent: HashMap<String, Arc<std::sync::atomic::AtomicUsize>> = HashMap::new();
     for chunk in targets.chunks(CHECK_CHUNK) {
-        match check_access(core, &c, &record, chunk).await {
+        match check_access(core, &c, exact.as_ref().unwrap_or(&record), chunk).await {
             Ok(results) => {
                 for (target, access) in chunk.iter().zip(results) {
                     if let Some(email_visible) = access {

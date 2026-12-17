@@ -584,6 +584,17 @@ pub enum FieldKind {
     #[serde(rename = "geoPoint")]
     GeoPoint(GeoPointOptions),
     Vector(VectorOptions),
+    Geography(GeographyOptions),
+}
+
+/// A shape on the globe as GeoJSON, or none (a slonbase field, kept in a column of the PostGIS
+/// extension's type).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GeographyOptions {
+    /// One of [`crate::geo::SHAPES`], or empty for any of them.
+    pub shape: String,
+    pub required: bool,
 }
 
 /// An embedding: a list of numbers of a fixed length, or none (a slonbase field, kept in a
@@ -809,6 +820,8 @@ pub enum Storage {
     Json,
     /// `vector(n)`, NULL when empty
     Vector,
+    /// `geography`, NULL when empty
+    Geography,
 }
 
 impl Storage {
@@ -836,6 +849,7 @@ impl Field {
             FieldKind::File(_) => "file",
             FieldKind::GeoPoint(_) => "geoPoint",
             FieldKind::Vector(_) => "vector",
+            FieldKind::Geography(_) => "geography",
         }
     }
 
@@ -880,6 +894,7 @@ impl Field {
             }
             FieldKind::Json(_) | FieldKind::GeoPoint(_) => Storage::Json,
             FieldKind::Vector(_) => Storage::Vector,
+            FieldKind::Geography(_) => Storage::Geography,
         }
     }
 
@@ -926,6 +941,8 @@ impl Field {
             Storage::Date => "TIMESTAMPTZ",
             Storage::Multi => "JSONB NOT NULL DEFAULT '[]'",
             Storage::Json => "JSONB",
+            // (longitude and latitude on WGS 84, as GeoJSON has them)
+            Storage::Geography => "geography(Geometry, 4326)",
         }
         .into()
     }
@@ -936,7 +953,7 @@ impl Field {
             && !matches!(self.kind, FieldKind::GeoPoint(_))
             && matches!(
                 self.storage(),
-                Storage::Date | Storage::Json | Storage::Vector
+                Storage::Date | Storage::Json | Storage::Vector | Storage::Geography
             )
     }
 
@@ -956,6 +973,7 @@ impl Field {
             FieldKind::File(o) => o.required,
             FieldKind::GeoPoint(o) => o.required,
             FieldKind::Vector(o) => o.required,
+            FieldKind::Geography(o) => o.required,
         }
     }
 }
@@ -1168,6 +1186,7 @@ mod tests {
             json!({ "name": "a", "type": "file" }),
             json!({ "name": "a", "type": "geoPoint" }),
             json!({ "name": "a", "type": "vector", "dimensions": 3 }),
+            json!({ "name": "a", "type": "geography" }),
         ]
         .into_iter()
         .map(|f| serde_json::from_value(f).unwrap())

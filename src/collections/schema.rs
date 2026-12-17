@@ -92,21 +92,20 @@ fn reads_any(index: &Index, fields: &[&Field]) -> bool {
 
 /// The trigger that writes the realtime events of every change of the table (any writer's;
 /// see `migrations/0010_realtime_triggers.sql`), with the collection's id, its secret columns
-/// (left out of events), its date columns (formatted as the API sends them), and its decimal
-/// and vector columns, if any (sent as text and as lists).
+/// (left out of events), its date columns (formatted as the API sends them), and its decimal,
+/// vector and geography columns, if any (sent as text, as lists and as GeoJSON).
 pub fn realtime_trigger(c: &Collection) -> String {
     let columns = trigger_columns(c);
-    let more = if columns.decimals.is_empty() && columns.vectors.is_empty() {
-        String::new()
-    } else if columns.vectors.is_empty() {
-        format!(", {}", array_literal(&columns.decimals))
-    } else {
-        format!(
-            ", {}, {}",
-            array_literal(&columns.decimals),
-            array_literal(&columns.vectors)
-        )
-    };
+    // (the arguments up to the last one with columns)
+    let more = [&columns.decimals, &columns.vectors, &columns.geographies];
+    let given = more
+        .iter()
+        .rposition(|names| !names.is_empty())
+        .map_or(0, |i| i + 1);
+    let more: String = more[..given]
+        .iter()
+        .map(|names| format!(", {}", array_literal(names)))
+        .collect();
     format!(
         "CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE ON {} \
          FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {}{more})",
@@ -174,6 +173,8 @@ struct TriggerColumns<'a> {
     decimals: Vec<&'a str>,
     /// Written as lists of numbers, not as their text.
     vectors: Vec<&'a str>,
+    /// Written as GeoJSON, not as their binary form.
+    geographies: Vec<&'a str>,
 }
 
 fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
@@ -182,6 +183,7 @@ fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
         dates: Vec::new(),
         decimals: Vec::new(),
         vectors: Vec::new(),
+        geographies: Vec::new(),
     };
     for f in &c.fields {
         if f.is_secret() {
@@ -192,12 +194,15 @@ fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
             columns.decimals.push(&f.name);
         } else if f.storage() == Storage::Vector {
             columns.vectors.push(&f.name);
+        } else if f.storage() == Storage::Geography {
+            columns.geographies.push(&f.name);
         }
     }
     columns.secrets.sort_unstable();
     columns.dates.sort_unstable();
     columns.decimals.sort_unstable();
     columns.vectors.sort_unstable();
+    columns.geographies.sort_unstable();
     columns
 }
 
@@ -205,7 +210,7 @@ fn parsed_indexes(c: &Collection) -> Vec<Index> {
     // indexes are validated before reaching here
     c.indexes
         .iter()
-        .filter_map(|raw| Index::parse(raw).ok())
+        .filter_map(|raw| Index::of(c, raw))
         .collect()
 }
 
@@ -593,6 +598,24 @@ mod tests {
                  slonbase.\"posts\" FOR EACH ROW EXECUTE FUNCTION \
                  _slonbase.record_change('pbc_1', '{}', '{\"created\"}')",
             ]
+        );
+    }
+
+    #[test]
+    fn the_change_trigger_names_the_columns_it_converts() {
+        let c = collection(json!({
+            "id": "pbc_1",
+            "name": "places",
+            "fields": [
+                default_id_field(),
+                { "id": "f1", "name": "area", "type": "geography" }
+            ]
+        }));
+        assert_eq!(
+            realtime_trigger(&c),
+            "CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE ON \
+             slonbase.\"places\" FOR EACH ROW EXECUTE FUNCTION \
+             _slonbase.record_change('pbc_1', '{}', '{}', '{}', '{}', '{\"area\"}')"
         );
     }
 
