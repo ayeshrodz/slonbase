@@ -146,6 +146,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **`HEAD` requests count against rate limits (#391).** A `HEAD` of a list, a record, a file or
+  a collection's auth methods now counts against the `list`, `view`, `file` and
+  `listAuthMethods` rules, as its `GET` does, and a rule written for `GET /path` applies to its
+  `HEAD`. The dashboard's rule tester takes `HEAD` too.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write

@@ -66,13 +66,24 @@ pub fn superuser_ip_allowed(allowlist: &[String], ip: Option<IpAddr>) -> bool {
     allowlist.is_empty() || ip.is_some_and(|ip| crate::ip::in_any(allowlist, ip))
 }
 
+/// Whether a request runs a `GET` handler: the router answers a `HEAD` with the `GET` handler of
+/// the route, so it counts against the same limits.
+fn is_get(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+}
+
 /// The actions of collection endpoints, as rate limit tags (PocketBase's names).
 fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
-    match (method.as_str(), rest) {
+    let method = if is_get(method) {
+        "GET"
+    } else {
+        method.as_str()
+    };
+    match (method, rest) {
         ("GET", ["records"]) => &["list"],
-        // (totals over what a list shows: the same budget; a HEAD runs the query too)
-        ("GET" | "HEAD", ["aggregate"]) => &["list"],
-        ("GET" | "HEAD", ["records", _, "history"]) => &["view"],
+        // (totals over what a list shows: the same budget)
+        ("GET", ["aggregate"]) => &["list"],
+        ("GET", ["records", _, "history"]) => &["view"],
         ("POST", ["records"]) => &["create"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],
@@ -107,7 +118,7 @@ fn labels(
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let (collection, tags): (Option<&str>, &[&str]) = match segments.as_slice() {
         ["api", "collections", c, rest @ ..] => (Some(*c), collection_tags(method, rest)),
-        ["api", "files", c, _, _] if method == Method::GET => (Some(*c), &["file"]),
+        ["api", "files", c, _, _] if is_get(method) => (Some(*c), &["file"]),
         _ => (None, &[]),
     };
     tagged_labels(method, path, sent, registry, collection, tags)
@@ -154,10 +165,16 @@ fn tagged_labels(
         // (one counter, and so one more entry kept, for every one it tries)
         collection_key = Some(format!("{}:{}", c.id, tags.join(",")));
     }
-    let mut with_method = vec![format!("{method} {path}")];
+    // a rule written for the `GET` of a path applies to its `HEAD` too
+    let methods: &[&str] = if *method == Method::HEAD {
+        &["HEAD", "GET"]
+    } else {
+        &[method.as_str()]
+    };
+    let mut with_method: Vec<String> = methods.iter().map(|m| format!("{m} {path}")).collect();
     let mut bare = vec![path.to_string()];
     if sent != path {
-        with_method.push(format!("{method} {sent}"));
+        with_method.extend(methods.iter().map(|m| format!("{m} {sent}")));
         bare.push(sent.to_string());
     }
     labels.push(with_method);
@@ -1047,6 +1064,40 @@ mod tests {
             );
             assert!(key.is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn a_head_counts_as_its_get() {
+        for path in [
+            "/api/collections/posts/records",
+            "/api/collections/posts/records/aaa",
+            "/api/collections/posts/auth-methods",
+            "/api/files/posts/r1/a.png",
+        ] {
+            let (get, get_key) = labels(&Method::GET, path, path, &registry());
+            let (head, head_key) = labels(&Method::HEAD, path, path, &registry());
+            assert!(get_key.is_some(), "{path}");
+            assert_eq!(head_key, get_key, "{path}");
+            assert_eq!(head[..2], get[..2], "{path}");
+        }
+        // a rule written for the GET of a path, and one for its HEAD
+        let path = "/api/health";
+        let (head, _) = labels(&Method::HEAD, path, path, &registry());
+        for label in ["GET /api/health", "HEAD /api/health"] {
+            let rules = RateLimits {
+                rules: vec![rule("/api/", ""), rule(label, "")],
+                excluded_ips: vec![],
+                enabled: true,
+            };
+            assert_eq!(find_rule(&rules, &head, &[""]).unwrap().label, label);
+        }
+        // but not one for another method
+        let rules = RateLimits {
+            rules: vec![rule("POST /api/health", "")],
+            excluded_ips: vec![],
+            enabled: true,
+        };
+        assert!(find_rule(&rules, &head, &[""]).is_none());
     }
 
     #[test]
