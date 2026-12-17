@@ -255,6 +255,26 @@ for (const theme of ["light", "dark"]) {
     } catch (err) {
       failures.push(`realtime topics: ${String(err).split("\n")[0]}`);
     }
+    // the same for the rate-limit rules
+    try {
+      const card = page.locator(".card", { hasText: "Requests per IP, per rule" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      const label = (n) => page.getByLabel(`Rule ${n}: label`);
+      const invalid = (n) => label(n).evaluate((el) => el.classList.contains("invalid"));
+      const count = await card.getByLabel(/^Rule \d+: label$/).count();
+      for (const name of ["", "next"]) {
+        await card.getByRole("button", { name: "Add rule" }).click();
+        await card.getByLabel(/^Rule \d+: label$/).last().fill(name);
+      }
+      await save.click();
+      await label(count + 1).and(page.locator(".invalid")).waitFor({ timeout: 10000 });
+      await card.getByRole("button", { name: "Remove" }).first().click();
+      if (!(await invalid(count))) failures.push("rate limits: the blank label's error went when the rule before it was removed");
+      if (await invalid(count + 1)) failures.push("rate limits: removing a rule moved another's error onto the rule after it");
+      await page.getByRole("button", { name: "Discard" }).click();
+    } catch (err) {
+      failures.push(`rate limits: ${String(err).split("\n")[0]}`);
+    }
   }
   await context.close();
 }

@@ -146,6 +146,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Removing a rate-limit rule in the dashboard keeps the other rules' errors on their rules
+  (#393).** After a save refused for a rule, removing a rule above it moved the rows up but not
+  their errors, so another rule was marked. The removed rule's errors now go with it.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write
