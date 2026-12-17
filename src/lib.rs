@@ -27,6 +27,7 @@ pub mod automations;
 pub mod backup_crypt;
 pub mod backups;
 pub mod cli;
+pub mod cluster;
 pub mod collections;
 pub mod config;
 pub mod connections;

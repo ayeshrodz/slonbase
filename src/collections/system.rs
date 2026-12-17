@@ -150,7 +150,7 @@ pub async fn ensure_with(pool: &Pool, key: Option<&crate::secrets::SecretsKey>) 
     }
 
     if !created.is_empty() {
-        crate::realtime::notify(&tx, "collections").await?;
+        crate::cluster::send(&tx, &crate::cluster::Message::Collections).await?;
         tx.commit().await?;
         tracing::info!(?created, "created system collections");
     }

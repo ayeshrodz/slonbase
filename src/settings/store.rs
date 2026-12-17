@@ -142,7 +142,7 @@ where
             .await
             .map_err(ApiError::internal)?;
     }
-    crate::realtime::notify(&tx, "settings")
+    crate::cluster::send(&tx, &crate::cluster::Message::Settings)
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
     tx.commit()
@@ -187,7 +187,7 @@ pub(crate) async fn patch_in(
             .await
             .map_err(ApiError::internal)?;
     }
-    crate::realtime::notify(tx, "settings")
+    crate::cluster::send(tx, &crate::cluster::Message::Settings)
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
     // (and how many automatic backups were kept before: a lower number prunes at commit)

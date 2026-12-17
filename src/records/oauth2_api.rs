@@ -720,7 +720,7 @@ async fn redirect(core: &Core, params: &HashMap<String, String>) -> Response {
         // the client may be connected to another instance
         let sent = async {
             let client = core.db().get().await.ok()?;
-            realtime::notify(&client, &format!("oauth2:{data}"))
+            crate::cluster::send(&client, &crate::cluster::Message::OAuth2(data))
                 .await
                 .ok()
         };

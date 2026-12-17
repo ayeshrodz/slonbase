@@ -1141,7 +1141,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         }
     }
     // other instances reload when this commits
-    crate::realtime::notify(&tx, "restored").await?;
+    crate::cluster::send(&tx, &crate::cluster::Message::Restored).await?;
     tx.commit().await?;
     Ok(())
 }

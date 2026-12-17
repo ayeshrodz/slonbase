@@ -483,7 +483,7 @@ async fn listener_catches_up_after_reconnecting() {
         .query_one(
             "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
              WHERE datname = current_database() AND query = $1",
-            &[&format!("LISTEN {}", slonbase::realtime::CHANNEL)],
+            &[&format!("LISTEN {}", slonbase::cluster::CHANNEL)],
         )
         .await
         .unwrap()
