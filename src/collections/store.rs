@@ -557,35 +557,7 @@ pub async fn apply_in_with_views_pending(
         for view in &readers {
             rebuild.push((view.as_ref().clone(), pending_views.contains(&view.id)));
         }
-        let mut to_drop = readers;
-        while !to_drop.is_empty() {
-            let before = to_drop.len();
-            let mut left = Vec::new();
-            let mut first_error = None;
-            for view in to_drop {
-                tx.batch_execute("SAVEPOINT drop_view").await?;
-                let mut dropped = Ok(());
-                for statement in schema::drop(&view) {
-                    if let Err(e) = tx.batch_execute(&statement).await {
-                        dropped = Err(e);
-                        break;
-                    }
-                }
-                match dropped {
-                    Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
-                    Err(e) => {
-                        tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
-                        tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
-                        first_error.get_or_insert(e);
-                        left.push(view);
-                    }
-                }
-            }
-            if left.len() == before {
-                return Err(first_error.expect("a view left has an error").into());
-            }
-            to_drop = left;
-        }
+        drop_views(tx, readers.iter().map(|v| v.as_ref())).await?;
     }
     if touches_tables {
         let changed: Vec<&str> = changes
@@ -595,7 +567,7 @@ pub async fn apply_in_with_views_pending(
                 Change::Update { new, .. } => new.id.as_str(),
             })
             .collect();
-        let mut to_drop: Vec<Arc<Collection>> = load_with(tx, key)
+        let to_drop: Vec<Arc<Collection>> = load_with(tx, key)
             .await?
             .all()
             .iter()
@@ -605,36 +577,8 @@ pub async fn apply_in_with_views_pending(
         for view in &to_drop {
             rebuild.push((view.as_ref().clone(), pending_views.contains(&view.id)));
         }
-        // a view that others read can only be dropped after them, and the collections come in
-        // no such order: the ones PostgreSQL refuses wait until the others are gone
-        while !to_drop.is_empty() {
-            let before = to_drop.len();
-            let mut left = Vec::new();
-            let mut first_error = None;
-            for view in to_drop {
-                tx.batch_execute("SAVEPOINT drop_view").await?;
-                let mut dropped = Ok(());
-                for statement in schema::drop(&view) {
-                    if let Err(e) = tx.batch_execute(&statement).await {
-                        dropped = Err(e);
-                        break;
-                    }
-                }
-                match dropped {
-                    Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
-                    Err(e) => {
-                        tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
-                        tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
-                        first_error.get_or_insert(e);
-                        left.push(view);
-                    }
-                }
-            }
-            if left.len() == before {
-                return Err(first_error.expect("a view left has an error").into());
-            }
-            to_drop = left;
-        }
+        // (a view that others read is dropped after them)
+        drop_views(tx, to_drop.iter().map(|v| v.as_ref())).await?;
     }
 
     for change in &changes {
@@ -690,6 +634,45 @@ pub async fn apply_in_with_views_pending(
         removed_files,
         unbuilt_views,
     })
+}
+
+/// Drops the `views`, each after the views that read it: PostgreSQL refuses to drop a view that
+/// another reads, and the collections come in no such order, so the ones it refuses wait until
+/// the others are gone. A round that drops none fails with its first refusal.
+pub(crate) async fn drop_views(
+    tx: &deadpool_postgres::Transaction<'_>,
+    views: impl IntoIterator<Item = &Collection>,
+) -> Result<(), tokio_postgres::Error> {
+    let mut to_drop: Vec<&Collection> = views.into_iter().collect();
+    while !to_drop.is_empty() {
+        let before = to_drop.len();
+        let mut left = Vec::new();
+        let mut first_error = None;
+        for view in to_drop {
+            tx.batch_execute("SAVEPOINT drop_view").await?;
+            let mut dropped = Ok(());
+            for statement in schema::drop(view) {
+                if let Err(e) = tx.batch_execute(&statement).await {
+                    dropped = Err(e);
+                    break;
+                }
+            }
+            match dropped {
+                Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
+                Err(e) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
+                    tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
+                    first_error.get_or_insert(e);
+                    left.push(view);
+                }
+            }
+        }
+        if left.len() == before {
+            return Err(first_error.expect("a view left has an error"));
+        }
+        to_drop = left;
+    }
+    Ok(())
 }
 
 /// The stored files of the file fields of `old` that `new` no longer has, read before their
