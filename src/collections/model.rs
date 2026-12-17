@@ -484,6 +484,20 @@ impl Collection {
             .find(|f| f.name.eq_ignore_ascii_case(name))
     }
 
+    /// The vector field `name` (a hidden one only when `allow_hidden`, a secret one never): its
+    /// column's name and options.
+    pub fn vector_field(&self, name: &str, allow_hidden: bool) -> Option<(&str, &VectorOptions)> {
+        match self.field(name.trim()) {
+            Some(
+                f @ Field {
+                    kind: FieldKind::Vector(o),
+                    ..
+                },
+            ) if !f.is_secret() && (!f.hidden || allow_hidden) => Some((&f.name, o)),
+            _ => None,
+        }
+    }
+
     pub fn field_by_id(&self, id: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.id == id)
     }
@@ -569,6 +583,51 @@ pub enum FieldKind {
     File(FileOptions),
     #[serde(rename = "geoPoint")]
     GeoPoint(GeoPointOptions),
+    Vector(VectorOptions),
+}
+
+/// An embedding: a list of numbers of a fixed length, or none (a slonbase field, kept in a
+/// column of the pgvector extension's type).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VectorOptions {
+    pub dimensions: u32,
+    pub metric: VectorMetric,
+    pub required: bool,
+}
+
+/// What distance means for a vector field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VectorMetric {
+    #[default]
+    #[serde(alias = "")]
+    Cosine,
+    L2,
+    Ip,
+}
+
+impl VectorOptions {
+    /// The distance operator, and the index operator class that serves it.
+    pub fn operator(&self) -> (&'static str, &'static str) {
+        match self.metric {
+            VectorMetric::Cosine => ("<=>", "vector_cosine_ops"),
+            VectorMetric::L2 => ("<->", "vector_l2_ops"),
+            VectorMetric::Ip => ("<#>", "vector_ip_ops"),
+        }
+    }
+
+    /// A vector of the field's length written as `[1,2,3]`, rewritten from the numbers read (so
+    /// that it holds nothing else).
+    pub fn literal(&self, text: &str) -> Result<String, String> {
+        let numbers: Vec<f32> = serde_json::from_str(text.trim())
+            .map_err(|_| "expected a list of numbers such as [1,2,3]".to_string())?;
+        if numbers.len() != self.dimensions as usize || !numbers.iter().all(|n| n.is_finite()) {
+            return Err(format!("expected {} numbers", self.dimensions));
+        }
+        let numbers: Vec<String> = numbers.iter().map(f32::to_string).collect();
+        Ok(format!("[{}]", numbers.join(",")))
+    }
 }
 
 /// A point as `{"lon": ..., "lat": ...}` (PocketBase's geoPoint field).
@@ -748,6 +807,8 @@ pub enum Storage {
     Multi,
     /// `JSONB`, any JSON value or NULL
     Json,
+    /// `vector(n)`, NULL when empty
+    Vector,
 }
 
 impl Storage {
@@ -774,6 +835,7 @@ impl Field {
             FieldKind::Password(_) => "password",
             FieldKind::File(_) => "file",
             FieldKind::GeoPoint(_) => "geoPoint",
+            FieldKind::Vector(_) => "vector",
         }
     }
 
@@ -817,6 +879,7 @@ impl Field {
                 }
             }
             FieldKind::Json(_) | FieldKind::GeoPoint(_) => Storage::Json,
+            FieldKind::Vector(_) => Storage::Vector,
         }
     }
 
@@ -849,13 +912,16 @@ impl Field {
         if matches!(self.kind, FieldKind::GeoPoint(_)) {
             return r#"JSONB NOT NULL DEFAULT '{"lon":0,"lat":0}'"#.into();
         }
+        if let FieldKind::Vector(o) = &self.kind {
+            return format!("vector({})", o.dimensions).into();
+        }
         // autodate values are set by slonbase (like PocketBase, an update-only
         // autodate field stays empty on create), so they have no default
         match self.storage() {
             Storage::Text => "TEXT NOT NULL DEFAULT ''",
             Storage::Number => "DOUBLE PRECISION NOT NULL DEFAULT 0",
             Storage::Integer => "BIGINT NOT NULL DEFAULT 0",
-            Storage::Decimal => unreachable!("handled above"),
+            Storage::Decimal | Storage::Vector => unreachable!("handled above"),
             Storage::Bool => "BOOLEAN NOT NULL DEFAULT FALSE",
             Storage::Date => "TIMESTAMPTZ",
             Storage::Multi => "JSONB NOT NULL DEFAULT '[]'",
@@ -868,7 +934,10 @@ impl Field {
     pub fn nullable(&self) -> bool {
         !self.is_primary_key()
             && !matches!(self.kind, FieldKind::GeoPoint(_))
-            && matches!(self.storage(), Storage::Date | Storage::Json)
+            && matches!(
+                self.storage(),
+                Storage::Date | Storage::Json | Storage::Vector
+            )
     }
 
     pub fn required(&self) -> bool {
@@ -886,6 +955,7 @@ impl Field {
             FieldKind::Password(o) => o.required,
             FieldKind::File(o) => o.required,
             FieldKind::GeoPoint(o) => o.required,
+            FieldKind::Vector(o) => o.required,
         }
     }
 }
@@ -1097,6 +1167,7 @@ mod tests {
             json!({ "name": "a", "type": "password" }),
             json!({ "name": "a", "type": "file" }),
             json!({ "name": "a", "type": "geoPoint" }),
+            json!({ "name": "a", "type": "vector", "dimensions": 3 }),
         ]
         .into_iter()
         .map(|f| serde_json::from_value(f).unwrap())
@@ -1106,6 +1177,24 @@ mod tests {
             let not_null = ty.contains("NOT NULL") || ty.contains("PRIMARY KEY");
             assert_eq!(field.nullable(), !not_null, "{}: {ty}", field.type_name());
         }
+    }
+
+    #[test]
+    fn vector_field_skips_hidden_and_secret_fields() {
+        let c: Collection = serde_json::from_value(json!({
+            "name": "x", "type": "base",
+            "fields": [
+                { "name": "e", "type": "vector", "dimensions": 2 },
+                { "name": "h", "type": "vector", "dimensions": 2, "hidden": true },
+                { "name": "tokenKey", "type": "vector", "dimensions": 2, "system": true }
+            ]
+        }))
+        .unwrap();
+        assert!(c.vector_field("e", false).is_some());
+        assert!(c.vector_field("h", false).is_none());
+        assert!(c.vector_field("h", true).is_some());
+        assert!(c.vector_field("tokenKey", false).is_none());
+        assert!(c.vector_field("tokenKey", true).is_none());
     }
 
     #[test]

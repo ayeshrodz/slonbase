@@ -132,6 +132,35 @@ curl -X POST localhost:8090/api/collections/todos/records -H 'content-type: appl
 curl "localhost:8090/api/collections/todos/records?filter=done=false&sort=-text"
 ```
 
+## Vector fields
+
+With the [pgvector](https://github.com/pgvector/pgvector) extension in the database
+(`CREATE EXTENSION vector`), a `vector` field holds an embedding, a list of numbers of a fixed
+length, for similarity search:
+
+```json
+{ "name": "embedding", "type": "vector", "dimensions": 1536, "metric": "cosine" }
+```
+
+`metric` is what distance means: `cosine` (the default), `l2` (Euclidean) or `ip` (inner
+product, negated so that smaller is closer). `dimensions` can't change once saved. Records take
+and return a list of numbers, or `null`.
+
+- `vectorDistance(embedding, "[0.1,0.2,…]")` in filters and rules is the distance from a vector:
+  `filter=vectorDistance(embedding, "[…]") < 0.4`. With the SDKs,
+  `pb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
+- `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first (`-@nearest(…)`, the
+  farthest), records without a vector last. Records at the same distance are in no particular
+  order. A long vector makes a long URL: check your proxy's limit.
+- An index makes `@nearest` fast on many records:
+  `CREATE INDEX i ON docs USING hnsw (embedding)` (or `ivfflat`); the operator class follows the
+  metric. Such indexes are approximate, and leave out records without a vector. slonbase turns
+  on pgvector's iterative index scans (0.8 and later) for `@nearest`, so that later pages and
+  filtered lists are filled; still, a scan stops after `hnsw.max_scan_tuples` or
+  `ivfflat.max_probes`, and with `ivfflat` the results may be slightly out of order.
+- Both take only fields of the collection itself, not of related records, and vector fields
+  can't be sorted or compared otherwise.
+
 ## Time series
 
 A base collection made with `timeSeries` is partitioned by one of its date fields, for events,
@@ -687,7 +716,7 @@ removed elsewhere neither repeat nor hide any. A cursor belongs to the caller wh
 works only for the same signed-in record (or guest), collection and `sort`, and is meant for the
 same request otherwise (send the same `filter`, and what rules read from headers, query or body).
 It can't be read or altered, and stops working if the installation's token secret changes.
-`page` is ignored, and `@random` can't be paged.
+`page` is ignored, and `@random` and `@nearest()` can't be paged.
 
 **Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
 is kept for up to 5 seconds, until any collection's data changes (from any instance or program),

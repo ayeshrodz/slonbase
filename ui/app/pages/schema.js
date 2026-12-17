@@ -32,6 +32,7 @@ function defaults(type) {
     json: { maxSize: 0, required: false },
     password: { min: 8, max: 0, pattern: "", cost: 0, required: false },
     geoPoint: { required: false },
+    vector: { dimensions: 1536, metric: "cosine", required: false },
   };
   return { ...base, ...(extra[type] || {}) };
 }
@@ -96,6 +97,11 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
         </${Field}>
         ${field.storage === "decimal" && html`${n("precision", "Digits", "In all, up to 36")}${n("scale", "Decimals", "After the point")}`}
       </div></div>`;
+    case "vector":
+      return html`<div class="grid-2">${n("dimensions", "Dimensions", "As many numbers as your model returns; fixed once saved", { min: 1 })}
+        <${Field} label="Distance" help="What vectorDistance() and @nearest measure" error=${errs.metric}>
+          <${Select} value=${field.metric || "cosine"} options=${[{ value: "cosine", label: "Cosine" }, { value: "l2", label: "Euclidean (L2)" }, { value: "ip", label: "Inner product" }]} onChange=${(v) => set({ metric: v })} />
+        </${Field}></div>`;
     case "email":
     case "url":
       return html`<div class="grid-2">${l("onlyDomains", "Only domains", "Comma separated", "example.com")}${l("exceptDomains", "Except domains", "Comma separated")}</div>`;

@@ -992,8 +992,37 @@ impl<'a, 'p> Compiler<'a, 'p> {
             "jsonPath" => self.json_path(args),
             "jsonType" => self.json_type(args),
             "strftime" => self.strftime(args),
+            "vectorDistance" => self.vector_distance(args),
             other => fail(format!("unknown function {other}()")),
         }
+    }
+
+    /// `vectorDistance(field, "[...]")`: how far a vector field is from a vector, by the
+    /// field's metric.
+    fn vector_distance(&mut self, args: &[Operand]) -> Result<Val, CompileError> {
+        let [Operand::Ident(name), Operand::Text(vector)] = args else {
+            return fail("vectorDistance() takes a vector field and a list of numbers as text");
+        };
+        let Some((column, o)) = self
+            .scope
+            .collection
+            .vector_field(name, self.scope.allow_hidden)
+        else {
+            return fail(format!("{name:?} is not a vector field"));
+        };
+        let literal = o.literal(vector).map_err(CompileError)?;
+        let sql = format!(
+            "({}.{} {} ({})::vector)",
+            self.scope.alias,
+            quote_ident(column),
+            o.operator().0,
+            self.params.push(literal)
+        );
+        Ok(Val::Scalar {
+            sql,
+            ty: Ty::Number,
+            nullable: true,
+        })
     }
 
     /// `strftime(format, [time-value, modifiers...])`: SQLite's strftime, which PocketBase's
@@ -1393,6 +1422,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ty: Ty::Dyn,
                 nullable: true,
             },
+            // (as text, which tells whether there is one; distances are vectorDistance()'s)
+            Storage::Vector => Val::Scalar {
+                sql: format!("coalesce(({column})::text, '')"),
+                ty: Ty::Text,
+                nullable: false,
+            },
         };
         if modifier == Some("each") {
             return fail(format!(
@@ -1545,6 +1580,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Storage::Date => (column, Ty::Date),
                 Storage::Json if self.json_values => (column, Ty::Dyn),
                 Storage::Json => (format!("({column} #>> '{{}}')"), Ty::Dyn),
+                Storage::Vector => (format!("coalesce(({column})::text, '')"), Ty::Text),
             };
         };
 

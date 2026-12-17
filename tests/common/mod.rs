@@ -57,6 +57,36 @@ impl TestDb {
         })
     }
 
+    /// A database with `extension` installed, on the server of
+    /// `SLONBASE_TEST_EXTENSIONS_DATABASE_URL` or the usual one: `None` when it can't be had.
+    #[allow(dead_code)]
+    pub async fn create_with_extension(extension: &str) -> Option<Self> {
+        let admin_url = std::env::var("SLONBASE_TEST_EXTENSIONS_DATABASE_URL")
+            .or_else(|_| std::env::var("SLONBASE_TEST_DATABASE_URL"))
+            .ok()?;
+        let name = format!("slonbase_test_{}", ids::random_id(10));
+        admin_exec(&admin_url, &format!("CREATE DATABASE {name}")).await;
+        let url = with_database(&admin_url, &name);
+        let database = Self {
+            admin_url,
+            name,
+            url,
+            dropped: false,
+        };
+        let client = database.pool().get().await.unwrap();
+        let made = client
+            .batch_execute(&format!("CREATE EXTENSION IF NOT EXISTS {extension}"))
+            .await;
+        match made {
+            Ok(()) => Some(database),
+            // CI names a server that has it, so that its absence fails rather than skips
+            Err(err) if std::env::var("SLONBASE_TEST_EXTENSIONS_DATABASE_URL").is_ok() => {
+                panic!("CREATE EXTENSION {extension}: {err}")
+            }
+            Err(_) => None,
+        }
+    }
+
     pub fn pool(&self) -> deadpool_postgres::Pool {
         db::connect(&self.url, &DatabaseConfig::default()).unwrap()
     }

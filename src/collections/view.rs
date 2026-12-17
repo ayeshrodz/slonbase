@@ -389,6 +389,8 @@ fn cast(field: &Field) -> String {
         Storage::Date => format!("({column})::timestamptz"),
         Storage::Multi => format!("COALESCE(to_jsonb({column}), '[]'::jsonb)"),
         Storage::Json => format!("to_jsonb({column})"),
+        // (with its dimensions, which a vector index on a materialized view needs)
+        Storage::Vector => format!("({column})::{}", field.column_type()),
     };
     format!("{expr} AS {}", quote_ident(&field.name))
 }

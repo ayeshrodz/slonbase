@@ -48,11 +48,18 @@ pub fn select_list(fields: &[&Field]) -> String {
         if date {
             out.push_str(datetime::SQL_FORMAT_PREFIX);
         }
+        let vector = f.storage() == Storage::Vector;
+        if vector {
+            out.push_str("to_jsonb(");
+        }
         out.push_str(ALIAS);
         out.push('.');
         push_ident(&mut out, &f.name);
         if date {
             out.push_str(datetime::SQL_FORMAT_SUFFIX);
+        }
+        if vector {
+            out.push_str("::real[])");
         }
         // (read as text: a float would round it)
         if matches!(f.storage(), Storage::Decimal) {
@@ -85,7 +92,7 @@ pub fn field_value(f: &Field, row: &Row, i: usize) -> Value {
         Storage::Bool => Value::Bool(row.get(i)),
         Storage::Date => Value::String(row.get::<_, Option<String>>(i).unwrap_or_default()),
         Storage::Multi => row.get(i),
-        Storage::Json => row.get::<_, Option<Value>>(i).unwrap_or(Value::Null),
+        Storage::Json | Storage::Vector => row.get::<_, Option<Value>>(i).unwrap_or(Value::Null),
     }
 }
 

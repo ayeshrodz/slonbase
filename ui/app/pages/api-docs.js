@@ -32,6 +32,9 @@ function sample(field) {
       return { key: "value" };
     case "relation":
       return field.maxSelect > 1 ? ["RECORD_ID"] : "RECORD_ID";
+    case "vector":
+      // (as many numbers as it has dimensions: fewer or more are refused)
+      return Array.from({ length: field.dimensions || 3 }, () => 0.1);
     case "geoPoint":
       return { lat: 51.5, lon: -0.12 };
     default:
@@ -59,7 +62,8 @@ function ruleText(rule) {
 
 function endpoints(c) {
   const base = `/api/collections/${c.name}`;
-  const data = JSON.stringify(body(c), null, 2);
+  // (a list of numbers on one line: a vector has hundreds)
+  const data = JSON.stringify(body(c), null, 2).replace(/\[\n[-\d.,\s]+\]/g, (list) => JSON.stringify(JSON.parse(list)));
   const list = [
     {
       method: "GET",

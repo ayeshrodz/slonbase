@@ -189,6 +189,17 @@ jobs:
           done
           cat "$HOME/minio/log"
           exit 1
+      # a PostgreSQL with the extensions some features need, for tests/vectors.rs
+      - name: Start PostgreSQL with extensions
+        if: matrix.postgres == '18'
+        run: |
+          docker run -d --name extensions -e POSTGRES_PASSWORD=postgres -p 5434:5432 pgvector/pgvector:0.8.1-pg18
+          for _ in $(seq 1 60); do
+            docker exec extensions pg_isready -q -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          docker exec extensions pg_isready -h 127.0.0.1 -U postgres
+          echo "SLONBASE_TEST_EXTENSIONS_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5434/postgres?sslmode=disable" >> "$GITHUB_ENV"
       # PostgreSQL 18 on Alpine (OpenSSL 3.5) offering post-quantum key exchange, with the test
       # certificate, for tests/pq_tls.rs
       - name: Start PostgreSQL with post-quantum TLS

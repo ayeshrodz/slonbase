@@ -585,6 +585,15 @@ fn prepare_fields(
                     errors.invalid(path("precision"), "Can't be lowered for an existing field.");
                 }
             }
+            if let (FieldKind::Vector(before), FieldKind::Vector(after)) =
+                (&previous.kind, &field.kind)
+                && before.dimensions != after.dimensions
+            {
+                errors.invalid(
+                    path("dimensions"),
+                    "Can't be changed for an existing field.",
+                );
+            }
             if previous.type_name() != field.type_name() {
                 errors.invalid(
                     path("type"),
@@ -682,6 +691,14 @@ fn validate_options(
         FieldKind::Editor(o) => {
             if o.max_size < 0 {
                 errors.invalid(path("maxSize"), "Must be 0 or more.");
+            }
+        }
+        FieldKind::Vector(o) => {
+            if !(1..=MAX_DIMENSIONS).contains(&o.dimensions) {
+                errors.invalid(
+                    path("dimensions"),
+                    format!("Must be 1 to {MAX_DIMENSIONS}."),
+                );
             }
         }
         FieldKind::Json(o) => {
@@ -841,6 +858,9 @@ fn validate_options(
         FieldKind::Bool(_) | FieldKind::Autodate(_) | FieldKind::GeoPoint(_) => {}
     }
 }
+
+/// The most numbers a pgvector column holds.
+const MAX_DIMENSIONS: u32 = 16_000;
 
 /// The longest collection id a time-series collection can have: its partitions' names, which
 /// start with it, have to fit PostgreSQL's limit.
@@ -1254,6 +1274,16 @@ fn check_index_column(c: &Collection, method: &str, item: &mut IndexColumn) -> R
             return Err(format!("COLLATE NOCASE takes a text field ({name:?})."));
         }
         _ => {}
+    }
+    // an index of vectors serves the distance of the field's metric
+    if let FieldKind::Vector(o) = &field.kind {
+        if !matches!(method, "hnsw" | "ivfflat") {
+            return Err(format!(
+                "A vector field is indexed with USING hnsw or ivfflat ({name:?})."
+            ));
+        }
+        // (the field's metric decides: an index of another would serve no query)
+        item.class = Some(o.operator().1);
     }
     item.name = field.name.clone();
     if let Expression::Search { rest, .. } = &mut item.expression {

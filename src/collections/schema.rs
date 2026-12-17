@@ -92,17 +92,24 @@ fn reads_any(index: &Index, fields: &[&Field]) -> bool {
 
 /// The trigger that writes the realtime events of every change of the table (any writer's;
 /// see `migrations/0010_realtime_triggers.sql`), with the collection's id, its secret columns
-/// (left out of events) and its date columns (formatted as the API sends them).
+/// (left out of events), its date columns (formatted as the API sends them), and its decimal
+/// and vector columns, if any (sent as text and as lists).
 pub fn realtime_trigger(c: &Collection) -> String {
     let columns = trigger_columns(c);
-    let decimals = if columns.decimals.is_empty() {
+    let more = if columns.decimals.is_empty() && columns.vectors.is_empty() {
         String::new()
-    } else {
+    } else if columns.vectors.is_empty() {
         format!(", {}", array_literal(&columns.decimals))
+    } else {
+        format!(
+            ", {}, {}",
+            array_literal(&columns.decimals),
+            array_literal(&columns.vectors)
+        )
     };
     format!(
         "CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE ON {} \
-         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {}{decimals})",
+         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {}{more})",
         table_ref(&c.name),
         c.id.replace('\'', "''"),
         array_literal(&columns.secrets),
@@ -165,6 +172,8 @@ struct TriggerColumns<'a> {
     dates: Vec<&'a str>,
     /// Written as text, as a JSON number would be rounded.
     decimals: Vec<&'a str>,
+    /// Written as lists of numbers, not as their text.
+    vectors: Vec<&'a str>,
 }
 
 fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
@@ -172,6 +181,7 @@ fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
         secrets: Vec::new(),
         dates: Vec::new(),
         decimals: Vec::new(),
+        vectors: Vec::new(),
     };
     for f in &c.fields {
         if f.is_secret() {
@@ -180,11 +190,14 @@ fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
             columns.dates.push(&f.name);
         } else if f.storage() == Storage::Decimal {
             columns.decimals.push(&f.name);
+        } else if f.storage() == Storage::Vector {
+            columns.vectors.push(&f.name);
         }
     }
     columns.secrets.sort_unstable();
     columns.dates.sort_unstable();
     columns.decimals.sort_unstable();
+    columns.vectors.sort_unstable();
     columns
 }
 

@@ -127,6 +127,7 @@ pub async fn history(
         let Some(Value::Object(mut values)) = snapshot else {
             return Value::Null;
         };
+        crate::records::values::parse_vectors(&c, &mut values);
         if !superuser {
             values.retain(|name, _| {
                 shown.iter().any(|f| f.name == *name) && (email_shown || name != FIELD_EMAIL)
