@@ -5,13 +5,13 @@ use std::sync::Arc;
 use deadpool_postgres::Transaction;
 use tokio::sync::{mpsc, oneshot};
 
-use super::api::FileEffects;
 use crate::core::Core;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
+use crate::ledger::Ledger;
 
 type TxJob =
-    Box<dyn for<'a> FnOnce(&'a Transaction<'a>, &'a mut FileEffects) -> BoxFuture<'a, ()> + Send>;
+    Box<dyn for<'a> FnOnce(&'a Transaction<'a>, &'a mut Ledger) -> BoxFuture<'a, ()> + Send>;
 pub(crate) type BoxFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
@@ -68,7 +68,7 @@ impl TxHandle {
         core: &Arc<Core>,
     ) -> (
         TxHandle,
-        Arc<tokio::sync::Mutex<FileEffects>>,
+        Arc<tokio::sync::Mutex<Ledger>>,
         tokio::task::JoinHandle<()>,
     ) {
         Self::start_holding(core, None)
@@ -80,7 +80,7 @@ impl TxHandle {
         core: &Arc<Core>,
     ) -> (
         TxHandle,
-        Arc<tokio::sync::Mutex<FileEffects>>,
+        Arc<tokio::sync::Mutex<Ledger>>,
         tokio::task::JoinHandle<()>,
     ) {
         Self::start_inner(core, None, true)
@@ -93,7 +93,7 @@ impl TxHandle {
         held: Option<Box<dyn std::any::Any + Send>>,
     ) -> (
         TxHandle,
-        Arc<tokio::sync::Mutex<FileEffects>>,
+        Arc<tokio::sync::Mutex<Ledger>>,
         tokio::task::JoinHandle<()>,
     ) {
         Self::start_inner(core, held, false)
@@ -105,10 +105,10 @@ impl TxHandle {
         killable: bool,
     ) -> (
         TxHandle,
-        Arc<tokio::sync::Mutex<FileEffects>>,
+        Arc<tokio::sync::Mutex<Ledger>>,
         tokio::task::JoinHandle<()>,
     ) {
-        let effects = Arc::new(tokio::sync::Mutex::new(FileEffects::default()));
+        let effects = Arc::new(tokio::sync::Mutex::new(Ledger::default()));
         let (sender, receiver) = mpsc::channel(1);
         // (the transaction's task is the caller's work: it writes under the same chain)
         let kill = Arc::new(tokio::sync::Notify::new());
@@ -152,7 +152,7 @@ impl TxHandle {
         T: Send + 'static,
         F: for<'a> FnOnce(
                 &'a Transaction<'a>,
-                &'a mut FileEffects,
+                &'a mut Ledger,
             ) -> BoxFuture<'a, Result<T, ApiError>>
             + Send
             + 'static,
@@ -222,7 +222,7 @@ impl TxHandle {
 async fn run_transaction(
     core: Arc<Core>,
     mut jobs: mpsc::Receiver<TxMessage>,
-    effects: Arc<tokio::sync::Mutex<FileEffects>>,
+    effects: Arc<tokio::sync::Mutex<Ledger>>,
     kill: Arc<tokio::sync::Notify>,
     killable: bool,
     progress: Arc<Progress>,
@@ -469,7 +469,7 @@ async fn end_process(core: &Core, pid: Option<(i32, String)>) -> bool {
 async fn run_job(
     tx: &Transaction<'_>,
     job: TxJob,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
     jobs: &mut mpsc::Receiver<TxMessage>,
 ) -> Option<oneshot::Sender<Result<(), ApiError>>> {
     use futures_util::StreamExt;
@@ -482,7 +482,7 @@ async fn run_job(
             Some(()) = running.next() => {}
             Some(message) = jobs.recv() => match message {
                 TxMessage::Job(nested) => running.push(Box::pin(async move {
-                    let mut effects = FileEffects::default();
+                    let mut effects = Ledger::default();
                     nested(tx, &mut effects).await;
                 })),
                 TxMessage::Commit(reply) => commit = Some(reply),

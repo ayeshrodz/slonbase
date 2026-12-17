@@ -116,172 +116,6 @@ pub(crate) struct WriteContext<'a> {
     pub request: &'a RequestInfo,
 }
 
-/// File changes of writes in a transaction: new files are discarded if it fails, replaced
-/// and deleted files are removed once it commits.
-#[derive(Default)]
-pub(crate) struct FileEffects {
-    written: Vec<files::NewFile>,
-    /// Files stored before the transaction took its connection (see [`plan_staging`]) that no
-    /// write has used yet: removed whatever the outcome.
-    staged: Vec<files::NewFile>,
-    replaced: Vec<(String, String, Vec<String>)>,
-    deleted_records: Vec<(String, String)>,
-    /// Record changes, for the after-success hooks.
-    pub(crate) changes: Vec<Change>,
-    /// Writes that failed, with their errors, for the after-error hooks.
-    failed: Vec<(Change, ApiError)>,
-}
-
-/// How much a [`FileEffects`] held at some point (see [`FileEffects::mark`]).
-pub(crate) struct EffectsMark {
-    written: usize,
-    replaced: usize,
-    deleted_records: usize,
-    changes: usize,
-}
-
-impl FileEffects {
-    /// What is held now, to go back to with [`FileEffects::rewind`].
-    pub(crate) fn mark(&self) -> EffectsMark {
-        EffectsMark {
-            written: self.written.len(),
-            replaced: self.replaced.len(),
-            deleted_records: self.deleted_records.len(),
-            changes: self.changes.len(),
-        }
-    }
-
-    /// Forgets what a call added since `mark` whose writes were rolled back, and removes the
-    /// files it stored. (The writes that failed stay: they are reported to the after-error
-    /// hooks, as for any write that failed in a transaction that went on.)
-    pub(crate) async fn rewind(&mut self, core: &Core, mark: &EffectsMark) {
-        files::discard_from(&core.storage(), &mut self.written, mark.written).await;
-        self.replaced.truncate(mark.replaced);
-        self.deleted_records.truncate(mark.deleted_records);
-        self.changes.truncate(mark.changes);
-    }
-
-    /// [`FileEffects::rewind`] without the removal of the files: forgets what a call added since
-    /// `mark` and hands back the files it stored, to be removed by the caller (so that nothing
-    /// shared has to be held while the storage is waited for).
-    pub(crate) fn rewind_forgetting_files(&mut self, mark: &EffectsMark) -> Vec<files::NewFile> {
-        self.replaced.truncate(mark.replaced);
-        self.deleted_records.truncate(mark.deleted_records);
-        self.changes.truncate(mark.changes);
-        self.written.split_off(mark.written.min(self.written.len()))
-    }
-
-    /// What this holds of record deletions (for tests).
-    #[cfg(test)]
-    pub(crate) fn deleted_records_for_tests(&self) -> usize {
-        self.deleted_records.len()
-    }
-
-    /// Notes a record deletion (for tests).
-    #[cfg(test)]
-    pub(crate) fn delete_record_for_tests(&mut self, collection_id: &str, record_id: &str) {
-        self.deleted_records
-            .push((collection_id.into(), record_id.into()));
-    }
-
-    /// Puts files back among those held (a removal that was stopped before it finished).
-    pub(crate) fn keep_files(&mut self, files: Vec<files::NewFile>) {
-        self.written.extend(files);
-    }
-
-    /// Notes files stored before the transaction took its connection (see [`plan_staging`]).
-    pub(crate) fn stage(&mut self, files: Vec<files::NewFile>) {
-        self.staged.extend(files);
-    }
-
-    /// Takes the files stored before the transaction that `plan` saves: they become the write's
-    /// own. A file of the plan that was named but not stored then, or stored in a storage the
-    /// settings have replaced since, is stored by the write (in `storage`, the current one; the
-    /// copy in the old one is left to be removed with the files no write used).
-    fn claim_staged(&mut self, plan: &mut files::FilePlan, storage: &Arc<crate::storage::Storage>) {
-        for file in plan.new.iter_mut().filter(|f| f.staged.is_some()) {
-            let found = self.staged.iter().position(|s| {
-                s.key == file.key && s.storage.as_ref().is_some_and(|s| Arc::ptr_eq(s, storage))
-            });
-            match found {
-                Some(index) => {
-                    let staged = self.staged.swap_remove(index);
-                    file.storage = staged.storage.clone();
-                    self.written.push(staged);
-                }
-                None => file.staged = None,
-            }
-        }
-    }
-
-    /// Adds what `other` holds (a call whose writes were kept).
-    pub(crate) fn append(&mut self, other: FileEffects) {
-        self.written.extend(other.written);
-        self.staged.extend(other.staged);
-        self.replaced.extend(other.replaced);
-        self.deleted_records.extend(other.deleted_records);
-        self.changes.extend(other.changes);
-        self.failed.extend(other.failed);
-    }
-
-    /// Applies the file changes for the transaction's outcome and returns it.
-    pub(crate) async fn settle<T>(
-        self,
-        core: &Arc<Core>,
-        outcome: Result<T, ApiError>,
-    ) -> Result<T, ApiError> {
-        match outcome {
-            Err(err) => {
-                files::discard(core, &self.written).await;
-                files::discard(core, &self.staged).await;
-                // the failed writes, and the ones the rollback undid
-                let undone = self.changes.into_iter().map(|c| (c, err.clone()));
-                Hooks::failed(core, self.failed.into_iter().chain(undone).collect());
-                Err(err)
-            }
-            Ok(value) => {
-                // (stored for a write that didn't use them: a hook changed the record's id)
-                files::discard(core, &self.staged).await;
-                if !self.deleted_records.is_empty() {
-                    // (cascades deleted in bulk report no change)
-                    deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
-                }
-                for (collection_id, record_id, names) in &self.replaced {
-                    files::remove_replaced(core, collection_id, record_id, names).await;
-                }
-                // the files of every deleted record (including cascades), except the ones a record
-                // that is there after the commit names (made again, or put back by SQL that ran in
-                // the call)
-                files::remove_deleted(core, &self.deleted_records).await;
-                // SQL run in the transaction may have written records too (`$app.db()` in a
-                // hook): they're read and announced at once, not on the reader's timer
-                core.realtime.maybe_written();
-                Hooks::committed(core, self.changes);
-                // writes that failed in a transaction that went on (an error caught in a
-                // migration)
-                Hooks::failed(core, self.failed);
-                Ok(value)
-            }
-        }
-    }
-}
-
-/// Drops the cached totals of the collections (ids) records were deleted from, and of the
-/// OAuth2 links, which go with the accounts.
-pub(super) fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>) {
-    let registry = core.registry();
-    let collections: std::collections::BTreeSet<&str> = collections.into_iter().collect();
-    let links = collections
-        .iter()
-        .any(|id| registry.get(id).is_some_and(|c| c.is_auth()));
-    crate::realtime::written_to(
-        core,
-        collections
-            .into_iter()
-            .chain(links.then_some(crate::collections::system::EXTERNAL_AUTHS_COLLECTION_ID)),
-    );
-}
-
 pub(super) async fn transaction(
     client: &mut deadpool_postgres::Client,
 ) -> Result<Transaction<'_>, ApiError> {
@@ -362,7 +196,7 @@ pub(crate) enum Staging<'a> {
 
 /// Stores the files sent with a write before the write takes a connection, so that no pooled
 /// connection, transaction or lock is held while they are transferred (see [`plan_staging`]).
-/// It returns the files stored, to be handed over to the write's [`FileEffects`], which removes
+/// It returns the files stored, to be handed over to the write's [`Ledger`], which removes
 /// them if it fails or doesn't use them.
 pub(crate) async fn stage_uploads(
     ctx: &WriteContext<'_>,
@@ -584,7 +418,7 @@ pub(crate) async fn create_in<C: TextQuery + GenericClient>(
     c: &Collection,
     body: Map<String, Value>,
     uploads: Vec<files::Upload>,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<Value, ApiError> {
     let attempted = ctx
         .core
@@ -610,7 +444,7 @@ pub(crate) async fn update_in(
     id: &str,
     body: Map<String, Value>,
     uploads: Vec<files::Upload>,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<Value, ApiError> {
     let attempted = ctx
         .core
@@ -638,7 +472,7 @@ pub(crate) async fn delete_in(
     tx: &Transaction<'_>,
     c: &Arc<Collection>,
     id: &str,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<(), ApiError> {
     // there's always an owner: the lock on the owners, the check that another remains and the
     // delete are on one transaction, so two owners deleting each other, here or on another
@@ -664,7 +498,7 @@ pub(crate) async fn delete_in(
 }
 
 pub(super) fn failed_change(
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
     registry: &Registry,
     c: &Collection,
     action: Action,
@@ -678,7 +512,7 @@ pub(super) fn failed_change(
             action,
             values,
         };
-        effects.failed.push((change, err.clone()));
+        effects.write_failed(change, err.clone());
     }
 }
 
@@ -689,7 +523,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     c: &Collection,
     mut body: Map<String, Value>,
     uploads: Vec<files::Upload>,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<Value, ApiError> {
     let (core, auth, request) = (ctx.core, ctx.auth, ctx.request);
     ensure_allowed(c, RuleAction::Create, auth)?;
@@ -755,7 +589,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     }
     let storage = core.storage();
     effects.claim_staged(&mut file_plan, &storage);
-    files::write(&storage, &mut file_plan, &mut effects.written).await?;
+    files::write(&storage, &mut file_plan, effects.written_files()).await?;
 
     let ctx = &WriteContext {
         request: &seen,
@@ -891,7 +725,7 @@ pub(super) async fn update_checked(
     id: &str,
     mut body: Map<String, Value>,
     uploads: Vec<files::Upload>,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<Value, ApiError> {
     let (core, auth, request) = (ctx.core, ctx.auth, ctx.request);
     ensure_allowed(c, RuleAction::Update, auth)?;
@@ -1034,10 +868,8 @@ pub(super) async fn update_checked(
     }
     let storage = core.storage();
     effects.claim_staged(&mut file_plan, &storage);
-    files::write(&storage, &mut file_plan, &mut effects.written).await?;
-    effects
-        .replaced
-        .push((c.id.clone(), id.to_string(), file_plan.removed));
+    files::write(&storage, &mut file_plan, effects.written_files()).await?;
+    effects.replaced_files(&c.id, id, file_plan.removed);
 
     let given = hook_view(c, &values);
     let hook = &core.hooks.on_record_update_execute;
@@ -1140,14 +972,14 @@ async fn read_stored(
 }
 
 pub(super) fn record_change(
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
     registry: &Registry,
     c: &Collection,
     action: Action,
     values: Values,
 ) {
     if let Some(collection) = registry.by_id(&c.id) {
-        effects.changes.push(Change {
+        effects.changed(Change {
             collection: collection.clone(),
             action,
             values,
@@ -1161,7 +993,7 @@ pub(super) async fn delete_checked(
     tx: &Transaction<'_>,
     c: &Arc<Collection>,
     id: &str,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<(), ApiError> {
     let (auth, request) = (ctx.auth, ctx.request);
     ensure_allowed(c, RuleAction::Delete, auth)?;
@@ -1246,10 +1078,10 @@ pub(super) async fn delete_checked(
         }
         .await;
         // also when the delete is refused: what it changed is rolled back, and the after-error
-        // hooks are told (FileEffects::settle); only a delete that went through removes files
-        effects.changes.append(&mut walk.changes);
+        // hooks are told (Ledger::apply); only a delete that went through removes files
+        effects.changed_all(&mut walk.changes);
         walked?;
-        effects.deleted_records.extend(walk.visited);
+        effects.deleted_records(walk.visited);
         Ok(((), current))
     })
     .await

@@ -24,7 +24,7 @@ use crate::collections::model::Collection;
 use crate::collections::store::{self, Registry};
 use crate::core::Core;
 use crate::error::ApiError;
-use crate::records::api::FileEffects;
+use crate::ledger::Ledger;
 use crate::records::service;
 use crate::records::txtask::{BoxFuture, TxHandle};
 use crate::settings::Settings;
@@ -46,7 +46,7 @@ pub(super) struct TxContext {
     state: Arc<Mutex<TxState>>,
     /// What the calls made by handlers of this transaction's own calls (the model hooks of a
     /// record it saves) keep, until the call that ran them is done.
-    kept: Arc<std::sync::Mutex<FileEffects>>,
+    kept: Arc<std::sync::Mutex<Ledger>>,
     /// This is the context of such a handler.
     nested: bool,
     /// `hooks.db_wait_seconds`: the longest a call may take (a hook's transaction only).
@@ -188,8 +188,8 @@ impl TxState {
 /// Moves what a nested call recorded to `kept` when its future is dropped before it is done (the
 /// transaction was ended by a timeout), so that the files it stored are still settled.
 struct KeepOnDrop<'a> {
-    effects: &'a mut FileEffects,
-    kept: Arc<std::sync::Mutex<FileEffects>>,
+    effects: &'a mut Ledger,
+    kept: Arc<std::sync::Mutex<Ledger>>,
     nested: bool,
     done: bool,
 }
@@ -206,7 +206,7 @@ impl Drop for KeepOnDrop<'_> {
 
 /// What the handlers of a call kept. The lock is only ever held for a few lines, never across an
 /// await (the files are taken out first, and removed after it is released).
-fn kept_files(kept: &std::sync::Mutex<FileEffects>) -> std::sync::MutexGuard<'_, FileEffects> {
+fn kept_files(kept: &std::sync::Mutex<Ledger>) -> std::sync::MutexGuard<'_, Ledger> {
     kept.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -214,7 +214,7 @@ fn kept_files(kept: &std::sync::Mutex<FileEffects>) -> std::sync::MutexGuard<'_,
 /// is stopped midway, so that the transaction's end settles them.
 struct Doomed {
     files: Vec<crate::records::files::NewFile>,
-    kept: Arc<std::sync::Mutex<FileEffects>>,
+    kept: Arc<std::sync::Mutex<Ledger>>,
 }
 
 impl Drop for Doomed {
@@ -388,7 +388,7 @@ impl TxContext {
         T: Send + 'static,
         F: for<'a> FnOnce(
                 &'a Transaction<'a>,
-                &'a mut FileEffects,
+                &'a mut Ledger,
             ) -> BoxFuture<'a, Result<T, ApiError>>
             + Send
             + 'static,
@@ -965,7 +965,7 @@ const KILLED_TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(10)
 async fn conclude(
     core: &Arc<Core>,
     ctx: &TxContext,
-    effects: Arc<tokio::sync::Mutex<FileEffects>>,
+    effects: Arc<tokio::sync::Mutex<Ledger>>,
     worker: tokio::task::JoinHandle<()>,
     outcome: Result<(), ApiError>,
 ) -> Result<(), ApiError> {
@@ -1051,7 +1051,7 @@ async fn conclude(
         // (before the call answers: what it wrote is counted by the next list)
         crate::realtime::written(core);
     }
-    effects.settle(core, outcome).await?;
+    effects.apply(core, outcome).await?;
     if let Some(settings) = settings {
         // (against what the transaction read, not the cache, which a reload may have updated)
         let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
@@ -1121,7 +1121,7 @@ struct HookTx {
     /// The place among the few that hooks' transactions may take (see `Core::hook_transactions`).
     permit: tokio::sync::OwnedSemaphorePermit,
     ctx: TxContext,
-    effects: Arc<tokio::sync::Mutex<FileEffects>>,
+    effects: Arc<tokio::sync::Mutex<Ledger>>,
     worker: tokio::task::JoinHandle<()>,
 }
 
@@ -1605,8 +1605,8 @@ mod tests {
     /// call holds what was kept (the lock is never held across an await, so it is let go soon).
     #[test]
     fn a_stopped_call_hands_over_what_it_recorded_while_the_kept_effects_are_held() {
-        let kept = Arc::new(std::sync::Mutex::new(FileEffects::default()));
-        let mut own = FileEffects::default();
+        let kept = Arc::new(std::sync::Mutex::new(Ledger::default()));
+        let mut own = Ledger::default();
         own.delete_record_for_tests("c", "r");
         let holder = {
             let kept = kept.clone();

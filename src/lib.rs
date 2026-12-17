@@ -55,6 +55,7 @@ pub mod ip;
 pub mod jobs;
 #[cfg(feature = "js")]
 pub mod js;
+pub(crate) mod ledger;
 pub mod logs;
 pub mod mail;
 pub mod matviews;

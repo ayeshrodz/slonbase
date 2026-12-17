@@ -40,6 +40,7 @@ use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
+use crate::ledger::Ledger;
 use crate::realtime::Action;
 use crate::validation::Errors;
 
@@ -414,7 +415,7 @@ pub(crate) async fn create_request(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = FileEffects::default();
+            let mut effects = Ledger::default();
             let mut uploads = uploads;
             let outcome = async {
                 // (the files are stored before the write takes its connection)
@@ -442,7 +443,7 @@ pub(crate) async fn create_request(
                 Ok(record)
             }
             .await;
-            let record = effects.settle(&e.core, outcome).await?;
+            let record = effects.apply(&e.core, outcome).await?;
             e.record = into_map(record);
             Ok(e)
         })
@@ -543,7 +544,7 @@ pub async fn update(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = FileEffects::default();
+            let mut effects = Ledger::default();
             let mut uploads = uploads;
             let outcome = async {
                 // (the files are stored before the write takes its connection)
@@ -566,7 +567,7 @@ pub async fn update(
                 Ok(record)
             }
             .await;
-            let record = effects.settle(&e.core, outcome).await?;
+            let record = effects.apply(&e.core, outcome).await?;
             e.record = into_map(record);
             Ok(e)
         })
@@ -612,7 +613,7 @@ pub async fn delete(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = FileEffects::default();
+            let mut effects = Ledger::default();
             let outcome = async {
                 let mut client = pooled(ctx.core).await?;
                 let tx = transaction(&mut client).await?;
@@ -621,7 +622,7 @@ pub async fn delete(
                 Ok(())
             }
             .await;
-            effects.settle(&e.core, outcome).await?;
+            effects.apply(&e.core, outcome).await?;
             Ok(e)
         })
         .await?;
@@ -741,7 +742,7 @@ async fn truncate_in_bulk(
 ) -> Result<Response, ApiError> {
     let ids = cascade::delete_in_bulk(&tx, c, "true", &[]).await?;
     tx.commit().await.map_err(db_error)?;
-    write::deleted_from(core, [c.id.as_str()]);
+    crate::ledger::deleted_from(core, [c.id.as_str()]);
     let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
     files::remove_deleted(core, &records).await;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -805,7 +806,7 @@ pub async fn truncate(
     walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
     // (the cascades deleted in bulk report no change)
-    write::deleted_from(&core, walk.visited.iter().map(|(c, _)| c.as_str()));
+    crate::ledger::deleted_from(&core, walk.visited.iter().map(|(c, _)| c.as_str()));
     Hooks::committed(&core, walk.changes);
 
     files::remove_deleted(&core, &walk.visited).await;

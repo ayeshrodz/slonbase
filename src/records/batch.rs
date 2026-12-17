@@ -538,7 +538,7 @@ pub(super) async fn transact(
     });
     let effects = std::mem::take(&mut *effects.lock().await);
     effects
-        .settle(core, outcome)
+        .apply(core, outcome)
         .await
         .map_err(|e| Box::new((failed, e)))
 }
