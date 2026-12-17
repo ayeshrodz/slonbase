@@ -135,6 +135,9 @@ if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&
     kill "$watcher" 2>/dev/null; cat /tmp/b1.log; fail "setup with an invalid email succeeded"
 fi
 kill "$watcher" 2>/dev/null || true
+# an installer that stopped before it got to PostgreSQL (a failed download, say) left no state file
+[ -f /var/lib/slonbase-install/install.env ] \
+    || { cat /tmp/b1.log; fail "the installer failed before it saved the role's password"; }
 # the generated role password is saved privately in the state file; it must not be on a command line
 pw=$(sed -n 's/^DB_PASSWORD=//p' /var/lib/slonbase-install/install.env)
 [ -n "$pw" ] || fail "no saved role password to look for"
