@@ -108,6 +108,13 @@ fn prepare_inner(
     }) {
         // an exclude constraint is an index of that name, in the tables' namespace
         errors.invalid("name", "An exclude constraint has this name.");
+    } else if registry
+        .all()
+        .iter()
+        .any(|other| other.id != c.id && index_named(other, &c.name))
+    {
+        // (so is an index)
+        errors.invalid("name", "An index has this name.");
     }
 
     if let Some(old) = old {
@@ -1116,9 +1123,7 @@ fn prepare_indexes(
         let lower = index.name.to_ascii_lowercase();
         let taken_elsewhere = registry.all().iter().filter(|o| o.id != c.id).any(|o| {
             o.name.eq_ignore_ascii_case(&index.name)
-                || o.indexes.iter().any(|raw| {
-                    Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(&index.name))
-                })
+                || index_named(o, &index.name)
                 || exclusion_names(o).any(|name| name.eq_ignore_ascii_case(&index.name))
         });
         if !names.insert(lower)
@@ -1247,18 +1252,20 @@ fn prepare_constraints(c: &mut Collection, registry: &Registry, errors: &mut Err
     c.constraints = constraints;
 }
 
+/// Whether one of a collection's indexes is named `name` (case insensitive).
+fn index_named(c: &Collection, name: &str) -> bool {
+    c.indexes
+        .iter()
+        .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
+}
+
 /// Whether an exclusion constraint's name is a table's or an index's already (or will be one).
 fn exclusion_name_taken(c: &Collection, registry: &Registry, name: &str) -> bool {
-    let index_named = |o: &Collection| {
-        o.indexes
-            .iter()
-            .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
-    };
     name.eq_ignore_ascii_case(&c.name)
-        || index_named(c)
+        || index_named(c, name)
         || registry.all().iter().filter(|o| o.id != c.id).any(|o| {
             o.name.eq_ignore_ascii_case(name)
-                || index_named(o)
+                || index_named(o, name)
                 || exclusion_names(o).any(|n| n.eq_ignore_ascii_case(name))
         })
 }
@@ -1607,5 +1614,31 @@ mod tests {
         let mut renamed = first.clone();
         renamed.name = "rooms_c".into();
         assert!(prepare(&mut renamed, Some(&first), &registry).is_empty());
+    }
+
+    #[test]
+    fn collection_names_are_not_index_names() {
+        let mut posts = parse(json!({
+            "name": "posts",
+            "fields": [{ "name": "title", "type": "text" }],
+            "indexes": ["CREATE INDEX idx_title ON posts (title)"]
+        }));
+        assert!(prepare(&mut posts, None, &Registry::default()).is_empty());
+        let mut notes = parse(json!({ "name": "notes" }));
+        assert!(prepare(&mut notes, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts.clone(), notes.clone()]);
+
+        // indexes share the tables' namespace in PostgreSQL, case insensitively here
+        let mut new = parse(json!({ "name": "IDX_title" }));
+        assert_eq!(paths(&prepare(&mut new, None, &registry)), ["name"]);
+        let mut renamed = notes.clone();
+        renamed.name = "idx_title".into();
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&notes), &registry)),
+            ["name"]
+        );
+
+        let mut new = parse(json!({ "name": "idx_other" }));
+        assert!(prepare(&mut new, None, &registry).is_empty());
     }
 }
