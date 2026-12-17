@@ -147,11 +147,26 @@ function cell(v) {
   return String(v);
 }
 
+// TimescaleDB, where the database has it: { version, compression }, or null (asked once).
+let timescale = null;
+function useTimescale() {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    timescale = timescale || api.get("/api/collections/meta/time-series").then((r) => r.timescaledb).catch(() => null);
+    let live = true;
+    timescale.then((v) => live && setInfo(v));
+    return () => (live = false);
+  }, []);
+  return info;
+}
+
 function NewCollection({ onClose, initialType = "base" }) {
   const [name, setName] = useState("");
   const [type, setType] = useState(initialType);
   const [query, setQuery] = useState("SELECT id, created FROM posts");
   const [series, setSeries] = useState("");
+  const [engine, setEngine] = useState("native");
+  const timescaledb = useTimescale();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (e, close) => {
@@ -166,6 +181,7 @@ function NewCollection({ onClose, initialType = "base" }) {
       if (type === "base" && series) {
         body.fields = [...(body.fields || []), { name: "created", type: "autodate", onCreate: true, onUpdate: false }];
         body.timeSeries = { field: "created", interval: series, retentionDays: 0 };
+        if (timescaledb && engine === "timescaledb") body.timeSeries.engine = engine;
       }
       if (type === "view") {
         body.viewQuery = query;
@@ -210,6 +226,12 @@ function NewCollection({ onClose, initialType = "base" }) {
         html`<${Field} label="Time series" help="For events and readings: the table is partitioned by time, so old records can be dropped at once. This can't be changed later.">
           <${Select} value=${series} onChange=${setSeries} options=${[{ value: "", label: "No" }, { value: "day", label: "A partition a day" }, { value: "week", label: "A partition a week" }, { value: "month", label: "A partition a month" }]} />
         </${Field}>`}
+        ${type === "base" &&
+        series &&
+        timescaledb &&
+        html`<${Field} label="Kept by" help=${`TimescaleDB ${timescaledb.version} is installed: its hypertables make chunks as records come${timescaledb.compression ? ", and can compress old ones" : ""}.`}>
+          <${Select} value=${engine} onChange=${setEngine} options=${[{ value: "native", label: "PostgreSQL partitions" }, { value: "timescaledb", label: "TimescaleDB hypertable" }]} />
+        </${Field}>`}
         ${type === "view" &&
         html`<${Field} label="Query" help="A SELECT returning an id column; collections are tables by their names (FROM posts). Needs the SQL console (--sql-console).">
           <${TextArea} code rows=${5} value=${query} onInput=${setQuery} />
@@ -238,6 +260,8 @@ const TABS = (c, locked) =>
 
 function CollectionSettings({ draft, setDraft, collection }) {
   const [refreshing, setRefreshing] = useState(false);
+  const hypertable = draft.timeSeries && draft.timeSeries.engine === "timescaledb";
+  const timescaledb = useTimescale();
   const remove = async () => {
     const ok = await confirmDialog({
       title: `Delete “${collection.name}”?`,
@@ -321,11 +345,16 @@ function CollectionSettings({ draft, setDraft, collection }) {
     </div>
     ${draft.timeSeries &&
     html`<div class="card">
-      <div class="card-head"><h3>Time series</h3><span class="small muted">Partitioned by <code>${draft.timeSeries.field}</code>, one partition a ${draft.timeSeries.interval}</span></div>
+      <div class="card-head"><h3>Time series</h3><span class="small muted">${hypertable ? "A TimescaleDB hypertable" : "Partitioned"} by <code>${draft.timeSeries.field}</code>, one ${hypertable ? "chunk" : "partition"} a ${draft.timeSeries.interval}</span></div>
       <div class="card-body stack">
-        <${Field} label="Keep records for (days)" help="Older partitions are dropped, without events or history. 0 keeps records for good.">
+        <${Field} label="Keep records for (days)" help=${`Older ${hypertable ? "chunks" : "partitions"} are dropped, without events or history. 0 keeps records for good.`}>
           <${Input} type="number" min="0" value=${draft.timeSeries.retentionDays} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, retentionDays: Number(v) || 0 } })} />
         </${Field}>
+        ${hypertable &&
+        ((timescaledb && timescaledb.compression) || draft.timeSeries.compressAfterDays > 0) &&
+        html`<${Field} label="Compress after (days)" help="Chunks whose records are all older are compressed. A field's type can't change, nor a computed field be added, while it is on. 0 turns it off, decompressing the table.">
+          <${Input} type="number" min="0" value=${draft.timeSeries.compressAfterDays || 0} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, compressAfterDays: Number(v) || 0 } })} />
+        </${Field}>`}
       </div>
     </div>`}
     ${collection.type !== "view" &&
