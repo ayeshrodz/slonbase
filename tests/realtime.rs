@@ -2396,6 +2396,253 @@ async fn a_collection_called_custom_keeps_its_record_topics() {
     tdb.drop_db().await;
 }
 
+/// A TCP relay to the database that notes the round trips its clients make: each statement
+/// ends with a `Sync` (or is one simple `Query`), and the client waits for its answer.
+struct CountingRelay {
+    address: std::net::SocketAddr,
+    /// The statement of each round trip.
+    round_trips: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl CountingRelay {
+    async fn start(url: &str) -> Self {
+        let config: tokio_postgres::Config = url.parse().unwrap();
+        let port = config.get_ports()[0];
+        let host = match &config.get_hosts()[0] {
+            tokio_postgres::config::Host::Tcp(host) => host.clone(),
+            other => panic!("a TCP host is needed: {other:?}"),
+        };
+        let mut target = None;
+        for address in tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .unwrap()
+        {
+            if tokio::net::TcpStream::connect(address).await.is_ok() {
+                target = Some(address);
+                break;
+            }
+        }
+        let target = target.expect("no address of the database host answers");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let round_trips = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = round_trips.clone();
+        tokio::spawn(async move {
+            while let Ok((from, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let Ok(onward) = tokio::net::TcpStream::connect(target).await else {
+                        return;
+                    };
+                    let (mut from_read, mut from_write) = from.into_split();
+                    let (mut onward_read, mut onward_write) = onward.into_split();
+                    tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut onward_read, &mut from_write).await;
+                    });
+                    let mut messages = FrontendMessages::default();
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let n = match from_read.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        if onward_write.write_all(&chunk[..n]).await.is_err() {
+                            return;
+                        }
+                        let done = messages.feed(&chunk[..n]);
+                        log.lock().unwrap().extend(done);
+                    }
+                });
+            }
+        });
+        Self {
+            address,
+            round_trips,
+        }
+    }
+
+    /// The round trips made since the last call.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.round_trips.lock().unwrap())
+    }
+}
+
+/// Reads what a client sends PostgreSQL, for the statements it waits on.
+#[derive(Default)]
+struct FrontendMessages {
+    pending: Vec<u8>,
+    started: bool,
+    /// The prepared statements, by name.
+    prepared: std::collections::HashMap<String, String>,
+    /// The statement of the round trip in progress.
+    current: Option<String>,
+}
+
+impl FrontendMessages {
+    /// Takes in what was sent; returns the statements of the round trips it ended.
+    fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+        fn text(bytes: &[u8]) -> (String, &[u8]) {
+            let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+            let rest = bytes.get(end + 1..).unwrap_or_default();
+            (String::from_utf8_lossy(&bytes[..end]).into_owned(), rest)
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut done = Vec::new();
+        loop {
+            // before the startup message: untyped messages (an SSL request, then the startup)
+            let at = usize::from(self.started);
+            if self.pending.len() < at + 4 {
+                break;
+            }
+            let length = u32::from_be_bytes(self.pending[at..at + 4].try_into().unwrap()) as usize;
+            if self.pending.len() < at + length {
+                break;
+            }
+            let message: Vec<u8> = self.pending.drain(..at + length).collect();
+            if !self.started {
+                let code = u32::from_be_bytes(message[4..8].try_into().unwrap());
+                self.started = !matches!(code, 80_877_103 | 80_877_104);
+                continue;
+            }
+            let body = &message[5..];
+            match message[0] {
+                b'P' => {
+                    let (name, rest) = text(body);
+                    let (query, _) = text(rest);
+                    self.prepared.insert(name, query.clone());
+                    self.current = Some(query);
+                }
+                b'B' => {
+                    let (_portal, rest) = text(body);
+                    let (name, _) = text(rest);
+                    let query = self.prepared.get(&name).cloned().unwrap_or(name);
+                    self.current = Some(query);
+                }
+                b'Q' => done.push(text(body).0),
+                b'S' => done.push(self.current.take().unwrap_or_default()),
+                _ => {}
+            }
+        }
+        done
+    }
+}
+
+/// `url` with its host and port replaced by `address`, unencrypted (so that it can be read).
+fn url_through(url: &str, address: std::net::SocketAddr) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a url with a scheme");
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let credentials = authority.rfind('@').map_or("", |at| &authority[..=at]);
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    let mut query: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("sslmode="))
+        .collect();
+    query.push("sslmode=disable");
+    format!(
+        "{scheme}://{credentials}{address}{path}?{}",
+        query.join("&")
+    )
+}
+
+/// What delivering an event costs the database doesn't grow with its subscribers: their
+/// accounts are read together, and the guests' `expand` is rendered once for all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delivery_round_trips_dont_grow_with_subscribers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let relay = CountingRelay::start(&tdb.url).await;
+    let through = tdb.through(url_through(&tdb.url, relay.address));
+    let (app, admin, _dir) = ready_app(&through).await;
+    let users = json!({ "name": "users", "type": "auth", "listRule": "", "viewRule": "" });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let messages = json!({
+        "name": "messages", "listRule": "", "viewRule": "",
+        "fields": [
+            { "name": "text", "type": "text" },
+            { "name": "author", "type": "relation", "collectionId": users["id"] },
+        ],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(messages)).await;
+
+    const SIGNED_IN: usize = 30;
+    const GUESTS: usize = 20;
+    const EVENTS: usize = 4;
+    let mut author = String::new();
+    let mut streams = Vec::new();
+    for n in 0..SIGNED_IN {
+        let body = json!({
+            "email": format!("u{n}@example.com"),
+            "password": "secret1234", "passwordConfirm": "secret1234",
+        });
+        let user = as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/users/records",
+            Some(body),
+        )
+        .await;
+        let id = user["id"].as_str().unwrap();
+        let uri = format!("/api/collections/users/impersonate/{id}");
+        let token = as_admin(&app, &admin, "POST", &uri, Some(json!({}))).await;
+        let token = token["token"].as_str().unwrap();
+        let stream = Stream::open(&app).await;
+        let status = subscribe(&app, Some(token), &stream.client_id, &["messages/*"]).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        streams.push((stream, false));
+        author = id.to_string();
+    }
+    let expanded = topic_with_options("messages/*", json!({ "query": { "expand": "author" } }));
+    for _ in 0..GUESTS {
+        let stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &[&expanded]).await;
+        streams.push((stream, true));
+    }
+
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_delivery().await;
+    for n in 0..EVENTS {
+        let body = json!({ "text": format!("m{n}"), "author": author });
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/messages/records",
+            Some(body),
+        )
+        .await;
+    }
+    // (the poller has read them, and they wait for the delivery)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    relay.take();
+    drop(held);
+    for (stream, guest) in &mut streams {
+        for n in 0..EVENTS {
+            let (_, data) = stream.expect().await;
+            assert_eq!(data["record"]["text"], format!("m{n}"), "in order");
+            if *guest {
+                assert_eq!(data["record"]["expand"]["author"]["id"], author, "{data}");
+            }
+        }
+    }
+    let round_trips = relay.take();
+    // per event: the events read, the accounts (one collection), the access checks (one chunk)
+    // and the guests' expand, a statement's first use on a connection costing one more; and a
+    // little for the background tasks (it was about one per subscriber)
+    let bound = EVENTS * 6 + 10;
+    assert!(
+        round_trips.len() <= bound,
+        "{} round trips for {EVENTS} events to {} subscribers (at most {bound}): {round_trips:#?}",
+        round_trips.len(),
+        SIGNED_IN + GUESTS
+    );
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
 /// Subscribers checked in several queries each get what their own check says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_subscribers_each_get_what_their_own_check_lets_in() {

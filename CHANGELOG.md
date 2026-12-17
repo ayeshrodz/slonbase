@@ -82,6 +82,12 @@ changes, listed in its **Upgrading** section.
   PostgreSQL's detail, which names the dependent object. The deployment guide says what a
   restore does with changes made in SQL.
 
+- **Realtime delivery makes far fewer database round trips (#324).** Each event read every
+  signed-in subscriber's account and rendered every subscriber's `expand`, one after the other,
+  so a thousand signed-in clients cost about a thousand round trips per write. The accounts are
+  now read in one query per auth collection, access checks and renders run several at a time,
+  and subscribers who would get the same message (the same topic, and the same account or none)
+  share one rendering. What each subscriber receives is unchanged.
 - **Membership filters can use an index (#325).** `tags ?= "x"`, `members ?= @request.auth.id`,
   `members.id ?= "x"` and back-relation expands read every row's list. They now ask first whether
   the list contains the value, which a `USING gin` index on the field answers. Add the index to

@@ -455,6 +455,9 @@ Known limits:
   connections.
 - **Realtime fan-out** is one PostgreSQL `LISTEN` per instance, and every instance reads the
   outbox: very write-heavy installations with many instances add read load to PostgreSQL.
+  Delivering an event costs each instance one query for the accounts of its signed-in
+  subscribers (per auth collection), one access check per 50 subscribers, and each
+  subscription's `expand` once for the subscribers who see the same; at most 8 run at once.
 - **Rolling upgrades** are not supported ([Upgrades](#upgrades)).
 - **Local files** are per instance ([C](#c-several-instances-behind-a-load-balancer)).
 - **One PostgreSQL primary** takes all the writes. slonbase does not shard, and does not send
