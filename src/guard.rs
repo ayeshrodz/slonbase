@@ -38,6 +38,25 @@ pub struct ResolvedAuth(pub RequestAuth);
 #[derive(Debug, Clone)]
 pub(crate) struct EarlyAuth(pub RequestAuth);
 
+/// The request's path as the handlers read it (see [`crate::roles::canonical_path`]), worked out
+/// by `http_policy` for the guard, so that it is worked out once a request. `sent` is the path it
+/// was worked out from.
+#[derive(Debug, Clone)]
+pub(crate) struct CanonicalPath {
+    pub sent: String,
+    pub path: Option<String>,
+}
+
+/// The path of `request` as the handlers read it: the one `http_policy` worked out, else worked
+/// out here (`None`: a collection in the path no handler could read, see
+/// [`crate::roles::canonical_path`]).
+fn canonical_path_of(request: &mut Request, registry: &Registry) -> Option<String> {
+    match request.extensions_mut().remove::<CanonicalPath>() {
+        Some(found) if found.sent == request.uri().path() => found.path,
+        _ => crate::roles::canonical_path(request.uri().path(), registry),
+    }
+}
+
 /// What the credentials of the `Authorization` header resolve to: an API key acts for its
 /// superuser with the key's role, a token for its record (nothing when neither is valid).
 pub(crate) async fn resolve_credentials(
@@ -821,7 +840,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         // (a file of a record request is still held only up to its collection's limit)
         let sent = request.uri().path().to_string();
         let registry = core.registry();
-        let path = crate::roles::canonical_path(&sent, &registry).unwrap_or(sent);
+        let path = canonical_path_of(&mut request, &registry).unwrap_or(sent);
         set_upload_cap(
             &mut request,
             &path,
@@ -845,7 +864,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     // upload caps are written for collection names, and a collection's id or a percent-encoded
     // name means the same thing to the handler
     let sent = request.uri().path().to_string();
-    let Some(path) = crate::roles::canonical_path(&sent, &core.registry()) else {
+    let Some(path) = canonical_path_of(&mut request, &core.registry()) else {
         return ApiError::bad_request("Invalid collection in the request path.").into_response();
     };
     // held until the response is ready when a superuser is deleted (see below)
@@ -971,6 +990,38 @@ mod tests {
         }))
         .unwrap();
         Registry::new(vec![c])
+    }
+
+    /// The path as the handlers read it is worked out once: the guard takes the one
+    /// `http_policy` handed over for this path, and works it out itself otherwise.
+    #[test]
+    fn the_canonical_path_is_worked_out_once() {
+        let registry = registry();
+        let sent = "/api/collections/pbc_posts/records";
+        let mut request = Request::builder()
+            .uri(sent)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(CanonicalPath {
+            sent: sent.into(),
+            path: Some("/handed/over".into()),
+        });
+        assert_eq!(
+            canonical_path_of(&mut request, &registry).as_deref(),
+            Some("/handed/over")
+        );
+        assert_eq!(
+            canonical_path_of(&mut request, &registry).as_deref(),
+            Some("/api/collections/posts/records")
+        );
+        request.extensions_mut().insert(CanonicalPath {
+            sent: "/api/collections/other/records".into(),
+            path: None,
+        });
+        assert_eq!(
+            canonical_path_of(&mut request, &registry).as_deref(),
+            Some("/api/collections/posts/records")
+        );
     }
 
     fn rule(label: &str, audience: &str) -> RateLimitRule {
