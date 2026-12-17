@@ -338,6 +338,75 @@ async fn superuser_ips() {
     tdb.drop_db().await;
 }
 
+/// A `HEAD` runs the handler of a `GET`: it counts against the same limits, those of the
+/// collection actions and a rule written for the `GET`.
+#[tokio::test]
+async fn head_requests_count_against_the_limits_of_get() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let admin = |method: &'static str, uri: &'static str, body: Option<Value>| {
+        let (app, token) = (app.clone(), token.clone());
+        async move { call(&app, "10.0.0.1", Some(&token), method, uri, body).await }
+    };
+    let (status, res) = admin(
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "users", "type": "auth", "listRule": "", "viewRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = admin(
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "trustedProxy": { "headers": ["X-Forwarded-For"] },
+            "rateLimits": {
+                "enabled": true,
+                "rules": [
+                    { "label": "*:list", "duration": 60, "maxRequests": 1 },
+                    { "label": "*:view", "duration": 60, "maxRequests": 1 },
+                    { "label": "*:file", "duration": 60, "maxRequests": 1 },
+                    { "label": "*:listAuthMethods", "duration": 60, "maxRequests": 1 },
+                    { "label": "GET /api/health", "duration": 60, "maxRequests": 1 },
+                ],
+            },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let routes = [
+        "/api/collections/users/records",
+        "/api/collections/users/aggregate",
+        "/api/collections/users/records/aaa",
+        "/api/collections/users/records/aaa/history",
+        "/api/files/users/aaa/a.png",
+        "/api/collections/users/auth-methods",
+        "/api/health",
+    ];
+    for (i, uri) in routes.iter().enumerate() {
+        // a GET uses up the limit: a HEAD is refused, and the other way round
+        for (n, (first, then)) in [("GET", "HEAD"), ("HEAD", "GET")].iter().enumerate() {
+            let ip = format!("203.0.113.{}", i * 2 + n + 1);
+            let (status, _) = call(&app, &ip, None, first, uri, None).await;
+            assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{first} {uri}");
+            for method in [then, first] {
+                let (status, _) = call(&app, &ip, None, method, uri, None).await;
+                assert_eq!(
+                    status,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "{first}, then {method} {uri}"
+                );
+            }
+        }
+    }
+
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// With several instances on one database, rate limits count the requests of all of them.
 #[tokio::test]
 async fn rate_limits_are_shared_by_instances() {
