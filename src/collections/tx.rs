@@ -500,7 +500,7 @@ pub async fn import(
 
 /// Whether `query` (lower case) names `name` (lower case) as an identifier: not as part of a
 /// longer word.
-pub(super) fn mentions(query: &str, name: &str) -> bool {
+pub(crate) fn mentions(query: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }

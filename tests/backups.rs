@@ -489,6 +489,108 @@ async fn a_restore_makes_views_after_the_views_they_read() {
 }
 
 #[tokio::test]
+async fn a_backup_with_a_view_that_cant_be_made_changes_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let view = |name: &str, query: &str| json!({ "name": name, "type": "view", "listRule": "", "viewQuery": query });
+    for body in [
+        json!({ "name": "posts", "listRule": "", "fields": [{ "name": "title", "type": "text" }] }),
+        view("early", "SELECT id, title FROM posts"),
+        view("late", "SELECT id, title FROM posts"),
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let body = json!({ "viewQuery": "SELECT id, title FROM late" });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/collections/early", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({ "name": "base.zip" });
+    let (status, res) = admin(&app, &token, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // `late`, which `early` reads, reads a table that isn't there
+    let archive = download(&app, &token, "base.zip").await;
+    let broken = rewrite_archive(&archive, |name, data| {
+        if !name.starts_with("db/_slonbase") || !name.contains("collections") {
+            return data;
+        }
+        let text = String::from_utf8(data).unwrap();
+        assert!(text.contains("SELECT id, title FROM posts"), "{text}");
+        text.replace(
+            "SELECT id, title FROM posts",
+            "SELECT id, title FROM missing",
+        )
+        .into_bytes()
+    });
+    let (status, res) = upload_backup(&app, &token, "broken.zip", &broken).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    // what is there now: a record, and a collection the backup doesn't have
+    let body = json!({ "title": "kept" });
+    let uri = "/api/collections/posts/records";
+    let (status, res) = admin(&app, &token, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({ "name": "added" });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let uri = "/api/backups/broken.zip/restore";
+    let (status, res) = admin(&app, &token, "POST", uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    // (the view that can't be made, not the one that waited for it)
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("late view"), "{message}");
+    assert!(message.contains("missing"), "{message}");
+
+    let (status, res) = admin(&app, &token, "GET", "/api/collections/added", None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    for name in ["posts", "early", "late"] {
+        let uri = format!("/api/collections/{name}/records");
+        let (status, res) = request(&app, "GET", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {res}");
+        assert_eq!(res["items"][0]["title"], "kept", "{name}: {res}");
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_restore_names_what_outside_slonbase_reads_a_view() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let view = |name: &str, query: &str| json!({ "name": name, "type": "view", "listRule": "", "viewQuery": query });
+    for body in [
+        json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] }),
+        view("titles", "SELECT id, title FROM posts"),
+        view("shown", "SELECT id, title FROM titles"),
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let body = json!({ "name": "b.zip" });
+    let (status, res) = admin(&app, &token, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let db = tdb.pool().get().await.unwrap();
+    db.batch_execute("CREATE VIEW public.report AS SELECT title FROM slonbase.shown")
+        .await
+        .unwrap();
+
+    // `titles` waits for `shown`, which the view outside slonbase holds
+    let uri = "/api/backups/b.zip/restore";
+    let (status, res) = admin(&app, &token, "POST", uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("view report"), "names the view: {message}");
+    // (and not the view of the collection that only waited)
+    assert!(!message.contains("titles"), "{message}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn automatic_backups() {
     let Some(tdb) = TestDb::create().await else {
         return;

@@ -1142,13 +1142,26 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
 
 /// Makes the restored `views`, each after the views it reads: the collections come in the order
 /// they were made, and a view's query may have been changed since to read a later one. The ones
-/// PostgreSQL refuses wait until the others are made; a round that makes none fails with its
-/// first error.
+/// PostgreSQL refuses for a relation that isn't there yet wait until the others are made; any
+/// other error fails at once. When a round makes none, the error reported is that of a view
+/// reading none of the others left, if there is one: the others only waited for it.
 async fn create_views(tx: &Transaction<'_>, mut views: Vec<&Arc<Collection>>) -> Result<()> {
+    use tokio_postgres::error::SqlState;
+    let unmade = |c: &Collection, e: tokio_postgres::Error| -> anyhow::Error {
+        let reason = e
+            .as_db_error()
+            .map(|db| db.message().to_string())
+            .unwrap_or_else(|| e.to_string());
+        Unreadable(format!(
+            "The backup's {} view can't be made: {reason}.",
+            c.name
+        ))
+        .into()
+    };
     while !views.is_empty() {
         let before = views.len();
         let mut left = Vec::new();
-        let mut first_error = None;
+        let mut waits = Vec::new();
         for c in views {
             tx.batch_execute("SAVEPOINT create_view").await?;
             let mut made = Ok(());
@@ -1160,18 +1173,31 @@ async fn create_views(tx: &Transaction<'_>, mut views: Vec<&Arc<Collection>>) ->
             }
             match made {
                 Ok(()) => tx.batch_execute("RELEASE SAVEPOINT create_view").await?,
-                Err(e) => {
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        Some(&SqlState::UNDEFINED_TABLE | &SqlState::UNDEFINED_OBJECT)
+                    ) =>
+                {
                     tx.batch_execute("ROLLBACK TO SAVEPOINT create_view")
                         .await?;
                     tx.batch_execute("RELEASE SAVEPOINT create_view").await?;
-                    first_error.get_or_insert((c, e));
+                    waits.push(e);
                     left.push(c);
                 }
+                Err(e) => return Err(unmade(c, e)),
             }
         }
         if left.len() == before {
-            let (c, e) = first_error.expect("a view left has an error");
-            return Err(e).with_context(|| format!("failed to restore the {} view", c.name));
+            let cause = left
+                .iter()
+                .position(|c| {
+                    !left
+                        .iter()
+                        .any(|o| o.id != c.id && store::view_reads(c, &o.name))
+                })
+                .unwrap_or(0);
+            return Err(unmade(left[cause], waits.swap_remove(cause)));
         }
         views = left;
     }

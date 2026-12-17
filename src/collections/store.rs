@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use deadpool_postgres::{GenericClient, Pool};
+use tokio_postgres::error::SqlState;
 
 use super::model::{Collection, FieldKind, RuleAction};
 use super::schema;
@@ -637,8 +638,10 @@ pub async fn apply_in_with_views_pending(
 }
 
 /// Drops the `views`, each after the views that read it: PostgreSQL refuses to drop a view that
-/// another reads, and the collections come in no such order, so the ones it refuses wait until
-/// the others are gone. A round that drops none fails with its first refusal.
+/// another reads, and the collections come in no such order, so the ones it refuses for that
+/// wait until the others are gone. Any other error fails at once. When a round drops none, the
+/// refusal returned is that of a view none of the others left reads, if there is one: what
+/// still reads it is outside slonbase.
 pub(crate) async fn drop_views(
     tx: &deadpool_postgres::Transaction<'_>,
     views: impl IntoIterator<Item = &Collection>,
@@ -647,7 +650,7 @@ pub(crate) async fn drop_views(
     while !to_drop.is_empty() {
         let before = to_drop.len();
         let mut left = Vec::new();
-        let mut first_error = None;
+        let mut refusals = Vec::new();
         for view in to_drop {
             tx.batch_execute("SAVEPOINT drop_view").await?;
             let mut dropped = Ok(());
@@ -659,20 +662,35 @@ pub(crate) async fn drop_views(
             }
             match dropped {
                 Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
-                Err(e) => {
+                Err(e) if e.code() == Some(&SqlState::DEPENDENT_OBJECTS_STILL_EXIST) => {
                     tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
                     tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
-                    first_error.get_or_insert(e);
+                    refusals.push(e);
                     left.push(view);
                 }
+                Err(e) => return Err(e),
             }
         }
         if left.len() == before {
-            return Err(first_error.expect("a view left has an error"));
+            let outside = left
+                .iter()
+                .position(|v| !left.iter().any(|o| o.id != v.id && view_reads(o, &v.name)));
+            return Err(refusals.swap_remove(outside.unwrap_or(0)));
         }
         to_drop = left;
     }
     Ok(())
+}
+
+/// Whether the query of `view` names the collection `name` (looked for in its text, so a
+/// column of that name counts too).
+pub(crate) fn view_reads(view: &Collection, name: &str) -> bool {
+    let query = view
+        .view_query
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    super::tx::mentions(&query, &name.to_lowercase())
 }
 
 /// The stored files of the file fields of `old` that `new` no longer has, read before their
