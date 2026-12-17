@@ -14,9 +14,9 @@ mod common;
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -195,8 +195,7 @@ async fn member(app: &Arc<App>, owner: &str, email: &str, role: &str) -> (String
 
 /// What the guard did with a request: `ok` when it reached the handler, else the refusal.
 fn outcome(status: StatusCode, body: &[u8]) -> String {
-    // (the handler is the only one to answer 200; an answer to `HEAD` has no body, so a refusal
-    // of one shows as its status alone)
+    // (the handler is the only one to answer 200)
     if status == StatusCode::OK {
         return "ok".into();
     }
@@ -274,17 +273,20 @@ async fn what_each_role_and_key_may_request() {
     }
 
     // the guard, with the request policy outside it as in `server.rs`, in front of a handler
-    // that does nothing
-    let router = Router::new()
-        .fallback(|| async { "reached" })
+    // that does nothing (as a plain service: a router would drop the body of an answer to `HEAD`,
+    // and with it what the refusal was)
+    let router = tower::ServiceBuilder::new()
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            slonbase::http_policy::middleware,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             slonbase::guard::middleware,
         ))
-        .layer(axum::middleware::from_fn_with_state(
-            app.clone(),
-            slonbase::http_policy::middleware,
-        ));
+        .service_fn(|_: Request<Body>| async {
+            Ok::<_, std::convert::Infallible>("reached".into_response())
+        });
 
     // one line for each path and the methods that get the same decisions there
     let lines: Vec<String> = futures_util::stream::iter(paths())
@@ -336,7 +338,7 @@ async fn what_each_role_and_key_may_request() {
          # principal, in the order below (key:role: an API key of that role).\n\
          # ok: on to the handler; role: refused for the role; key: refused to any API key;\n\
          # keys: an API key can't manage keys; token: an API key can't make file tokens;\n\
-         # path: the collection in the path can't be read; 403:, 400: a refusal of a HEAD request.\n\
+         # path: the collection in the path can't be read; {{status}}:{{message}}: anything else.\n\
          # {{me}}: the requester's own id; {{superusers}}: the superusers collection's id.\n\
          # principals: {}\n",
         labels.join(" ")

@@ -3,7 +3,7 @@
 # principal, in the order below (key:role: an API key of that role).
 # ok: on to the handler; role: refused for the role; key: refused to any API key;
 # keys: an API key can't manage keys; token: an API key can't make file tokens;
-# path: the collection in the path can't be read; 403:, 400: a refusal of a HEAD request.
+# path: the collection in the path can't be read; {status}:{message}: anything else.
 # {me}: the requester's own id; {superusers}: the superusers collection's id.
 # principals: viewer developer admin owner key:viewer key:developer key:admin key:owner
 GET,HEAD,OPTIONS /  ok ok ok ok ok ok ok ok
@@ -49,18 +49,15 @@ POST /api/automations/x/y/  role ok ok ok role ok ok ok
 PUT,PATCH,DELETE /api/automations/x/y/  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/backups  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/backups  role role ok ok role role ok ok
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/backups/  role role ok ok role role ok ok
-HEAD /api/backups/  403: 403: ok ok 403: 403: ok ok
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/backups/b.zip  role role ok ok role role ok ok
-HEAD /api/backups/b.zip  403: 403: ok ok 403: 403: ok ok
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/backups/  role role ok ok role role ok ok
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/backups/b.zip  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/backups/b.zip/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/backups/b.zip/  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/backups/b.zip/restore  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/backups/b.zip/restore  role role role ok key key key key
 GET,HEAD,OPTIONS /api/backups/b.zip/restore/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/backups/b.zip/restore/  role role ok ok role role ok ok
-GET,OPTIONS /api/backups/upload  role role ok ok role role ok ok
-HEAD /api/backups/upload  403: 403: ok ok 403: 403: ok ok
+GET,HEAD,OPTIONS /api/backups/upload  role role ok ok role role ok ok
 POST,PUT,PATCH,DELETE /api/backups/upload  role role ok ok key key key key
 GET,HEAD,OPTIONS /api/backups/upload/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/backups/upload/  role role ok ok role role ok ok
@@ -218,10 +215,8 @@ GET,HEAD,OPTIONS /api/collections/%5Fsuperusers/truncate  ok ok ok ok ok ok ok o
 POST,PUT,PATCH,DELETE /api/collections/%5Fsuperusers/truncate  ok ok ok ok key key key key
 GET,HEAD,OPTIONS /api/collections/%5Fsuperusers/truncate/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/%5Fsuperusers/truncate/  ok ok ok ok key key key key
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/%FF/records  path path path path path path path path
-HEAD /api/collections/%FF/records  400: 400: 400: 400: 400: 400: 400: 400:
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/%FF/records/  path path path path path path path path
-HEAD /api/collections/%FF/records/  400: 400: 400: 400: 400: 400: 400: 400:
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/%FF/records  path path path path path path path path
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/%FF/records/  path path path path path path path path
 GET,HEAD,OPTIONS /api/collections/%ZZ/records  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/%ZZ/records  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/collections/%ZZ/records/  ok ok ok ok ok ok ok ok
@@ -480,10 +475,8 @@ GET,HEAD,OPTIONS /api/collections/_superusersx/records  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusersx/records  role role role ok role role role ok
 GET,HEAD,OPTIONS /api/collections/_superusersx/records/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusersx/records/  role role role ok role role role ok
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/a%2Fb/records  path path path path path path path path
-HEAD /api/collections/a%2Fb/records  400: 400: 400: 400: 400: 400: 400: 400:
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/a%2Fb/records/  path path path path path path path path
-HEAD /api/collections/a%2Fb/records/  400: 400: 400: 400: 400: 400: 400: 400:
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/a%2Fb/records  path path path path path path path path
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/collections/a%2Fb/records/  path path path path path path path path
 GET,HEAD,OPTIONS /api/collections/import  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/import  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/collections/import/  ok ok ok ok ok ok ok ok
@@ -757,13 +750,11 @@ GET,HEAD,OPTIONS /api/custom/route  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/custom/route  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/custom/route/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/custom/route/  role role ok ok role role ok ok
-GET,OPTIONS /api/extensions  role ok ok ok role ok ok ok
-HEAD /api/extensions  403: ok ok ok 403: ok ok ok
+GET,HEAD,OPTIONS /api/extensions  role ok ok ok role ok ok ok
 POST,PUT,PATCH,DELETE /api/extensions  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/extensions/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/extensions/  role role ok ok role role ok ok
-GET,OPTIONS /api/extensions/settings  role ok ok ok role ok ok ok
-HEAD /api/extensions/settings  403: ok ok ok 403: ok ok ok
+GET,HEAD,OPTIONS /api/extensions/settings  role ok ok ok role ok ok ok
 POST,PUT,PATCH,DELETE /api/extensions/settings  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/extensions/settings/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/extensions/settings/  role role ok ok role role ok ok
@@ -794,8 +785,7 @@ GET,HEAD,OPTIONS /api/files/posts/x/f.txt  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/posts/x/f.txt  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/files/posts/x/f.txt/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/posts/x/f.txt/  role role ok ok role role ok ok
-GET,OPTIONS,POST,PUT,PATCH,DELETE /api/files/token  ok ok ok ok token token token token
-HEAD /api/files/token  ok ok ok ok 403: 403: 403: 403:
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/files/token  ok ok ok ok token token token token
 GET,HEAD,OPTIONS /api/files/token/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/token/  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/files/token/x  ok ok ok ok ok ok ok ok
