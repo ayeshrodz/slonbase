@@ -150,8 +150,10 @@ changes, listed in its **Upgrading** section.
   (#326).** A create or update with files, batches included, opened its transaction and took the
   record's file lock before it stored the files one by one, so slow uploads to S3 could take the
   whole pool. The files are now stored first, a few at a time, and the connection is taken only
-  for the write; if the write fails, the files are removed. An update the update rule refuses, or
-  a request with an invalid body, still stores nothing.
+  for the write. An update the update rule refuses, or a request with an invalid body, still
+  stores nothing; a write that fails inside its transaction (a relation that isn't there, a hook
+  that refuses it, a batch that is rolled back) now uploads its files and then deletes them,
+  where it uploaded nothing before. A batch's uploads count toward its time limit.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write

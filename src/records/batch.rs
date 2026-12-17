@@ -427,18 +427,28 @@ pub(super) async fn transact(
     from_form: bool,
     timeout: Option<Duration>,
 ) -> Result<Vec<Done>, Box<(Option<usize>, ApiError)>> {
-    // the files are stored before the transaction takes its connection, all of them together
-    let mut plan = FilePlan::default();
-    for request in &mut requests {
-        plan.new.extend(
-            plan_request(core, registry, auth, request, from_form)
-                .await
-                .new,
-        );
+    // the files are stored before the transaction takes its connection, all of them together,
+    // under the batch's time limit: the time they take is taken from what the requests have
+    let staging_started = tokio::time::Instant::now();
+    let staging = async {
+        let mut plan = FilePlan::default();
+        for request in &mut requests {
+            plan.new.extend(
+                plan_request(core, registry, auth, request, from_form)
+                    .await
+                    .new,
+            );
+        }
+        files::store_staged(&core.storage(), plan).await
+    };
+    let staged = match timeout {
+        None => staging.await,
+        Some(timeout) => tokio::time::timeout(timeout, staging)
+            .await
+            .unwrap_or_else(|_| Err(too_long())),
     }
-    let staged = files::store_staged(&core.storage(), plan)
-        .await
-        .map_err(|e| Box::new((None, e)))?;
+    .map_err(|e| Box::new((None, e)))?;
+    let timeout = timeout.map(|t| t.saturating_sub(staging_started.elapsed()));
 
     // (before the transaction takes its connection; the request hooks run inside it, for an
     // upsert on its own too)
@@ -488,14 +498,7 @@ pub(super) async fn transact(
                 None => run.await,
                 Some(timeout) => tokio::time::timeout(timeout, run)
                     .await
-                    .unwrap_or_else(|_| {
-                        Err(Box::new((
-                            None,
-                            ApiError::bad_request(
-                                "Batch transaction failed: the batch took too long.",
-                            ),
-                        )))
-                    }),
+                    .unwrap_or_else(|_| Err(Box::new((None, too_long())))),
             }
         }
     };
@@ -553,7 +556,11 @@ async fn plan_request(
     if request.uploads.is_empty() {
         return FilePlan::default();
     }
+    // (a create the time-series rules refuse for its chosen id fails in the transaction: see
+    // `run_request`)
+    let refused_id = super::api::refuse_chosen_id(&request.collection, &request.body).is_err();
     let target = match &request.action {
+        Action::Create | Action::Upsert if refused_id => return FilePlan::default(),
         Action::Create => Staging::Create,
         Action::Update(id) => Staging::Update(id),
         Action::Upsert if !request.query.contains_key("onConflict") => Staging::Upsert,
@@ -585,6 +592,11 @@ async fn plan_request(
         request: &info,
     };
     plan_staging(&ctx, c, &body, &mut request.uploads, target).await
+}
+
+/// The error of a batch that ran out of its time.
+fn too_long() -> ApiError {
+    ApiError::bad_request("Batch transaction failed: the batch took too long.")
 }
 
 /// A request of the batch that went through.

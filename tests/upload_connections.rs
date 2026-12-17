@@ -498,3 +498,33 @@ async fn a_hook_that_changes_the_id_gets_the_file_under_its_own() {
     assert_eq!(s.s3.keys(), [key]);
     s.tdb.drop_db().await;
 }
+
+/// A batch's uploads count toward its time limit: one held past it fails the batch, which
+/// writes nothing.
+#[tokio::test]
+async fn a_batch_whose_uploads_outlast_its_time_limit_fails() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let limit = json!({ "batch": { "enabled": true, "maxRequests": 10, "timeout": 1 } });
+    let (status, body) = s.json("PATCH", "/api/settings", &s.token, limit).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let gate = s.s3.hold();
+    let payload = json!({ "requests": [
+        { "method": "POST", "url": "/api/collections/docs/records", "body": { "title": "new" } },
+    ]});
+    let fields = vec![("@jsonPayload", payload.to_string())];
+    let files = vec![("requests.0.file", "a.txt", b"some text".to_vec())];
+    let batch = s.send("POST", "/api/batch".into(), &s.token, fields, files);
+    let (status, body) = tokio::time::timeout(Duration::from_secs(10), batch)
+        .await
+        .expect("the batch outlasted its time limit")
+        .unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("too long"), "{body}");
+    gate.add_permits(1000);
+    let (status, list) = s.json("GET", DOCS, &s.token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["totalItems"], 0, "{list}");
+    s.tdb.drop_db().await;
+}

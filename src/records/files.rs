@@ -749,6 +749,8 @@ impl Drop for HeldFiles {
             return;
         }
         let mut files = std::mem::take(&mut self.files);
+        // (a runtime that is shutting down may cancel the task: the files of a request cut off
+        // by a shutdown can stay, as those it was storing inside its transaction could before)
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move { discard_from(&storage, &mut files, 0).await });
         }
