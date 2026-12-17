@@ -863,6 +863,57 @@ async fn subscriptions_reach_the_streams_instance() {
     tdb.drop_db().await;
 }
 
+/// An OAuth2 redirect that reaches another instance than the popup's realtime client is passed
+/// on to the client's instance.
+#[tokio::test]
+async fn oauth2_redirects_reach_the_streams_instance() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first, _admin, _dir1) = ready_app(&tdb).await;
+    let (_dir2, config2) = temp_config();
+    let second = new_app(&config2, Some(tdb.url.clone()));
+    second.bootstrap().await.unwrap();
+    // (each instance reports in once its listener listens)
+    let pool = tdb.pool();
+    let client = pool.get().await.unwrap();
+    for _ in 0..200 {
+        let live: i64 = client
+            .query_one("SELECT count(*) FROM _slonbase.instances", &[])
+            .await
+            .unwrap()
+            .get(0);
+        if live == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let mut stream = Stream::open(&second).await;
+    subscribe(&second, None, &stream.client_id, &["@oauth2"]).await;
+    let (status, _) = request(
+        &first,
+        "GET",
+        &format!(
+            "/api/oauth2-redirect?state={}&code=the-code",
+            stream.client_id
+        ),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (event, data) = stream.expect().await;
+    assert_eq!(event, "@oauth2");
+    assert_eq!(
+        data,
+        json!({ "state": stream.client_id, "code": "the-code", "error": "" })
+    );
+
+    drop((stream, first, second, client, pool));
+    tdb.drop_db().await;
+}
+
 /// Events are checked and rendered several at a time, but each client gets them in order.
 #[tokio::test]
 async fn keeps_events_in_order() {

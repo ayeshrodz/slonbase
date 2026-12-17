@@ -439,3 +439,72 @@ where
     }
     assert_eq!(links().await, want);
 }
+
+/// The notices that reach an instance from the others, as instances of any version send them:
+/// `counts` drops every cached total, `changed` (and `event:{id}`, which instances before 1.7
+/// sent) only wakes the reader of new events, and one this instance doesn't know is ignored
+/// without stopping it from handling the next.
+#[tokio::test]
+async fn notices_from_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let (status, res) = call(
+        &app,
+        Some(&admin),
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "notes", "fields": [{ "name": "title", "type": "text" }], "listRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    notices_handled(&app, &client).await;
+    let notify = |payload: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .execute("SELECT pg_notify('slonbase', $1)", &[&payload])
+                .await
+                .unwrap();
+        }
+    };
+
+    assert_eq!(total(&app, None, "").await, 0);
+    // (no event for this record: nothing but a notice says the total is stale)
+    client
+        .batch_execute(
+            "BEGIN; SET LOCAL slonbase.realtime = off;
+             INSERT INTO slonbase.notes (id, title) VALUES ('silent000000001', 'n'); COMMIT",
+        )
+        .await
+        .unwrap();
+    for payload in [
+        "changed",
+        "event:1",
+        "",
+        "unknown",
+        "collections:extra",
+        "settingsx",
+        "forward:x",
+        "forward:not-a-number:instance:client",
+        "forwarded:x:1",
+        "ping:x",
+        "ping:someone:not-a-number",
+        "oauth2:not json",
+        "oauth2:{}",
+    ] {
+        notify(payload).await;
+    }
+    notices_handled(&app, &client).await;
+    assert_eq!(total(&app, None, "").await, 0, "served from the cache");
+
+    notify("counts").await;
+    notices_handled(&app, &client).await;
+    assert_eq!(total(&app, None, "").await, 1, "every total dropped");
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}
