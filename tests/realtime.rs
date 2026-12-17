@@ -2395,3 +2395,157 @@ async fn a_collection_called_custom_keeps_its_record_topics() {
     drop(client);
     tdb.drop_db().await;
 }
+
+/// Subscribers checked in several queries each get what their own check says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_subscribers_each_get_what_their_own_check_lets_in() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let items = json!({
+        "name": "items", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "n", "type": "number" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(items)).await;
+    const CLIENTS: usize = 130;
+    let mut streams = Vec::new();
+    for n in 0..CLIENTS {
+        let filter = format!("n = {n} || n = -1");
+        let topic = topic_with_options("items/*", json!({ "query": { "filter": filter } }));
+        let stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &[&topic]).await;
+        streams.push(stream);
+    }
+    let picked = [0, 49, 50, 77, 101, 129];
+    let uri = "/api/collections/items/records";
+    for n in picked {
+        as_admin(&app, &admin, "POST", uri, Some(json!({ "n": n }))).await;
+    }
+    as_admin(&app, &admin, "POST", uri, Some(json!({ "n": -1 }))).await;
+    for (n, stream) in streams.iter_mut().enumerate() {
+        if picked.contains(&n) {
+            assert_eq!(stream.expect().await.1["record"]["n"], n, "client {n}");
+        }
+        assert_eq!(stream.expect().await.1["record"]["n"], -1, "client {n}");
+    }
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
+/// Subscribers of one topic see an event each as their own rules, rights and request allow: a
+/// rendered event is shared only between the subscribers who see the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn subscribers_of_one_topic_each_see_what_they_may() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = json!({
+        "name": "users", "type": "auth", "listRule": "", "viewRule": "id = @request.auth.id",
+        "fields": [{ "name": "note", "type": "text", "hidden": true }],
+    });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [
+            { "name": "title", "type": "text" },
+            { "name": "secret", "type": "text", "hidden": true },
+            { "name": "author", "type": "relation", "collectionId": users["id"] },
+        ],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let gated = json!({
+        "name": "gated", "listRule": "@request.headers.x_pass = 'yes'",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(gated)).await;
+    let (ann, ann_token) = signed_up(&app, &admin, "ann@example.com").await;
+    let (_bob, bob_token) = signed_up(&app, &admin, "bob@example.com").await;
+
+    let posts_topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    let passed = topic_with_options("gated/*", json!({ "headers": { "X-Pass": "yes" } }));
+    let open = async |token: Option<&str>, topics: &[&str]| {
+        let stream = Stream::open(&app).await;
+        let status = subscribe(&app, token, &stream.client_id, topics).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        stream
+    };
+    let mut guest = open(None, &[&posts_topic, &passed]).await;
+    let mut other_guest = open(None, &[&posts_topic, "gated/*"]).await;
+    let mut ann_one = open(Some(&ann_token), &[&posts_topic, "users/*"]).await;
+    let mut ann_two = open(Some(&ann_token), &[&posts_topic, "users/*"]).await;
+    let mut bob = open(Some(&bob_token), &[&posts_topic, "users/*"]).await;
+    let mut boss = open(Some(&admin), &[&posts_topic, "users/*"]).await;
+
+    let body = json!({ "title": "hello", "secret": "s", "author": ann });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    for stream in [&mut guest, &mut other_guest, &mut bob] {
+        let (event, data) = stream.expect().await;
+        assert_eq!(event, posts_topic);
+        assert_eq!(data["record"]["title"], "hello");
+        assert!(data["record"].get("secret").is_none(), "{data}");
+        assert!(data["record"]["expand"]["author"].is_null(), "{data}");
+    }
+    for stream in [&mut ann_one, &mut ann_two] {
+        let (_, data) = stream.expect().await;
+        assert!(data["record"].get("secret").is_none(), "{data}");
+        let author = &data["record"]["expand"]["author"];
+        assert_eq!(author["email"], "ann@example.com", "{data}");
+        assert!(author.get("note").is_none(), "{data}");
+    }
+    let (_, data) = boss.expect().await;
+    assert_eq!(data["record"]["secret"], "s", "{data}");
+    assert_eq!(data["record"]["expand"]["author"]["id"], ann, "{data}");
+
+    // the email of an account goes to itself and to superusers only, a hidden field to
+    // superusers only
+    let uri = format!("/api/collections/users/records/{ann}");
+    as_admin(&app, &admin, "PATCH", &uri, Some(json!({ "note": "n" }))).await;
+    for stream in [&mut ann_one, &mut ann_two] {
+        let (_, data) = stream.expect().await;
+        assert_eq!(data["record"]["email"], "ann@example.com", "{data}");
+        assert!(data["record"].get("note").is_none(), "{data}");
+    }
+    let (_, data) = bob.expect().await;
+    assert_eq!(data["record"]["id"], ann);
+    assert!(data["record"].get("email").is_none(), "{data}");
+    let (_, data) = boss.expect().await;
+    assert_eq!(data["record"]["email"], "ann@example.com", "{data}");
+    assert_eq!(data["record"]["note"], "n", "{data}");
+
+    // a rule reading the request is checked with each subscription's own
+    let body = json!({ "title": "members only" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/gated/records",
+        Some(body),
+    )
+    .await;
+    let (event, data) = guest.expect().await;
+    assert_eq!(
+        (event, &data["record"]["title"]),
+        (passed.clone(), &json!("members only"))
+    );
+    for stream in [
+        &mut guest,
+        &mut other_guest,
+        &mut ann_one,
+        &mut ann_two,
+        &mut bob,
+        &mut boss,
+    ] {
+        stream.expect_none().await;
+    }
+    drop(app);
+    tdb.drop_db().await;
+}
