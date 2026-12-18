@@ -127,6 +127,20 @@ const newStep = (type, taken, config, name, forEach) => {
   return { uid: nextUid++, name: unique, was: name || "", type, forEach: forEach || "", f: formOf(type, config) };
 };
 
+// the errors of the steps (keyed config.steps.<i>...) for the steps in a new order: `order`
+// holds, for each step of the new list, its place in the old one. The errors of a step that is
+// no longer there go.
+function stepErrorsIn(errors, order) {
+  const to = new Map(order.map((from, i) => [from, i]));
+  const next = {};
+  for (const [key, err] of Object.entries(errors)) {
+    const m = key.match(/^config\.steps\.(\d+)((?:\..*)?)$/);
+    if (!m) next[key] = err;
+    else if (to.has(Number(m[1]))) next[`config.steps.${to.get(Number(m[1]))}${m[2]}`] = err;
+  }
+  return next;
+}
+
 // the steps of a job as the form holds them: a job of one type (made before steps) is one step
 function stepsOf(job) {
   if (!job) return [];
@@ -304,13 +318,17 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
         return { ...s, type, name: renamed, forEach: typeOf(type).repeat ? s.forEach : "", f: formOf(type, config) };
       })
     );
-  const move = (i, by) =>
-    setSteps((list) => {
-      const next = [...list];
-      const [s] = next.splice(i, 1);
-      next.splice(i + by, 0, s);
-      return next;
-    });
+  // the errors of a step are keyed by its place (config.steps.<i>...): they move with it
+  const reorder = (order) => {
+    setSteps((list) => order.map((from) => list[from]));
+    setErrors((errs) => stepErrorsIn(errs, order));
+  };
+  const move = (i, by) => {
+    const order = steps.map((_, j) => j);
+    order.splice(i + by, 0, ...order.splice(i, 1));
+    reorder(order);
+  };
+  const remove = (i) => reorder(steps.map((_, j) => j).filter((j) => j !== i));
   const start = (example) => {
     const filled = example.fill({ collection: first, template: (templates[0] && templates[0].id) || "" });
     setName(filled.name);
@@ -429,7 +447,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
               <div class="row tight">
                 <${IconButton} icon="chevronUp" label="Move up" size="sm" disabled=${i === 0} onClick=${() => move(i, -1)} />
                 <${IconButton} icon="chevronDown" label="Move down" size="sm" disabled=${i === steps.length - 1} onClick=${() => move(i, 1)} />
-                <${IconButton} icon="trash" label="Remove step" size="sm" onClick=${() => setSteps((list) => list.filter((x) => x.uid !== s.uid))} />
+                <${IconButton} icon="trash" label="Remove step" size="sm" onClick=${() => remove(i)} />
               </div>
             </div>
             <div class="card-body stack">
