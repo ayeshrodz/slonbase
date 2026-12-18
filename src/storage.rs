@@ -279,7 +279,9 @@ impl Storage {
     }
 
     /// [`Storage::delete_prefix`], except the files whose keys are in `keep`: a record deleted and
-    /// created again with the same id in one transaction keeps the files of the new one.
+    /// created again with the same id in one transaction keeps the files of the new one. On the
+    /// local filesystem, a write still under way (its temporary file) is left to end as it
+    /// does, and the directory goes only if nothing is left in it.
     pub async fn delete_prefix_except(&self, prefix: &str, keep: &[&str]) -> Result<()> {
         check_key(prefix)?;
         match self {
@@ -287,8 +289,11 @@ impl Storage {
                 let result: std::io::Result<()> = async {
                     let mut entries = tokio::fs::read_dir(local.path(prefix)).await?;
                     while let Some(entry) = entries.next_entry().await? {
-                        let key = format!("{prefix}/{}", entry.file_name().to_string_lossy());
-                        if keep.contains(&key.as_str()) {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let key = format!("{prefix}/{name}");
+                        // (a file stored before its write takes the record's lock: that write
+                        // looks for it under the lock, and stores it again if it isn't there)
+                        if keep.contains(&key.as_str()) || name.starts_with(".tmp-") {
                             continue;
                         }
                         if entry.file_type().await?.is_dir() {
@@ -297,6 +302,8 @@ impl Storage {
                             tokio::fs::remove_file(entry.path()).await?;
                         }
                     }
+                    // (fails while something is left in it)
+                    let _ = tokio::fs::remove_dir(local.path(prefix)).await;
                     Ok(())
                 }
                 .await;
@@ -774,6 +781,38 @@ async fn pause_matching(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The removal of a record's files leaves a write that is under way for it alone: its file is
+    /// stored once it ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn removing_a_records_files_leaves_a_write_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let pause = Pause::new("under-way/f.bin");
+        let folder = dir.path().join("c").join("under-way");
+        let put = {
+            let storage = storage.clone();
+            tokio::spawn(async move {
+                storage
+                    .put("c/under-way/f.bin", Bytes::from_static(b"x"))
+                    .await
+            })
+        };
+        for _ in 0..1000 {
+            if pause.reached() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(pause.reached(), 1, "the write was never held");
+        storage
+            .delete_prefix_except("c/under-way", &[])
+            .await
+            .unwrap();
+        pause.gate.add_permits(1);
+        put.await.unwrap().unwrap();
+        assert!(folder.join("f.bin").exists());
+    }
 
     /// Two storages keep their files in the same place when they name the same directory, or the
     /// same bucket at the same endpoint, whatever else differs (credentials, say).

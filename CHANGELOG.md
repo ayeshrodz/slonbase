@@ -153,7 +153,9 @@ changes, listed in its **Upgrading** section.
   for the write. An update the update rule refuses, or a request with an invalid body, still
   stores nothing; a write that fails inside its transaction (a relation that isn't there, a hook
   that refuses it, a batch that is rolled back) now uploads its files and then deletes them,
-  where it uploaded nothing before. A batch's uploads count toward its time limit.
+  where it uploaded nothing before. A batch's uploads count toward its time limit. If the files
+  can't be stored first, the write stores them inside its transaction, as before, and fails there
+  if they still can't be, so its after-error hooks run.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write
