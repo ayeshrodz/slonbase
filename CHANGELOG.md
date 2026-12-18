@@ -153,6 +153,10 @@ changes, listed in its **Upgrading** section.
 - **The installer retries package downloads that fail (#392).** A mirror that answered with a 404
   or was briefly unreachable stopped `install.sh`. It now tries the download twice more, with the
   package lists refreshed in between; other package manager errors still stop it at once.
+- **Removing a rate-limit rule or a login-screen link in the dashboard keeps the other rows'
+  errors on their rows (#393).** After a save refused for a rule or a link, removing one above
+  it moved the rows up but not their errors, so another row was marked. The removed row's
+  errors now go with it.
 - **A collection can't be named after an index (#395).** Tables and indexes share one namespace
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and
