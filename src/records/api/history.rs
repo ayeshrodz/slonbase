@@ -86,7 +86,9 @@ pub async fn history(
     let offset = (page - 1).saturating_mul(per_page);
     // an id can be reused: what it was before its latest delete, or before history was last
     // turned on (a delete while it was off left no entry), is for superusers, and so is what
-    // came before its latest create (a removal in SQL that left no entry, such as a TRUNCATE)
+    // came before its latest create (a removal in SQL that left no entry, such as a TRUNCATE).
+    // An id removed and inserted again with no entry for either (history set off in SQL) can't
+    // be told apart from the record it was: the API docs say so.
     let since = if superuser {
         ""
     } else {

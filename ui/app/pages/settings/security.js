@@ -54,7 +54,7 @@ function RuleTester({ dirty }) {
   }, []);
   return html`<div class="stack tight rule-tester">
     <div class="row wrap top">
-      <${Field} label="Method"><${Select} value=${method} onChange=${setMethod} options=${["GET", "POST", "PATCH", "PUT", "DELETE"]} /></${Field}>
+      <${Field} label="Method"><${Select} value=${method} onChange=${setMethod} options=${["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"]} /></${Field}>
       <${Field} class="grow" label="Path"><${Input} class="mono" value=${path} onInput=${setPath} /></${Field}>
       <${Field} label="Caller"><${Select} value=${audience} onChange=${setAudience} options=${[{ value: "@guest", label: "Guest" }, { value: "@auth", label: "Signed in" }]} /></${Field}>
       <div class="label-pad"><${Button} size="sm" icon="zap" onClick=${run}>Test</${Button}></div>
@@ -127,7 +127,7 @@ export function Security({ s }) {
             <${Select} style="flex:1" aria-label=${`Rule ${i + 1}: audience`} value=${r.audience} onChange=${(v) => setRule(i, { audience: v })} options=${[{ value: "", label: "Everyone" }, { value: "@guest", label: "Guests" }, { value: "@auth", label: "Signed in" }]} />
             <${Input} style="width:110px" type="number" value=${r.maxRequests} onInput=${(v) => setRule(i, { maxRequests: Number(v) })} aria-label=${`Rule ${i + 1}: max requests`} />
             <${Input} style="width:110px" type="number" value=${r.duration} onInput=${(v) => setRule(i, { duration: Number(v) })} aria-label=${`Rule ${i + 1}: per seconds`} />
-            <${IconButton} icon="trash" label="Remove" onClick=${() => s.set("rateLimits.rules", rules.filter((_, j) => j !== i))} />
+            <${IconButton} icon="trash" label="Remove" onClick=${() => s.removeAt("rateLimits.rules", i)} />
           </div>`
         )}
         <div><${Button} size="sm" icon="plus" onClick=${() => s.set("rateLimits.rules", [...rules, { label: "", audience: "", duration: 10, maxRequests: 100 }])}>Add rule</${Button}></div>
