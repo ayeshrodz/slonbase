@@ -27,23 +27,18 @@ pub enum Operation {
     /// `/api/team/me`.
     Session,
     /// What every superuser does for their own account in the superusers collection: signing in,
-    /// OTPs, password resets, ending their sessions.
+    /// OTPs, password resets, ending their sessions (the routes of [`ACCOUNT_ROUTES`] and
+    /// `records/{id}/revoke-tokens`).
     SuperuserAccount,
-    /// The other requests under the superusers collection that every superuser may make, as the
-    /// account actions are matched (truncating or importing it, its definition with a trailing
-    /// slash, or a path to a record after a doubled slash), which no API key may.
-    SuperusersCollection,
     /// Changing a superuser's record: theirs to do, or an owner's.
     UpdateSuperuser { id: String },
     /// Unlinking a superuser's account from an OAuth2 provider: theirs to do, or an owner's.
     UnlinkSuperuser { id: String },
     /// Any other write to the superusers: their records, their impersonation, their collection.
     WriteSuperusers,
-    /// Writes to a collection whose name starts with `_superusers`, held to the superusers' rule.
-    WriteNearSuperusers,
     /// Writes to the accounts' links to OAuth2 providers: a link to a superuser signs in as them.
     WriteOAuth2Links,
-    /// Collections, their records and the other data requests (`/api/collections...`).
+    /// Collections, their records and the other data requests (`/api/collections/...`).
     WriteData,
     /// A batch of record requests (each is checked as it would be on its own, see `batch.rs`).
     Batch,
@@ -129,11 +124,9 @@ pub fn rule_of(op: &Operation) -> Rule {
         Operation::Session => rule(Viewer, AtLeast(Viewer)),
         // a key acts for its superuser, and a read-only key must not take over the account
         Operation::SuperuserAccount => rule(Viewer, AtLeast(Owner)),
-        Operation::SuperusersCollection => rule(Viewer, Never(OutsideItsLimits)),
         Operation::UpdateSuperuser { .. }
         | Operation::UnlinkSuperuser { .. }
         | Operation::WriteSuperusers => rule(Owner, Never(OutsideItsLimits)),
-        Operation::WriteNearSuperusers => rule(Owner, AtLeast(Owner)),
         Operation::WriteOAuth2Links => rule(Owner, Never(OutsideItsLimits)),
         Operation::WriteData
         | Operation::Batch
@@ -164,14 +157,42 @@ fn under_collection(path: &str, name: &str) -> bool {
 
 const SUPERUSERS: &str = crate::collections::model::SUPERUSERS_COLLECTION_NAME;
 
+/// The routes of an account under the superusers collection (what follows
+/// `/api/collections/_superusers/`) that every superuser uses for their own account, whatever
+/// their role, besides `records/{id}/revoke-tokens`.
+const ACCOUNT_ROUTES: &[&str] = &[
+    "auth-methods",
+    "auth-refresh",
+    "auth-with-oauth2",
+    "auth-with-otp",
+    "auth-with-password",
+    "confirm-email-change",
+    "confirm-password-reset",
+    "confirm-verification",
+    "request-email-change",
+    "request-otp",
+    "request-password-reset",
+    "request-verification",
+];
+
+/// Whether `rest`, what follows `/api/collections/_superusers/`, is one of the account's routes:
+/// one of [`ACCOUNT_ROUTES`], or ending a superuser's sessions (the handler allows it for the
+/// superuser themselves, or an owner; it only closes doors, so a key with the owner's role may).
+fn account_route(rest: &str) -> bool {
+    ACCOUNT_ROUTES.contains(&rest)
+        || rest
+            .strip_prefix("records/")
+            .and_then(|r| r.strip_suffix("/revoke-tokens"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 impl Operation {
     /// The operation of a request: `path` is the path as the handlers read it (see
     /// [`crate::roles::canonical_path`]).
     ///
     /// The first check below that matches decides, so their order is significant: it keeps each
-    /// superuser account action from being taken for a session request or a write to the
-    /// superusers, key management from being taken for a data write, and the superusers
-    /// collection from being taken for one whose name only starts with `_superusers`.
+    /// superuser account action from being taken for a write to the superusers, and key
+    /// management from being taken for a data write.
     pub fn of(method: &Method, path: &str) -> Self {
         if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             let backup_file = path.starts_with("/api/backups/")
@@ -185,26 +206,11 @@ impl Operation {
                 Self::Read
             };
         }
-        if let Some(rest) = after_collection(path, SUPERUSERS).and_then(|r| r.strip_prefix('/')) {
-            // signing in and the like (ending one's sessions too: the handler allows it for
-            // the superuser themselves, or an owner)
-            let account = (!rest.starts_with("records") || rest.ends_with("/revoke-tokens"))
-                && !rest.starts_with("impersonate");
-            if account {
-                // (what follows any slashes: `//records/{id}` is a write to a superuser's record;
-                // ending a superuser's sessions only closes doors, so a key may do it)
-                let rest = rest.trim_start_matches('/');
-                let collection = rest.is_empty()
-                    || (rest.starts_with("records") && !rest.ends_with("/revoke-tokens"))
-                    || rest.starts_with("impersonate")
-                    || rest.starts_with("truncate")
-                    || rest.starts_with("import");
-                return if collection {
-                    Self::SuperusersCollection
-                } else {
-                    Self::SuperuserAccount
-                };
-            }
+        if after_collection(path, SUPERUSERS)
+            .and_then(|r| r.strip_prefix('/'))
+            .is_some_and(account_route)
+        {
+            return Self::SuperuserAccount;
         }
         if path == "/api/realtime" || path == "/api/files/token" || path == "/api/team/me" {
             return Self::Session;
@@ -218,8 +224,8 @@ impl Operation {
         if path == "/api/team/keys" || path.starts_with("/api/team/keys/") {
             return Self::ManageKeys;
         }
-        if path.starts_with("/api/collections")
-            && after_collection(path, SUPERUSERS).is_none()
+        if (path == "/api/collections" || path.starts_with("/api/collections/"))
+            && !under_collection(path, SUPERUSERS)
             && !path.contains("/impersonate/")
         {
             return Self::WriteData;
@@ -269,9 +275,6 @@ impl Operation {
                 return Self::UnlinkSuperuser { id: id.into() };
             }
             return Self::WriteSuperusers;
-        }
-        if after_collection(path, SUPERUSERS).is_some() {
-            return Self::WriteNearSuperusers;
         }
         Self::Administer
     }
@@ -380,7 +383,7 @@ mod tests {
             (
                 Method::DELETE,
                 "/api/collections/_superusers/truncate",
-                Operation::SuperusersCollection,
+                Operation::WriteSuperusers,
             ),
             (
                 Method::PATCH,
@@ -405,7 +408,7 @@ mod tests {
             (
                 Method::POST,
                 "/api/collections/_superusersx/records",
-                Operation::WriteNearSuperusers,
+                Operation::WriteData,
             ),
             (
                 Method::POST,
@@ -449,6 +452,76 @@ mod tests {
             (Method::POST, "/api/custom", Operation::Administer),
         ] {
             assert_eq!(op(method.clone(), path), want, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn only_the_account_routes_are_open_to_every_superuser() {
+        for path in [
+            "auth-with-password",
+            "auth-refresh",
+            "request-otp",
+            "confirm-email-change",
+            "records/me/revoke-tokens",
+        ] {
+            let path = format!("/api/collections/_superusers/{path}");
+            assert_eq!(
+                op(Method::POST, &path),
+                Operation::SuperuserAccount,
+                "{path}"
+            );
+        }
+        for path in [
+            "",
+            "truncate",
+            "import",
+            "refresh",
+            "anything",
+            "x/revoke-tokens",
+            "auth-with-password/",
+            "auth-with-password/x",
+            "records/revoke-tokens",
+            "/records/me/revoke-tokens",
+            "records/me/x/revoke-tokens",
+        ] {
+            let path = format!("/api/collections/_superusers/{path}");
+            let op = op(Method::POST, &path);
+            assert_eq!(
+                decide(&op, person("me", Role::Admin)),
+                Err(Refusal::Role(Role::Admin)),
+                "{path}"
+            );
+            assert_eq!(
+                decide(&op, key(Role::Owner)),
+                Err(Refusal::Key(KeyRefusal::OutsideItsLimits)),
+                "{path}"
+            );
+        }
+        // unlinking a provider whose name ends the path like the account route does
+        assert_eq!(
+            op(
+                Method::DELETE,
+                "/api/collections/_superusers/records/me/external-auths/revoke-tokens"
+            ),
+            Operation::UnlinkSuperuser { id: "me".into() }
+        );
+    }
+
+    #[test]
+    fn a_collection_named_like_the_superusers_is_data() {
+        for path in [
+            "/api/collections/_superusersx",
+            "/api/collections/_superusersx/records",
+        ] {
+            assert_eq!(op(Method::POST, path), Operation::WriteData, "{path}");
+        }
+    }
+
+    #[test]
+    fn data_writes_are_under_the_collections_path() {
+        assert_eq!(op(Method::POST, "/api/collections"), Operation::WriteData);
+        for path in ["/api/collectionsx", "/api/collections-export/records"] {
+            assert_eq!(op(Method::POST, path), Operation::Administer, "{path}");
         }
     }
 

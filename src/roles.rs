@@ -1739,6 +1739,12 @@ mod tests {
             Key::Denied,
         ),
         (
+            "POST",
+            "/api/collections/{collection}/refresh",
+            "_superusers",
+            Key::Denied,
+        ),
+        (
             "PATCH",
             "/api/collections/{collection}",
             "_superusers",
