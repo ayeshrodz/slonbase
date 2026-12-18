@@ -170,23 +170,24 @@ impl Topic {
                 continue;
             }
             let options: Value = serde_json::from_str(&value).ok()?;
-            let to_map = |v: Option<&Value>| -> HashMap<String, String> {
+            // (in the order the subscription gives them)
+            let pairs = |v: Option<&Value>| -> Vec<(String, String)> {
                 v.and_then(Value::as_object)
-                    .map(|m| {
-                        m.iter()
-                            .map(|(k, v)| {
-                                let v = match v {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                (k.clone(), v)
-                            })
-                            .collect()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        (k.clone(), v)
                     })
-                    .unwrap_or_default()
+                    .collect()
             };
-            query = to_map(options.get("query"));
-            headers = to_map(options.get("headers"))
+            query = pairs(options.get("query")).into_iter().collect();
+            // two names that normalize alike (`X-Pass` and `x_pass`) always leave the last one,
+            // so that equal subscriptions have equal headers
+            headers = pairs(options.get("headers"))
                 .into_iter()
                 .map(|(k, v)| (k.to_ascii_lowercase().replace('-', "_"), v))
                 .collect();
@@ -2624,6 +2625,17 @@ mod tests {
         assert_eq!(t.query.get("filter").map(String::as_str), Some("a = 1"));
         assert_eq!(t.query.get("n").map(String::as_str), Some("5"));
         assert_eq!(t.headers.get("x_test").map(String::as_str), Some("y"));
+
+        // names that normalize alike leave the last one, whatever the parse
+        let raw = format!(
+            "posts/*?options={}",
+            form_urlencoded::byte_serialize(br#"{"headers":{"X-Pass":"a","x_pass":"b"}}"#)
+                .collect::<String>()
+        );
+        for _ in 0..50 {
+            let t = Topic::parse(&raw).unwrap();
+            assert_eq!(t.headers.get("x_pass").map(String::as_str), Some("b"));
+        }
 
         for bad in ["", "/x", "posts/", "posts/a/b", "posts?options=notjson"] {
             assert!(Topic::parse(bad).is_none(), "{bad}");
