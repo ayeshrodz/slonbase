@@ -376,13 +376,9 @@ async fn a_failed_batch_removes_the_files_stored_for_requests_it_did_not_reach()
     s.tdb.drop_db().await;
 }
 
-/// A file stored before its write in a storage the settings replace meanwhile is stored by the
-/// write in the new one, and removed from the old one.
-#[tokio::test]
-async fn a_storage_replaced_during_the_upload_gets_the_file() {
-    let Some(s) = setup(4, Default::default()).await else {
-        return;
-    };
+/// Holds a create's upload, applies `settings` while it is held, lets it go, and returns the
+/// record and the path of its file in storage.
+async fn create_while_settings_change(s: &Setup, settings: Value) -> (Value, String) {
     let gate = s.s3.hold();
     let write = s.send(
         "POST",
@@ -392,28 +388,79 @@ async fn a_storage_replaced_during_the_upload_gets_the_file() {
         vec![("file", "a.txt", b"some text".to_vec())],
     );
     assert!(s.s3.arrived(1).await, "the upload never started");
-    let (status, body) = s
-        .json(
-            "PATCH",
-            "/api/settings",
-            &s.token,
-            json!({ "s3": { "enabled": false } }),
-        )
-        .await;
+    let (status, body) = s.json("PATCH", "/api/settings", &s.token, settings).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     gate.add_permits(1000);
     let (status, body) = write.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
-    let uri = format!(
-        "/api/files/{}/{}/{}",
+    let path = format!(
+        "{}/{}/{}",
         body["collectionId"].as_str().unwrap(),
         body["id"].as_str().unwrap(),
         body["file"].as_str().unwrap()
     );
-    let (status, _, served) = raw_request(&s.app, "GET", &uri, &[], vec![]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(served, b"some text");
+    (body, path)
+}
+
+/// The file at `path`, as the API serves it.
+async fn served(s: &Setup, path: &str) -> (StatusCode, Vec<u8>) {
+    let (status, _, served) =
+        raw_request(&s.app, "GET", &format!("/api/files/{path}"), &[], vec![]).await;
+    (status, served)
+}
+
+/// A file stored before its write in a storage the settings replace meanwhile is stored by the
+/// write in the new one, and removed from the old one.
+#[tokio::test]
+async fn a_storage_replaced_during_the_upload_gets_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let (_, path) = create_while_settings_change(&s, json!({ "s3": { "enabled": false } })).await;
+    assert_eq!(
+        served(&s, &path).await,
+        (StatusCode::OK, b"some text".to_vec())
+    );
     assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
+    s.tdb.drop_db().await;
+}
+
+/// Settings that make a new storage for the same bucket (downloads now presigned) while a file is
+/// stored before its write keep it: the write takes it as it is.
+#[tokio::test]
+async fn a_storage_remade_for_the_same_bucket_keeps_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let settings = json!({ "s3": { "presignedDownloads": true } });
+    let (_, path) = create_while_settings_change(&s, settings).await;
+    assert_eq!(
+        s.s3.keys(),
+        std::slice::from_ref(&path),
+        "the file the record names is gone"
+    );
+    assert_eq!(s.s3.puts(), 1, "the file was uploaded again");
+    s.tdb.drop_db().await;
+}
+
+/// So do new credentials for the same bucket.
+#[tokio::test]
+async fn new_credentials_for_the_same_bucket_keep_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let settings = json!({ "s3": { "accessKey": "other-key", "secret": "other-secret" } });
+    let (_, path) = create_while_settings_change(&s, settings).await;
+    assert_eq!(
+        s.s3.keys(),
+        std::slice::from_ref(&path),
+        "the file the record names is gone"
+    );
+    assert_eq!(
+        served(&s, &path).await,
+        (StatusCode::OK, b"some text".to_vec())
+    );
+    assert_eq!(s.s3.puts(), 1, "the file was uploaded again");
     s.tdb.drop_db().await;
 }
 

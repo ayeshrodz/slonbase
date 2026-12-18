@@ -112,6 +112,21 @@ impl Storage {
         }
     }
 
+    /// Whether `other` keeps its files in the same place: the same directory, or the same bucket
+    /// at the same endpoint. The settings make a new storage for any change of the S3 settings
+    /// (credentials, `presignedDownloads`...), which may still name the same files.
+    pub fn same_place(&self, other: &Storage) -> bool {
+        let endpoint = |e: &str| e.trim_end_matches('/').to_ascii_lowercase();
+        match (self, other) {
+            (Self::Local(a), Self::Local(b)) => a.root == b.root,
+            (Self::S3(a), Self::S3(b)) => {
+                let (a, b) = (a.config(), b.config());
+                a.bucket == b.bucket && endpoint(&a.endpoint) == endpoint(&b.endpoint)
+            }
+            _ => false,
+        }
+    }
+
     /// The S3 client, when files are in S3.
     pub fn s3_client(&self) -> Option<&s3::Client> {
         match self {
@@ -759,6 +774,29 @@ async fn pause_matching(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two storages keep their files in the same place when they name the same directory, or the
+    /// same bucket at the same endpoint, whatever else differs (credentials, say).
+    #[test]
+    fn the_same_place_is_the_same_directory_or_bucket() {
+        let s3 = |endpoint: &str, bucket: &str, secret: &str| {
+            Storage::s3(s3::Config {
+                endpoint: endpoint.into(),
+                bucket: bucket.into(),
+                region: "us-east-1".into(),
+                access_key: "key".into(),
+                secret: secret.into(),
+                force_path_style: true,
+            })
+        };
+        let a = s3("https://s3.example.com", "files", "one");
+        assert!(a.same_place(&s3("https://S3.example.com/", "files", "two")));
+        assert!(!a.same_place(&s3("https://s3.example.com", "other", "one")));
+        assert!(!a.same_place(&s3("https://s3.example.org", "files", "one")));
+        assert!(Storage::local("/a").same_place(&Storage::local("/a")));
+        assert!(!Storage::local("/a").same_place(&Storage::local("/b")));
+        assert!(!Storage::local("/a").same_place(&a));
+    }
 
     /// A pause named with `/` holds a path written with `\` (Windows), and not another one.
     #[tokio::test]

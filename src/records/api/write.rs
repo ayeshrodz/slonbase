@@ -195,23 +195,45 @@ impl FileEffects {
     }
 
     /// Takes the files stored before the transaction that `plan` saves: they become the write's
-    /// own. A file of the plan that was named but not stored then, or stored in a storage the
-    /// settings have replaced since, is stored by the write (in `storage`, the current one; the
-    /// copy in the old one is left to be removed with the files no write used).
+    /// own, kept through `storage` (the current one). A file of the plan that was named but not
+    /// stored then, or stored somewhere else than `storage` keeps its files (the settings moved
+    /// the files to another bucket or to the disk since), is stored by the write; the copy in
+    /// the old place is left to be removed with the files no write used.
     fn claim_staged(&mut self, plan: &mut files::FilePlan, storage: &Arc<crate::storage::Storage>) {
         for file in plan.new.iter_mut().filter(|f| f.staged.is_some()) {
+            // (the same place, also when the settings made a new storage for it: new
+            // credentials, say)
             let found = self.staged.iter().position(|s| {
-                s.key == file.key && s.storage.as_ref().is_some_and(|s| Arc::ptr_eq(s, storage))
+                s.key == file.key && s.storage.as_ref().is_some_and(|s| s.same_place(storage))
             });
             match found {
                 Some(index) => {
-                    let staged = self.staged.swap_remove(index);
+                    let mut staged = self.staged.swap_remove(index);
+                    staged.storage = Some(storage.clone());
                     file.storage = staged.storage.clone();
                     self.written.push(staged);
                 }
                 None => file.staged = None,
             }
         }
+    }
+
+    /// The staged files no write used, less any whose key a write stored again in the same place
+    /// (removing those would remove the file the record names).
+    fn unused_staged(&self) -> Vec<&files::NewFile> {
+        let same_place = |a: &files::NewFile, b: &files::NewFile| match (&a.storage, &b.storage) {
+            (Some(a), Some(b)) => a.same_place(b),
+            _ => false,
+        };
+        self.staged
+            .iter()
+            .filter(|s| {
+                !self
+                    .written
+                    .iter()
+                    .any(|w| w.key == s.key && same_place(w, s))
+            })
+            .collect()
     }
 
     /// Adds what `other` holds (a call whose writes were kept).
@@ -240,8 +262,11 @@ impl FileEffects {
                 Err(err)
             }
             Ok(value) => {
-                // (stored for a write that didn't use them: a hook changed the record's id)
-                files::discard(core, &self.staged).await;
+                // (stored for a write that didn't use them: a hook changed the record's id, or
+                // the settings moved the files elsewhere meanwhile)
+                for file in self.unused_staged() {
+                    files::discard(core, std::slice::from_ref(file)).await;
+                }
                 if !self.deleted_records.is_empty() {
                     // (cascades deleted in bulk report no change)
                     deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
