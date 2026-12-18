@@ -766,3 +766,55 @@ async fn an_omitted_reader_of_views_the_import_changes_is_made_again_last() {
     );
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_collection_cant_take_an_index_name() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let go = |method: &'static str, uri: &'static str, body: Value| {
+        let (app, auth) = (app.clone(), auth.clone());
+        async move {
+            request(
+                &app,
+                method,
+                uri,
+                &[("authorization", auth.as_str())],
+                Some(body),
+            )
+            .await
+        }
+    };
+    let posts = json!({
+        "name": "posts",
+        "fields": [{ "name": "title", "type": "text" }],
+        "indexes": ["CREATE INDEX idx_title ON posts (title)"],
+    });
+    let (status, res) = go("POST", "/api/collections", posts).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, notes) = go("POST", "/api/collections", json!({ "name": "notes" })).await;
+    assert_eq!(status, StatusCode::OK, "{notes}");
+
+    // indexes and tables share a namespace in PostgreSQL: refused before the database is asked
+    let (status, res) = go("POST", "/api/collections", json!({ "name": "IDX_TITLE" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["name"].is_object(), "{res}");
+    let (status, res) = go(
+        "PATCH",
+        "/api/collections/notes",
+        json!({ "name": "idx_title" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["name"].is_object(), "{res}");
+    let import = json!({
+        "collections": [{ "name": "idx_title", "type": "base", "fields": [] }],
+        "deleteMissing": false,
+    });
+    let (status, res) = go("PUT", "/api/collections/import", import).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["collections"]["0"]["name"].is_object(), "{res}");
+    tdb.drop_db().await;
+}

@@ -157,6 +157,10 @@ changes, listed in its **Upgrading** section.
   errors on their rows (#393).** After a save refused for a rule or a link, removing one above
   it moved the rows up but not their errors, so another row was marked. The removed row's
   errors now go with it.
+- **A collection can't be named after an index (#395).** Tables and indexes share one namespace
+  in PostgreSQL, but a new or renamed collection was only checked against the other collections
+  and exclude constraints, so naming it after another collection's index passed validation and
+  failed in the database. It is now refused on `name`, also in an import or a migration.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write
