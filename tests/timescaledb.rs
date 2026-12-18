@@ -93,6 +93,21 @@ async fn maintain(app: &Arc<App>, id: &str) {
         .unwrap();
 }
 
+/// Whether the database has TimescaleDB installed.
+async fn has_timescaledb(tdb: &TestDb) -> bool {
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
 /// Whether the build compresses (the community edition does, the Apache-2 one doesn't).
 async fn compresses(app: &Arc<App>, token: &str) -> bool {
     let (status, res) = call(app, token, "GET", "/api/collections/meta/time-series", None).await;
@@ -410,7 +425,16 @@ async fn a_hypertable_is_restored_on_a_fresh_database() {
     };
 
     // a database without TimescaleDB says what it needs, and is left as it was
-    if let Some(plain) = TestDb::create().await {
+    // (a server whose template1 has TimescaleDB gives every new database it: nothing to refuse)
+    let plain = match TestDb::create().await {
+        Some(plain) if !has_timescaledb(&plain).await => Some(plain),
+        Some(plain) => {
+            plain.drop_db().await;
+            None
+        }
+        None => None,
+    };
+    if let Some(plain) = plain {
         let (other, other_token, _other_dir) = ready_app(&plain).await;
         let (status, res) = upload(&other, &other_token).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
@@ -566,6 +590,40 @@ async fn what_is_refused() {
     };
     let (app, token, _dir) = ready_app(&tdb).await;
     let create = "/api/collections";
+    // TimescaleDB changes no field of a unique index in a compressed chunk: a compressed series
+    // takes none, partial and expression ones included
+    for index in [
+        "CREATE UNIQUE INDEX u ON uniq (at, note) WHERE value > 0",
+        "CREATE UNIQUE INDEX u ON uniq (at, lower(note))",
+        "CREATE UNIQUE INDEX u ON uniq (at, note)",
+    ] {
+        let mut body = readings();
+        body["name"] = json!("uniq");
+        body["timeSeries"]["compressAfterDays"] = json!(7);
+        body["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "name": "note", "type": "text" }));
+        body["indexes"] = json!([index]);
+        let res = refused(&app, &token, "POST", create, body.clone()).await;
+        assert!(res["data"]["indexes"]["0"].is_object(), "{index}: {res}");
+        // nor is one with such an index made compressed
+        body["timeSeries"]["compressAfterDays"] = json!(0);
+        let made = ok(&app, &token, "POST", create, body).await;
+        let mut options = made["timeSeries"].clone();
+        options["compressAfterDays"] = json!(7);
+        let res = refused(
+            &app,
+            &token,
+            "PATCH",
+            "/api/collections/uniq",
+            json!({ "timeSeries": options }),
+        )
+        .await;
+        assert!(res["data"]["indexes"]["0"].is_object(), "{index}: {res}");
+        let (status, _) = call(&app, &token, "DELETE", "/api/collections/uniq", None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
     // compression is TimescaleDB's
     let mut body = readings();
     body["timeSeries"]["engine"] = json!("native");
@@ -864,5 +922,75 @@ async fn a_chunk_that_fails_to_compress_holds_up_no_other() {
     holder.batch_execute("ROLLBACK").await.unwrap();
     maintain(&app, &id).await;
     assert_eq!(chunks(&app, "readings").await.1, due);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_truncate_takes_any_number_of_compressed_records() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    // TimescaleDB decompresses at most 100,000 rows a transaction by default: here 10, so that
+    // a few records go over it
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET timescaledb.max_tuples_decompressed_per_dml_transaction = 10",
+            tdb.name
+        ))
+        .await
+        .unwrap();
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let Some(id) = compressed_days(&app, &token, 5).await else {
+        tdb.drop_db().await;
+        return;
+    };
+    let core = app.core().unwrap();
+    let fill = async || {
+        core.db()
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO slonbase.readings (id, at)
+                 SELECT 'f' || lpad(g::text, 14, '0'), now() - interval '3 days' + g * interval '1 second'
+                 FROM generate_series(1, 30) g",
+                &[],
+            )
+            .await
+            .unwrap();
+        maintain(&app, &id).await;
+        assert!(chunks(&app, "readings").await.1 > 0);
+        let rows = query_i64(&app, "SELECT count(*) FROM slonbase.readings").await;
+        assert!(rows > 10, "{rows}");
+    };
+    // in one statement
+    fill().await;
+    let truncate = "/api/collections/readings/truncate";
+    let (status, res) = call(&app, &token, "DELETE", truncate, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        query_i64(&app, "SELECT count(*) FROM slonbase.readings").await,
+        0
+    );
+
+    // and record by record, which a delete hook asks for (another instance, with the hook)
+    fill().await;
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_delete
+        .add(&["readings"], |e, next| async move { next.run(e).await });
+    let (_dir2, config2) = temp_config();
+    let hooked = new_app_with(&config2, Some(tdb.url.clone()), ext);
+    hooked.bootstrap().await.unwrap();
+    let (status, res) = call(&hooked, &token, "DELETE", truncate, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        query_i64(&app, "SELECT count(*) FROM slonbase.readings").await,
+        0
+    );
     tdb.drop_db().await;
 }

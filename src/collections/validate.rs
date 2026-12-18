@@ -1040,6 +1040,16 @@ fn validate_time_series(
                 ),
             );
         }
+        // TimescaleDB writes no column of a unique index in a compressed chunk, and an update
+        // of a record writes all its fields
+        if options.compress_after_days > 0 && Index::parse(raw).is_ok_and(|index| index.unique) {
+            errors.invalid(
+                format!("indexes.{i}"),
+                "A compressed time series takes no unique index: TimescaleDB can't change its \
+                 records' fields in a compressed chunk. Drop the index, or set \
+                 compressAfterDays to 0.",
+            );
+        }
     }
 }
 

@@ -243,6 +243,30 @@ pub async fn unsupported(
     })
 }
 
+/// Lifts TimescaleDB's limit on the rows one transaction decompresses (100,000 by default)
+/// until the caller's transaction ends, for a write that may go over every compressed row of
+/// `c`, such as deleting them all. Nothing to do unless the table is compressed.
+pub async fn lift_decompression_limit(
+    tx: &Transaction<'_>,
+    c: &Collection,
+) -> Result<(), tokio_postgres::Error> {
+    if compressed(c) {
+        tx.execute(
+            "SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)",
+            &[],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Whether `c` is a time series that TimescaleDB compresses.
+fn compressed(c: &Collection) -> bool {
+    c.time_series
+        .as_ref()
+        .is_some_and(|o| o.engine == Engine::Timescaledb && o.compress_after_days > 0)
+}
+
 /// TimescaleDB locks no row of a compressed batch (`FOR UPDATE` fails), but it writes them: when
 /// the rows `where_sql` selects from the table (as `alias`) can't be locked, an update that
 /// changes nothing takes them out of their batches, and locks them (of a column no unique index
@@ -257,11 +281,7 @@ pub async fn unpack(
     where_sql: &str,
     params: &Params,
 ) -> Result<(), tokio_postgres::Error> {
-    let compressed = c
-        .time_series
-        .as_ref()
-        .is_some_and(|o| o.engine == Engine::Timescaledb && o.compress_after_days > 0);
-    if !compressed {
+    if !compressed(c) {
         return Ok(());
     }
     let none = Params::default();
