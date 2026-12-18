@@ -54,7 +54,7 @@ function RuleTester({ dirty }) {
   }, []);
   return html`<div class="stack tight rule-tester">
     <div class="row wrap top">
-      <${Field} label="Method"><${Select} value=${method} onChange=${setMethod} options=${["GET", "POST", "PATCH", "PUT", "DELETE"]} /></${Field}>
+      <${Field} label="Method"><${Select} value=${method} onChange=${setMethod} options=${["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"]} /></${Field}>
       <${Field} class="grow" label="Path"><${Input} class="mono" value=${path} onInput=${setPath} /></${Field}>
       <${Field} label="Caller"><${Select} value=${audience} onChange=${setAudience} options=${[{ value: "@guest", label: "Guest" }, { value: "@auth", label: "Signed in" }]} /></${Field}>
       <div class="label-pad"><${Button} size="sm" icon="zap" onClick=${run}>Test</${Button}></div>
