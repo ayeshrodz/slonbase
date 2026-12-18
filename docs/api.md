@@ -352,6 +352,11 @@ newest first:
   account's email included, by its current `emailVisibility`), and not which superuser or key
   made a change. They can't read it where a record view or enrich hook could change what a read
   shows.
+- An insert in SQL that runs no history trigger (with `slonbase.history` set to `off`, or the
+  trigger disabled) leaves no create either. When a record is removed and its id inserted again
+  so that neither leaves an entry, nothing tells the two records apart, and others also see the
+  earlier record's history. Only someone with direct access to the database can do that: keep
+  the history trigger on when you write records in SQL.
 - Renaming a field renames it in the history too, and removing one removes what it held.
   Deleting the collection deletes its history. Backups include it.
 

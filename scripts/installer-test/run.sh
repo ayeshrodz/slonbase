@@ -3,7 +3,8 @@
 #
 #   A. the package can't be installed: nothing is created in PostgreSQL;
 #   B. setup fails after the role exists: a rerun reuses the role and its saved password;
-#   C. a rerun on an installed system only upgrades the package and keeps the configuration;
+#   C. a rerun on an installed system only upgrades the package and keeps the configuration, and
+#      a package download that fails is retried (other failures aren't);
 #   on dnf, a system without PostgreSQL gets the server through the package's recommendation, with
 #   its data folder set up; on a system whose PostgreSQL is older than 15, nothing is installed;
 #   and the installed service starts and answers /api/health, as the slonbase user.
@@ -135,6 +136,9 @@ if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&
     kill "$watcher" 2>/dev/null; cat /tmp/b1.log; fail "setup with an invalid email succeeded"
 fi
 kill "$watcher" 2>/dev/null || true
+# an installer that stopped before it got to PostgreSQL (a failed download, say) left no state file
+[ -f /var/lib/slonbase-install/install.env ] \
+    || { cat /tmp/b1.log; fail "the installer failed before it saved the role's password"; }
 # the generated role password is saved privately in the state file; it must not be on a command line
 pw=$(sed -n 's/^DB_PASSWORD=//p' /var/lib/slonbase-install/install.env)
 [ -n "$pw" ] || fail "no saved role password to look for"
@@ -188,6 +192,60 @@ for f in LICENSE NOTICE THIRD-PARTY-LICENSES.md; do
 done
 serve_check
 echo "ok: upgraded, configuration kept, data still there"
+
+# a package manager that fails the first $1 installs with the message in $2, then is the real one
+stub_pm() {
+    mkdir -p /tmp/stub
+    for pm in apt-get dnf; do
+        real=$(command -v "$pm") || continue
+        cat >"/tmp/stub/$pm" <<STUB
+#!/bin/sh
+case " \$* " in
+    *" install "*)
+        echo "\$*" >>/tmp/stub/calls
+        if [ "\$(wc -l </tmp/stub/calls)" -le $1 ]; then
+            echo "$2" >&2
+            exit 100
+        fi
+        ;;
+esac
+exec $real "\$@"
+STUB
+        chmod 755 "/tmp/stub/$pm"
+    done
+    printf '#!/bin/sh\n' >/tmp/stub/sleep
+    chmod 755 /tmp/stub/sleep
+    : >/tmp/stub/calls
+}
+if command -v apt-get >/dev/null 2>&1; then
+    download_error='E: Failed to fetch http://mirror.invalid/a.deb  404  Not Found'
+else
+    download_error='Error: Error downloading packages:'
+fi
+
+step "C2. a package download that fails once is tried again"
+stub_pm 1 "$download_error"
+PATH="/tmp/stub:$PATH" SLONBASE_PACKAGE="$V2" installer >/tmp/c2.log 2>&1 || { cat /tmp/c2.log; fail "one failed download stopped the installer"; }
+grep -q "trying again" /tmp/c2.log || { cat /tmp/c2.log; fail "the retry wasn't announced"; }
+echo "ok: retried"
+
+step "C3. a download that keeps failing stops the installer with the package manager's error"
+stub_pm 99 "$download_error"
+if PATH="/tmp/stub:$PATH" SLONBASE_PACKAGE="$V2" installer >/tmp/c3.log 2>&1; then
+    cat /tmp/c3.log; fail "the installer succeeded without downloading"
+fi
+[ "$(wc -l </tmp/stub/calls)" -eq 3 ] || { cat /tmp/c3.log; fail "expected three attempts"; }
+grep -qF "$download_error" /tmp/c3.log || { cat /tmp/c3.log; fail "the package manager's error wasn't shown"; }
+echo "ok: three attempts, then stopped"
+
+step "C4. a failure that isn't a download isn't retried"
+stub_pm 99 'some dependency problem'
+if PATH="/tmp/stub:$PATH" SLONBASE_PACKAGE="$V2" installer >/tmp/c4.log 2>&1; then
+    cat /tmp/c4.log; fail "the installer succeeded although the package manager failed"
+fi
+[ "$(wc -l </tmp/stub/calls)" -eq 1 ] || { cat /tmp/c4.log; fail "a failure that isn't a download was retried"; }
+grep -q 'some dependency problem' /tmp/c4.log || { cat /tmp/c4.log; fail "the package manager's error wasn't shown"; }
+echo "ok: one attempt"
 
 step "D. the post-install script leaves a symlinked configuration alone"
 [ "$(stat -c %a /etc/slonbase/config.toml)" = 600 ] || fail "the configuration isn't mode 0600"
