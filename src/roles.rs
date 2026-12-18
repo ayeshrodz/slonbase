@@ -1454,7 +1454,7 @@ mod tests {
             ("POST", "/api/files/token") => Some((
                 "via_key",
                 include_str!("guard.rs"),
-                r#"request.uri().path() == "/api/files/token""#,
+                r#"path.strip_suffix('/').unwrap_or(&path) == "/api/files/token""#,
             )),
             ("PATCH" | "DELETE", "/api/collections/{collection}")
             | ("DELETE", "/api/collections/{collection}/truncate")

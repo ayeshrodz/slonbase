@@ -63,6 +63,13 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **Dashboard roles are matched to request paths more exactly.** A write under the superusers
+  collection that isn't one of an account's own routes (signing in, OTPs, password resets,
+  verification, email changes, ending sessions) now needs the owner's role, as other writes to
+  the superusers do; truncating or importing that collection was refused only by its handler. A
+  path that starts with `/api/collections` but not `/api/collections/`, as a route added by an
+  extension might, is no longer taken for a data request, so writes to it need the admin role.
+  API keys can't make file tokens under any spelling of the path.
 - **`geoDistance()` of a missing place is null (#342).** A coordinate that is null, because a
   relation is empty or a view's outer join found no row, used to count as 20015 km away, so a
   filter or rule such as `geoDistance(venue.location.lon, venue.location.lat, 23.32, 42.69) > 10`

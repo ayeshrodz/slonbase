@@ -791,9 +791,9 @@ GET,HEAD,OPTIONS /api/files/%5Fsuperusers/x/f.txt  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/%5Fsuperusers/x/f.txt  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/files/%5Fsuperusers/x/f.txt/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/%5Fsuperusers/x/f.txt/  role role ok ok role role ok ok
-GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/files/%74oken  ok ok ok ok ok ok ok ok
-GET,HEAD,OPTIONS /api/files/%74oken/  ok ok ok ok ok ok ok ok
-POST,PUT,PATCH,DELETE /api/files/%74oken/  role role ok ok role role ok ok
+GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/files/%74oken  ok ok ok ok token token token token
+GET,HEAD,OPTIONS /api/files/%74oken/  ok ok ok ok token token token token
+POST,PUT,PATCH,DELETE /api/files/%74oken/  role role ok ok token token token token
 GET,HEAD,OPTIONS /api/files/_externalAuths/x/f.txt  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/_externalAuths/x/f.txt  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/files/_externalAuths/x/f.txt/  ok ok ok ok ok ok ok ok
@@ -807,8 +807,8 @@ POST,PUT,PATCH,DELETE /api/files/posts/x/f.txt  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/files/posts/x/f.txt/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/posts/x/f.txt/  role role ok ok role role ok ok
 GET,HEAD,OPTIONS,POST,PUT,PATCH,DELETE /api/files/token  ok ok ok ok token token token token
-GET,HEAD,OPTIONS /api/files/token/  ok ok ok ok ok ok ok ok
-POST,PUT,PATCH,DELETE /api/files/token/  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /api/files/token/  ok ok ok ok token token token token
+POST,PUT,PATCH,DELETE /api/files/token/  role role ok ok token token token token
 GET,HEAD,OPTIONS /api/files/token/x  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/files/token/x  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/files/token/x/  ok ok ok ok ok ok ok ok
