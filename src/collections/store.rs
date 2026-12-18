@@ -683,14 +683,72 @@ pub(crate) async fn drop_views(
 }
 
 /// Whether the query of `view` names the collection `name` (looked for in its text, so a
-/// column of that name counts too).
+/// column of that name counts too; comments and quoted strings are left out).
 pub(crate) fn view_reads(view: &Collection, name: &str) -> bool {
-    let query = view
-        .view_query
-        .as_deref()
-        .unwrap_or_default()
-        .to_lowercase();
-    super::tx::mentions(&query, &name.to_lowercase())
+    let query = without_comments_and_strings(view.view_query.as_deref().unwrap_or_default());
+    super::tx::mentions(&query.to_lowercase(), &name.to_lowercase())
+}
+
+/// `sql` with its comments (`--` and nested `/* */`) and single-quoted strings replaced by a
+/// space, so that what is written in them isn't taken for a name. Quoted identifiers stay.
+fn without_comments_and_strings(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek().copied()) {
+            ('-', Some('-')) => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                out.push(' ');
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut depth = 1;
+                while depth > 0 {
+                    match (chars.next(), chars.peek().copied()) {
+                        (Some('/'), Some('*')) => {
+                            chars.next();
+                            depth += 1;
+                        }
+                        (Some('*'), Some('/')) => {
+                            chars.next();
+                            depth -= 1;
+                        }
+                        (None, _) => break,
+                        _ => {}
+                    }
+                }
+                out.push(' ');
+            }
+            ('\'', _) => {
+                while let Some(c) = chars.next() {
+                    if c == '\'' {
+                        // a doubled quote is one inside the string
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out.push(' ');
+            }
+            ('"', _) => {
+                out.push(c);
+                for c in chars.by_ref() {
+                    out.push(c);
+                    if c == '"' {
+                        break;
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// The stored files of the file fields of `old` that `new` no longer has, read before their
@@ -769,4 +827,30 @@ pub async fn apply_in(
 /// [`heal_views_with`] without an encryption key.
 pub async fn heal_views(pool: &Pool) -> Result<()> {
     heal_views_with(pool, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(query: &str) -> Collection {
+        serde_json::from_value(serde_json::json!({
+            "id": "pbc_1", "name": "v", "type": "view", "viewQuery": query, "fields": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_view_reads_what_its_query_names_outside_comments_and_strings() {
+        let reads = |query: &str| view_reads(&reading(query), "titles");
+        assert!(reads("SELECT id FROM titles"));
+        assert!(reads("SELECT id FROM \"titles\" -- note"));
+        assert!(!reads("SELECT id FROM posts /* titles */"));
+        assert!(!reads("SELECT id FROM posts /* a /* nested */ titles */"));
+        assert!(!reads("SELECT id FROM posts -- titles\n"));
+        assert!(!reads("SELECT 'it''s titles' AS t FROM posts"));
+        // a name after a comment or string still counts
+        assert!(reads("SELECT '-- x' AS t FROM /* c */ titles"));
+        assert!(reads("SELECT id FROM posts -- c\nJOIN titles USING (id)"));
+    }
 }
