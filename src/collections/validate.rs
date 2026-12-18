@@ -117,6 +117,23 @@ fn prepare_inner(
         // (so is an index; checked for a new name only, so that a collection saved before this
         // check, beside an index of its name in another case, can still be changed)
         errors.invalid("name", "An index has this name.");
+    } else if old.is_none_or(|old| !old.name.eq_ignore_ascii_case(&c.name))
+        && let Some((other, what)) = registry
+            .all()
+            .iter()
+            .filter(|other| other.id != c.id)
+            .find_map(|other| {
+                let (_, what) = made_relations(other)
+                    .into_iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&c.name))?;
+                Some((other.name.clone(), what))
+            })
+    {
+        // (and so are the relations PostgreSQL makes and names itself)
+        errors.invalid(
+            "name",
+            format!("PostgreSQL gives this name to the {what} of {other:?}."),
+        );
     }
 
     if let Some(old) = old {
@@ -1261,6 +1278,43 @@ fn index_named(c: &Collection, name: &str) -> bool {
         .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
 }
 
+/// The relations PostgreSQL makes for a collection's table and names after it, each with what
+/// it is: the index of its primary key and, unless it is a time series (whose sequence is named
+/// here, after its id), the sequence of its `_seq` column. Its partitions are named after its id
+/// too, and its TOAST table lives in another schema.
+fn made_relations(c: &Collection) -> Vec<(String, &'static str)> {
+    if c.is_view() {
+        return Vec::new();
+    }
+    let mut made = vec![(object_name(&c.name, None, "pkey"), "primary key")];
+    if c.time_series.is_none() {
+        made.push((object_name(&c.name, Some("_seq"), "seq"), "sequence"));
+    }
+    made
+}
+
+/// The name PostgreSQL makes of a table's name, a column's and a label (its `makeObjectName`):
+/// joined with `_`, the longer of the two names shortened, a character at a time, until the
+/// whole fits in 63 bytes.
+fn object_name(table: &str, column: Option<&str>, label: &str) -> String {
+    let overhead = label.len() + 1 + usize::from(column.is_some());
+    let available = MAX_NAME_LENGTH.saturating_sub(overhead);
+    let (mut a, mut b) = (table.len(), column.map_or(0, str::len));
+    while a + b > available {
+        if a > b {
+            a -= 1;
+        } else {
+            b -= 1;
+        }
+    }
+    // (names are ASCII: see `valid_name`)
+    let clip = |s: &str, n: usize| s.get(..n).unwrap_or(s).to_string();
+    match column {
+        Some(column) => format!("{}_{}_{label}", clip(table, a), clip(column, b)),
+        None => format!("{}_{label}", clip(table, a)),
+    }
+}
+
 /// Whether an exclusion constraint's name is a table's or an index's already (or will be one).
 fn exclusion_name_taken(c: &Collection, registry: &Registry, name: &str) -> bool {
     name.eq_ignore_ascii_case(&c.name)
@@ -1654,5 +1708,78 @@ mod tests {
         let mut changed = older.clone();
         changed.name = "Idx_Title".into();
         assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
+    }
+
+    #[test]
+    fn object_names_are_made_as_postgresql_makes_them() {
+        assert_eq!(object_name("posts", None, "pkey"), "posts_pkey");
+        assert_eq!(object_name("posts", Some("_seq"), "seq"), "posts__seq_seq");
+        // shortened to 63 bytes: the table's name first, the longer one
+        let long = "a".repeat(63);
+        assert_eq!(
+            object_name(&long, None, "pkey"),
+            format!("{}_pkey", "a".repeat(58))
+        );
+        assert_eq!(
+            object_name(&long, Some("_seq"), "seq"),
+            format!("{}__seq_seq", "a".repeat(54))
+        );
+        assert_eq!(
+            object_name("ab", Some(&long), "seq"),
+            format!("ab_{}_seq", "a".repeat(56))
+        );
+    }
+
+    #[test]
+    fn collection_names_are_not_those_postgresql_gives_others_relations() {
+        let mut posts = parse(json!({ "name": "posts" }));
+        assert!(prepare(&mut posts, None, &Registry::default()).is_empty());
+        let mut readings = parse(json!({
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "day" },
+            "fields": [{ "name": "at", "type": "date", "required": true }],
+        }));
+        assert!(prepare(&mut readings, None, &Registry::default()).is_empty());
+        let mut totals =
+            parse(json!({ "name": "totals", "type": "view", "viewQuery": "SELECT id FROM posts" }));
+        assert!(prepare(&mut totals, None, &Registry::default()).is_empty());
+        let mut notes = parse(json!({ "name": "notes" }));
+        assert!(prepare(&mut notes, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts, readings, totals, notes.clone()]);
+
+        // a primary key's index and the sequence of `_seq`, case insensitively
+        for taken in [
+            "posts_pkey",
+            "POSTS_PKEY",
+            "posts__seq_seq",
+            "readings_pkey",
+        ] {
+            let mut new = parse(json!({ "name": taken }));
+            let errors = prepare(&mut new, None, &registry);
+            assert_eq!(paths(&errors), ["name"], "{taken}");
+        }
+        let mut renamed = notes.clone();
+        renamed.name = "posts_pkey".into();
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&notes), &registry)),
+            ["name"]
+        );
+        // a time series' sequence is named after its id, and a view has neither; a name that
+        // only contains such a word is no relation's
+        for free in [
+            "readings__seq_seq",
+            "totals_pkey",
+            "pkey",
+            "my_pkey",
+            "posts_pkey_archive",
+            "notes_pkey_seq",
+        ] {
+            let mut new = parse(json!({ "name": free }));
+            assert!(prepare(&mut new, None, &registry).is_empty(), "{free}");
+        }
+        // nor is a collection's own: it keeps its name
+        let mut changed = notes.clone();
+        changed.list_rule = Some(String::new());
+        assert!(prepare(&mut changed, Some(&notes), &registry).is_empty());
     }
 }
