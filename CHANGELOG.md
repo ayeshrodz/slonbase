@@ -146,6 +146,13 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **`HEAD` requests count against rate limits (#391).** A `HEAD` of a list, a record, a file or
+  a collection's auth methods now counts against the `list`, `view`, `file` and
+  `listAuthMethods` rules, as its `GET` does, and a rule written for `GET /path` applies to its
+  `HEAD`. The dashboard's rule tester takes `HEAD` too.
+- **The installer retries package downloads that fail (#392).** A mirror that answered with a 404
+  or was briefly unreachable stopped `install.sh`. It now tries the download twice more, with the
+  package lists refreshed in between; other package manager errors still stop it at once.
 - **A collection can't be named after an index (#395).** Tables and indexes share one namespace
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and

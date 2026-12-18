@@ -22,6 +22,7 @@ use crate::auth::{RequestAuth, authenticate, token_from_header};
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
+use crate::policy::{self, Caller, Operation, Refusal};
 use crate::settings::{RateLimitRule, RateLimits};
 
 /// The client's IP (from the connection or a trusted proxy header), for handlers.
@@ -36,6 +37,25 @@ pub struct ResolvedAuth(pub RequestAuth);
 /// guard doesn't resolve the credentials a second time.
 #[derive(Debug, Clone)]
 pub(crate) struct EarlyAuth(pub RequestAuth);
+
+/// The request's path as the handlers read it (see [`crate::roles::canonical_path`]), worked out
+/// by `http_policy` for the guard, so that it is worked out once a request. `sent` is the path it
+/// was worked out from.
+#[derive(Debug, Clone)]
+pub(crate) struct CanonicalPath {
+    pub sent: String,
+    pub path: Option<String>,
+}
+
+/// The path of `request` as the handlers read it: the one `http_policy` worked out, else worked
+/// out here (`None`: a collection in the path no handler could read, see
+/// [`crate::roles::canonical_path`]).
+fn canonical_path_of(request: &mut Request, registry: &Registry) -> Option<String> {
+    match request.extensions_mut().remove::<CanonicalPath>() {
+        Some(found) if found.sent == request.uri().path() => found.path,
+        _ => crate::roles::canonical_path(request.uri().path(), registry),
+    }
+}
 
 /// What the credentials of the `Authorization` header resolve to: an API key acts for its
 /// superuser with the key's role, a token for its record (nothing when neither is valid).
@@ -66,13 +86,24 @@ pub fn superuser_ip_allowed(allowlist: &[String], ip: Option<IpAddr>) -> bool {
     allowlist.is_empty() || ip.is_some_and(|ip| crate::ip::in_any(allowlist, ip))
 }
 
+/// Whether a request runs a `GET` handler: the router answers a `HEAD` with the `GET` handler of
+/// the route, so it counts against the same limits.
+fn is_get(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+}
+
 /// The actions of collection endpoints, as rate limit tags (PocketBase's names).
 fn collection_tags(method: &Method, rest: &[&str]) -> &'static [&'static str] {
-    match (method.as_str(), rest) {
+    let method = if is_get(method) {
+        "GET"
+    } else {
+        method.as_str()
+    };
+    match (method, rest) {
         ("GET", ["records"]) => &["list"],
-        // (totals over what a list shows: the same budget; a HEAD runs the query too)
-        ("GET" | "HEAD", ["aggregate"]) => &["list"],
-        ("GET" | "HEAD", ["records", _, "history"]) => &["view"],
+        // (totals over what a list shows: the same budget)
+        ("GET", ["aggregate"]) => &["list"],
+        ("GET", ["records", _, "history"]) => &["view"],
         ("POST", ["records"]) => &["create"],
         ("GET", ["records", _]) => &["view"],
         ("PATCH", ["records", _]) => &["update"],
@@ -107,7 +138,7 @@ fn labels(
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let (collection, tags): (Option<&str>, &[&str]) = match segments.as_slice() {
         ["api", "collections", c, rest @ ..] => (Some(*c), collection_tags(method, rest)),
-        ["api", "files", c, _, _] if method == Method::GET => (Some(*c), &["file"]),
+        ["api", "files", c, _, _] if is_get(method) => (Some(*c), &["file"]),
         _ => (None, &[]),
     };
     tagged_labels(method, path, sent, registry, collection, tags)
@@ -154,10 +185,16 @@ fn tagged_labels(
         // (one counter, and so one more entry kept, for every one it tries)
         collection_key = Some(format!("{}:{}", c.id, tags.join(",")));
     }
-    let mut with_method = vec![format!("{method} {path}")];
+    // a rule written for the `GET` of a path applies to its `HEAD` too
+    let methods: &[&str] = if *method == Method::HEAD {
+        &["HEAD", "GET"]
+    } else {
+        &[method.as_str()]
+    };
+    let mut with_method: Vec<String> = methods.iter().map(|m| format!("{m} {path}")).collect();
     let mut bare = vec![path.to_string()];
     if sent != path {
-        with_method.push(format!("{method} {sent}"));
+        with_method.extend(methods.iter().map(|m| format!("{m} {sent}")));
         bare.push(sent.to_string());
     }
     labels.push(with_method);
@@ -820,7 +857,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         // (a file of a record request is still held only up to its collection's limit)
         let sent = request.uri().path().to_string();
         let registry = core.registry();
-        let path = crate::roles::canonical_path(&sent, &registry).unwrap_or(sent);
+        let path = canonical_path_of(&mut request, &registry).unwrap_or(sent);
         set_upload_cap(
             &mut request,
             &path,
@@ -844,50 +881,32 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     // upload caps are written for collection names, and a collection's id or a percent-encoded
     // name means the same thing to the handler
     let sent = request.uri().path().to_string();
-    let Some(path) = crate::roles::canonical_path(&sent, &core.registry()) else {
+    let Some(path) = canonical_path_of(&mut request, &core.registry()) else {
         return ApiError::bad_request("Invalid collection in the request path.").into_response();
     };
-    let role_path = path.clone();
     // held until the response is ready when a superuser is deleted (see below)
     // a delete of a superuser that has committed is settled (its files, its hooks) even when the
     // client goes away while that happens
     let mut run_to_the_end = false;
-    // what the superuser's role allows (owners: everything)
+    // what the superuser's role, or the key's, allows (owners: everything but what no key may do)
     if let Some(su) = &auth.superuser {
-        // a key may expire and be limited to some addresses: if it could make or delete keys
-        // (whatever its role, an owner's too), it would make itself a key that doesn't
-        if via_key
-            && !matches!(
-                *request.method(),
-                Method::GET | Method::HEAD | Method::OPTIONS
-            )
-            && (role_path == "/api/team/keys" || role_path.starts_with("/api/team/keys/"))
-        {
-            return ApiError::forbidden("An API key can't create or delete API keys.")
-                .into_response();
-        }
-        if via_key && crate::roles::key_may_not(request.method(), &role_path) {
-            return ApiError::forbidden("An API key can't do that: change superusers or their links, impersonate them, restore backups, change members' roles or use the SQL console.")
-                .into_response();
-        }
         let role = auth
             .role
             .unwrap_or_else(|| crate::roles::role_of(&core, su.id()));
         if role != crate::roles::Role::Owner {
             auth.role = Some(role);
-            // their own password and email, and unlinking their own account from an OAuth2
-            // provider, whatever their role (never with a key, which acts for them)
-            let own_record = format!("/api/collections/_superusers/records/{}", su.id());
-            let own = !via_key
-                && match *request.method() {
-                    Method::PATCH => role_path == own_record,
-                    Method::DELETE => role_path
-                        .strip_prefix(&own_record)
-                        .and_then(|rest| rest.strip_prefix("/external-auths/"))
-                        .is_some_and(|provider| !provider.is_empty() && !provider.contains('/')),
-                    _ => false,
-                };
-            if !own && !crate::roles::allowed_for(role, request.method(), &role_path, via_key) {
+        }
+        let caller = Caller {
+            superuser: su.id(),
+            role,
+            via_key,
+        };
+        match policy::decide(&Operation::of(request.method(), &path), caller) {
+            Ok(()) => {}
+            Err(Refusal::Key(why)) => {
+                return ApiError::forbidden(why.message()).into_response();
+            }
+            Err(Refusal::Role(role)) => {
                 return ApiError::forbidden(format!(
                     "Your role ({}) doesn't allow this.",
                     role.as_str()
@@ -898,7 +917,7 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         // (that an owner remains is checked by the delete itself, on its own transaction: see
         // `roles::check_delete_in`)
         if request.method() == Method::DELETE
-            && role_path.starts_with("/api/collections/_superusers/records/")
+            && path.starts_with("/api/collections/_superusers/records/")
         {
             // not from an address that may not use superusers
             if !superuser_ip_allowed(&settings.superuser_ips, ip) {
@@ -990,6 +1009,38 @@ mod tests {
         Registry::new(vec![c])
     }
 
+    /// The path as the handlers read it is worked out once: the guard takes the one
+    /// `http_policy` handed over for this path, and works it out itself otherwise.
+    #[test]
+    fn the_canonical_path_is_worked_out_once() {
+        let registry = registry();
+        let sent = "/api/collections/pbc_posts/records";
+        let mut request = Request::builder()
+            .uri(sent)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(CanonicalPath {
+            sent: sent.into(),
+            path: Some("/handed/over".into()),
+        });
+        assert_eq!(
+            canonical_path_of(&mut request, &registry).as_deref(),
+            Some("/handed/over")
+        );
+        assert_eq!(
+            canonical_path_of(&mut request, &registry).as_deref(),
+            Some("/api/collections/posts/records")
+        );
+        request.extensions_mut().insert(CanonicalPath {
+            sent: "/api/collections/other/records".into(),
+            path: None,
+        });
+        assert_eq!(
+            canonical_path_of(&mut request, &registry).as_deref(),
+            Some("/api/collections/posts/records")
+        );
+    }
+
     fn rule(label: &str, audience: &str) -> RateLimitRule {
         RateLimitRule {
             label: label.into(),
@@ -1047,6 +1098,40 @@ mod tests {
             );
             assert!(key.is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn a_head_counts_as_its_get() {
+        for path in [
+            "/api/collections/posts/records",
+            "/api/collections/posts/records/aaa",
+            "/api/collections/posts/auth-methods",
+            "/api/files/posts/r1/a.png",
+        ] {
+            let (get, get_key) = labels(&Method::GET, path, path, &registry());
+            let (head, head_key) = labels(&Method::HEAD, path, path, &registry());
+            assert!(get_key.is_some(), "{path}");
+            assert_eq!(head_key, get_key, "{path}");
+            assert_eq!(head[..2], get[..2], "{path}");
+        }
+        // a rule written for the GET of a path, and one for its HEAD
+        let path = "/api/health";
+        let (head, _) = labels(&Method::HEAD, path, path, &registry());
+        for label in ["GET /api/health", "HEAD /api/health"] {
+            let rules = RateLimits {
+                rules: vec![rule("/api/", ""), rule(label, "")],
+                excluded_ips: vec![],
+                enabled: true,
+            };
+            assert_eq!(find_rule(&rules, &head, &[""]).unwrap().label, label);
+        }
+        // but not one for another method
+        let rules = RateLimits {
+            rules: vec![rule("POST /api/health", "")],
+            excluded_ips: vec![],
+            enabled: true,
+        };
+        assert!(find_rule(&rules, &head, &[""]).is_none());
     }
 
     #[test]

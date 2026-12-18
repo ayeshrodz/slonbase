@@ -409,6 +409,9 @@ async fn rate_limit_tester() {
         explain("POST", "/api/batch?x=1", "@guest").await["rule"]["label"],
         "POST /api/batch"
     );
+    // a HEAD meets the rules of its GET
+    let res = explain("HEAD", "/api/collections/_superusers/records", "@guest").await;
+    assert_eq!(res["labels"][0], "_superusers:list", "{res}");
     let (status, _) = admin(
         &app,
         &token,
