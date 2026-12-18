@@ -146,6 +146,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **An import without realtime events no longer leaves other instances' totals stale (#411).**
+  Records imported with `realtime` off record no event, so the other instances kept serving
+  cached list totals of the collection without them until those expired. The importing
+  instance now tells them to drop the collection's totals.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write

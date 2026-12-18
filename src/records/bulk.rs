@@ -697,7 +697,13 @@ pub async fn import<E: std::fmt::Display>(
         return Ok(report);
     }
     tx.commit().await.map_err(db_error)?;
-    crate::realtime::written_to(core, [c.id.as_str()]);
+    if options.realtime {
+        // (the events say what changed, here and on the other instances)
+        crate::realtime::written_to(core, [c.id.as_str()]);
+    } else {
+        // no event says it: the other instances are told
+        core.data_changed_everywhere_in(&client, &c.id).await;
+    }
     Ok(report)
 }
 

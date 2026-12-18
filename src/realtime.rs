@@ -95,6 +95,10 @@ impl Action {
 /// other instances drop every cached total. It's sent with `changed`, which instances before
 /// this one drop them on (and which only wakes the reader since).
 pub(crate) const COUNTS_STALE: &str = "counts";
+/// The notice that the data of one collection changed where no event says (records imported
+/// with their events off), followed by the collection's id: the other instances drop the
+/// cached totals that read it.
+pub(crate) const COUNTS_STALE_IN: &str = "counts:";
 
 /// Announces a change of collections or settings to all instances.
 pub async fn notify(client: &impl GenericClient, what: &str) -> Result<(), tokio_postgres::Error> {
@@ -2178,6 +2182,8 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                                         // data changed where no event says (a TRUNCATE): every total
                                         if payload == COUNTS_STALE {
                                             core.counts.changed();
+                                        } else if let Some(id) = payload.strip_prefix(COUNTS_STALE_IN) {
+                                            core.counts.changed_in(id);
                                         }
                                         if payload == "collections" {
                                             reload_collections(&core).await;
