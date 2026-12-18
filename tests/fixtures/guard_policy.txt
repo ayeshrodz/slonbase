@@ -329,6 +329,10 @@ GET,HEAD,OPTIONS /api/collections/_superusers//import  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers//import  ok ok ok ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers//import/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers//import/  ok ok ok ok key key key key
+GET,HEAD,OPTIONS /api/collections/_superusers//records/x/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers//records/x/revoke-tokens  ok ok ok ok role role role ok
+GET,HEAD,OPTIONS /api/collections/_superusers//records/x/revoke-tokens/  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers//records/x/revoke-tokens/  ok ok ok ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers//truncate  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers//truncate  ok ok ok ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers//truncate/  ok ok ok ok ok ok ok ok
@@ -389,6 +393,10 @@ GET,HEAD,OPTIONS /api/collections/_superusers/records  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/records  role role role ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/records/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/records/  role role role ok key key key key
+GET,HEAD,OPTIONS /api/collections/_superusers/records/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers/records/revoke-tokens  ok ok ok ok role role role ok
+GET,HEAD,OPTIONS /api/collections/_superusers/records/revoke-tokens/  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers/records/revoke-tokens/  role role role ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/records/x  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/records/x  role role role ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/records/x/  ok ok ok ok ok ok ok ok
@@ -427,6 +435,10 @@ GET,HEAD,OPTIONS /api/collections/_superusers/records/{me}/external-auths/google
 POST,PUT,PATCH,DELETE /api/collections/_superusers/records/{me}/external-auths/google/x  role role role ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/records/{me}/external-auths/google/x/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/records/{me}/external-auths/google/x/  role role role ok key key key key
+GET,HEAD,OPTIONS /api/collections/_superusers/records/{me}/external-auths/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers/records/{me}/external-auths/revoke-tokens  ok ok ok ok role role role ok
+GET,HEAD,OPTIONS /api/collections/_superusers/records/{me}/external-auths/revoke-tokens/  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers/records/{me}/external-auths/revoke-tokens/  role role role ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/records/{me}/history  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/records/{me}/history  role role role ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/records/{me}/history/  ok ok ok ok ok ok ok ok
@@ -467,6 +479,10 @@ GET,HEAD,OPTIONS /api/collections/_superusers/truncate  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/truncate  ok ok ok ok key key key key
 GET,HEAD,OPTIONS /api/collections/_superusers/truncate/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusers/truncate/  ok ok ok ok key key key key
+GET,HEAD,OPTIONS /api/collections/_superusers/x/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers/x/revoke-tokens  ok ok ok ok role role role ok
+GET,HEAD,OPTIONS /api/collections/_superusers/x/revoke-tokens/  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/_superusers/x/revoke-tokens/  ok ok ok ok role role role ok
 GET,HEAD,OPTIONS /api/collections/_superusersx  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/_superusersx  role role role ok role role role ok
 GET,HEAD,OPTIONS /api/collections/_superusersx/  ok ok ok ok ok ok ok ok
@@ -725,6 +741,10 @@ GET,HEAD,OPTIONS /api/collectionsx  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collectionsx  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/collectionsx/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collectionsx/  role ok ok ok role ok ok ok
+GET,HEAD,OPTIONS /api/collectionsx/records  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collectionsx/records  role ok ok ok role ok ok ok
+GET,HEAD,OPTIONS /api/collectionsx/records/  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collectionsx/records/  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/cron-preview  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/cron-preview  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /api/cron-preview/  ok ok ok ok ok ok ok ok
@@ -1159,6 +1179,8 @@ GET,HEAD,OPTIONS /p/demo/api/collections/_superusers  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers//import  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers//import  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /p/demo/api/collections/_superusers//records/x/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers//records/x/revoke-tokens  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers//truncate  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers//truncate  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/aggregate  ok ok ok ok ok ok ok ok
@@ -1189,6 +1211,8 @@ GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/import  ok ok ok ok ok ok o
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/import  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records/revoke-tokens  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/x  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records/x  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/x/external-auths  ok ok ok ok ok ok ok ok
@@ -1209,6 +1233,8 @@ GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/{me}/external-auths
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records/{me}/external-auths/google  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/{me}/external-auths/google/x  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records/{me}/external-auths/google/x  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/{me}/external-auths/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records/{me}/external-auths/revoke-tokens  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/{me}/history  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/records/{me}/history  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/records/{me}/revoke-tokens  ok ok ok ok ok ok ok ok
@@ -1229,6 +1255,8 @@ GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/request-verification  ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/request-verification  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/truncate  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/truncate  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /p/demo/api/collections/_superusers/x/revoke-tokens  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusers/x/revoke-tokens  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusersx  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/_superusersx  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/_superusersx/records  ok ok ok ok ok ok ok ok
@@ -1359,6 +1387,8 @@ GET,HEAD,OPTIONS /p/demo/api/collections/{superusers}/truncate  ok ok ok ok ok o
 POST,PUT,PATCH,DELETE /p/demo/api/collections/{superusers}/truncate  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collectionsx  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collectionsx  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /p/demo/api/collectionsx/records  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /p/demo/api/collectionsx/records  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/cron-preview  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/cron-preview  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/crons  ok ok ok ok ok ok ok ok
