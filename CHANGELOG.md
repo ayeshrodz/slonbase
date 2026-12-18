@@ -157,6 +157,9 @@ changes, listed in its **Upgrading** section.
   errors on their rows (#393).** After a save refused for a rule or a link, removing one above
   it moved the rows up but not their errors, so another row was marked. The removed row's
   errors now go with it.
+- **Each field of a rate-limit rule shows its own error in the dashboard (#408).** Only a
+  rule's label was marked; an error on its audience, its number of requests or its seconds
+  showed only in the notice, without saying which rule. Each field now shows its error under it.
 - **A collection can't be named after an index (#395).** Tables and indexes share one namespace
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and

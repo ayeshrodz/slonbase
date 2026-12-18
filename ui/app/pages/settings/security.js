@@ -79,6 +79,7 @@ export function Security({ s }) {
   const setTopic = (i, patch) => s.set("realtime.topics", topics.map((t, j) => (j === i ? { ...t, ...patch } : t)));
   const d = s.draft;
   const rules = d.rateLimits.rules;
+  const ruleError = (i, field) => s.errors[`rateLimits.rules.${i}.${field}`];
   const setRule = (i, patch) => s.set("rateLimits.rules", rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const sec = d.security;
   const anyOrigin = sec.allowedOrigins.includes("*");
@@ -122,11 +123,27 @@ export function Security({ s }) {
       <div class="stack tight">
         <div class="row tiny faint" style="padding:0 4px" aria-hidden="true"><span style="flex:2">Label (path, or collection:action)</span><span style="flex:1">Audience</span><span style="width:110px">Max requests</span><span style="width:110px">Per seconds</span><span style="width:32px"></span></div>
         ${rules.map(
-          (r, i) => html`<div class="row" key=${i}>
-            <${Input} style="flex:2" class="mono" value=${r.label} onInput=${(v) => setRule(i, { label: v })} placeholder="/api/ or *:auth" aria-label=${`Rule ${i + 1}: label`} invalid=${!!s.errors[`rateLimits.rules.${i}.label`]} />
-            <${Select} style="flex:1" aria-label=${`Rule ${i + 1}: audience`} value=${r.audience} onChange=${(v) => setRule(i, { audience: v })} options=${[{ value: "", label: "Everyone" }, { value: "@guest", label: "Guests" }, { value: "@auth", label: "Signed in" }]} />
-            <${Input} style="width:110px" type="number" value=${r.maxRequests} onInput=${(v) => setRule(i, { maxRequests: Number(v) })} aria-label=${`Rule ${i + 1}: max requests`} />
-            <${Input} style="width:110px" type="number" value=${r.duration} onInput=${(v) => setRule(i, { duration: Number(v) })} aria-label=${`Rule ${i + 1}: per seconds`} />
+          (r, i) => html`<div class="row" key=${i} style="align-items:flex-start">
+            <div style="flex:2;min-width:0">
+              <${Field} error=${ruleError(i, "label")}>
+                <${Input} class="mono" value=${r.label} onInput=${(v) => setRule(i, { label: v })} placeholder="/api/ or *:auth" aria-label=${`Rule ${i + 1}: label`} invalid=${!!ruleError(i, "label")} />
+              </${Field}>
+            </div>
+            <div style="flex:1;min-width:0">
+              <${Field} error=${ruleError(i, "audience")}>
+                <${Select} class=${ruleError(i, "audience") ? "invalid" : ""} aria-label=${`Rule ${i + 1}: audience`} value=${r.audience} onChange=${(v) => setRule(i, { audience: v })} options=${[{ value: "", label: "Everyone" }, { value: "@guest", label: "Guests" }, { value: "@auth", label: "Signed in" }]} />
+              </${Field}>
+            </div>
+            <div style="width:110px">
+              <${Field} error=${ruleError(i, "maxRequests")}>
+                <${Input} type="number" value=${r.maxRequests} onInput=${(v) => setRule(i, { maxRequests: Number(v) })} aria-label=${`Rule ${i + 1}: max requests`} invalid=${!!ruleError(i, "maxRequests")} />
+              </${Field}>
+            </div>
+            <div style="width:110px">
+              <${Field} error=${ruleError(i, "duration")}>
+                <${Input} type="number" value=${r.duration} onInput=${(v) => setRule(i, { duration: Number(v) })} aria-label=${`Rule ${i + 1}: per seconds`} invalid=${!!ruleError(i, "duration")} />
+              </${Field}>
+            </div>
             <${IconButton} icon="trash" label="Remove" onClick=${() => s.removeAt("rateLimits.rules", i)} />
           </div>`
         )}
