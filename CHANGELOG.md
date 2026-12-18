@@ -153,6 +153,10 @@ changes, listed in its **Upgrading** section.
 - **The installer retries package downloads that fail (#392).** A mirror that answered with a 404
   or was briefly unreachable stopped `install.sh`. It now tries the download twice more, with the
   package lists refreshed in between; other package manager errors still stop it at once.
+- **Removing a rate-limit rule or a login-screen link in the dashboard keeps the other rows'
+  errors on their rows (#393).** After a save refused for a rule or a link, removing one above
+  it moved the rows up but not their errors, so another row was marked. The removed row's
+  errors now go with it.
 - **A restore makes views after the views they read (#394).** It dropped and made view
   collections in the order they were created, so a view whose query was changed to read a later
   view, or a view read by a later one, stopped the restore. Each view is now made after the
