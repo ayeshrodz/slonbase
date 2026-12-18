@@ -153,7 +153,10 @@ where
     // there first has read this change or a later one; when the cache holds a newer one than
     // a change just committed has, the settings are read again, which also notices a database
     // that went back to an earlier state)
-    if !core.publish_and_reload(next.clone()) {
+    if !core
+        .publish(next.clone(), crate::core::Accept::NotOlder)
+        .taken()
+    {
         crate::realtime::keep_reloading_settings(core);
     }
     if watching_changed {

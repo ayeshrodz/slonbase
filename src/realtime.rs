@@ -33,7 +33,7 @@ use crate::cluster::{self, Message as ClusterMessage};
 use crate::collections::model::{Collection, RuleAction, Storage};
 use crate::collections::store;
 use crate::config::DatabaseConfig;
-use crate::core::Core;
+use crate::core::{Accept, Core};
 use crate::db::TextQuery;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
@@ -2158,7 +2158,7 @@ pub(crate) async fn reload_settings(core: &Arc<Core>) -> bool {
     };
     match load().await {
         Ok(settings) => {
-            if core.publish_and_reload(settings) {
+            if core.publish(settings, Accept::NotOlder).taken() {
                 return true;
             }
             // older than what the cache holds: nearly always a read that a newer change
@@ -2172,20 +2172,19 @@ pub(crate) async fn reload_settings(core: &Arc<Core>) -> bool {
             match load().await {
                 Ok(fresh) if fresh.revision < core.settings().revision => {
                     let (stored, held) = (fresh.revision, core.settings().revision);
-                    if core.set_settings_if(generation, fresh) {
+                    if core.publish(fresh, Accept::Unreplaced(generation)).taken() {
                         tracing::warn!(
                             stored,
                             held,
                             "the stored settings are older than the ones held: the database went back to an earlier state, so they are taken from it"
                         );
-                        crate::settings::reloaded(core);
                         true
                     } else {
                         false
                     }
                 }
                 Ok(fresh) => {
-                    core.publish_and_reload(fresh);
+                    core.publish(fresh, Accept::NotOlder);
                     true
                 }
                 Err(err) => failed(err),
