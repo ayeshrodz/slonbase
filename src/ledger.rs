@@ -58,8 +58,7 @@ pub(crate) struct Ledger {
     schema: Option<SchemaChange>,
     /// The settings the transaction saved.
     settings: Option<SettingsChange>,
-    /// Collections whose files go once the change commits, whatever the registry installed
-    /// meanwhile (see [`Ledger::dropped`]).
+    /// Collections whose files go once the change commits (see [`Ledger::dropped_collections`]).
     dropped: Vec<Arc<Collection>>,
     /// The files of removed file fields, as for `dropped`.
     dropped_files: Vec<RemovedFile>,
