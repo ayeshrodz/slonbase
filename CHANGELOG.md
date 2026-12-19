@@ -188,6 +188,10 @@ changes, listed in its **Upgrading** section.
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and
   failed in the database. It is now refused on `name`, also in an import or a migration.
+- **An import without realtime events no longer leaves other instances' totals stale (#411).**
+  Records imported with `realtime` off record no event, so the other instances kept serving
+  cached list totals of the collection without them until those expired. The importing
+  instance now tells them to drop the collection's totals.
 - **A restore makes views after the views they read (#394).** It dropped and made view
   collections in the order they were created, so a view whose query was changed to read a later
   view, or a view read by a later one, stopped the restore. Each view is now made after the

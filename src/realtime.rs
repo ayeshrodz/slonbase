@@ -2543,6 +2543,7 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
         }
         // data changed where no event says (a TRUNCATE): every total
         ClusterMessage::CountsStale => core.counts.changed(),
+        ClusterMessage::CountsStaleIn(collection) => core.counts.changed_in(&collection),
         ClusterMessage::Collections => reload_collections(core).await,
         ClusterMessage::Settings => {
             if !reload_settings(core).await {

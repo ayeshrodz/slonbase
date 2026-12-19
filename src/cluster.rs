@@ -27,6 +27,10 @@ pub enum Message {
     /// is stale. It's sent with [`Message::Changed`], which instances before this one drop
     /// them on (and which only wakes the reader since).
     CountsStale,
+    /// The data of one collection (its id) changed where no event says (records imported with
+    /// their events off): the cached totals that read it are stale. Instances before this one
+    /// ignore it.
+    CountsStaleIn(String),
     /// The collections changed: read them again.
     Collections,
     /// The settings changed: read them again.
@@ -58,6 +62,7 @@ impl Message {
         match self {
             Message::Changed => "changed".into(),
             Message::CountsStale => "counts".into(),
+            Message::CountsStaleIn(collection) => format!("counts:{collection}"),
             Message::Collections => "collections".into(),
             Message::Settings => "settings".into(),
             Message::Restored => "restored".into(),
@@ -87,6 +92,7 @@ impl Message {
                 let (kind, rest) = payload.split_once(':')?;
                 match kind {
                     "event" => Message::Changed,
+                    "counts" if !rest.is_empty() => Message::CountsStaleIn(rest.to_string()),
                     "oauth2" => Message::OAuth2(rest.to_string()),
                     "ping" => {
                         let (instance, n) = rest.split_once(':')?;
@@ -170,6 +176,7 @@ mod tests {
         vec![
             (Message::Changed, "changed"),
             (Message::CountsStale, "counts"),
+            (Message::CountsStaleIn("pbc_123".into()), "counts:pbc_123"),
             (Message::Collections, "collections"),
             (Message::Settings, "settings"),
             (Message::Restored, "restored"),
@@ -242,7 +249,7 @@ mod tests {
             "changed ",
             "collections:extra",
             "settingsx",
-            "counts:1",
+            "counts:",
             "ping:x",
             "ping:someone:not-a-number",
             "forward:x",
