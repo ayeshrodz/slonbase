@@ -210,7 +210,7 @@ async fn history_follows_the_fields_and_the_option() {
         .await
         .unwrap();
     drop(client);
-    slonbase::realtime::prune_expired(&core).await.unwrap();
+    slonbase::scheduler::prune_expired(&core).await.unwrap();
     let (_, res) = history(&app, &admin, &id).await;
     assert_eq!(res["totalItems"], 2, "{res}");
 

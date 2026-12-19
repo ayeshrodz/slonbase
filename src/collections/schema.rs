@@ -252,7 +252,7 @@ pub fn create(c: &Collection) -> Vec<String> {
             columns.push(time_series::sequence_column(c));
             let time = quote_ident(&options.field);
             columns.push(format!("PRIMARY KEY (\"id\", {time})"));
-            format!(" PARTITION BY RANGE ({time})")
+            time_series::partition_clause(options)
         }
         None => {
             columns.push("_seq BIGINT GENERATED ALWAYS AS IDENTITY".into());
@@ -344,6 +344,8 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
             quote_ident(&new.name)
         ));
     }
+    let (decompress, compress) = time_series::compression_changes(old, new);
+    statements.extend(decompress);
 
     // constraints go before the columns they read do, and come back after the changes; making
     // a generated column again drops the constraints that read it
@@ -555,6 +557,7 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     {
         statements.push(history_trigger(new));
     }
+    statements.extend(compress);
 
     statements
 }
@@ -639,6 +642,53 @@ mod tests {
         );
         assert!(table.contains("'TEXT PRIMARY KEY'"), "{table}");
         assert!(table.contains("PRIMARY KEY (\"id\", \"at\")"), "{table}");
+    }
+
+    #[test]
+    fn a_hypertable_is_compressed_after_the_other_changes() {
+        let mut c = collection(json!({
+            "id": "pbc_1",
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "week", "engine": "timescaledb" },
+            "fields": [
+                default_id_field(),
+                { "id": "f1", "name": "at", "type": "date", "required": true }
+            ]
+        }));
+        let made = create(&c);
+        assert!(
+            made[1].ends_with("PRIMARY KEY (\"id\", \"at\"))"),
+            "{made:?}"
+        );
+        assert!(!made.iter().any(|s| s.contains("PARTITION")), "{made:?}");
+        assert!(
+            made.contains(
+                &"SELECT create_hypertable('slonbase.\"readings\"', by_range('at', \
+                  INTERVAL '7 days'), create_default_indexes => false)"
+                    .to_string()
+            ),
+            "{made:?}"
+        );
+        assert!(!made.iter().any(|s| s.contains("compress")), "{made:?}");
+
+        let old = c.clone();
+        c.time_series.as_mut().unwrap().compress_after_days = 7;
+        let on = update(&old, &c);
+        assert_eq!(
+            on.last().unwrap(),
+            "ALTER TABLE slonbase.\"readings\" SET (timescaledb.compress, \
+             timescaledb.compress_orderby = '\"at\" DESC', timescaledb.compress_segmentby = '')"
+        );
+        let off = update(&c, &old);
+        assert_eq!(
+            off,
+            [
+                "SELECT count(decompress_chunk(c, if_compressed => true)) \
+                 FROM show_chunks('slonbase.\"readings\"') c",
+                "ALTER TABLE slonbase.\"readings\" SET (timescaledb.compress = false)",
+            ]
+        );
+        assert!(update(&c, &c).is_empty());
     }
 
     #[test]

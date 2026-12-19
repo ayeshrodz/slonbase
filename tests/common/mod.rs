@@ -61,7 +61,21 @@ impl TestDb {
     /// `SLONBASE_TEST_EXTENSIONS_DATABASE_URL` or the usual one: `None` when it can't be had.
     #[allow(dead_code)]
     pub async fn create_with_extension(extension: &str) -> Option<Self> {
-        let admin_url = std::env::var("SLONBASE_TEST_EXTENSIONS_DATABASE_URL")
+        Self::create_with_extension_from("SLONBASE_TEST_EXTENSIONS_DATABASE_URL", extension).await
+    }
+
+    /// A database with TimescaleDB installed, on the server of
+    /// `SLONBASE_TEST_TIMESCALEDB_DATABASE_URL` or the usual one (TimescaleDB has to be
+    /// preloaded, so it has a server of its own): `None` when it can't be had.
+    #[allow(dead_code)]
+    pub async fn create_with_timescaledb() -> Option<Self> {
+        Self::create_with_extension_from("SLONBASE_TEST_TIMESCALEDB_DATABASE_URL", "timescaledb")
+            .await
+    }
+
+    /// A database with `extension` installed, on the server `variable` names or the usual one.
+    async fn create_with_extension_from(variable: &str, extension: &str) -> Option<Self> {
+        let admin_url = std::env::var(variable)
             .or_else(|_| std::env::var("SLONBASE_TEST_DATABASE_URL"))
             .ok()?;
         let name = format!("slonbase_test_{}", ids::random_id(10));
@@ -80,7 +94,7 @@ impl TestDb {
         match made {
             Ok(()) => Some(database),
             // CI names a server that has it, so that its absence fails rather than skips
-            Err(err) if std::env::var("SLONBASE_TEST_EXTENSIONS_DATABASE_URL").is_ok() => {
+            Err(err) if std::env::var(variable).is_ok() => {
                 panic!("CREATE EXTENSION {extension}: {err}")
             }
             Err(_) => None,
