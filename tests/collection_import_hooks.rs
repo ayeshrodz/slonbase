@@ -94,3 +94,77 @@ async fn an_import_runs_the_validate_hook_of_each_collection() {
     assert_eq!(*seen.lock().unwrap(), ["fine"]);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_failed_import_reaches_the_after_error_hooks() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut ext = slonbase::Extensions::default();
+    {
+        let hooks = &mut ext.hooks;
+        for (kind, hook) in [
+            ("create", &mut hooks.on_collection_after_create_error),
+            ("update", &mut hooks.on_collection_after_update_error),
+            ("delete", &mut hooks.on_collection_after_delete_error),
+        ] {
+            let log = log.clone();
+            hook.add(&[], move |e, next| {
+                let log = log.clone();
+                async move {
+                    log.lock().unwrap().push(format!(
+                        "{kind} {} {}",
+                        e.collection["name"].as_str().unwrap_or_default(),
+                        e.error.message
+                    ));
+                    next.run(e).await
+                }
+            });
+        }
+    }
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    for name in ["kept", "doomed"] {
+        let (status, res) = go(
+            &app,
+            &token,
+            "POST",
+            "/api/collections",
+            Some(json!({ "name": name, "fields": [{ "name": "x", "type": "text" }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+
+    // an import the database refuses: a new collection and a changed one, and one it deletes
+    let (status, res) = go(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "deleteMissing": true, "collections": [
+            { "name": "fresh", "type": "base", "fields": [{ "name": "x", "type": "text" }] },
+            { "name": "kept", "listRule": "((" },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap().to_string();
+    let expected = [
+        format!("create fresh {message}"),
+        format!("update kept {message}"),
+        format!("delete doomed {message}"),
+    ];
+    for _ in 0..100 {
+        if log.lock().unwrap().len() >= expected.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let mut seen = log.lock().unwrap().clone();
+    seen.sort();
+    let mut expected = expected.to_vec();
+    expected.sort();
+    assert_eq!(seen, expected);
+    tdb.drop_db().await;
+}

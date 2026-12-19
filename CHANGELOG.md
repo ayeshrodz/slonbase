@@ -156,6 +156,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A failed collection import reaches the after-error hooks (#334).** When an import fails, the
+  `onCollectionAfter{Create,Update,Delete}Error` hooks now run for each collection it was to
+  create, update or delete, with the error of the import, as they do for a single change that
+  fails.
 - **A collection import runs the validate hook (#334).** `onCollectionValidate` now runs for each
   collection an import (`PUT /api/collections/import`, `import-pocketbase`,
   `$app.importCollections`, `$app.save(collection)`) creates or updates, as it does for a single

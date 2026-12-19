@@ -143,6 +143,17 @@ impl Planned {
         }
     }
 
+    /// The hook that follows the change when it fails.
+    pub(super) fn after_error(
+        &self,
+    ) -> fn(&crate::hooks::Hooks) -> &crate::hooks::Hook<crate::hooks::CollectionErrorEvent> {
+        match self {
+            Self::Create(_) => |h| &h.on_collection_after_create_error,
+            Self::Update { .. } => |h| &h.on_collection_after_update_error,
+            Self::Delete(_) => |h| &h.on_collection_after_delete_error,
+        }
+    }
+
     /// What the log says of the change once it is made.
     fn made(&self) -> &'static str {
         match self {
