@@ -668,3 +668,42 @@ async fn topic_rules_read_collections_made_earlier_in_the_migration() {
     assert_eq!(core.settings().realtime.topics.len(), 1);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_migration_cant_name_a_collection_after_an_index() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _config) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    let migrations = tempfile::tempdir().unwrap();
+    let dir = migrations.path();
+    let hooks = tempfile::tempdir().unwrap();
+    write(
+        dir,
+        "1_posts.js",
+        r#"migrate((app) => {
+  app.save(new Collection({
+    name: "posts",
+    fields: [{ name: "title", type: "text" }],
+    indexes: ["CREATE INDEX idx_title ON posts (title)"],
+  }));
+})"#,
+    );
+    // saved, or imported: refused as invalid, before PostgreSQL is asked
+    for source in [
+        r#"migrate((app) => { app.save(new Collection({ name: "idx_title" })); })"#,
+        r#"migrate((app) => {
+  app.importCollections([{ name: "idx_title", type: "base", fields: [] }], false);
+})"#,
+    ] {
+        write(dir, "2_clash.js", source);
+        let message = format!(
+            "{:#}",
+            migrate::up(&core, dir, hooks.path()).await.unwrap_err()
+        );
+        assert!(message.contains("An index has this name"), "{message}");
+        assert_eq!(migrate::applied(&core).await.unwrap(), ["1_posts.js"]);
+    }
+    tdb.drop_db().await;
+}

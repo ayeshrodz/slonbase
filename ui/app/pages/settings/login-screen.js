@@ -84,7 +84,7 @@ export function LoginScreen({ s }) {
           (x, i) => html`<div class="row top" key=${i}>
             <${Field} class="grow" label=${i === 0 ? "Label" : null} error=${err(`footerLinks.${i}.label`)}><${Input} value=${x.label} onInput=${(v) => setLink(i, { label: v })} maxlength="40" placeholder="Status page" /></${Field}>
             <${Field} class="grow" label=${i === 0 ? "Address" : null} error=${err(`footerLinks.${i}.url`)}><${Input} class="mono" value=${x.url} onInput=${(v) => setLink(i, { url: v })} placeholder="https://status.example.com" /></${Field}>
-            <div class=${cx({ "label-pad": i === 0 })}><${IconButton} icon="trash" label="Remove the link" onClick=${() => set("footerLinks", links.filter((_, j) => j !== i))} /></div>
+            <div class=${cx({ "label-pad": i === 0 })}><${IconButton} icon="trash" label="Remove the link" onClick=${() => s.removeAt("login.footerLinks", i)} /></div>
           </div>`
         )}
         <div class="row">
