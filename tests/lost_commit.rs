@@ -22,13 +22,35 @@ struct Env {
     dir: tempfile::TempDir,
     client: tokio_postgres::Client,
     table: String,
+    /// How many times the after-success and the after-error hooks of `docs` ran.
+    told: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Env {
     async fn new() -> Option<Env> {
         let tdb = TestDb::create().await?;
         let (relay, through) = relay_to(&tdb).await;
-        let (app, admin, dir) = ready_app(&through).await;
+        // (every record write of `docs` tells a hook, whichever way it ended)
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut ext = slonbase::Extensions::default();
+        macro_rules! count {
+            ($($hook:ident),*) => {$({
+                let told = told.clone();
+                ext.hooks.$hook.add(&["docs"], move |e, next| {
+                    told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move { next.run(e).await }
+                });
+            })*};
+        }
+        count!(
+            on_record_after_create_success,
+            on_record_after_update_success,
+            on_record_after_delete_success,
+            on_record_after_create_error,
+            on_record_after_update_error,
+            on_record_after_delete_error
+        );
+        let (app, admin, dir) = ready_app_with(&through, ext).await;
         let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
             .await
             .unwrap();
@@ -41,6 +63,7 @@ impl Env {
             dir,
             client,
             table: String::new(),
+            told,
         };
         let (status, body) = request(
             &env.app,
@@ -174,10 +197,17 @@ impl Env {
         &self,
         write: impl std::future::Future<Output = T> + Send + 'static,
     ) -> T {
+        let told_before = self.told.load(std::sync::atomic::Ordering::SeqCst);
         let running = tokio::spawn(write);
         until_active(&self.tdb.url, "COMMIT", 1).await;
         self.relay.cut();
         let answer = running.await.unwrap();
+        // (the write is not known to have succeeded or failed: no hook is told either way)
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(
+            self.told.load(std::sync::atomic::Ordering::SeqCst),
+            told_before
+        );
         self.client
             .batch_execute("SELECT pg_advisory_unlock(424243)")
             .await
@@ -343,6 +373,7 @@ async fn a_refused_commit_removes_the_files_stored_for_the_write() {
     let Some(env) = Env::new().await else { return };
     let id = env.record_with("oldfile.txt").await;
     env.refuse_commits().await;
+    let told = env.told.load(std::sync::atomic::Ordering::SeqCst);
     let (status, res) = env
         .send(
             "POST",
@@ -363,6 +394,44 @@ async fn a_refused_commit_removes_the_files_stored_for_the_write() {
         )
         .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
+    assert!(
+        !res["message"].as_str().unwrap().contains("not known"),
+        "{res}"
+    );
     assert_eq!(env.stored().len(), 1, "{:?}", env.stored());
     assert!(env.has_stored("oldfile"), "{:?}", env.stored());
+    // (a failure that is known is told to the after-error hooks)
+    let mut now = 0;
+    for _ in 0..100 {
+        now = env.told.load(std::sync::atomic::Ordering::SeqCst);
+        if now >= told + 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(now, told + 2);
+}
+
+/// A truncate is a record write too: with no answer to its COMMIT it keeps the files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_truncate_whose_commit_is_lost_keeps_the_files() {
+    let Some(env) = Env::new().await else { return };
+    env.record_with("keptfile.txt").await;
+    env.stall_commits().await;
+    let (app, auth) = (env.app.clone(), env.auth());
+    let (status, res) = env
+        .lose_the_commit(async move {
+            request(
+                &app,
+                "DELETE",
+                "/api/collections/docs/truncate",
+                &[("authorization", auth.as_str())],
+                None,
+            )
+            .await
+        })
+        .await;
+    assert_not_known(status, &res);
+    env.wait_for_rows("true", 0).await;
+    assert!(env.has_stored("keptfile"), "{:?}", env.stored());
 }
