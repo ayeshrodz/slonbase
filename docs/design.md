@@ -884,8 +884,9 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   touch); for updates it's merged with the request body, and only keys that differ from the stored
   record are written. Batch requests run request hooks too (see "Phase 4e").
 - After-success hooks get every change of a transaction (recorded in the ledger, including
-  cascades and relations cleared by a delete) once it commits, from `Ledger::apply`. They're local to the
-  instance that made the change, unlike realtime events, so each change runs them once.
+  cascades and relations cleared by a delete) once it commits, from `Ledger::apply`, which starts
+  them before it removes any file. They're local to the instance that made the change, unlike
+  realtime events, so each change runs them once.
 - Cron jobs are checked by the listener's 20-second tick; each matching minute is queued once per
   job in the job queue, and a worker of one instance runs it (the function registered under the
   job's id on that instance).

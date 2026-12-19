@@ -394,17 +394,28 @@ impl Ledger {
             // (before the caller is answered: what it wrote is counted by the next list)
             crate::realtime::written(core);
         }
-        // (stored for a write that didn't use them: a hook changed the record's id, or the
-        // settings moved the files elsewhere meanwhile)
-        for file in self.unused_staged() {
-            files::discard(core, std::slice::from_ref(file)).await;
-        }
         if !self.deleted_records.is_empty() {
             // (cascades deleted in bulk report no change)
             deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
         }
         if !self.written_to.is_empty() {
             crate::realtime::written_to(core, self.written_to.iter().map(String::as_str));
+        }
+        if self.hooks {
+            // SQL run in the transaction may have written records too (`$app.db()` in a
+            // hook): they're read and announced at once, not on the reader's timer
+            core.realtime.maybe_written();
+        }
+        // The hooks are started before anything below waits (on the storage, say): a caller
+        // that is stopped meanwhile (a request whose client hung up during the removal of many
+        // files) has committed, and its after-success hooks run all the same.
+        Hooks::committed(core, self.changes);
+        // writes that failed in a transaction that went on (an error caught in a migration)
+        Hooks::failed(core, self.failed);
+        // (stored for a write that didn't use them: a hook changed the record's id, or the
+        // settings moved the files elsewhere meanwhile)
+        for file in self.unused_staged() {
+            files::discard(core, std::slice::from_ref(file)).await;
         }
         for (collection_id, record_id, names) in &self.replaced {
             files::remove_replaced(core, collection_id, record_id, names).await;
@@ -413,14 +424,6 @@ impl Ledger {
         // that is there after the commit names (made again, or put back by SQL that ran in
         // the call)
         files::remove_deleted(core, &self.deleted_records).await;
-        if self.hooks {
-            // SQL run in the transaction may have written records too (`$app.db()` in a
-            // hook): they're read and announced at once, not on the reader's timer
-            core.realtime.maybe_written();
-        }
-        Hooks::committed(core, self.changes);
-        // writes that failed in a transaction that went on (an error caught in a migration)
-        Hooks::failed(core, self.failed);
         if let Some(change) = self.settings {
             publish_settings(core, change);
         }
