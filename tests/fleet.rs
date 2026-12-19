@@ -6,11 +6,15 @@ mod common;
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use common::*;
 use slonbase::realtime::{SyncState, check_sync};
+use slonbase::server;
 
 async fn as_admin(
     app: &std::sync::Arc<slonbase::app::App>,
@@ -446,7 +450,38 @@ async fn an_import_without_events_drops_the_totals_of_the_other_instances() {
         body["totalItems"].as_i64().unwrap()
     };
 
-    // a write with an event reaches the second instance's total
+    // only the notice may drop a cached total, not its age
+    second
+        .core()
+        .unwrap()
+        .set_count_cache_ttl_for_tests(Duration::from_secs(600));
+
+    // a write with an event, read by the second instance: its reader drops the totals of the
+    // collections an event is of before it delivers the event, so once a subscriber there has
+    // it, no event is left to drop the total cached below
+    let open = Request::get("/api/realtime").body(Body::empty()).unwrap();
+    let response = server::router(second.clone()).oneshot(open).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body();
+    let mut received = String::new();
+    let next = async |stream: &mut Body, received: &mut String| {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.frame())
+            .await
+            .expect("an event in time")
+            .expect("an open stream")
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            received.push_str(&String::from_utf8_lossy(&data));
+        }
+    };
+    while !received.contains("\n\n") {
+        next(&mut stream, &mut received).await;
+    }
+    let data = received.lines().find_map(|l| l.strip_prefix("data:"));
+    let connected: Value = serde_json::from_str(data.unwrap()).unwrap();
+    let body = json!({ "clientId": connected["clientId"], "subscriptions": ["items/*"] });
+    let (status, res) = as_admin(&second, &admin, "POST", "/api/realtime", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     let (status, body) = as_admin(
         &first,
         &admin,
@@ -456,15 +491,10 @@ async fn an_import_without_events_drops_the_totals_of_the_other_instances() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let mut seen = 0;
-    for _ in 0..200 {
-        seen = total(&second).await;
-        if seen == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    received.clear();
+    while !received.contains("\"one\"") {
+        next(&mut stream, &mut received).await;
     }
-    assert_eq!(seen, 1, "the event reached the second instance");
 
     // cached there now; the import records no event
     assert_eq!(total(&second).await, 1);
@@ -479,7 +509,7 @@ async fn an_import_without_events_drops_the_totals_of_the_other_instances() {
     .await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert_eq!(total(&first).await, 3);
-    // (well inside the cache's lifetime: a total still at 1 is one the import left stale)
+    // (a total still at 1 is one the import left stale)
     let started = std::time::Instant::now();
     while total(&second).await != 3 && started.elapsed() < Duration::from_secs(2) {
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -490,6 +520,6 @@ async fn an_import_without_events_drops_the_totals_of_the_other_instances() {
         "the second instance counts the imported records"
     );
 
-    drop((first, second));
+    drop((stream, first, second));
     tdb.drop_db().await;
 }
