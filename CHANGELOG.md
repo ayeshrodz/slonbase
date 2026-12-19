@@ -193,6 +193,11 @@ changes, listed in its **Upgrading** section.
   view, or a view read by a later one, stopped the restore. Each view is now made after the
   views it reads and dropped before them. A backup with a view that can't be made is refused
   with that view's error, and nothing is changed.
+- **Nor after an index or sequence PostgreSQL made for another collection (#409).** PostgreSQL
+  names a table's primary key index `<table>_pkey` and the sequence of its `_seq` column
+  `<table>__seq_seq` (shortened to 63 bytes for a long name), so a collection named
+  `posts_pkey` beside `posts` passed validation and failed in the database. Such a name is now
+  refused on `name`.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write
