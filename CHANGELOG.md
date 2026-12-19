@@ -174,7 +174,7 @@ changes, listed in its **Upgrading** section.
   server answers with (a deferred constraint, say) is a failure that is known.
 - **A collection import runs the validate hook (#334).** `onCollectionValidate` now runs for each
   collection an import (`PUT /api/collections/import`, `import-pocketbase`,
-  `$app.importCollections`, `$app.save(collection)`, in migrations too) creates or updates, after
+  `$app.importCollections`, `$app.save(collection)` in a hook or route) creates or updates, after
   that collection's `onCollectionCreate`/`onCollectionUpdate`. A handler that throws fails the
   import, and changes it makes to `e.collection` are ignored. Unlike for a single change, the
   handler sees the definition as submitted, merged over the stored collection, before the import
