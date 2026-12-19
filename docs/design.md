@@ -888,7 +888,12 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
 - After-success hooks get every change of a transaction (recorded in the ledger, including
   cascades and relations cleared by a delete) once it commits, from `Ledger::apply`, which starts
   them before it removes any file. They're local to the instance that made the change, unlike
-  realtime events, so each change runs them once.
+  realtime events, so each change runs them once. A record-by-record truncate keeps only the
+  changes some after-success hook reads, and once those pass 1 MiB it writes them to an unlinked
+  temporary file next to the backups (one JSON line each, secrets left out), read back for the
+  hooks after the commit, so its memory doesn't grow with the collection; the record ids it walks
+  are still held (about 200 bytes a record). A single delete's cascade keeps what its hooks read,
+  in memory.
 - Cron jobs are checked by the listener's 20-second tick; each matching minute is queued once per
   job in the job queue, and a worker of one instance runs it (the function registered under the
   job's id on that instance).

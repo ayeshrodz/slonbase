@@ -6,6 +6,7 @@ use super::constraints::{ConstraintKind, MAX_CONSTRAINTS};
 use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
+use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo, Scope, to_sql};
 use crate::records::decimal;
 use crate::validation::Errors;
@@ -35,6 +36,29 @@ fn valid_name(name: &str) -> bool {
         && name.len() <= MAX_NAME_LENGTH
         && !name.starts_with('_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `c` may be deleted from `registry`: not a system collection, nor one other
+/// collections refer to.
+pub(crate) fn deletable(registry: &Registry, c: &Collection) -> Result<(), ApiError> {
+    if c.system {
+        return Err(ApiError::bad_request(
+            "System collections can't be deleted.",
+        ));
+    }
+    let referencing: Vec<String> = registry
+        .references_to(&c.id)
+        .into_iter()
+        .filter(|(other, _)| other.id != c.id)
+        .map(|(other, field)| format!("{}.{field}", other.name))
+        .collect();
+    if !referencing.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "The collection is referenced by other collections ({}); remove those relation fields first.",
+            referencing.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 /// Normalizes `c` (ids, defaults, canonical indexes) and validates it.

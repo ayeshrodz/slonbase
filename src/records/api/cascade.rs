@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::collections::model::{Field, RelationOptions};
+use crate::records::spool::ChangeSpool;
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -19,7 +20,107 @@ pub(super) struct DeleteWalk {
     /// The records deleted (collection id, record id), each walked once.
     pub(super) visited: HashSet<(String, String)>,
     /// The changes made, for the hooks and realtime once the transaction commits.
-    pub(super) changes: Vec<Change>,
+    pub(super) changes: Kept,
+}
+
+/// What of a walk's changes some hook reads, with enough of the rest to tell the realtime
+/// which collections were written to. A change nobody reads is never built: a walk over many
+/// records holds only what is going to be delivered.
+pub(super) struct Kept {
+    hooks: Arc<crate::hooks::Hooks>,
+    /// Whether the after-error hooks read changes too (a delete that may fail and report what
+    /// it undid) or only the after-success ones (a truncate reports nothing when it fails).
+    errors_too: bool,
+    kept: Vec<Change>,
+    /// Where the changes go instead, when there may be too many to hold (see
+    /// [`Kept::spooled`]).
+    spool: Option<ChangeSpool>,
+    /// The collections (ids) a change was made in, whether kept or not.
+    touched: BTreeSet<String>,
+    /// A record of an auth collection was deleted: its OAuth2 links went with it.
+    auth_deleted: bool,
+}
+
+fn spool_error(e: std::io::Error) -> ApiError {
+    ApiError::internal(
+        anyhow::Error::new(e)
+            .context("failed to keep the deleted records for the after-success hooks"),
+    )
+}
+
+impl Kept {
+    /// Keeps the changes the after-success hooks read, and those of the after-error hooks when
+    /// `errors_too`.
+    pub(super) fn new(core: &Core, errors_too: bool) -> Self {
+        Self {
+            hooks: core.hooks.clone(),
+            errors_too,
+            kept: Vec::new(),
+            spool: None,
+            touched: BTreeSet::new(),
+            auth_deleted: false,
+        }
+    }
+
+    /// Keeps the changes the after-success hooks read in a [`ChangeSpool`] in the backups
+    /// directory, for a truncate that may delete more records than fit in memory.
+    pub(super) fn spooled(core: &Core) -> Self {
+        Self {
+            spool: Some(ChangeSpool::new(core.backups_dir.clone())),
+            ..Self::new(core, false)
+        }
+    }
+
+    /// Notes a change in `c`; `values` builds its record, and runs only if a hook reads it.
+    async fn record(
+        &mut self,
+        c: &Arc<Collection>,
+        action: Action,
+        values: impl FnOnce() -> Values,
+    ) -> Result<(), ApiError> {
+        self.touched.insert(c.id.clone());
+        self.auth_deleted |= action == Action::Delete && c.is_auth();
+        let read = self.hooks.after_hook(action).has_handlers(Some(c))
+            || (self.errors_too && self.hooks.error_hook(action).has_handlers(Some(c)));
+        if !read {
+            return Ok(());
+        }
+        let change = Change {
+            collection: c.clone(),
+            action,
+            values: values(),
+        };
+        match &mut self.spool {
+            Some(spool) => spool.push(change).await.map_err(spool_error)?,
+            None => self.kept.push(change),
+        }
+        Ok(())
+    }
+
+    /// Confirms that the spooled changes are on disk. Called before the transaction commits: a
+    /// disk that can't take them fails the truncate while it can still be rolled back.
+    pub(super) async fn finish(&mut self) -> Result<(), ApiError> {
+        if let Some(spool) = &mut self.spool {
+            spool.finish().await.map_err(spool_error)?;
+        }
+        Ok(())
+    }
+
+    /// Hands what was noted to `ledger`: the changes the hooks read, and the collections
+    /// written to (the others' cached totals and realtime events go all the same).
+    pub(super) fn report(self, ledger: &mut Ledger) {
+        for id in &self.touched {
+            ledger.wrote_to(id);
+        }
+        if self.auth_deleted {
+            ledger.wrote_to(crate::collections::system::EXTERNAL_AUTHS_COLLECTION_ID);
+        }
+        let mut kept = self.kept;
+        ledger.changed_all(&mut kept);
+        if let Some(spool) = self.spool.filter(|s| s.len() > 0) {
+            ledger.changed_spooled(spool);
+        }
+    }
 }
 
 /// Whether the records of `c` can be deleted all at once, by one statement: no hook sees their
@@ -174,7 +275,7 @@ async fn clear_references(
     options: &RelationOptions,
     gone_ids: &[String],
     except: &[String],
-    changes: &mut Vec<Change>,
+    changes: &mut Kept,
 ) -> Result<(), ApiError> {
     let update = clearing_update(other, field, options, !except.is_empty());
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&gone_ids];
@@ -185,11 +286,9 @@ async fn clear_references(
     let mut short = false;
     for row in tx.query(&update, &params).await.map_err(db_error)? {
         short |= row.get::<_, bool>(other_fields.len());
-        changes.push(Change {
-            collection: other.clone(),
-            action: Action::Update,
-            values: row_values(&other_fields, &row),
-        });
+        changes
+            .record(other, Action::Update, || row_values(&other_fields, &row))
+            .await?;
     }
     if short {
         return Err(blocked_error());
@@ -250,12 +349,13 @@ impl DeleteWalk {
         registry: &Registry,
         collection_id: &str,
         ids: &[String],
+        changes: Kept,
     ) -> Result<Self, ApiError> {
         let walk = |removed| Self {
             removed,
             deferred: BTreeMap::new(),
             visited: HashSet::new(),
-            changes: Vec::new(),
+            changes,
         };
         // only a relation that doesn't cascade is left for the records that go (and it is only read
         // through the cascade relations, so a schema without them reads nothing here either)
@@ -473,12 +573,9 @@ pub(super) fn delete_with_references<'b>(
             .await
             .map_err(db_error)?;
         if let Some(row) = deleted {
-            let values = row_values(&fields, &row);
-            walk.changes.push(Change {
-                collection: c.clone(),
-                action: Action::Delete,
-                values,
-            });
+            walk.changes
+                .record(&c, Action::Delete, || row_values(&fields, &row))
+                .await?;
             if c.is_auth() {
                 delete_sign_in_data(tx, &c.id, &[id]).await?;
             }

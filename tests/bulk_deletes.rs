@@ -521,3 +521,303 @@ async fn a_bulk_truncate_removes_only_the_deleted_records_files() {
     );
     tdb.drop_db().await;
 }
+
+type Given = Arc<std::sync::Mutex<Vec<(String, serde_json::Map<String, Value>)>>>;
+
+/// Hooks that note each record they are given, by collection name, in order.
+fn note_records(ext: &mut slonbase::Extensions, names: &[&str]) -> (Given, Given) {
+    let deleted: Given = Arc::default();
+    let updated: Given = Arc::default();
+    let (d, u) = (deleted.clone(), updated.clone());
+    ext.hooks
+        .on_record_after_delete_success
+        .add(names, move |e, next| {
+            d.lock()
+                .unwrap()
+                .push((e.collection.name.clone(), e.record.clone()));
+            async move { next.run(e).await }
+        });
+    ext.hooks
+        .on_record_after_update_success
+        .add(names, move |e, next| {
+            u.lock()
+                .unwrap()
+                .push((e.collection.name.clone(), e.record.clone()));
+            async move { next.run(e).await }
+        });
+    (deleted, updated)
+}
+
+async fn wait_for(given: &Given, count: usize) {
+    for _ in 0..500 {
+        if given.lock().unwrap().len() >= count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!(
+        "{} of {count} records given to the hooks",
+        given.lock().unwrap().len()
+    );
+}
+
+const SPILLED: usize = 2_000;
+
+/// A truncate whose records pass the spool's buffer gives each to the after-success hook once,
+/// in the order they were deleted, with the values the rows had (types and key order kept,
+/// hidden fields included); the records that cascade and the records whose reference is
+/// cleared reach their hooks too.
+#[tokio::test]
+async fn a_truncate_that_spills_gives_the_hooks_every_record_once_in_order() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, updated) = note_records(&mut ext, &["parents", "children", "notes"]);
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, parents) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "parents", "fields": [
+            { "name": "n", "type": "number" },
+            { "name": "ratio", "type": "number" },
+            { "name": "meta", "type": "json" },
+            { "name": "secret", "type": "text", "hidden": true },
+            { "name": "body", "type": "text", "max": 2000 },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{parents}");
+    for body in [
+        json!({ "name": "children", "fields": [{ "name": "parent", "type": "relation",
+            "collectionId": parents["id"], "maxSelect": 1, "cascadeDelete": true }] }),
+        json!({ "name": "notes", "fields": [{ "name": "parent", "type": "relation",
+            "collectionId": parents["id"], "maxSelect": 1 }] }),
+    ] {
+        let (status, res) = call(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO slonbase.parents (id, n, ratio, meta, secret, body)
+             SELECT 'p' || lpad(g::text, 14, '0'), g, g + 0.25,
+                    jsonb_build_object('z', g, 'a', jsonb_build_array(g, null)),
+                    'hidden' || g, repeat('x', 1024)
+             FROM generate_series(1, {SPILLED}) g;
+             INSERT INTO slonbase.children (id, parent)
+             SELECT 'c' || lpad(g::text, 14, '0'), 'p' || lpad(g::text, 14, '0')
+             FROM generate_series(1, {SPILLED}, 100) g;
+             INSERT INTO slonbase.notes (id, parent)
+             SELECT 'n' || lpad(g::text, 14, '0'), 'p' || lpad(g::text, 14, '0')
+             FROM generate_series(1, {SPILLED}, 100) g;"
+        ))
+        .await
+        .unwrap();
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/parents/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // each parent, and the children that went with it
+    wait_for(&deleted, SPILLED + SPILLED / 100).await;
+    wait_for(&updated, SPILLED / 100).await;
+    let deleted = std::mem::take(&mut *deleted.lock().unwrap());
+    assert_eq!(deleted.len(), SPILLED + SPILLED / 100);
+    let parents: Vec<_> = deleted.iter().filter(|(c, _)| c == "parents").collect();
+    assert_eq!(parents.len(), SPILLED);
+    let mut ids: Vec<String> = parents
+        .iter()
+        .map(|(_, r)| r["id"].as_str().unwrap().to_string())
+        .collect();
+    let given = ids.clone();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), SPILLED, "each record once");
+    // the walk deletes them in the order the rows were read
+    assert_eq!(given, ids, "in id order");
+    for (i, (_, record)) in parents.iter().enumerate() {
+        let n = i as u64 + 1;
+        assert_eq!(record["n"], json!(n));
+        assert_eq!(record["ratio"], json!(n as f64 + 0.25));
+        assert_eq!(record["secret"], json!(format!("hidden{n}")));
+        assert_eq!(record["meta"], json!({ "z": n, "a": [n, null] }));
+        assert_eq!(
+            serde_json::to_string(&record["meta"]).unwrap(),
+            format!("{{\"a\":[{n},null],\"z\":{n}}}"),
+            "key order (jsonb's own)"
+        );
+    }
+    assert_eq!(deleted.iter().filter(|(c, _)| c == "children").count(), 20);
+    let updated = std::mem::take(&mut *updated.lock().unwrap());
+    assert_eq!(updated.len(), 20);
+    assert!(
+        updated
+            .iter()
+            .all(|(c, r)| c == "notes" && r["parent"] == "")
+    );
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM slonbase.parents").await,
+        0
+    );
+    tdb.drop_db().await;
+}
+
+/// The values of a deleted account reach the hook without its password hash and token key.
+#[tokio::test]
+async fn a_truncate_keeps_the_secrets_of_accounts_from_the_hooks() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, _) = note_records(&mut ext, &["members"]);
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "members", "type": "auth", "fields": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/members/records",
+        Some(json!({ "email": "a@example.com", "password": "password123", "passwordConfirm": "password123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/members/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    wait_for(&deleted, 1).await;
+    let deleted = std::mem::take(&mut *deleted.lock().unwrap());
+    let record = &deleted[0].1;
+    assert_eq!(record["email"], "a@example.com");
+    assert!(!record.contains_key("password") && !record.contains_key("tokenKey"));
+    tdb.drop_db().await;
+}
+
+/// A truncate that a relation's minimum refuses deletes nothing and tells no hook.
+#[tokio::test]
+async fn a_refused_truncate_tells_the_after_success_hooks_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, updated) = note_records(&mut ext, &["targets"]);
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, targets) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "targets", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{targets}");
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(
+            json!({ "name": "needs", "fields": [{ "name": "target", "type": "relation",
+            "collectionId": targets["id"], "maxSelect": 1, "required": true }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO slonbase.targets (id, title) SELECT 't' || lpad(g::text, 14, '0'), 'x'
+                 FROM generate_series(1, 5) g;
+             INSERT INTO slonbase.needs (id, target) VALUES ('n00000000000001', 't00000000000001');",
+        )
+        .await
+        .unwrap();
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/targets/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM slonbase.targets").await,
+        5
+    );
+    assert!(deleted.lock().unwrap().is_empty() && updated.lock().unwrap().is_empty());
+    tdb.drop_db().await;
+}
+
+/// A truncate whose records can't be kept for the hooks (the backups directory is a file)
+/// answers 500 and deletes nothing.
+#[tokio::test]
+async fn a_truncate_that_cannot_keep_its_records_deletes_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, _) = note_records(&mut ext, &["hooked"]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let not_a_directory = elsewhere.path().join("backups");
+    std::fs::write(&not_a_directory, b"x").unwrap();
+    let (app, token, _dir) = ready_app_configured(&tdb, ext, |o| {
+        o.backups_path = Some(not_a_directory.clone());
+    })
+    .await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "hooked", "fields": [{ "name": "body", "type": "text", "max": 2000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO slonbase.hooked (id, body)
+             SELECT 'h' || lpad(g::text, 14, '0'), repeat('x', 1024)
+             FROM generate_series(1, {SPILLED}) g"
+        ))
+        .await
+        .unwrap();
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/hooked/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM slonbase.hooked").await,
+        SPILLED as i64
+    );
+    assert!(deleted.lock().unwrap().is_empty());
+    tdb.drop_db().await;
+}

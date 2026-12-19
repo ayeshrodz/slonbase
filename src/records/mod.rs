@@ -13,6 +13,7 @@ pub mod files;
 pub mod oauth2_api;
 pub mod otp;
 pub mod service;
+pub(crate) mod spool;
 pub mod store;
 pub(crate) mod txtask;
 pub(crate) mod unit;

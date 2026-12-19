@@ -156,6 +156,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A truncate that hooks see record by record keeps its memory bounded (#354).** The deleted
+  records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
+  reads aren't kept. Still one transaction; the hooks get the same records, once, after the
+  commit.
 - **A create, update or delete whose commit gets no answer keeps its files (#417).** When the
   connection failed after the server had received COMMIT, a write through the REST API or the
   Rust API's `save_record` and `delete_record` was treated as failed and removed the files it had
