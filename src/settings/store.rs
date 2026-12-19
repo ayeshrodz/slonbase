@@ -145,20 +145,15 @@ where
     crate::realtime::notify(&tx, "settings")
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
-    tx.commit()
-        .await
-        .map_err(|e| ApiError::internal(e.into()))?;
+    let committed = tx.commit().await.map_err(|e| ApiError::internal(e.into()));
     drop(client);
-    // (published only if the cache doesn't already hold a newer revision: a reload that got
-    // there first has read this change or a later one; when the cache holds a newer one than
-    // a change just committed has, the settings are read again, which also notices a database
-    // that went back to an earlier state)
-    if !core.publish_and_reload(next.clone()) {
-        crate::realtime::keep_reloading_settings(core);
-    }
-    if watching_changed {
-        core.realtime.dispatch.notify_one();
-    }
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.saved_settings(
+        next.clone(),
+        Some(current.backups.cron_max_keep),
+        watching_changed,
+    );
+    ledger.apply(core, committed).await?;
     Ok(next)
 }
 
@@ -202,24 +197,14 @@ pub(crate) async fn apply_patch(
 ) -> Result<Settings, ApiError> {
     let mut before = None;
     let settings = modify(core, |current| {
-        before = Some((current.revision, current.backups.cron_max_keep));
+        before = Some(current.revision);
         prepare_patch(current, body, &core.registry())
     })
     .await?;
     // a save that changed nothing runs the hooks too, as in PocketBase; one that changed
     // something ran them when it was published
-    if before.is_some_and(|(revision, _)| revision == settings.revision) {
+    if before == Some(settings.revision) {
         reloaded(core);
-    }
-    // changing how many automatic backups to keep applies at once, not at the next backup (and
-    // only then: listing the backups, maybe in S3, isn't for every change of the settings)
-    if before.is_some_and(|(_, kept)| kept != settings.backups.cron_max_keep) {
-        let core = core.clone();
-        tokio::spawn(async move {
-            if let Err(err) = crate::backups::prune_automatic(&core).await {
-                tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
-            }
-        });
     }
     Ok(settings)
 }
