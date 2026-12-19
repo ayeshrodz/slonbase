@@ -2922,3 +2922,67 @@ async fn enrich_handlers_run_for_each_subscriber() {
     drop((streams, app));
     tdb.drop_db().await;
 }
+
+/// The related records of an `expand` give their connection back before the enrich hooks run,
+/// which may need one: with a pool of one, a realtime event is still expanded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrich_hooks_of_expanded_records_can_take_a_connection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_enrich
+        .add(&["users"], |e, next| async move {
+            let client = e.core.db().get().await.map_err(|err| {
+                slonbase::error::ApiError::internal(anyhow::anyhow!("no connection: {err}"))
+            })?;
+            drop(client);
+            next.run(e).await
+        });
+    let (app, admin, _dir) = ready_app_configured(&tdb, ext, |o| {
+        // (one connection, and no reserve for background jobs)
+        o.max_connections = Some(1);
+    })
+    .await;
+    let users = json!({ "name": "users", "type": "auth", "listRule": "", "viewRule": "" });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "author", "type": "relation", "collectionId": users["id"] }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let body = json!({
+        "email": "author@example.com", "password": "secret1234", "passwordConfirm": "secret1234",
+    });
+    let author = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/users/records",
+        Some(body),
+    )
+    .await;
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &[&topic]).await;
+    let body = json!({ "author": author["id"] });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    let (_, data) = stream
+        .next(Duration::from_secs(20))
+        .await
+        .expect("an event");
+    assert_eq!(
+        data["record"]["expand"]["author"]["id"], author["id"],
+        "{data}"
+    );
+    drop((stream, app));
+    tdb.drop_db().await;
+}
