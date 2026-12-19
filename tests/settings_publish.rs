@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use common::*;
 use slonbase::app::App;
+#[cfg(feature = "js")]
 use slonbase::config::HooksConfig;
 
 async fn admin(
@@ -133,6 +134,7 @@ async fn a_change_through_the_api_runs_the_hooks_once_on_every_instance() {
     tdb.drop_db().await;
 }
 
+#[cfg(feature = "js")]
 const JS_HOOKS: &str = r#"
 routerAdd("POST", "/api/js/rename", (e) => {
   $app.runInTransaction((txApp) => {
@@ -151,6 +153,7 @@ routerAdd("POST", "/api/js/settings-same", (e) => {
 });
 "#;
 
+#[cfg(feature = "js")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_in_a_js_transaction_runs_the_hooks_once_on_every_instance() {
     let Some(tdb) = TestDb::create().await else {
