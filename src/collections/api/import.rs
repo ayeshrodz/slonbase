@@ -184,7 +184,7 @@ pub(super) async fn import_definitions_as(
     delete_missing: bool,
     importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
-    // what the import was about to save, for the after-error hooks of a failed one
+    // the collections the import got to, for the after-error hooks of a failed one
     let mut attempted = Vec::new();
     let result = pipeline::locked(
         core,
@@ -291,8 +291,9 @@ pub(super) async fn import_locked(
     };
     let deleted = missing(&registry);
     for c in &deleted {
-        attempted.push(Planned::Delete(c.clone()));
-        Planned::Delete(c.clone()).before(core).await?;
+        let planned = Planned::Delete(c.clone());
+        attempted.push(planned.clone());
+        planned.before(core).await?;
     }
     // A hook changed collections: the import builds on them as they are now, as long as what
     // it matched and what it deletes are still as the hooks saw them.

@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -23,29 +24,90 @@ async fn go(
     request(app, method, uri, &[("authorization", auth.as_str())], body).await
 }
 
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn name(e: &slonbase::hooks::CollectionEvent) -> String {
+    e.collection["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// What the hooks logged, once the background ones had time to run (and to run twice).
+async fn settled(log: &Log, expected: usize) -> Vec<String> {
+    for _ in 0..100 {
+        if log.lock().unwrap().len() >= expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut seen = log.lock().unwrap().clone();
+    seen.sort();
+    seen
+}
+
+fn error_hooks(ext: &mut slonbase::Extensions, log: &Log) {
+    let hooks = &mut ext.hooks;
+    for (kind, hook) in [
+        ("create", &mut hooks.on_collection_after_create_error),
+        ("update", &mut hooks.on_collection_after_update_error),
+        ("delete", &mut hooks.on_collection_after_delete_error),
+    ] {
+        let log = log.clone();
+        hook.add(&[], move |e, next| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(format!(
+                    "{kind} {} {}",
+                    e.collection["name"].as_str().unwrap_or_default(),
+                    e.error.message
+                ));
+                next.run(e).await
+            }
+        });
+    }
+}
+
 #[tokio::test]
 async fn an_import_runs_the_validate_hook_of_each_collection() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let order: Log = Arc::default();
+    let errors: Log = Arc::default();
     let mut ext = slonbase::Extensions::default();
-    {
-        let seen = seen.clone();
-        ext.hooks.on_collection_validate.add(&[], move |e, next| {
-            let seen = seen.clone();
+    error_hooks(&mut ext, &errors);
+    for (kind, hook) in [
+        ("create", &mut ext.hooks.on_collection_create),
+        ("update", &mut ext.hooks.on_collection_update),
+    ] {
+        let order = order.clone();
+        hook.add(&[], move |e, next| {
+            let order = order.clone();
             async move {
-                let name = e.collection["name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                seen.lock().unwrap().push(name.clone());
-                if name == "refused" {
-                    return Err(ApiError::bad_request("Not this collection."));
-                }
+                order.lock().unwrap().push(format!("{kind} {}", name(&e)));
                 next.run(e).await
             }
         });
+    }
+    {
+        let order = order.clone();
+        ext.hooks
+            .on_collection_validate
+            .add(&[], move |mut e, next| {
+                let order = order.clone();
+                async move {
+                    let name = name(&e);
+                    order.lock().unwrap().push(format!("validate {name}"));
+                    if name == "refused" {
+                        return Err(ApiError::bad_request("Not this collection."));
+                    }
+                    // what a handler changes in the collection isn't saved
+                    e.collection.insert("listRule".into(), json!("1 = 1"));
+                    next.run(e).await
+                }
+            });
     }
     let (app, token, _dir) = ready_app_with(&tdb, ext).await;
 
@@ -63,35 +125,79 @@ async fn an_import_runs_the_validate_hook_of_each_collection() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     assert_eq!(res["message"], "Not this collection.");
-    assert_eq!(*seen.lock().unwrap(), ["fine", "refused"]);
+    // each definition's before hook, then its validate hook
+    assert_eq!(
+        *order.lock().unwrap(),
+        [
+            "create fine",
+            "validate fine",
+            "create refused",
+            "validate refused"
+        ]
+    );
     let (status, _) = go(&app, &token, "GET", "/api/collections/fine", None).await;
     assert_eq!(
         status,
         StatusCode::NOT_FOUND,
         "a refused import left a collection"
     );
+    // the handler's error reaches the after-error hooks of the collections reached
+    assert_eq!(
+        settled(&errors, 2).await,
+        [
+            "create fine Not this collection.",
+            "create refused Not this collection."
+        ]
+    );
+    errors.lock().unwrap().clear();
 
-    // an update is validated too
-    let (status, res) = go(
-        &app,
-        &token,
-        "POST",
-        "/api/collections",
-        Some(json!({ "name": "fine", "fields": [{ "name": "x", "type": "text" }] })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{res}");
-    seen.lock().unwrap().clear();
+    // what the handler changed isn't saved
     let (status, res) = go(
         &app,
         &token,
         "PUT",
         "/api/collections/import",
-        Some(json!({ "collections": [{ "name": "fine", "listRule": "" }] })),
+        Some(json!({ "collections": [
+            { "name": "fine", "type": "base", "fields": [{ "name": "x", "type": "text" }] },
+        ] })),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
-    assert_eq!(*seen.lock().unwrap(), ["fine"]);
+    let (_, stored) = go(&app, &token, "GET", "/api/collections/fine", None).await;
+    assert_eq!(stored["listRule"], Value::Null);
+
+    // an update is validated too, and a refused one leaves the collection as it was
+    order.lock().unwrap().clear();
+    let (status, res) = go(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [{ "name": "refused", "type": "base" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, res) = go(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [{ "name": "fine", "viewRule": "" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        *order.lock().unwrap(),
+        [
+            "create refused",
+            "validate refused",
+            "update fine",
+            "validate fine"
+        ]
+    );
+    let (_, stored) = go(&app, &token, "GET", "/api/collections/fine", None).await;
+    assert_eq!(stored["viewRule"], "");
+    assert_eq!(stored["listRule"], Value::Null);
     tdb.drop_db().await;
 }
 
@@ -100,29 +206,9 @@ async fn a_failed_import_reaches_the_after_error_hooks() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log: Log = Arc::default();
     let mut ext = slonbase::Extensions::default();
-    {
-        let hooks = &mut ext.hooks;
-        for (kind, hook) in [
-            ("create", &mut hooks.on_collection_after_create_error),
-            ("update", &mut hooks.on_collection_after_update_error),
-            ("delete", &mut hooks.on_collection_after_delete_error),
-        ] {
-            let log = log.clone();
-            hook.add(&[], move |e, next| {
-                let log = log.clone();
-                async move {
-                    log.lock().unwrap().push(format!(
-                        "{kind} {} {}",
-                        e.collection["name"].as_str().unwrap_or_default(),
-                        e.error.message
-                    ));
-                    next.run(e).await
-                }
-            });
-        }
-    }
+    error_hooks(&mut ext, &log);
     let (app, token, _dir) = ready_app_with(&tdb, ext).await;
     for name in ["kept", "doomed"] {
         let (status, res) = go(
@@ -136,7 +222,8 @@ async fn a_failed_import_reaches_the_after_error_hooks() {
         assert_eq!(status, StatusCode::OK, "{res}");
     }
 
-    // an import the database refuses: a new collection and a changed one, and one it deletes
+    // an import the database refuses, after its hooks ran: every collection it creates, updates
+    // or deletes is reported, once, with the import's error
     let (status, res) = go(
         &app,
         &token,
@@ -150,21 +237,25 @@ async fn a_failed_import_reaches_the_after_error_hooks() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     let message = res["message"].as_str().unwrap().to_string();
-    let expected = [
+    let mut expected = vec![
         format!("create fresh {message}"),
-        format!("update kept {message}"),
         format!("delete doomed {message}"),
+        format!("update kept {message}"),
     ];
-    for _ in 0..100 {
-        if log.lock().unwrap().len() >= expected.len() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    let mut seen = log.lock().unwrap().clone();
-    seen.sort();
-    let mut expected = expected.to_vec();
     expected.sort();
-    assert_eq!(seen, expected);
+    assert_eq!(settled(&log, 3).await, expected);
+    log.lock().unwrap().clear();
+
+    // one that fails before a definition is read reports nothing
+    let (status, res) = go(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": ["not an object"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(settled(&log, 1).await, Vec::<String>::new());
     tdb.drop_db().await;
 }

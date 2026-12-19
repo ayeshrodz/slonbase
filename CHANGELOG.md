@@ -160,15 +160,19 @@ changes, listed in its **Upgrading** section.
   records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
   reads aren't kept. Still one transaction; the hooks get the same records, once, after the
   commit.
-- **A failed collection import reaches the after-error hooks (#334).** When an import fails, the
-  `onCollectionAfter{Create,Update,Delete}Error` hooks now run for each collection it was to
-  create, update or delete, with the error of the import, as they do for a single change that
-  fails.
 - **A collection import runs the validate hook (#334).** `onCollectionValidate` now runs for each
   collection an import (`PUT /api/collections/import`, `import-pocketbase`,
-  `$app.importCollections`, `$app.save(collection)`) creates or updates, as it does for a single
-  create or update. A handler that throws fails the import, and changes it makes to
-  `e.collection` are ignored, as there.
+  `$app.importCollections`, `$app.save(collection)`, in migrations too) creates or updates, after
+  that collection's `onCollectionCreate`/`onCollectionUpdate`. A handler that throws fails the
+  import, and changes it makes to `e.collection` are ignored. Unlike for a single change, the
+  handler sees the definition as submitted, merged over the stored collection, before the import
+  validates it: a view's fields aren't inferred yet and new fields have no ids.
+- **A failed collection import reaches the after-error hooks (#334).** When an import fails, the
+  `onCollectionAfter{Create,Update,Delete}Error` hooks now run, with the import's error (not one
+  about the collection), for the collections it got to: those whose definitions were read before
+  the failure, and all it was to create, update or delete when it fails after its hooks ran (in
+  the database, say). A failure before the first definition is read reports nothing. This includes
+  the views `import-pocketbase` skips with a warning.
 - **A truncate no longer waits for its own database connection.** It kept its connection while
   the files of the records it deleted were removed, which takes connections of its own, so on a
   small pool (one connection, say) it stalled until the pool timeout and left the files behind.

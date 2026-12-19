@@ -78,6 +78,7 @@ impl Checkpoint {
 }
 
 type CollectionHook = crate::hooks::Hook<crate::hooks::CollectionEvent>;
+type CollectionErrorHook = crate::hooks::Hook<crate::hooks::CollectionErrorEvent>;
 
 /// What one change does, as its caller describes it. The collections in it are the ones the
 /// change would save: the before hooks may replace them.
@@ -144,9 +145,7 @@ impl Planned {
     }
 
     /// The hook that follows the change when it fails.
-    pub(super) fn after_error(
-        &self,
-    ) -> fn(&crate::hooks::Hooks) -> &crate::hooks::Hook<crate::hooks::CollectionErrorEvent> {
+    pub(super) fn after_error(&self) -> fn(&crate::hooks::Hooks) -> &CollectionErrorHook {
         match self {
             Self::Create(_) => |h| &h.on_collection_after_create_error,
             Self::Update { .. } => |h| &h.on_collection_after_update_error,
