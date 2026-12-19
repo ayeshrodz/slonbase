@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use futures_util::TryStreamExt;
+
 use super::*;
 use crate::collections::model::{Field, RelationOptions};
 use crate::records::spool::ChangeSpool;
@@ -300,7 +302,14 @@ async fn clear_references(
     }
     let other_fields = all_fields(other);
     let mut short = false;
-    for row in tx.query(&update, &params).await.map_err(db_error)? {
+    // (read as they arrive, so that the rows of a record many others refer to aren't held
+    // together: each goes to the spool, or is dropped when no hook reads it)
+    let rows = tx
+        .query_raw(&update, params.iter().copied())
+        .await
+        .map_err(db_error)?;
+    futures_util::pin_mut!(rows);
+    while let Some(row) = rows.try_next().await.map_err(db_error)? {
         short |= row.get::<_, bool>(other_fields.len());
         changes
             .record(other, Action::Update, || row_values(&other_fields, &row))
