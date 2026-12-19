@@ -446,6 +446,9 @@ async fn fetch(
         .query_text(&sql, &params)
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
+    // (given back before the enrich hooks, which may need one: with a small pool, renders that
+    // held theirs would leave the hooks none)
+    drop(client);
     let mut records: Vec<Value> = rows
         .iter()
         .map(|row| output_record(c, &fields, row, &email_visible))
