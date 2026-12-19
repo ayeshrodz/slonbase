@@ -224,6 +224,7 @@ pub(crate) async fn delete_collection(core: &Arc<Core>, id_or_name: &str) -> Res
 pub(super) async fn delete_checked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
     let plan = |registry: &Registry| {
         let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
+        // refused before the delete hooks run (checked again after them)
         validate::deletable(registry, &c)?;
         Ok(Planned::Delete(c))
     };

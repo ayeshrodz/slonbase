@@ -230,15 +230,14 @@ pub(super) async fn import_locked(
         if new_query && importer == (Importer::Request { owner: false }) {
             return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
         }
-        let mut planned = match &old {
+        let planned = match &old {
             Some(old) => Planned::Update {
                 old: old.clone(),
                 new: c,
             },
             None => Planned::Create(c),
         };
-        planned.before(core).await?;
-        let c = planned.collection().clone();
+        let c = planned.before(core).await?.into_collection();
         if c.is_view()
             && !core.sql_console
             && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
@@ -345,7 +344,8 @@ pub(super) async fn import_locked(
     }
     core.set_registry(imported.registry);
     let mut ledger = crate::ledger::Ledger::default();
-    ledger.dropped(imported.deleted.clone(), imported.removed_files);
+    ledger.dropped_collections(imported.deleted.clone());
+    ledger.dropped_files(imported.removed_files);
     let _ = ledger.apply(core, Ok(())).await;
     tracing::info!(
         imported = imported.saved.len(),

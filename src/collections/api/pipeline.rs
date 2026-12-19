@@ -162,15 +162,27 @@ impl Planned {
     }
 
     /// Runs the before hook, which may replace the collection that is saved (a delete's can't).
-    pub(super) async fn before(&mut self, core: &Arc<Core>) -> Result<(), ApiError> {
+    pub(super) async fn before(self, core: &Arc<Core>) -> Result<Self, ApiError> {
         let hook = self.before_hook(&core.hooks);
-        let hooked = before_hook(core, hook, self.collection().clone()).await?;
+        Ok(match self {
+            Self::Create(c) => Self::Create(before_hook(core, hook, c).await?),
+            Self::Update { old, new } => Self::Update {
+                old,
+                new: before_hook(core, hook, new).await?,
+            },
+            Self::Delete(c) => {
+                before_hook(core, hook, c.as_ref().clone()).await?;
+                Self::Delete(c)
+            }
+        })
+    }
+
+    /// The collection the change would save.
+    pub(super) fn into_collection(self) -> Collection {
         match self {
-            Self::Create(c) => *c = hooked,
-            Self::Update { new, .. } => *new = hooked,
-            Self::Delete(_) => {}
+            Self::Create(c) | Self::Update { new: c, .. } => c,
+            Self::Delete(c) => c.as_ref().clone(),
         }
-        Ok(())
     }
 
     /// Whether the collections `r` still have what the change builds on: the collection it
@@ -256,7 +268,7 @@ pub(super) async fn run(
     }
 
     // (a delete's changes are ignored: the collection is deleted)
-    planned.before(core).await?;
+    planned = planned.before(core).await?;
     if let Some(c) = planned.attempted() {
         *attempted = Some(c.clone());
     }
@@ -319,8 +331,8 @@ pub(super) async fn run(
     tracing::info!(collection = %saved.name, "{}", planned.made());
     after_hook(core, planned.after_success(), &saved);
     let mut ledger = crate::ledger::Ledger::default();
-    ledger.dropped(Vec::new(), applied.removed_files);
-    // (the files of removed fields; a delete's went inside the execute hook)
+    ledger.dropped_files(applied.removed_files);
+    // (a delete's files went inside the execute hook)
     let _ = ledger.apply(core, Ok(())).await;
     #[cfg(feature = "js")]
     {
