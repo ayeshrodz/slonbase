@@ -5,8 +5,8 @@
 //! `pg_notify` by a trigger on each collection table (`migrations/0010_realtime_triggers.sql`),
 //! in the transaction of the change, so changes made outside the API (SQL, other programs)
 //! are delivered too, and rolled-back changes never are. Every
-//! instance listens on the channel, so subscribers get changes made through any
-//! instance. The same channel tells instances to reload collections and settings.
+//! instance listens on the [cluster bus](crate::cluster), so subscribers get changes made
+//! through any instance. The same bus tells instances to reload collections and settings.
 //!
 //! Access is checked per subscriber with the collection's `listRule` (for `collection/*`
 //! topics) or `viewRule` (for `collection/{id}` topics), evaluated in one SQL query per
@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::app::App;
 use crate::auth::RequestAuth;
+use crate::cluster::{self, Message as ClusterMessage};
 use crate::collections::model::{Collection, RuleAction, Storage};
 use crate::collections::store;
 use crate::config::DatabaseConfig;
@@ -42,25 +43,16 @@ use crate::records::access::{email_visible_sql, rule_sql};
 use crate::records::store::{ALIAS, record_json, visible_fields};
 use crate::records::values::{self, Values};
 use crate::settings::Settings;
-use crate::{db, ids};
-
-/// The notification channel shared by all instances.
-pub const CHANNEL: &str = "slonbase";
+use crate::{db, ids, scheduler};
 
 const CLIENT_BUFFER: usize = 512;
 
-/// A pooled connection unused for this long is closed.
-const IDLE_CONNECTION: Duration = Duration::from_secs(120);
 const MAX_SUBSCRIPTIONS: usize = 1000;
 const MAX_TOPIC_LENGTH: usize = 2500;
-/// Outbox rows are kept this long (for catching up after a listener reconnect).
-const EVENT_RETENTION_SECS: i64 = 300;
 /// Conditions evaluated per access check query.
 const CHECK_CHUNK: usize = 50;
 /// The topic of OAuth2 redirects (the SDKs' popup sign-in flow).
 pub const OAUTH2_TOPIC: &str = "@oauth2";
-/// OTPs and MFA sessions are removed this long after creation (their longest duration).
-const AUTH_RETENTION_SECS: i64 = 86_400;
 
 // ---------------------------------------------------------------------------
 // outbox
@@ -89,19 +81,6 @@ impl Action {
             _ => None,
         }
     }
-}
-
-/// The notice that data changed where no event says (a `TRUNCATE`, SQL the console ran): the
-/// other instances drop every cached total. It's sent with `changed`, which instances before
-/// this one drop them on (and which only wakes the reader since).
-pub(crate) const COUNTS_STALE: &str = "counts";
-
-/// Announces a change of collections or settings to all instances.
-pub async fn notify(client: &impl GenericClient, what: &str) -> Result<(), tokio_postgres::Error> {
-    client
-        .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &what])
-        .await?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -968,7 +947,15 @@ async fn forward(
         core: core.clone(),
         id,
     };
-    let announced = notify_with(core, &format!("forward:{id}:{}:{client_id}", hub.instance)).await;
+    let announced = send_from_pool(
+        core,
+        &ClusterMessage::Forward {
+            id,
+            instance: hub.instance.clone(),
+            client: client_id.to_string(),
+        },
+    )
+    .await;
     let held = match announced {
         Ok(()) => tokio::time::timeout(FORWARD_TIMEOUT, async {
             let mut missing = 0;
@@ -1035,9 +1022,9 @@ impl Drop for ForwardWaiting {
     }
 }
 
-async fn notify_with(core: &Core, payload: &str) -> anyhow::Result<()> {
+async fn send_from_pool(core: &Core, message: &ClusterMessage) -> anyhow::Result<()> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
-    notify(&client, payload).await?;
+    cluster::send(&client, message).await?;
     Ok(())
 }
 
@@ -1056,21 +1043,13 @@ fn stored_response(response: &Value) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// Another instance's forwarded subscribe request (`forward:{id}:{instance}:{client}`): run it
-/// here if this instance holds the client, else say so.
-fn handle_forward(core: &Arc<Core>, payload: &str) {
-    let mut parts = payload.splitn(3, ':');
-    let (Some(Ok(id)), Some(instance), Some(client_id)) = (
-        parts.next().map(str::parse::<i64>),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return;
-    };
+/// Another instance's forwarded subscribe request ([`ClusterMessage::Forward`]): run it here if
+/// this instance holds the client, else say so.
+fn handle_forward(core: &Arc<Core>, id: i64, instance: &str, client_id: String) {
     if instance == core.realtime.instance {
         return;
     }
-    let (core, client_id) = (core.clone(), client_id.to_string());
+    let core = core.clone();
     tokio::spawn(async move {
         let held = core.realtime.get(&client_id).is_some();
         if held {
@@ -1078,7 +1057,7 @@ fn handle_forward(core: &Arc<Core>, payload: &str) {
                 tracing::error!(error = %format!("{err:#}"), "failed to run a forwarded realtime request");
             }
         }
-        if let Err(err) = notify_with(&core, &format!("forwarded:{id}:{}", u8::from(held))).await {
+        if let Err(err) = send_from_pool(&core, &ClusterMessage::Forwarded { id, held }).await {
             tracing::error!(error = %format!("{err:#}"), "failed to answer a forwarded realtime request");
         }
     });
@@ -2240,7 +2219,7 @@ fn spawn_announcer(core: Weak<Core>) {
             let Some(core) = core.upgrade() else { return };
             if core.realtime.other_instances() > 0 {
                 if let Ok(client) = core.db().get().await {
-                    if let Err(err) = notify(&client, "changed").await {
+                    if let Err(err) = cluster::send(&client, &ClusterMessage::Changed).await {
                         tracing::debug!(error = %err, "failed to announce a write");
                     }
                 }
@@ -2466,7 +2445,11 @@ pub async fn check_sync(core: &Core) {
     let n = hub.ping_sent.fetch_add(1, Relaxed) + 1;
     let sent = async {
         let client = core.db().get().await.map_err(db::describe_pool_error)?;
-        notify(&client, &format!("ping:{}:{n}", hub.instance)).await?;
+        let ping = ClusterMessage::Ping {
+            instance: hub.instance.clone(),
+            n,
+        };
+        cluster::send(&client, &ping).await?;
         anyhow::Ok(())
     };
     if sent.await.is_err() {
@@ -2541,7 +2524,7 @@ async fn heartbeat(core: &Core) {
             .announced
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            notify(&client, "instance").await?;
+            cluster::send(&client, &ClusterMessage::Instance).await?;
         }
         anyhow::Ok(())
     };
@@ -2550,13 +2533,73 @@ async fn heartbeat(core: &Core) {
     }
 }
 
+/// What this instance does with a message from the cluster bus (from another instance, or from
+/// itself: every listener hears every message).
+async fn handle(core: &Arc<Core>, message: ClusterMessage) {
+    match message {
+        // something was written: read it (the events say which totals are stale)
+        ClusterMessage::Changed => {
+            core.realtime.poll.notify_one();
+            core.realtime.dispatch.notify_one();
+        }
+        // data changed where no event says (a TRUNCATE): every total
+        ClusterMessage::CountsStale => core.counts.changed(),
+        ClusterMessage::Collections => reload_collections(core).await,
+        ClusterMessage::Settings => {
+            if !reload_settings(core).await {
+                keep_reloading_settings(core);
+            }
+        }
+        // another instance restored a backup
+        ClusterMessage::Restored => {
+            if let Err(err) = core.reload_and_notify_hooks().await {
+                tracing::error!(error = %format!("{err:#}"), "failed to reload after a restore");
+            }
+        }
+        ClusterMessage::OAuth2(data) => {
+            let state = serde_json::from_str::<Value>(&data)
+                .ok()
+                .and_then(|v| v["state"].as_str().map(str::to_string));
+            if let Some(state) = state {
+                send_to_client(core, &state, OAUTH2_TOPIC, data);
+            }
+        }
+        // the self-test: this instance's own ping coming back
+        ClusterMessage::Ping { instance, n } => {
+            if instance == core.realtime.instance {
+                core.realtime
+                    .ping_seen
+                    .fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // an instance started: count it
+        ClusterMessage::Instance => heartbeat(core).await,
+        ClusterMessage::Forward {
+            id,
+            instance,
+            client,
+        } => handle_forward(core, id, &instance, client),
+        ClusterMessage::Forwarded { id, held } => {
+            let waiting = core
+                .realtime
+                .forwards
+                .lock()
+                .expect("forwards lock")
+                .get(&id)
+                .cloned();
+            if let Some(waiting) = waiting {
+                let _ = waiting.send(held);
+            }
+        }
+    }
+}
+
 /// Runs the listener until the core is dropped: delivers events, reloads collections and
-/// settings changed by other instances, prunes old events, and reconnects with backoff
-/// (catching up on events and changes it may have missed).
+/// settings changed by other instances, runs the [scheduler]'s clocks while connected, and
+/// reconnects with backoff (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
-    // held by the cleanup that runs, so the next one is skipped until it ends
-    let cleaning = Arc::new(tokio::sync::Mutex::new(()));
+    let cleaner = scheduler::Cleaner::default();
     let stop = core.realtime.stop_listening.clone();
     let delivery = spawn_delivery(weak.clone());
     spawn_poller(weak.clone(), delivery);
@@ -2575,8 +2618,8 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
             if weak.strong_count() == 0 {
                 return;
             }
-            let (_client, mut notifications) = match db::listen(&url, &cfg, CHANNEL).await {
-                Ok(connection) => connection,
+            let mut messages = match cluster::subscribe(&url, &cfg).await {
+                Ok(subscription) => subscription,
                 Err(err) => {
                     tracing::warn!(error = %format!("{err:#}"), retry_in = ?delay, "realtime listener failed to connect");
                     tokio::time::sleep(delay).await;
@@ -2605,103 +2648,32 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                 core.realtime.dispatch.notify_one();
             }
 
-            let mut prune = tokio::time::interval(Duration::from_secs(60));
-            // more often than once a minute, so no scheduled minute is skipped
-            let mut schedule = tokio::time::interval(Duration::from_secs(20));
+            let mut clocks = scheduler::Clocks::start();
             loop {
                 tokio::select! {
-                                    _ = stop.notified() => return,
-                                    notification = notifications.recv() => {
-                                        let Some(notification) = notification else { break };
-                                        let Some(core) = weak.upgrade() else { return };
-                                        let payload = notification.payload();
-                                        // something was written (`event:` from instances before 1.7): read it
-                                        // (the events say which totals are stale)
-                                        if payload.starts_with("event:") || payload == "changed" {
-                                            core.realtime.poll.notify_one();
-                core.realtime.dispatch.notify_one();
-                                        }
-                                        // data changed where no event says (a TRUNCATE): every total
-                                        if payload == COUNTS_STALE {
-                                            core.counts.changed();
-                                        }
-                                        if payload == "collections" {
-                                            reload_collections(&core).await;
-                                        } else if payload == "settings" {
-                                            if !reload_settings(&core).await {
-                                                keep_reloading_settings(&core);
-                                            }
-                                        } else if payload == "restored" {
-                                            // another instance restored a backup
-                                            if let Err(err) = core.reload_and_notify_hooks().await {
-                                                tracing::error!(error = %format!("{err:#}"), "failed to reload after a restore");
-                                            }
-                                        } else if let Some(data) = payload.strip_prefix("oauth2:") {
-                                            let state = serde_json::from_str::<Value>(data)
-                                                .ok()
-                                                .and_then(|v| v["state"].as_str().map(str::to_string));
-                                            if let Some(state) = state {
-                                                send_to_client(&core, &state, OAUTH2_TOPIC, data.to_string());
-                                            }
-                                        } else if let Some(rest) = payload.strip_prefix("ping:") {
-                                            // the self-test: this instance's own ping coming back
-                                            if let Some((instance, n)) = rest.split_once(':') {
-                                                if instance == core.realtime.instance {
-                                                    if let Ok(n) = n.parse::<u64>() {
-                                                        core.realtime.ping_seen.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
-                                                    }
-                                                }
-                                            }
-                                        } else if payload == "instance" {
-                                            // an instance started: count it
-                                            heartbeat(&core).await;
-                                        } else if let Some(rest) = payload.strip_prefix("forward:") {
-                                            handle_forward(&core, rest);
-                                        } else if let Some(rest) = payload.strip_prefix("forwarded:") {
-                                            if let Some((id, held)) = rest.split_once(':') {
-                                                let waiting = id.parse().ok().and_then(|id: i64| {
-                                                    core.realtime.forwards.lock().expect("forwards lock").get(&id).cloned()
-                                                });
-                                                if let Some(waiting) = waiting {
-                                                    let _ = waiting.send(held == "1");
-                                                }
-                                            }
-                                        }
-                                    }
-                                    _ = schedule.tick() => {
-                                        let Some(core) = weak.upgrade() else { return };
-                                        heartbeat(&core).await;
-                                        // (off the listener's task: the answer comes back through it)
-                                        let tester = weak.clone();
-                                        tokio::spawn(async move {
-                                            if let Some(core) = tester.upgrade() {
-                                                check_sync(&core).await;
-                                            }
-                                        });
-                                        crate::backups::run_scheduled(&core).await;
-                                        crate::hooks::run_scheduled_crons(&core).await;
-                                        crate::matviews::run_scheduled(&core).await;
-                                        crate::collections::time_series::run_scheduled(&core).await;
-                                    }
-                                    _ = prune.tick() => {
-                                        let Some(core) = weak.upgrade() else { return };
-                                        core.rate_limiter.prune();
-                                        // idle connections are let go (many projects, many instances: each pool
-                                        // would otherwise keep what it once needed)
-                                        core.db().release_idle(IDLE_CONNECTION);
-                                        // (off the listener's task: a cleanup has no time limit, and one that
-                                        // waits for a lock must not hold up notifications and the schedule)
-                                        if let Ok(turn) = cleaning.clone().try_lock_owned() {
-                                            let cleaner = weak.clone();
-                                            tokio::spawn(async move {
-                                                let _turn = turn;
-                                                if let Some(core) = cleaner.upgrade() {
-                                                    clean_up(&core).await;
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
+                    _ = stop.notified() => return,
+                    message = messages.recv() => {
+                        let Some(message) = message else { break };
+                        let Some(core) = weak.upgrade() else { return };
+                        handle(&core, message).await;
+                    }
+                    _ = clocks.schedule.tick() => {
+                        let Some(core) = weak.upgrade() else { return };
+                        heartbeat(&core).await;
+                        // (off the listener's task: the answer comes back through it)
+                        let tester = weak.clone();
+                        tokio::spawn(async move {
+                            if let Some(core) = tester.upgrade() {
+                                check_sync(&core).await;
+                            }
+                        });
+                        scheduler::run_due(&core).await;
+                    }
+                    _ = clocks.clean_up.tick() => {
+                        let Some(core) = weak.upgrade() else { return };
+                        cleaner.run(&core);
+                    }
+                }
             }
             disconnected_at = Some(chrono::Utc::now());
             tracing::warn!("realtime listener disconnected, reconnecting");
@@ -2766,50 +2738,6 @@ mod tests {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
     }
-}
-
-/// The periodic cleanups: old job runs, old logs (with `logs.max_days`) and expired rows.
-async fn clean_up(core: &Core) {
-    crate::jobs::prune_hourly(core).await;
-    let logs = core.settings().logs.clone();
-    if logs.max_days > 0 {
-        if let Err(err) = crate::logs::cleanup(&core.pool, logs.max_days, logs.max_rows).await {
-            tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
-        }
-    }
-    if let Err(err) = prune_expired(core).await {
-        tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
-    }
-}
-
-/// Deletes what has expired: the rows of instances that stopped, realtime forwards, rate limits,
-/// sent-mail marks, one-time passwords, MFA sessions and realtime events.
-pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(crate::db::describe_pool_error)?;
-    // (a backlog of a day of events may take a while)
-    let tx = client.transaction().await?;
-    tx.batch_execute(&format!(
-            "{};
-             {}
-             DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
-             DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
-             DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
-             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
-             DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.history h USING _slonbase.collections c
-             WHERE h.collection_id = c.id AND (c.data->'history'->>'retentionDays')::int > 0
-               AND h.created < now() - make_interval(days => (c.data->'history'->>'retentionDays')::int);",
-            crate::db::NO_STATEMENT_TIMEOUT,
-            crate::events::prune_sql(EVENT_RETENTION_SECS)
-        ))
-        .await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 #[cfg(test)]

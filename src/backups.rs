@@ -1105,6 +1105,11 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
             .into());
         }
     }
+    for c in &tables {
+        if let Some(reason) = crate::collections::time_series::unsupported(&tx, c).await? {
+            return Err(Unreadable(format!("The backup can't be restored here. {reason}.")).into());
+        }
+    }
     for c in tables {
         for statement in schema::create(c) {
             tx.batch_execute(&statement).await?;
@@ -1135,7 +1140,7 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     // views once the rows are back: a materialized view runs its query when it is made
     create_views(&tx, views).await?;
     // other instances reload when this commits
-    crate::realtime::notify(&tx, "restored").await?;
+    crate::cluster::send(&tx, &crate::cluster::Message::Restored).await?;
     tx.commit().await?;
     Ok(())
 }
