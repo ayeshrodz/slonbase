@@ -15,5 +15,6 @@ pub mod otp;
 pub mod service;
 pub mod store;
 pub(crate) mod txtask;
+pub(crate) mod unit;
 pub(crate) mod upsert;
 pub mod values;

@@ -24,6 +24,7 @@ use super::access::{
 use super::expand;
 use super::files::{self, RecordBody};
 use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
+use super::unit;
 use super::values::{self, Changes, Values};
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -424,7 +425,7 @@ pub(crate) async fn create_request(
                     stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create).await;
                 let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
                 let _turn = password_turn(ctx.core, turn).await;
-                let mut client = pooled(ctx.core).await?;
+                let mut client = unit::pooled(ctx.core).await?;
                 // (a create that stores files holds its record's file lock until it commits:
                 // see `files::lock_record_files`)
                 if uploads.is_empty()
@@ -436,7 +437,7 @@ pub(crate) async fn create_request(
                     return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
                         .await;
                 }
-                let tx = transaction(&mut client).await?;
+                let tx = unit::begin(&mut client, false).await?;
                 effects.stage(staged.hand_over());
                 let record =
                     create_in(&ctx, &tx, &e.collection, body, uploads, &mut effects).await?;
@@ -560,8 +561,8 @@ pub async fn update(
                 .await;
                 let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
                 let _turn = password_turn(ctx.core, turn).await;
-                let mut client = pooled(ctx.core).await?;
-                let tx = transaction(&mut client).await?;
+                let mut client = unit::pooled(ctx.core).await?;
+                let tx = unit::begin(&mut client, false).await?;
                 effects.stage(staged.hand_over());
                 let record =
                     update_in(&ctx, &tx, &e.collection, &id, body, uploads, &mut effects).await?;
@@ -617,8 +618,8 @@ pub async fn delete(
             };
             let mut effects = Ledger::with_hooks();
             let outcome = async {
-                let mut client = pooled(ctx.core).await?;
-                let tx = transaction(&mut client).await?;
+                let mut client = unit::pooled(ctx.core).await?;
+                let tx = unit::begin(&mut client, false).await?;
                 delete_in(&ctx, &tx, &e.collection, &id, &mut effects).await?;
                 tx.commit().await.map_err(db_error)?;
                 Ok(())
