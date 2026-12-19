@@ -747,11 +747,11 @@ pub async fn truncate(
         return Err(ApiError::bad_request("View collections are read-only."));
     }
 
-    // (applied once committed only: unlike a failed record delete, a truncate that fails tells
-    // the after-error hooks nothing; and, as before, it doesn't wake the realtime reader)
     let (core, registry, c) = (&core, &registry, &c);
-    // (every row of the collection is locked and deleted, however many there are)
-    unit::RecordWrite::without_hooks(core)
+    // (unlike a failed record delete, a truncate that fails tells the after-error hooks nothing;
+    // and, as before, it doesn't wake the realtime reader. Every row of the collection is
+    // locked and deleted, however many there are: no statement timeout)
+    unit::RecordWrite::without_failure_report(core)
         .unbounded()
         .run_then(
             move |tx, _, _| Box::pin(truncate_in(core, registry, tx, c)),

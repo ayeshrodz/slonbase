@@ -156,6 +156,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A truncate no longer waits for its own database connection.** It kept its connection while
+  the files of the records it deleted were removed, which takes connections of its own, so on a
+  small pool (one connection, say) it stalled until the pool timeout and left the files behind.
+  It now gives its connection back first.
 - **A write that uploads files no longer holds a database connection while they transfer
   (#326).** A create or update with files, batches included, opened its transaction and took the
   record's file lock before it stored the files one by one, so slow uploads to S3 could take the

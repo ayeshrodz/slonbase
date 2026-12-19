@@ -1,5 +1,5 @@
-//! How a write to records starts: a pooled connection, and a transaction marked with the
-//! origin of the work.
+//! A write to records as one unit of work: a pooled connection, a transaction marked with the
+//! origin of the work, the commit, and what follows it (see [`RecordWrite`]).
 
 use std::sync::Arc;
 
@@ -62,7 +62,8 @@ pub(crate) type Outlives<'a, 'b> = &'a &'b ();
 /// outcome: the files removed or kept, the hooks run, the totals dropped, the readers woken.
 ///
 /// A body that borrows from its caller is given as a closure returning a boxed future, as
-/// `Transaction` borrows the connection it runs on.
+/// `Transaction` borrows the connection it runs on. The closure takes a third parameter, which
+/// it ignores (`|tx, ledger, _|`): see [`Outlives`].
 pub(crate) struct RecordWrite<'c> {
     core: &'c Arc<Core>,
     ledger: Ledger,
@@ -86,8 +87,10 @@ impl<'c> RecordWrite<'c> {
         }
     }
 
-    /// A write whose failures tell the after-error hooks nothing (see [`RecordWrite::run_then`]).
-    pub(crate) fn without_hooks(core: &'c Arc<Core>) -> Self {
+    /// A write whose failure is not reported to the after-error hooks, and whose changes don't
+    /// wake the realtime reader (see [`RecordWrite::run_then`]). Its changes still reach the
+    /// after-success hooks, as the ledger is told of them once the commit has gone through.
+    pub(crate) fn without_failure_report(core: &'c Arc<Core>) -> Self {
         Self {
             ledger: Ledger::default(),
             ..Self::new(core)
