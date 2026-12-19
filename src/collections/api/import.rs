@@ -184,10 +184,7 @@ pub(super) async fn import_definitions_as(
     delete_missing: bool,
     importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard
-        .scope(import_locked(core, items, delete_missing, importer))
-        .await
+    pipeline::locked(core, import_locked(core, items, delete_missing, importer)).await
 }
 
 /// [`import_definitions_as`] with the lock held.
@@ -198,7 +195,7 @@ pub(super) async fn import_locked(
     importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let failed = "Failed to import collections.";
-    let since = core.schema_lock.writes();
+    let before = Checkpoint::now(core, failed);
     let registry = fresh_registry(core).await?;
 
     // the collection hooks see each definition merged over the stored one it matches
@@ -233,12 +230,14 @@ pub(super) async fn import_locked(
         if new_query && importer == (Importer::Request { owner: false }) {
             return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
         }
-        let hook = if old.is_some() {
-            &core.hooks.on_collection_update
-        } else {
-            &core.hooks.on_collection_create
+        let planned = match &old {
+            Some(old) => Planned::Update {
+                old: old.clone(),
+                new: c,
+            },
+            None => Planned::Create(c),
         };
-        let c = before_hook(core, hook, c).await?;
+        let c = planned.before(core).await?.into_collection();
         if c.is_view()
             && !core.sql_console
             && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
@@ -268,11 +267,11 @@ pub(super) async fn import_locked(
     };
     let deleted = missing(&registry);
     for c in &deleted {
-        before_hook(core, &core.hooks.on_collection_delete, c.as_ref().clone()).await?;
+        Planned::Delete(c.clone()).before(core).await?;
     }
     // A hook changed collections: the import builds on them as they are now, as long as what
     // it matched and what it deletes are still as the hooks saw them.
-    let registry = reread(core, registry, since).await?;
+    let registry = before.reread(registry).await?;
     for (definition, old) in definitions.iter().zip(&olds) {
         let id = definition
             .get("id")
@@ -344,12 +343,10 @@ pub(super) async fn import_locked(
         after_hook(core, |h| &h.on_collection_after_delete_success, c);
     }
     core.set_registry(imported.registry);
-    for c in &imported.deleted {
-        if let Err(err) = core.storage().delete_prefix(&c.id).await {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
-        }
-    }
-    crate::records::files::remove_field_files(core, &imported.removed_files).await;
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.dropped_collections(imported.deleted.clone());
+    ledger.dropped_files(imported.removed_files);
+    let _ = ledger.apply(core, Ok(())).await;
     tracing::info!(
         imported = imported.saved.len(),
         deleted = imported.deleted.len(),

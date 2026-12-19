@@ -58,6 +58,10 @@ pub(crate) struct Ledger {
     schema: Option<SchemaChange>,
     /// The settings the transaction saved.
     settings: Option<SettingsChange>,
+    /// Collections whose files go once the change commits (see [`Ledger::dropped_collections`]).
+    dropped: Vec<Arc<Collection>>,
+    /// The files of removed file fields, as for `dropped`.
+    dropped_files: Vec<RemovedFile>,
 }
 
 /// Collections a transaction changed: installed once it commits, and the files that went with
@@ -280,6 +284,17 @@ impl Ledger {
         schema.removed_files.extend(removed_files);
     }
 
+    /// Notes collections deleted by a change whose registry is installed on its own (see
+    /// `collections::api`): their files go once it commits.
+    pub(crate) fn dropped_collections(&mut self, deleted: Vec<Arc<Collection>>) {
+        self.dropped.extend(deleted);
+    }
+
+    /// Notes the files of file fields a change removed (see [`Ledger::dropped_collections`]).
+    pub(crate) fn dropped_files(&mut self, removed_files: Vec<RemovedFile>) {
+        self.dropped_files.extend(removed_files);
+    }
+
     /// Notes settings the transaction saved, changed from `before`, the settings as the save
     /// read them.
     pub(crate) fn saved_settings(&mut self, settings: Settings, before: crate::settings::Before) {
@@ -323,6 +338,8 @@ impl Ledger {
         self.hooks |= other.hooks;
         self.unattributed |= other.unattributed;
         self.unreported |= other.unreported;
+        self.dropped.extend(other.dropped);
+        self.dropped_files.extend(other.dropped_files);
         if let Some(other) = other.schema {
             self.changed_collections(
                 other.base_generation,
@@ -452,6 +469,12 @@ impl Ledger {
             }
             files::remove_field_files(core, &schema.removed_files).await;
         }
+        for c in &self.dropped {
+            if let Err(err) = core.storage().delete_prefix(&c.id).await {
+                tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
+            }
+        }
+        files::remove_field_files(core, &self.dropped_files).await;
         Ok(value)
     }
 }
@@ -548,5 +571,29 @@ mod tests {
         assert_eq!(settings.settings.backups.cron_max_keep, 2);
         assert_eq!(settings.before, Before::of(&keeping(4)));
         assert!(ledger.hooks);
+    }
+
+    fn collection(id: &str) -> Arc<Collection> {
+        let c: Collection = serde_json::from_value(serde_json::json!({ "id": id, "name": id }))
+            .expect("a collection");
+        Arc::new(c)
+    }
+
+    /// What a nested call dropped is added to what the ledger holds.
+    #[test]
+    fn what_a_nested_call_dropped_is_kept() {
+        let mut ledger = Ledger::default();
+        ledger.dropped_collections(vec![collection("gone")]);
+        let mut nested = Ledger::default();
+        nested.dropped_collections(vec![collection("also_gone")]);
+        nested.dropped_files(vec![RemovedFile {
+            collection_id: "kept".into(),
+            record_id: "r".into(),
+            name: "f.txt".into(),
+        }]);
+        ledger.append(nested);
+        let ids: Vec<&str> = ledger.dropped.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["gone", "also_gone"]);
+        assert_eq!(ledger.dropped_files.len(), 1);
     }
 }
