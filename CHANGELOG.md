@@ -173,6 +173,10 @@ changes, listed in its **Upgrading** section.
   errors on their rows (#393).** After a save refused for a rule or a link, removing one above
   it moved the rows up but not their errors, so another row was marked. The removed row's
   errors now go with it.
+- **Removing or moving an automation's step in the dashboard keeps the steps' errors on their
+  steps (#407).** The errors of a refused save or check are kept by a step's place, and removing
+  a step above one left them where they were, on another step, until the automation was checked
+  again. They now move with their steps, and a removed step's errors go with it.
 - **A collection can't be named after an index (#395).** Tables and indexes share one namespace
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and
