@@ -318,7 +318,10 @@ pub(super) async fn run(
     };
     tracing::info!(collection = %saved.name, "{}", planned.made());
     after_hook(core, planned.after_success(), &saved);
-    crate::records::files::remove_field_files(core, &applied.removed_files).await;
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.dropped(Vec::new(), applied.removed_files);
+    // (the files of removed fields; a delete's went inside the execute hook)
+    let _ = ledger.apply(core, Ok(())).await;
     #[cfg(feature = "js")]
     {
         use crate::js::migrate::{Change as Written, automigrate};

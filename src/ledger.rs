@@ -58,6 +58,11 @@ pub(crate) struct Ledger {
     schema: Option<SchemaChange>,
     /// The settings the transaction saved.
     settings: Option<SettingsChange>,
+    /// Collections whose files go once the change commits, whatever the registry installed
+    /// meanwhile (see [`Ledger::dropped`]).
+    dropped: Vec<Arc<Collection>>,
+    /// The files of removed file fields, as for `dropped`.
+    dropped_files: Vec<RemovedFile>,
 }
 
 /// Collections a transaction changed: installed once it commits, and the files that went with
@@ -280,6 +285,18 @@ impl Ledger {
         schema.removed_files.extend(removed_files);
     }
 
+    /// Notes collections deleted, and the files of file fields removed, by a change whose registry
+    /// is installed on its own (see `collections::api`): their files go once it commits, but not
+    /// the files of a collection that is there again by then (made with the same id).
+    pub(crate) fn dropped(
+        &mut self,
+        deleted: Vec<Arc<Collection>>,
+        removed_files: Vec<RemovedFile>,
+    ) {
+        self.dropped.extend(deleted);
+        self.dropped_files.extend(removed_files);
+    }
+
     /// Notes settings the transaction saved, changed from `before`, the settings as the save
     /// read them.
     pub(crate) fn saved_settings(&mut self, settings: Settings, before: crate::settings::Before) {
@@ -323,6 +340,8 @@ impl Ledger {
         self.hooks |= other.hooks;
         self.unattributed |= other.unattributed;
         self.unreported |= other.unreported;
+        self.dropped.extend(other.dropped);
+        self.dropped_files.extend(other.dropped_files);
         if let Some(other) = other.schema {
             self.changed_collections(
                 other.base_generation,
@@ -452,6 +471,16 @@ impl Ledger {
             }
             files::remove_field_files(core, &schema.removed_files).await;
         }
+        let registry = core.registry();
+        for c in &self.dropped {
+            if registry.by_id(&c.id).is_some() {
+                continue;
+            }
+            if let Err(err) = core.storage().delete_prefix(&c.id).await {
+                tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
+            }
+        }
+        files::remove_field_files(core, &self.dropped_files).await;
         Ok(value)
     }
 }

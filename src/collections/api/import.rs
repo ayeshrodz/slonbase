@@ -344,12 +344,9 @@ pub(super) async fn import_locked(
         after_hook(core, |h| &h.on_collection_after_delete_success, c);
     }
     core.set_registry(imported.registry);
-    for c in &imported.deleted {
-        if let Err(err) = core.storage().delete_prefix(&c.id).await {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
-        }
-    }
-    crate::records::files::remove_field_files(core, &imported.removed_files).await;
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.dropped(imported.deleted.clone(), imported.removed_files);
+    let _ = ledger.apply(core, Ok(())).await;
     tracing::info!(
         imported = imported.saved.len(),
         deleted = imported.deleted.len(),
