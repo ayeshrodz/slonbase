@@ -537,6 +537,60 @@ async fn a_restored_view_reads_the_collection_not_a_relation_of_that_name_in_pub
 }
 
 #[tokio::test]
+async fn a_restored_view_in_a_false_cycle_still_reads_the_collection_not_public() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let view = |name: &str, query: &str| json!({ "name": name, "type": "view", "listRule": "", "viewQuery": query });
+    for body in [
+        json!({ "name": "posts", "fields": [
+            { "name": "title", "type": "text" }, { "name": "early", "type": "text" },
+        ] }),
+        // `early` is made first, and then changed to read `late`, made after it
+        view("early", "SELECT id, title FROM posts"),
+        view("late", "SELECT id, title FROM posts"),
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let body = json!({ "viewQuery": "SELECT id, title FROM late" });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/collections/early", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // a column of `posts` named like `early` makes the texts read each other
+    let body = json!({ "viewQuery": "SELECT id, title, early FROM posts" });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/collections/late", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({ "title": "kept" });
+    let uri = "/api/collections/posts/records";
+    let (status, res) = admin(&app, &token, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({ "name": "cycle.zip" });
+    let (status, res) = admin(&app, &token, "POST", "/api/backups", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    // a table of the same name as the view `early` reads, where the search path also looks
+    let db = tdb.pool().get().await.unwrap();
+    db.batch_execute(
+        "CREATE TABLE public.late (id text, title text);
+         INSERT INTO public.late VALUES ('x', 'from public')",
+    )
+    .await
+    .unwrap();
+    let uri = "/api/backups/cycle.zip/restore";
+    let (status, res) = admin(&app, &token, "POST", uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    for name in ["early", "late"] {
+        let uri = format!("/api/collections/{name}/records");
+        let (status, res) = request(&app, "GET", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {res}");
+        assert_eq!(res["items"][0]["title"], "kept", "{name}: {res}");
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn a_backup_with_a_view_that_cant_be_made_changes_nothing() {
     let Some(tdb) = TestDb::create().await else {
         return;

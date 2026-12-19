@@ -689,63 +689,101 @@ pub(crate) fn view_reads(view: &Collection, name: &str) -> bool {
     super::tx::mentions(&query.to_lowercase(), &name.to_lowercase())
 }
 
-/// `sql` with its comments (`--` and nested `/* */`) and single-quoted strings replaced by a
-/// space, so that what is written in them isn't taken for a name. Quoted identifiers stay.
+/// `sql` with its comments (`--` and nested `/* */`), single-quoted strings (also `E'..'` with
+/// backslash escapes) and dollar-quoted strings (`$$..$$`, `$tag$..$tag$`) replaced by a space,
+/// so that what is written in them isn't taken for a name. Quoted identifiers stay.
 fn without_comments_and_strings(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, chars.peek().copied()) {
-            ('-', Some('-')) => {
-                for c in chars.by_ref() {
-                    if c == '\n' {
-                        break;
-                    }
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match c {
+            '-' if next == Some('-') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
                 }
                 out.push(' ');
             }
-            ('/', Some('*')) => {
-                chars.next();
+            '/' if next == Some('*') => {
+                i += 2;
                 let mut depth = 1;
-                while depth > 0 {
-                    match (chars.next(), chars.peek().copied()) {
-                        (Some('/'), Some('*')) => {
-                            chars.next();
+                while depth > 0 && i < chars.len() {
+                    match (chars[i], chars.get(i + 1).copied()) {
+                        ('/', Some('*')) => {
                             depth += 1;
+                            i += 2;
                         }
-                        (Some('*'), Some('/')) => {
-                            chars.next();
+                        ('*', Some('/')) => {
                             depth -= 1;
+                            i += 2;
                         }
-                        (None, _) => break,
-                        _ => {}
+                        _ => i += 1,
                     }
                 }
                 out.push(' ');
             }
-            ('\'', _) => {
-                while let Some(c) = chars.next() {
-                    if c == '\'' {
+            '\'' => {
+                // `E'..'` takes a backslash as an escape: `\'` doesn't end it
+                let escapes =
+                    out.ends_with(['e', 'E']) && !out.chars().rev().nth(1).is_some_and(word);
+                i += 1;
+                while i < chars.len() {
+                    if escapes && chars[i] == '\\' {
+                        i += 2;
+                    } else if chars[i] == '\'' {
                         // a doubled quote is one inside the string
-                        if chars.peek() == Some(&'\'') {
-                            chars.next();
+                        if chars.get(i + 1) == Some(&'\'') {
+                            i += 2;
                         } else {
+                            i += 1;
                             break;
                         }
+                    } else {
+                        i += 1;
                     }
+                }
+                if escapes {
+                    out.pop();
                 }
                 out.push(' ');
             }
-            ('"', _) => {
-                out.push(c);
-                for c in chars.by_ref() {
+            '$' if !out.chars().next_back().is_some_and(word) => {
+                // `$tag$` opens a string that ends at the next `$tag$`
+                let tag_len = match chars.get(i + 1) {
+                    Some(c) if c.is_alphabetic() || *c == '_' => {
+                        chars[i + 1..].iter().take_while(|c| word(**c)).count()
+                    }
+                    _ => 0,
+                };
+                if chars.get(i + 1 + tag_len) == Some(&'$') {
+                    let tag: String = chars[i..i + tag_len + 2].iter().collect();
+                    let rest: String = chars[i + tag.chars().count()..].iter().collect();
+                    let end = rest.find(&tag).map_or(rest.len(), |at| at + tag.len());
+                    i += tag.chars().count() + rest[..end].chars().count();
+                    out.push(' ');
+                } else {
                     out.push(c);
-                    if c == '"' {
+                    i += 1;
+                }
+            }
+            '"' => {
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                    if chars[i - 1] == '"' {
                         break;
                     }
                 }
             }
-            _ => out.push(c),
+            _ => {
+                out.push(c);
+                i += 1;
+            }
         }
     }
     out
@@ -852,5 +890,15 @@ mod tests {
         // a name after a comment or string still counts
         assert!(reads("SELECT '-- x' AS t FROM /* c */ titles"));
         assert!(reads("SELECT id FROM posts -- c\nJOIN titles USING (id)"));
+        // a quote inside an escaped or dollar-quoted string doesn't end it early or begin one
+        let reads = |query: &str| view_reads(&reading(query), "late");
+        assert!(reads("SELECT id, E'it\\'s' AS title FROM late"));
+        assert!(reads("SELECT id, $$'$$ AS title FROM late"));
+        assert!(reads("SELECT id, $a$ $$ ' $a$ AS title FROM late"));
+        assert!(reads("SELECT id, 'it''s' AS title FROM late"));
+        assert!(!reads("SELECT E'a\\'late' AS title FROM posts"));
+        assert!(!reads("SELECT $t$ late $$ $t$ AS title FROM posts"));
+        // `$1` is a parameter and `e'` ends a word: neither opens a string
+        assert!(reads("SELECT $1 AS a, name'x' FROM late"));
     }
 }
