@@ -146,6 +146,16 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A write that uploads files no longer holds a database connection while they transfer
+  (#326).** A create or update with files, batches included, opened its transaction and took the
+  record's file lock before it stored the files one by one, so slow uploads to S3 could take the
+  whole pool. The files are now stored first, a few at a time, and the connection is taken only
+  for the write. An update the update rule refuses, or a request with an invalid body, still
+  stores nothing; a write that fails inside its transaction (a relation that isn't there, a hook
+  that refuses it, a batch that is rolled back) now uploads its files and then deletes them,
+  where it uploaded nothing before. A batch's uploads count toward its time limit. If the files
+  can't be stored first, the write stores them inside its transaction, as before, and fails there
+  if they still can't be, so its after-error hooks run.
 - **`HEAD` requests count against rate limits (#391).** A `HEAD` of a list, a record, a file or
   a collection's auth methods now counts against the `list`, `view`, `file` and
   `listAuthMethods` rules, as its `GET` does, and a rule written for `GET /path` applies to its
