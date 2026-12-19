@@ -562,3 +562,51 @@ async fn total_of(app: &Arc<App>, collection: &str) -> i64 {
     assert_eq!(status, StatusCode::OK, "{res}");
     res["totalItems"].as_i64().unwrap()
 }
+
+/// A write through the SQL console, which may be one the realtime triggers don't see (a
+/// `TRUNCATE`), is told to the other instances once it commits: their cached totals go.
+#[tokio::test]
+async fn a_write_through_the_sql_console_is_told_to_the_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app_configured(&tdb, Default::default(), |o| {
+        o.sql_console = Some(true);
+        o.sql_console_writes = Some(true);
+    })
+    .await;
+    let (listening, mut connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let (sender, mut said) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            if let tokio_postgres::AsyncMessage::Notification(notice) = message {
+                let _ = sender.send(notice.payload().to_string());
+            }
+        }
+    });
+    listening.batch_execute("LISTEN slonbase").await.unwrap();
+
+    let (status, res) = call(
+        &app,
+        Some(admin.as_str()),
+        "POST",
+        "/api/sql",
+        Some(json!({ "query": "CREATE TABLE public.scratch (n int); TRUNCATE public.scratch" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(payload) = said.recv().await {
+            if payload == "counts" {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(told, "the other instances are told");
+    tdb.drop_db().await;
+}

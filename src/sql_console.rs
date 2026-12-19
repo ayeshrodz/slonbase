@@ -235,7 +235,7 @@ pub async fn run(
 /// two at a time. Also used by the dashboard's SQL cron jobs, so they can do what the console
 /// can and nothing more.
 pub(crate) async fn execute(
-    core: &crate::core::Core,
+    core: &Arc<crate::core::Core>,
     query: &str,
     max_rows: usize,
 ) -> Result<Value, ApiError> {
@@ -317,7 +317,7 @@ pub(crate) async fn console_client(
 
 async fn run_on(
     client: &mut deadpool_postgres::Object,
-    core: &crate::core::Core,
+    core: &Arc<crate::core::Core>,
     query: &str,
     keyword: &str,
     writes: bool,
@@ -433,7 +433,9 @@ async fn run_on(
         } else {
             tx.commit().await.map_err(failed)?;
             // a write, perhaps a TRUNCATE, which the realtime triggers don't see
-            core.data_changed_everywhere(client).await;
+            let mut ledger = crate::ledger::Ledger::default();
+            ledger.changed_unreported();
+            ledger.apply_on(core, Some(&*client), Ok(())).await?;
         }
         break collected;
     };
