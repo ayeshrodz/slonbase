@@ -156,89 +156,19 @@ pub(super) async fn update_checked(
     definition: Map<String, Value>,
     attempted: &mut Option<Collection>,
 ) -> Result<Arc<Collection>, ApiError> {
-    pipeline::locked(core, update_locked(core, id, definition, attempted)).await
-}
-
-/// [`update_checked`] with the lock held.
-pub(super) async fn update_locked(
-    core: &Arc<Core>,
-    id: &str,
-    definition: Map<String, Value>,
-    attempted: &mut Option<Collection>,
-) -> Result<Arc<Collection>, ApiError> {
-    let failed = "Failed to update collection.";
-    let before = Checkpoint::now(core, failed);
-    let registry = fresh_registry(core).await?;
-    let old = registry.by_id(id).cloned().ok_or_else(not_found)?;
-
-    let mut merged = match serde_json::to_value(old.as_ref()).expect("serializes") {
-        Value::Object(map) => map,
-        _ => unreachable!(),
+    let plan = |registry: &Registry| {
+        let old = registry.by_id(id).cloned().ok_or_else(not_found)?;
+        let mut merged = match serde_json::to_value(old.as_ref()).expect("serializes") {
+            Value::Object(map) => map,
+            _ => unreachable!(),
+        };
+        merged.extend(definition);
+        // the identity stays
+        merged.insert("id".into(), Value::String(old.id.clone()));
+        let new = parse(merged)?;
+        Ok(Planned::Update { old, new })
     };
-    merged.extend(definition);
-    // the identity stays
-    merged.insert("id".into(), Value::String(old.id.clone()));
-    let new = parse(merged)?;
-    *attempted = Some(new.clone());
-    let new = before_hook(core, &core.hooks.on_collection_update, new).await?;
-    *attempted = Some(new.clone());
-    let mut planned = Planned::Update {
-        old: old.clone(),
-        new,
-    };
-    let registry = before.reread(registry).await?;
-    // a hook that changed this collection itself: what's stored isn't what was merged over
-    if !planned.identity_holds(&registry) {
-        return Err(changed_by_hook(failed));
-    }
-    planned.check(core, &registry).await?;
-    let validating = Checkpoint::now(core, failed);
-    before_hook(
-        core,
-        &core.hooks.on_collection_validate,
-        planned.collection().clone(),
-    )
-    .await?;
-    if let Some(registry) = validating.refresh().await? {
-        if !planned.identity_holds(&registry) {
-            return Err(changed_by_hook(failed));
-        }
-        planned.check(core, &registry).await?;
-    }
-    let executing = Checkpoint::now(core, failed);
-    let hook = planned.execute_hook(&core.hooks);
-    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
-    let (lock_core, at, mut change) = (core.clone(), executing.clone(), planned.clone());
-    let applied = execute_hook(core, hook, planned.collection(), move || async move {
-        if at.hooks_wrote() {
-            change.infer(&lock_core).await?;
-        }
-        at.still_holds(|r| change.holds(r)).await?;
-        store::apply_with(&pool, change.change(), key.as_deref())
-            .await
-            .map_err(|e| write_error(e, failed))
-    })
-    .await?;
-    let registry = executing.install(applied.registry).await?;
-    let saved = registry
-        .by_id(&planned.collection().id)
-        .cloned()
-        .ok_or_else(not_found)?;
-    tracing::info!(collection = %saved.name, "updated collection");
-    after_hook(core, |h| &h.on_collection_after_update_success, &saved);
-    crate::records::files::remove_field_files(core, &applied.removed_files).await;
-    #[cfg(feature = "js")]
-    if saved.as_ref() != old.as_ref() {
-        crate::js::migrate::automigrate(
-            core,
-            vec![crate::js::migrate::Change::Updated {
-                old: &old,
-                new: &saved,
-            }],
-        )
-        .await;
-    }
-    Ok(saved)
+    pipeline::locked(core, pipeline::run(core, plan, attempted)).await
 }
 
 /// `DELETE /api/collections/{collection}`
