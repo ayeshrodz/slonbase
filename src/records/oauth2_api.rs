@@ -27,6 +27,7 @@ use super::auth_api::{
 use super::auth_hooks::{self, Ctx};
 use super::files::{RecordBody, Upload};
 use super::store;
+use super::unit::{self, RecordWrite};
 use super::values::{self, Values};
 use crate::app::App;
 use crate::auth::{AuthRecord, RequestAuth};
@@ -40,6 +41,7 @@ use crate::datetime;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
 use crate::filter::{RequestContext, quote_ident};
+use crate::ledger::Ledger;
 use crate::oauth2::{AuthUser, Provider};
 use crate::validation::Errors;
 use crate::{ids, realtime};
@@ -372,67 +374,73 @@ async fn require_session(
     Ok(())
 }
 
-/// Tells the cached totals that provider links were removed.
-pub(super) fn links_removed(core: &Core) {
-    crate::realtime::written_to(core, [EXTERNAL_AUTHS_COLLECTION_ID]);
+/// Notes that a write changed an account record, and dropped its provider links if `unlinked`.
+pub(super) fn account_written(ledger: &mut Ledger, c: &Collection, unlinked: bool) {
+    ledger.wrote_to(&c.id);
+    if unlinked {
+        ledger.wrote_to(EXTERNAL_AUTHS_COLLECTION_ID);
+    }
 }
 
 /// Links the provider's account to the record; fails when it's linked to another one.
 async fn link(
-    core: &Core,
+    core: &Arc<Core>,
     c: &Collection,
     provider: &Provider,
     user: &AuthUser,
     record_id: &str,
     session: Option<&str>,
 ) -> Result<(), ApiError> {
-    let mut client = core.db().get().await.map_err(pool_error)?;
-    let tx = client.transaction().await.map_err(db_error)?;
-    if let Some(session) = session {
-        require_session(&tx, c, record_id, session).await?;
-    }
-    tx.execute(
-        &format!(
-            r#"INSERT INTO {EXTERNAL_AUTHS_TABLE}
-                       (id, "collectionRef", "recordRef", provider, "providerId", created, updated)
-                   VALUES ($1, $2, $3, $4, $5, now(), now()) ON CONFLICT DO NOTHING"#
-        ),
-        &[
-            &ids::random_id(ids::DEFAULT_ID_LENGTH),
-            &c.id,
-            &record_id,
-            &provider.name,
-            &user.id,
-        ],
-    )
-    .await
-    .map_err(db_error)?;
-    let owner: Option<String> = tx
-        .query_opt(
-            &format!(
-                r#"SELECT "recordRef" FROM {EXTERNAL_AUTHS_TABLE}
-                   WHERE "collectionRef" = $1 AND provider = $2 AND "providerId" = $3"#
-            ),
-            &[&c.id, &provider.name, &user.id],
-        )
+    RecordWrite::without_failure_report(core)
+        .run(move |tx, _, _| {
+            Box::pin(async move {
+                if let Some(session) = session {
+                    require_session(tx, c, record_id, session).await?;
+                }
+                tx.execute(
+                    &format!(
+                        r#"INSERT INTO {EXTERNAL_AUTHS_TABLE}
+                                   (id, "collectionRef", "recordRef", provider, "providerId", created, updated)
+                               VALUES ($1, $2, $3, $4, $5, now(), now()) ON CONFLICT DO NOTHING"#
+                    ),
+                    &[
+                        &ids::random_id(ids::DEFAULT_ID_LENGTH),
+                        &c.id,
+                        &record_id,
+                        &provider.name,
+                        &user.id,
+                    ],
+                )
+                .await
+                .map_err(db_error)?;
+                let owner: Option<String> = tx
+                    .query_opt(
+                        &format!(
+                            r#"SELECT "recordRef" FROM {EXTERNAL_AUTHS_TABLE}
+                               WHERE "collectionRef" = $1 AND provider = $2 AND "providerId" = $3"#
+                        ),
+                        &[&c.id, &provider.name, &user.id],
+                    )
+                    .await
+                    .map_err(db_error)?
+                    .map(|row| row.get(0));
+                if owner.as_deref() != Some(record_id) {
+                    return Err(ApiError::bad_request(format!(
+                        "The record is already linked to another {} account.",
+                        provider.display_name
+                    )));
+                }
+                Ok(())
+            })
+        })
         .await
-        .map_err(db_error)?
-        .map(|row| row.get(0));
-    if owner.as_deref() != Some(record_id) {
-        return Err(ApiError::bad_request(format!(
-            "The record is already linked to another {} account.",
-            provider.display_name
-        )));
-    }
-    tx.commit().await.map_err(db_error)?;
-    Ok(())
 }
 
 /// Updates an existing record signing in with a provider. An unverified record with the
 /// provider's (verified) email may have been created by someone who doesn't own the
 /// address, so its password and sessions are reset before it's marked verified.
 async fn update_existing(
-    core: &Core,
+    core: &Arc<Core>,
     c: &Collection,
     values: Values,
     user: &AuthUser,
@@ -469,7 +477,6 @@ async fn update_existing(
     }
     sets.dedup_by(|a, b| a.0 == b.0);
 
-    let mut client = core.db().get().await.map_err(pool_error)?;
     let mut assignments = Vec::new();
     let mut texts: Vec<String> = vec![id.clone()];
     // (what is seen of the record, for its `updated`: not the password and token key)
@@ -493,35 +500,46 @@ async fn update_existing(
     let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
         texts.iter().map(|t| t as _).collect();
     // (every change made here marks the record verified)
-    let tx = client.transaction().await.map_err(db_error)?;
-    if let Some(session) = &session {
-        require_session(&tx, c, &id, session).await?;
-    }
-    let unlinked = before_verifying(&tx, c, &id, Some(signing_in_with)).await?;
-    tx.execute(
-        &format!(
-            "UPDATE {} SET {}{touched} WHERE id = $1::text",
-            table_ref(&c.name),
-            assignments.join(", ")
-        ),
-        &params,
-    )
-    .await
-    .map_err(|e| {
-        if e.as_db_error().map(|d| d.code())
-            == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
-        {
-            ApiError::bad_request("The provider's email is already used by another record.")
-        } else {
-            db_error(e)
-        }
-    })?;
-    tx.commit().await.map_err(db_error)?;
-    if unlinked.is_some() {
-        links_removed(core);
-    }
-    crate::realtime::written_to(core, [c.id.as_str()]);
-    let values = store::find_by_id(&client, c, &id)
+    let (id, session_key, params) = (&id, &session, &params);
+    let unlinked = RecordWrite::without_failure_report(core)
+        .run_then(
+            move |tx, _, _| {
+                Box::pin(async move {
+                    if let Some(session) = session_key {
+                        require_session(tx, c, id, session).await?;
+                    }
+                    let unlinked = before_verifying(tx, c, id, Some(signing_in_with)).await?;
+                    tx.execute(
+                        &format!(
+                            "UPDATE {} SET {}{touched} WHERE id = $1::text",
+                            table_ref(&c.name),
+                            assignments.join(", ")
+                        ),
+                        params,
+                    )
+                    .await
+                    .map_err(|e| {
+                        if e.as_db_error().map(|d| d.code())
+                            == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+                        {
+                            ApiError::bad_request(
+                                "The provider's email is already used by another record.",
+                            )
+                        } else {
+                            db_error(e)
+                        }
+                    })?;
+                    Ok(unlinked)
+                })
+            },
+            |unlinked, ledger| {
+                account_written(ledger, c, unlinked.is_some());
+                unlinked
+            },
+        )
+        .await?;
+    let client = unit::pooled(core).await?;
+    let values = store::find_by_id(&client, c, id)
         .await
         .map_err(db_error)?
         .ok_or_else(ApiError::not_found)?;
@@ -534,7 +552,7 @@ async fn update_existing(
 /// (so the create rule applies), from `createData` and the mapped provider fields.
 async fn create(
     app: &Arc<App>,
-    core: &Core,
+    core: &Arc<Core>,
     c: &Arc<Collection>,
     provider: &Provider,
     mut data: Map<String, Value>,
@@ -606,22 +624,31 @@ async fn create(
         .unwrap_or_default()
         .to_string();
 
-    let client = core.db().get().await.map_err(pool_error)?;
     if !user.email.is_empty() {
-        client
-            .execute(
-                &format!(
-                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
-                    table_ref(&c.name),
-                    quote_ident(FIELD_VERIFIED),
-                    super::auth_api::touch(c, &[(FIELD_VERIFIED, "TRUE")])
-                ),
-                &[&id],
+        let id = &id;
+        RecordWrite::without_failure_report(core)
+            .run_then(
+                move |tx, _, _| {
+                    Box::pin(async move {
+                        tx.execute(
+                            &format!(
+                                "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
+                                table_ref(&c.name),
+                                quote_ident(FIELD_VERIFIED),
+                                super::auth_api::touch(c, &[(FIELD_VERIFIED, "TRUE")])
+                            ),
+                            &[id],
+                        )
+                        .await
+                        .map_err(db_error)?;
+                        Ok(())
+                    })
+                },
+                |(), ledger| account_written(ledger, c, false),
             )
-            .await
-            .map_err(db_error)?;
-        crate::realtime::written_to(core, [c.id.as_str()]);
+            .await?;
     }
+    let client = unit::pooled(core).await?;
     store::find_by_id(&client, c, &id)
         .await
         .map_err(db_error)?

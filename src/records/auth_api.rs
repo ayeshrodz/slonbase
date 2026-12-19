@@ -16,8 +16,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::auth_hooks::{self, Ctx};
-use super::oauth2_api::{before_verifying, links_removed, lock_unverified};
+use super::oauth2_api::{account_written, before_verifying, lock_unverified};
 use super::store::{self, ALIAS, record_json, visible_fields};
+use super::unit::RecordWrite;
 use super::values::{self, Values};
 use crate::app::App;
 use crate::auth::{AuthRecord, TokenType, verify_record_token};
@@ -974,30 +975,34 @@ pub async fn confirm_verification(
                 true => None,
                 false => Some(unknown_password(&e.collection).await?),
             };
-            let mut client = e.core.db().get().await.map_err(pool_error)?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            let unlinked = before_verifying(&tx, &e.collection, record.id(), None).await?;
-            if let Some(hash) = unknown
-                && lock_unverified(&tx, &e.collection, record.id()).await?
-            {
-                replace_password(&tx, &e.collection, record.id(), &hash).await?;
-            }
-            tx.execute(
-                &format!(
-                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
-                    table_ref(&e.collection.name),
-                    quote_ident(FIELD_VERIFIED),
-                    touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
-                ),
-                &[&record.id()],
-            )
-            .await
-            .map_err(db_error)?;
-            tx.commit().await.map_err(db_error)?;
-            if unlinked.is_some() {
-                links_removed(&e.core);
-            }
-            crate::realtime::written_to(&e.core, [e.collection.id.as_str()]);
+            let (c, id) = (&e.collection, record.id());
+            RecordWrite::without_failure_report(&e.core)
+                .run_then(
+                    move |tx, _, _| {
+                        Box::pin(async move {
+                            let unlinked = before_verifying(tx, c, id, None).await?;
+                            if let Some(hash) = unknown
+                                && lock_unverified(tx, c, id).await?
+                            {
+                                replace_password(tx, c, id, &hash).await?;
+                            }
+                            tx.execute(
+                                &format!(
+                                    "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
+                                    table_ref(&c.name),
+                                    quote_ident(FIELD_VERIFIED),
+                                    touch(c, &[(FIELD_VERIFIED, "TRUE")])
+                                ),
+                                &[&id],
+                            )
+                            .await
+                            .map_err(db_error)?;
+                            Ok(unlinked)
+                        })
+                    },
+                    |unlinked, ledger| account_written(ledger, c, unlinked.is_some()),
+                )
+                .await?;
             e.response = Some(no_content());
             Ok(e)
         },
@@ -1103,29 +1108,34 @@ pub async fn confirm_password_reset(
             let hash = values::hash_password(field, password)
                 .await
                 .map_err(ApiError::internal)?;
-            let mut client = e.core.db().get().await.map_err(pool_error)?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            let unlinked = before_verifying(&tx, &e.collection, record.id(), None).await?;
-            // a new token key signs out every session and makes the reset token
-            // single-use; receiving the email also proves ownership of the address
-            tx.execute(
-                &format!(
-                    "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
-                    table_ref(&e.collection.name),
-                    quote_ident(FIELD_PASSWORD),
-                    quote_ident(FIELD_TOKEN_KEY),
-                    quote_ident(FIELD_VERIFIED),
-                    touch(&e.collection, &[(FIELD_VERIFIED, "TRUE")])
-                ),
-                &[&record.id(), &hash, &new_token_key()],
-            )
-            .await
-            .map_err(db_error)?;
-            tx.commit().await.map_err(db_error)?;
-            if unlinked.is_some() {
-                links_removed(&e.core);
-            }
-            crate::realtime::written_to(&e.core, [e.collection.id.as_str()]);
+            let (c, id, hash) = (&e.collection, record.id(), &hash);
+            RecordWrite::without_failure_report(&e.core)
+                .run_then(
+                    move |tx, _, _| {
+                        Box::pin(async move {
+                            let unlinked = before_verifying(tx, c, id, None).await?;
+                            // a new token key signs out every session and makes the reset
+                            // token single-use; receiving the email also proves ownership of
+                            // the address
+                            tx.execute(
+                                &format!(
+                                    "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
+                                    table_ref(&c.name),
+                                    quote_ident(FIELD_PASSWORD),
+                                    quote_ident(FIELD_TOKEN_KEY),
+                                    quote_ident(FIELD_VERIFIED),
+                                    touch(c, &[(FIELD_VERIFIED, "TRUE")])
+                                ),
+                                &[&id, hash, &new_token_key()],
+                            )
+                            .await
+                            .map_err(db_error)?;
+                            Ok(unlinked)
+                        })
+                    },
+                    |unlinked, ledger| account_written(ledger, c, unlinked.is_some()),
+                )
+                .await?;
             e.response = Some(no_content());
             Ok(e)
         },
@@ -1303,43 +1313,50 @@ pub async fn confirm_email_change(
         e,
         |mut e| async move {
             let record = auth_hooks::record_of(&e)?;
-            let mut client = e.core.db().get().await.map_err(pool_error)?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            let unlinked = before_verifying(&tx, &e.collection, record.id(), None).await?;
-            let result = tx
-                .execute(
-                    &format!(
-                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
-                        table_ref(&e.collection.name),
-                        quote_ident(FIELD_EMAIL),
-                        quote_ident(FIELD_TOKEN_KEY),
-                        quote_ident(FIELD_VERIFIED),
-                        touch(
-                            &e.collection,
-                            &[(FIELD_EMAIL, "$2::text"), (FIELD_VERIFIED, "TRUE")]
-                        )
-                    ),
-                    &[&record.id(), &e.str("newEmail"), &new_token_key()],
+            let (c, id, new_email) = (&e.collection, record.id(), e.str("newEmail"));
+            RecordWrite::without_failure_report(&e.core)
+                .run_then(
+                    move |tx, _, _| {
+                        Box::pin(async move {
+                            let unlinked = before_verifying(tx, c, id, None).await?;
+                            let result = tx
+                                .execute(
+                                    &format!(
+                                        "UPDATE {} SET {} = $2::text, {} = $3::text, {} = TRUE{} WHERE id = $1::text",
+                                        table_ref(&c.name),
+                                        quote_ident(FIELD_EMAIL),
+                                        quote_ident(FIELD_TOKEN_KEY),
+                                        quote_ident(FIELD_VERIFIED),
+                                        touch(
+                                            c,
+                                            &[(FIELD_EMAIL, "$2::text"), (FIELD_VERIFIED, "TRUE")]
+                                        )
+                                    ),
+                                    &[&id, &new_email, &new_token_key()],
+                                )
+                                .await;
+                            if let Err(err) = result {
+                                if err.as_db_error().map(|d| d.code())
+                                    == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+                                {
+                                    let mut errors = Errors::new();
+                                    errors.invalid(
+                                        "token",
+                                        "The new email address is already in use.",
+                                    );
+                                    return Err(ApiError::invalid_data(
+                                        "Failed to confirm the email change.",
+                                        &errors,
+                                    ));
+                                }
+                                return Err(db_error(err));
+                            }
+                            Ok(unlinked)
+                        })
+                    },
+                    |unlinked, ledger| account_written(ledger, c, unlinked.is_some()),
                 )
-                .await;
-            if let Err(err) = result {
-                if err.as_db_error().map(|d| d.code())
-                    == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
-                {
-                    let mut errors = Errors::new();
-                    errors.invalid("token", "The new email address is already in use.");
-                    return Err(ApiError::invalid_data(
-                        "Failed to confirm the email change.",
-                        &errors,
-                    ));
-                }
-                return Err(db_error(err));
-            }
-            tx.commit().await.map_err(db_error)?;
-            if unlinked.is_some() {
-                links_removed(&e.core);
-            }
-            crate::realtime::written_to(&e.core, [e.collection.id.as_str()]);
+                .await?;
             e.response = Some(no_content());
             Ok(e)
         },
