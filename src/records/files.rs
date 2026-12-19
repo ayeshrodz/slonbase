@@ -199,6 +199,21 @@ pub struct Upload {
     pub key: String,
     pub original_name: String,
     pub data: Bytes,
+    /// Where the file was stored before its write took a connection, if it was (see
+    /// [`store_staged`]).
+    pub staged: Option<Staged>,
+}
+
+/// The name a file sent with a write was stored under before the write took a connection, and
+/// the record it was stored for: the write uses that name when it saves the file for the same
+/// record.
+#[derive(Clone, Debug)]
+pub struct Staged {
+    pub record_id: String,
+    pub name: String,
+    /// The record id was made for this write, and nothing knows it before the write commits: no
+    /// removal of the record's files (see [`remove_deleted`]) can have taken the file meanwhile.
+    pub fresh_id: bool,
 }
 
 /// A record request body: JSON, or multipart form data with uploads.
@@ -407,6 +422,7 @@ impl<S: Send + Sync> FromRequest<S> for RecordBody {
                         key,
                         original_name,
                         data,
+                        staged: None,
                     });
                 }
                 None => {
@@ -482,6 +498,9 @@ pub struct NewFile {
     /// also when the settings replaced the storage meanwhile (its writes under way are known to
     /// the one that started them).
     pub storage: Option<Arc<Storage>>,
+    /// The file was stored before the write took its connection (see [`store_staged`]): the
+    /// write only makes sure it is still there.
+    pub staged: Option<Staged>,
 }
 
 /// Files to write before saving the record, and to delete after it's saved.
@@ -564,11 +583,18 @@ pub fn apply(
                     );
                     continue;
                 }
-                let stored = normalize_name(&upload.original_name, &upload.data);
+                // (a file stored for this record before the write keeps its name; one stored for
+                // another, when a hook changed the id, is stored again under this one)
+                let staged = upload.staged.filter(|s| s.record_id == record_id);
+                let stored = match &staged {
+                    Some(staged) => staged.name.clone(),
+                    None => normalize_name(&upload.original_name, &upload.data),
+                };
                 plan.new.push(NewFile {
                     storage: None,
                     key: file_key(&c.id, &record_id, &stored),
                     data: upload.data,
+                    staged,
                 });
                 names.push(stored);
             }
@@ -627,6 +653,25 @@ pub async fn write(
 ) -> Result<(), ApiError> {
     let start = written.len();
     for file in std::mem::take(&mut plan.new) {
+        if let Some(staged) = &file.staged {
+            // stored before the write took its connection, and tracked since (see
+            // `FileEffects::claim_staged`). The record's file lock is held now: a removal of the
+            // record's files that ran before it was taken may have taken this one (the record was
+            // deleted, and made again with the same id), and it is stored again
+            if staged.fresh_id {
+                continue;
+            }
+            let storage = file.storage.as_ref().unwrap_or(storage);
+            let stored = match storage.exists(&file.key).await {
+                Ok(false) => storage.put(&file.key, file.data.clone()).await,
+                other => other.map(|_| ()),
+            };
+            if let Err(err) = stored {
+                discard_from(storage, written, start).await;
+                return Err(ApiError::internal(err));
+            }
+            continue;
+        }
         // (tracked before it is written: a write that is stopped may still have stored it)
         written.push(NewFile {
             storage: Some(storage.clone()),
@@ -639,6 +684,77 @@ pub async fn write(
         }
     }
     Ok(())
+}
+
+/// How many files of one write are stored at the same time before it takes its connection.
+const STAGED_PUTS: usize = 4;
+
+/// Stores the files of `plan` (named for a write that hasn't taken its connection yet, see
+/// [`Staged`]) a few at a time, and returns them stored. On failure, what was stored is removed;
+/// a call that is dropped midway (its client went away) removes it in a task of its own, as
+/// [`HeldFiles`] does until they are handed over.
+pub async fn store_staged(storage: &Arc<Storage>, plan: FilePlan) -> Result<HeldFiles, ApiError> {
+    let mut held = HeldFiles {
+        storage: Some(storage.clone()),
+        files: plan
+            .new
+            .into_iter()
+            .map(|file| NewFile {
+                storage: Some(storage.clone()),
+                ..file
+            })
+            .collect(),
+    };
+    // (all of them end before any is removed: one still under way could store its file after)
+    let puts: Vec<_> = held
+        .files
+        .iter()
+        .map(|file| {
+            let (storage, key, data) = (storage.clone(), file.key.clone(), file.data.clone());
+            async move { storage.put(&key, data).await }
+        })
+        .collect();
+    let results: Vec<anyhow::Result<()>> = futures_util::stream::iter(puts)
+        .buffer_unordered(STAGED_PUTS)
+        .collect()
+        .await;
+    if let Some(err) = results.into_iter().find_map(Result::err) {
+        discard_from(storage, &mut held.files, 0).await;
+        return Err(ApiError::internal(err));
+    }
+    Ok(held)
+}
+
+/// Files stored for a write that doesn't track them yet (see [`store_staged`]): removed if they
+/// are dropped before [`HeldFiles::hand_over`].
+#[derive(Default)]
+pub struct HeldFiles {
+    storage: Option<Arc<Storage>>,
+    files: Vec<NewFile>,
+}
+
+impl HeldFiles {
+    /// The files, for the write to track from now on.
+    pub fn hand_over(mut self) -> Vec<NewFile> {
+        std::mem::take(&mut self.files)
+    }
+}
+
+impl Drop for HeldFiles {
+    fn drop(&mut self) {
+        let Some(storage) = self.storage.clone() else {
+            return;
+        };
+        if self.files.is_empty() {
+            return;
+        }
+        let mut files = std::mem::take(&mut self.files);
+        // (a runtime that is shutting down may cancel the task: the files of a request cut off
+        // by a shutdown can stay, as those it was storing inside its transaction could before)
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { discard_from(&storage, &mut files, 0).await });
+        }
+    }
 }
 
 /// Removes the files of `written` from index `len` on, each one dropped from the list only
@@ -694,6 +810,8 @@ pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, 
 /// Takes, until `tx` ends, the lock of a record's files: a write takes it before it stores
 /// files for the record, and [`remove_deleted`] while it reads what to keep and removes the
 /// rest, so a removal can't take the files of a record made again with the same id meanwhile.
+/// (Files stored before the write took its connection, see [`store_staged`], are looked for
+/// once it holds the lock, and stored again if a removal took them: see [`write`].)
 pub(crate) async fn lock_record_files(
     tx: &impl deadpool_postgres::GenericClient,
     collection_id: &str,
@@ -781,12 +899,10 @@ async fn remove_deleted_one(
             );
         }
     }
-    if keep.is_empty() {
-        storage.delete_prefix(&prefix).await?;
-    } else {
-        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
-        storage.delete_prefix_except(&prefix, &keep).await?;
-    }
+    // (not `delete_prefix`, also when nothing is kept: a write may be storing a file for the
+    // record before it takes the lock, see `store_staged`)
+    let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+    storage.delete_prefix_except(&prefix, &keep).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1912,6 +2028,7 @@ mod tests {
         (0..count)
             .map(|i| NewFile {
                 storage: None,
+                staged: None,
                 key: format!("c/{folder}/f{i}.bin"),
                 data: Bytes::from(vec![b'x'; 20_000]),
             })
@@ -2105,6 +2222,117 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         panic!("the write was never held before its rename");
+    }
+
+    /// Files stored before their write, marked so (see [`Staged`]).
+    fn staged_files(folder: &str, count: usize, fresh_id: bool) -> Vec<NewFile> {
+        let mut files = new_files(folder, count);
+        for (i, file) in files.iter_mut().enumerate() {
+            file.staged = Some(Staged {
+                record_id: folder.into(),
+                name: format!("f{i}.bin"),
+                fresh_id,
+            });
+        }
+        files
+    }
+
+    /// Files stored before their write are left as they are by it, except one that a removal of
+    /// the record's files took before the write held the record's lock (its record id wasn't
+    /// made for the write): that one is stored again. None is tracked twice.
+    #[tokio::test]
+    async fn a_write_stores_again_a_staged_file_that_was_removed_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let folder = dir.path().join("c").join("staged-gone");
+        let staged = store_staged(
+            &storage,
+            FilePlan {
+                new: staged_files("staged-gone", 2, false),
+                removed: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .hand_over();
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
+        // (removed as by a removal of the deleted record's files)
+        storage.delete("c/staged-gone/f1.bin").await.unwrap();
+        let mut plan = FilePlan {
+            new: staged_files("staged-gone", 2, false),
+            removed: Vec::new(),
+        };
+        let mut written = staged;
+        write(&storage, &mut plan, &mut written).await.unwrap();
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin"]);
+        assert_eq!(names_of(&written), ["f0.bin", "f1.bin"]);
+    }
+
+    /// A record id made for its write is known to nothing else: its staged files aren't looked
+    /// for again.
+    #[tokio::test]
+    async fn a_write_trusts_the_staged_files_of_a_fresh_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let folder = dir.path().join("c").join("staged-fresh");
+        let mut plan = FilePlan {
+            new: staged_files("staged-fresh", 1, true),
+            removed: Vec::new(),
+        };
+        let mut written = Vec::new();
+        write(&storage, &mut plan, &mut written).await.unwrap();
+        assert!(on_disk(&folder).is_empty());
+        assert!(written.is_empty());
+    }
+
+    /// Files stored before their write that are dropped before the write tracks them (the client
+    /// went away during the upload) are removed, the one being stored too once it ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staged_files_that_are_dropped_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let folder = dir.path().join("c").join("staged-dropped");
+        let pause = crate::storage::Pause::new("staged-dropped/f1.bin");
+        let plan = FilePlan {
+            new: staged_files("staged-dropped", 2, true),
+            removed: Vec::new(),
+        };
+        stopped_when(
+            store_staged(&storage, plan),
+            "the second file is held",
+            || on_disk(&folder) == ["f0.bin"] && temporary_in(&folder) == 1,
+        )
+        .await;
+        pause.gate.add_permits(1);
+        // (removed in a task of its own, once the held write has ended)
+        for _ in 0..1000 {
+            if files_in(&folder).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            storage
+                .writes_ended(std::time::Duration::from_secs(10))
+                .await
+        );
+        assert_eq!(files_in(&folder), Vec::<String>::new());
+    }
+
+    /// Staged files that are handed over are kept.
+    #[tokio::test]
+    async fn staged_files_that_are_handed_over_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::local(dir.path()));
+        let folder = dir.path().join("c").join("staged-kept");
+        let plan = FilePlan {
+            new: staged_files("staged-kept", 3, true),
+            removed: Vec::new(),
+        };
+        let files = store_staged(&storage, plan).await.unwrap().hand_over();
+        assert_eq!(names_of(&files), ["f0.bin", "f1.bin", "f2.bin"]);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(on_disk(&folder), ["f0.bin", "f1.bin", "f2.bin"]);
     }
 
     /// A write that was stopped and is still under way when the files are removed is waited for:

@@ -19,8 +19,8 @@ use serde_json::{Map, Value, json};
 
 use super::txtask::TxHandle;
 
-use super::api::{WriteContext, create_in, delete_in, update_in};
-use super::files::{RecordBody, Upload};
+use super::api::{Staging, WriteContext, create_in, delete_in, plan_staging, update_in};
+use super::files::{FilePlan, RecordBody, Upload};
 use super::upsert::ConflictKey;
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -60,6 +60,9 @@ pub(super) struct SubRequest {
     pub(super) uploads: Vec<Upload>,
     /// `batch` for a batch's requests, `default` for an upsert on its own.
     pub(super) context: RequestContext,
+    /// Whether the time-series rules refuse the id the body chooses, when it was asked before
+    /// the body's generated values were made (see [`plan_request`]).
+    pub(super) chosen_id: Option<Result<(), ApiError>>,
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -180,6 +183,7 @@ fn parse(
         body,
         uploads: own_uploads,
         context: RequestContext::Batch,
+        chosen_id: None,
     })
 }
 
@@ -423,10 +427,33 @@ pub(super) async fn transact(
     core: &Arc<Core>,
     registry: &Arc<Registry>,
     auth: &RequestAuth,
-    requests: Vec<SubRequest>,
+    mut requests: Vec<SubRequest>,
     from_form: bool,
     timeout: Option<Duration>,
 ) -> Result<Vec<Done>, Box<(Option<usize>, ApiError)>> {
+    // the files are stored before the transaction takes its connection, all of them together,
+    // under the batch's time limit: the time they take is taken from what the requests have
+    let staging_started = tokio::time::Instant::now();
+    let staging = async {
+        let mut plan = FilePlan::default();
+        for request in &mut requests {
+            plan.new.extend(
+                plan_request(core, registry, auth, request, from_form)
+                    .await
+                    .new,
+            );
+        }
+        let uploads = requests.iter_mut().flat_map(|r| r.uploads.iter_mut());
+        super::api::store_or_unmark(core, plan, uploads).await
+    };
+    let staged = match timeout {
+        None => staging.await,
+        Some(timeout) => tokio::time::timeout(timeout, staging)
+            .await
+            .map_err(|_| Box::new((None, too_long())))?,
+    };
+    let timeout = timeout.map(|t| t.saturating_sub(staging_started.elapsed()));
+
     // (before the transaction takes its connection; the request hooks run inside it, for an
     // upsert on its own too)
     let may_set_password = requests.iter().any(|r| {
@@ -457,6 +484,10 @@ pub(super) async fn transact(
         Ok(())
     };
 
+    // (the staged files are the transaction's from here; until now, a batch that is dropped
+    // removes them)
+    effects.lock().await.stage(staged.hand_over());
+
     let outcome = match locked {
         Err(e) => Err(Box::new((None, e))),
         Ok(()) => {
@@ -474,14 +505,7 @@ pub(super) async fn transact(
                 None => run.await,
                 Some(timeout) => tokio::time::timeout(timeout, run)
                     .await
-                    .unwrap_or_else(|_| {
-                        Err(Box::new((
-                            None,
-                            ApiError::bad_request(
-                                "Batch transaction failed: the batch took too long.",
-                            ),
-                        )))
-                    }),
+                    .unwrap_or_else(|_| Err(Box::new((None, too_long())))),
             }
         }
     };
@@ -526,6 +550,66 @@ pub(super) async fn transact(
         .map_err(|e| Box::new((failed, e)))
 }
 
+/// The files of a request of the batch to store before the transaction takes its connection
+/// (see `api::plan_staging`), with its body as the write will have it (see [`run_request`]). An
+/// upsert matched on `onConflict` fields stores its files in the transaction.
+async fn plan_request(
+    core: &Arc<Core>,
+    registry: &Arc<Registry>,
+    auth: &RequestAuth,
+    request: &mut SubRequest,
+    from_form: bool,
+) -> FilePlan {
+    if request.uploads.is_empty() {
+        return FilePlan::default();
+    }
+    // (a create the time-series rules refuse for its chosen id fails in the transaction: see
+    // `run_request`)
+    let refused_id = super::api::refuse_chosen_id(&request.collection, &request.body).is_err();
+    let target = match &request.action {
+        Action::Create | Action::Upsert if refused_id => return FilePlan::default(),
+        Action::Create => Staging::Create,
+        Action::Update(id) => Staging::Update(id),
+        Action::Upsert if !request.query.contains_key("onConflict") => Staging::Upsert,
+        _ => return FilePlan::default(),
+    };
+    let c = &request.collection;
+    // the generated values (`id:autogenerate`, say) are made here, for the write too, so that
+    // the id the files are stored for is the one it writes; whether the chosen id is refused is
+    // asked of the body as it was sent, as `run_request` does
+    request.chosen_id = Some(super::api::refuse_chosen_id(c, &request.body));
+    crate::records::values::resolve_autogenerate(c, &mut request.body);
+    let mut body = request.body.clone();
+    if !auth.is_superuser() {
+        // (the request's own uploads: run_request leaves the others as they are)
+        crate::records::access::drop_hidden_input(c, &mut body, &mut request.uploads);
+    }
+    if from_form {
+        form_values(c, &mut body);
+    }
+    let mut info = super::api::request_info(
+        &request.method,
+        &request.query,
+        &request.headers,
+        Some(&body),
+        auth,
+        registry,
+    );
+    info.context = request.context;
+    let ctx = WriteContext {
+        core,
+        registry,
+        auth,
+        request: &info,
+    };
+    plan_staging(&ctx, c, &body, &mut request.uploads, target).await
+}
+
+/// The error of a batch that ran out of its time.
+fn too_long() -> ApiError {
+    ApiError::bad_request("Batch transaction failed: the batch took too long.")
+}
+
 /// A request of the batch that went through.
 pub(super) struct Done {
     pub(super) query: HashMap<String, String>,
@@ -552,6 +636,7 @@ async fn run_request(
         mut body,
         mut uploads,
         context,
+        chosen_id,
     } = request;
     if !auth.is_superuser() {
         crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
@@ -561,7 +646,7 @@ async fn run_request(
         form_values(&c, &mut body);
     }
     // (asked before an id is generated; an upsert may still turn out to update that record)
-    let chosen_id = super::api::refuse_chosen_id(&c, &body);
+    let chosen_id = chosen_id.unwrap_or_else(|| super::api::refuse_chosen_id(&c, &body));
     crate::records::values::resolve_autogenerate(&c, &mut body);
     // the record an upsert's `onConflict` fields match keeps its id: the body's `id` is set
     // aside, so the update's rules and hooks don't see it, and put back for a create

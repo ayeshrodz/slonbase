@@ -988,10 +988,10 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         .await?;
 
     let current = store::load_with(&tx, core.secrets_key()).await?;
-    // views first: they depend on the tables
-    let mut drop_order: Vec<_> = current.all().iter().collect();
-    drop_order.sort_by_key(|c| !c.is_view());
-    for c in drop_order {
+    // views first: they depend on the tables (and each is dropped before the views it reads)
+    let (views, tables): (Vec<_>, Vec<_>) = current.all().iter().partition(|c| c.is_view());
+    store::drop_views(&tx, views.iter().map(|c| c.as_ref())).await?;
+    for c in tables {
         for statement in schema::drop(c) {
             tx.batch_execute(&statement).await?;
         }
@@ -1138,17 +1138,165 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
         crate::collections::time_series::upkeep(&tx, c, false).await?;
     }
     // views once the rows are back: a materialized view runs its query when it is made
-    for c in views {
-        for statement in schema::create(c) {
-            tx.batch_execute(&statement)
-                .await
-                .with_context(|| format!("failed to restore the {} view", c.name))?;
-        }
-    }
+    create_views(&tx, views).await?;
     // other instances reload when this commits
     crate::realtime::notify(&tx, "restored").await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Makes the restored `views`, each after the views it reads: the collections come in the order
+/// they were made, and a view's query may have been changed since to read a later one. A view
+/// that reads one still to be made waits for it, as PostgreSQL would otherwise resolve the name
+/// to a relation of the same name in `public` (the search path has `slonbase` first, but the
+/// view isn't there yet). The ones PostgreSQL refuses for a relation that isn't there yet wait
+/// until the others are made, as does one that read a `public` relation of the name of a view
+/// still to be made (found when every view is tried, as the text can't tell); any other error fails at once. When a round makes none, every
+/// view is tried regardless of what it reads (the text of a query can name a column the same as
+/// a view), and when that makes none either, the error reported is that of a view reading none
+/// of the others left, if there is one: the others only waited for it.
+async fn create_views(tx: &Transaction<'_>, mut views: Vec<&Arc<Collection>>) -> Result<()> {
+    use tokio_postgres::error::SqlState;
+    let unmade = |c: &Collection, e: tokio_postgres::Error| -> anyhow::Error {
+        if !about_definition(e.as_db_error().map(|db| db.code().code())) {
+            return anyhow::Error::from(e).context(format!("failed to make the {} view", c.name));
+        }
+        let reason = e
+            .as_db_error()
+            .map(|db| db.message().to_string())
+            .unwrap_or_else(|| e.to_string());
+        Unreadable(format!(
+            "The backup's {} view can't be made: {reason}.",
+            c.name
+        ))
+        .into()
+    };
+    let mut forced = false;
+    while !views.is_empty() {
+        let before = views.len();
+        let mut pending: Vec<Arc<Collection>> = views.iter().map(|c| Arc::clone(c)).collect();
+        let mut left = Vec::new();
+        let mut waits = Vec::new();
+        for c in views {
+            if !forced
+                && pending
+                    .iter()
+                    .any(|o| o.id != c.id && store::view_reads(c, &o.name))
+            {
+                waits.push(None);
+                left.push(c);
+                continue;
+            }
+            tx.batch_execute("SAVEPOINT create_view").await?;
+            let mut made = Ok(());
+            for statement in schema::create(c) {
+                if let Err(e) = tx.batch_execute(&statement).await {
+                    made = Err(e);
+                    break;
+                }
+            }
+            match made {
+                Ok(()) if reads_public_instead(tx, c, &pending).await? => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT create_view")
+                        .await?;
+                    tx.batch_execute("RELEASE SAVEPOINT create_view").await?;
+                    waits.push(None);
+                    left.push(c);
+                }
+                Ok(()) => {
+                    tx.batch_execute("RELEASE SAVEPOINT create_view").await?;
+                    pending.retain(|o| o.id != c.id);
+                }
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        Some(&SqlState::UNDEFINED_TABLE | &SqlState::UNDEFINED_OBJECT)
+                    ) =>
+                {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT create_view")
+                        .await?;
+                    tx.batch_execute("RELEASE SAVEPOINT create_view").await?;
+                    waits.push(Some(e));
+                    left.push(c);
+                }
+                Err(e) => return Err(unmade(c, e)),
+            }
+        }
+        if left.len() == before {
+            if !forced {
+                forced = true;
+                views = left;
+                continue;
+            }
+            let cause = left
+                .iter()
+                .position(|c| {
+                    !left
+                        .iter()
+                        .any(|o| o.id != c.id && store::view_reads(c, &o.name))
+                })
+                .unwrap_or(0);
+            return Err(match waits.swap_remove(cause) {
+                Some(e) => unmade(left[cause], e),
+                None => Unreadable(format!(
+                    "The backup's {} view can't be made: it reads a relation in public of the \
+                     name of a view that is made after it.",
+                    left[cause].name
+                ))
+                .into(),
+            });
+        }
+        forced = false;
+        views = left;
+    }
+    Ok(())
+}
+
+/// Whether a failure to make a view (given by the SQLSTATE of the database error, if there is
+/// one) is about its definition. A connection failure, a rolled back transaction, a lack of
+/// resources, an operator's shutdown or cancel, a system error or an internal one (classes 08,
+/// 40, 53, 57, 58 and XX) is not: those are the server's, and no fault of the backup.
+fn about_definition(sqlstate: Option<&str>) -> bool {
+    sqlstate.is_some_and(|code| {
+        !["08", "40", "53", "57", "58", "XX"]
+            .iter()
+            .any(|class| code.starts_with(class))
+    })
+}
+
+/// Whether the view `c`, just made, reads a relation in `public` named like one of the views
+/// still to be made (`pending`): the search path put `slonbase` first, but the view wasn't
+/// there yet. A query that names the `public` one itself is left alone.
+async fn reads_public_instead(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    pending: &[Arc<Collection>],
+) -> Result<bool> {
+    let names: Vec<String> = pending
+        .iter()
+        .filter(|o| o.id != c.id)
+        .filter(|o| {
+            let query = c.view_query.as_deref().unwrap_or_default().to_lowercase();
+            !query.contains(&format!("public.{}", o.name.to_lowercase()))
+                && !query.contains(&format!("public.\"{}\"", o.name.to_lowercase()))
+        })
+        .map(|o| o.name.clone())
+        .collect();
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let found = tx
+        .query_opt(
+            "SELECT 1 FROM pg_depend d \
+             JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass \
+             JOIN pg_class t ON t.oid = d.refobjid AND d.refclassid = 'pg_class'::regclass \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE r.ev_class = $1::text::regclass AND n.nspname = 'public' \
+               AND t.relname = ANY($2) LIMIT 1",
+            &[&schema::table_ref(&c.name), &names],
+        )
+        .await?;
+    Ok(found.is_some())
 }
 
 /// The start of the names of the folders [`beside`] makes for `what`.
@@ -1676,6 +1824,26 @@ fn restore_identity(body: &[u8]) -> Result<RestoreIdentity, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_definition_errors_make_a_backup_unreadable() {
+        assert!(about_definition(Some("42P01")));
+        assert!(about_definition(Some("42703")));
+        assert!(about_definition(Some("22012")));
+        // out of resources, an administrator's shutdown, no database error (a lost connection)
+        for operational in [
+            Some("08006"),
+            Some("40P01"),
+            Some("53200"),
+            Some("57P01"),
+            Some("57014"),
+            Some("58030"),
+            Some("XX000"),
+            None,
+        ] {
+            assert!(!about_definition(operational), "{operational:?}");
+        }
+    }
 
     #[test]
     fn names() {
