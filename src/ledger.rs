@@ -497,3 +497,51 @@ fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>)
             .chain(links.then_some(crate::collections::system::EXTERNAL_AUTHS_COLLECTION_ID)),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keeping(n: u32) -> Settings {
+        let mut settings = Settings::default();
+        settings.backups.cron_max_keep = n;
+        settings
+    }
+
+    /// A call whose savepoint is rolled back forgets the settings it saved and the change the
+    /// triggers don't see, but not that SQL ran (dropping every total then only costs a count).
+    #[test]
+    fn a_rewind_forgets_what_the_call_recorded_but_that_sql_ran() {
+        let mut ledger = Ledger::default();
+        ledger.saved_settings(keeping(5), Some(9), false);
+        let mark = ledger.mark();
+        ledger.saved_settings(keeping(3), Some(5), true);
+        ledger.wrote_unattributed();
+        ledger.changed_unreported();
+        ledger.wrote_to("c");
+        assert!(ledger.rewind_forgetting_files(&mark).is_empty());
+        let settings = ledger.settings.as_ref().unwrap();
+        assert_eq!(settings.settings.backups.cron_max_keep, 5);
+        assert_eq!(settings.keep_before, Some(9));
+        assert!(!settings.watchers);
+        assert!(!ledger.unreported);
+        assert!(ledger.written_to.is_empty());
+        assert!(ledger.unattributed);
+    }
+
+    /// Settings saved twice are published as the last save left them, compared with what the
+    /// first save read; what a nested call kept is added the same way.
+    #[test]
+    fn the_last_settings_saved_are_published_against_what_the_first_save_read() {
+        let mut ledger = Ledger::default();
+        ledger.saved_settings(keeping(1), Some(4), true);
+        let mut nested = Ledger::with_hooks();
+        nested.saved_settings(keeping(2), Some(1), false);
+        ledger.append(nested);
+        let settings = ledger.settings.as_ref().unwrap();
+        assert_eq!(settings.settings.backups.cron_max_keep, 2);
+        assert_eq!(settings.keep_before, Some(4));
+        assert!(settings.watchers);
+        assert!(ledger.hooks);
+    }
+}
