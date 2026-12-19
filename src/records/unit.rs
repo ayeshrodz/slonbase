@@ -12,6 +12,7 @@ use crate::error::ApiError;
 use crate::ledger::Ledger;
 use crate::records::api::password_turn;
 use crate::records::files::HeldFiles;
+use crate::records::txtask::commit_error;
 
 fn db_error(err: tokio_postgres::Error) -> ApiError {
     ApiError::internal(err.into())
@@ -60,6 +61,9 @@ pub(crate) type Outlives<'a, 'b> = &'a &'b ();
 /// connection, begins a transaction (see [`begin`]), runs the body of the write in it and
 /// commits; the connection goes back to the pool, and only then does the [`Ledger`] act on the
 /// outcome: the files removed or kept, the hooks run, the totals dropped, the readers woken.
+/// A COMMIT that gets no answer (the connection failed) has an outcome that is not known: the
+/// files stay, no hook is told, and the caller is told that it is not known (see
+/// [`Ledger::apply_unknown`]).
 ///
 /// A body that borrows from its caller is given as a closure returning a boxed future, as
 /// `Transaction` borrows the connection it runs on. The closure takes a third parameter, which
@@ -157,6 +161,7 @@ impl<'c> RecordWrite<'c> {
     where
         F: for<'a> FnOnce(&'a Transaction<'a>, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
     {
+        let mut unknown = false;
         let outcome = async {
             let _turn = password_turn(self.core, self.password).await;
             let mut client = pooled(self.core).await?;
@@ -165,10 +170,21 @@ impl<'c> RecordWrite<'c> {
                 self.ledger.stage(staged.hand_over());
             }
             let value = body(&tx, &mut self.ledger, &&()).await?;
-            tx.commit().await.map_err(db_error)?;
+            tx.commit().await.map_err(|e| {
+                let (err, lost) = commit_error(e);
+                unknown = lost;
+                err
+            })?;
             Ok(note(value, &mut self.ledger))
         }
         .await;
+        if unknown {
+            // (COMMIT was sent and no answer came: the records may be committed, so the files
+            // they refer to stay, and nothing is announced as failed)
+            let err = outcome.err().expect("a lost commit is an error");
+            self.ledger.apply_unknown(self.core).await;
+            return Err(err);
+        }
         self.ledger.apply(self.core, outcome).await
     }
 }
