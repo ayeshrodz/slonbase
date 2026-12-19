@@ -156,6 +156,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A collection import runs the validate hook (#334).** `onCollectionValidate` now runs for each
+  collection an import (`PUT /api/collections/import`, `import-pocketbase`,
+  `$app.importCollections`, `$app.save(collection)`) creates or updates, as it does for a single
+  create or update. A handler that throws fails the import, and changes it makes to
+  `e.collection` are ignored, as there.
 - **A truncate no longer waits for its own database connection.** It kept its connection while
   the files of the records it deleted were removed, which takes connections of its own, so on a
   small pool (one connection, say) it stalled until the pool timeout and left the files behind.

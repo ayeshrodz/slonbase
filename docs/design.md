@@ -958,10 +958,11 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   deletes report the stored record (read then), with an update's data applied.
 - Collection hooks run in the collections API under the schema lock: the handlers get the full
   serialization (the one updates merge into), and what they return is parsed and goes through
-  `validate::prepare` like the request, with the id kept. Imports run them for each collection they create, update or delete. The after-success
-  hooks get the saved collection (secrets masked) in a background task. The API's changes also
-  run `on_collection_validate`, the execute hooks around `store::apply` (no channel needed:
-  the change runs on its own connection, so the action owns it), and the after-error hooks.
+  `validate::prepare` like the request, with the id kept. Imports run them for each collection they
+  create, update or delete, and `on_collection_validate` for each they create or update. The
+  after-success hooks get the saved collection (secrets masked) in a background task. The API's
+  changes also run the execute hooks around `store::apply` (no channel needed: the change runs on
+  its own connection, so the action owns it), and the after-error hooks.
 - Mail: every email goes through `Core::send_mail_for`/`send_mail_now`, which run `on_mailer_send`
   around the mailer; auth emails pass their kind and record (without the password hash and token
   key). Handlers scoped to collections only see auth emails of those; the per-kind JavaScript hooks

@@ -237,7 +237,15 @@ pub(super) async fn import_locked(
             },
             None => Planned::Create(c),
         };
-        let c = planned.before(core).await?.into_collection();
+        let planned = planned.before(core).await?;
+        // as for a single change, a hook validates the collection, and what it returns is ignored
+        before_hook(
+            core,
+            &core.hooks.on_collection_validate,
+            planned.collection().clone(),
+        )
+        .await?;
+        let c = planned.into_collection();
         if c.is_view()
             && !core.sql_console
             && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
