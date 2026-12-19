@@ -168,6 +168,10 @@ changes, listed in its **Upgrading** section.
   no hooks, and answers that whether it was committed is not known. The files an update replaced
   and those of the records a write deleted stay too, as they do for a batch: if the write did
   commit, they remain as orphans.
+  A commit that is answered with an error that ends the session (a connection exception, such
+  as the one a pooler sends when it loses its backend, a server shutdown, or any fatal error) now
+  counts as not known too, for batches and JavaScript transactions as well: only a refusal the
+  server answers with (a deferred constraint, say) is a failure that is known.
 - **A truncate no longer waits for its own database connection.** It kept its connection while
   the files of the records it deleted were removed, which takes connections of its own, so on a
   small pool (one connection, say) it stalled until the pool timeout and left the files behind.

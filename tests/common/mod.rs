@@ -421,13 +421,28 @@ pub async fn until_active(url: &str, text: &str, count: i64) {
 }
 
 /// `url` with the host and port of its authority (after any credentials, before the path and
-/// the options) replaced by `address`; nothing else in it is touched. A port left out is the
-/// default one.
+/// the options) replaced by `address`, and without a `hostaddr` option (the driver connects
+/// there instead of the host, which would go around the address); nothing else in it is
+/// touched. A port left out is the default one.
 pub fn url_through(url: &str, address: std::net::SocketAddr) -> String {
     let (scheme, rest) = url.split_once("://").expect("a url with a scheme");
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
     let credentials = authority.rfind('@').map_or("", |at| &authority[..=at]);
+    let tail = match tail.split_once('?') {
+        Some((path, query)) => {
+            let kept: Vec<&str> = query
+                .split('&')
+                .filter(|option| !option.to_ascii_lowercase().starts_with("hostaddr="))
+                .collect();
+            if kept.is_empty() {
+                path.to_string()
+            } else {
+                format!("{path}?{}", kept.join("&"))
+            }
+        }
+        None => tail.to_string(),
+    };
     format!("{scheme}://{credentials}{address}{tail}")
 }
 
@@ -477,12 +492,17 @@ pub async fn relay_to(tdb: &TestDb) -> (CutRelay, TestDb) {
         other => panic!("a TCP host is needed: {other:?}"),
     };
     // (the first address the server answers on: a name may resolve to several, such as ::1 and
-    // 127.0.0.1, and the server listen on one of them only)
+    // 127.0.0.1, and the server listen on one of them only; with `hostaddr`, the driver connects
+    // to that address and the host is only a name)
     let mut target = None;
-    for address in tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .unwrap()
-    {
+    let addresses: Vec<std::net::SocketAddr> = match config.get_hostaddrs().first() {
+        Some(ip) => vec![std::net::SocketAddr::new(*ip, port)],
+        None => tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .unwrap()
+            .collect(),
+    };
+    for address in addresses {
         if tokio::net::TcpStream::connect(address).await.is_ok() {
             target = Some(address);
             break;

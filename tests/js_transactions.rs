@@ -2377,6 +2377,14 @@ fn the_relay_url_replaces_only_the_host_and_port() {
             "postgres://u:p@127.0.0.1:6000/db?host=localhost:5432&sslmode=disable",
         ),
         ("postgres://localhost", "postgres://127.0.0.1:6000"),
+        (
+            "postgres://u:p@localhost:5432/db?hostaddr=10.0.0.5&sslmode=disable",
+            "postgres://u:p@127.0.0.1:6000/db?sslmode=disable",
+        ),
+        (
+            "postgres://u:p@localhost/db?HostAddr=10.0.0.5",
+            "postgres://u:p@127.0.0.1:6000/db",
+        ),
     ] {
         assert_eq!(url_through(url, address), expected);
     }

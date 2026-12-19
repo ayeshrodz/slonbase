@@ -127,6 +127,7 @@ impl Env {
 
     /// A record with a file, written while nothing waits at the commit.
     async fn record_with(&self, file: &str) -> String {
+        let before = self.told.load(std::sync::atomic::Ordering::SeqCst);
         let (status, record) = self
             .send(
                 "POST",
@@ -135,7 +136,23 @@ impl Env {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{record}");
+        // (its after-create-success hook runs in a task of its own: waited for, so what the
+        // counter shows later is the writes under test)
+        self.wait_for_told(before + 1).await;
         record["id"].as_str().unwrap().to_string()
+    }
+
+    /// Waits (a few seconds at most) until the hooks have been told `count` times.
+    async fn wait_for_told(&self, count: usize) {
+        let mut now = 0;
+        for _ in 0..100 {
+            now = self.told.load(std::sync::atomic::Ordering::SeqCst);
+            if now >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the hooks were told {now} times, not {count}");
     }
 
     fn stored(&self) -> Vec<String> {
@@ -401,15 +418,9 @@ async fn a_refused_commit_removes_the_files_stored_for_the_write() {
     assert_eq!(env.stored().len(), 1, "{:?}", env.stored());
     assert!(env.has_stored("oldfile"), "{:?}", env.stored());
     // (a failure that is known is told to the after-error hooks)
-    let mut now = 0;
-    for _ in 0..100 {
-        now = env.told.load(std::sync::atomic::Ordering::SeqCst);
-        if now >= told + 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(now, told + 2);
+    env.wait_for_told(told + 2).await;
+    // (and no more than the two failures)
+    assert_eq!(env.told.load(std::sync::atomic::Ordering::SeqCst), told + 2);
 }
 
 /// A truncate is a record write too: with no answer to its COMMIT it keeps the files.
@@ -434,4 +445,45 @@ async fn a_truncate_whose_commit_is_lost_keeps_the_files() {
     assert_not_known(status, &res);
     env.wait_for_rows("true", 0).await;
     assert!(env.has_stored("keptfile"), "{:?}", env.stored());
+}
+
+/// A session that ends during the commit (the server is shut down, or a pooler loses its
+/// backend) answers with a fatal error, not with the result of COMMIT: the write is not known to
+/// have failed either, so its files stay and no hook is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_ended_during_the_commit_keeps_the_files() {
+    let Some(env) = Env::new().await else { return };
+    env.stall_commits().await;
+    let (app, auth) = (env.app.clone(), env.auth());
+    let (content_type, body) = multipart(&[("title", "lost")], &[("files", "endedfile.txt", b"x")]);
+    let told = env.told.load(std::sync::atomic::Ordering::SeqCst);
+    let running = tokio::spawn(async move {
+        raw_request(
+            &app,
+            "POST",
+            "/api/collections/docs/records",
+            &[
+                ("content-type", content_type.as_str()),
+                ("authorization", auth.as_str()),
+            ],
+            body,
+        )
+        .await
+    });
+    until_active(&env.tdb.url, "COMMIT", 1).await;
+    // (the server tells the client with a FATAL 57P01 as it ends the session)
+    env.client
+        .batch_execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+             WHERE datname = current_database() AND state = 'active'
+               AND query LIKE '%COMMIT%' AND pid <> pg_backend_pid()",
+        )
+        .await
+        .unwrap();
+    let (status, _, bytes) = running.await.unwrap();
+    let res: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_not_known(status, &res);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(env.told.load(std::sync::atomic::Ordering::SeqCst), told);
+    assert!(env.has_stored("endedfile"), "{:?}", env.stored());
 }

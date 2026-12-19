@@ -367,10 +367,13 @@ async fn commit(
 }
 
 /// The error of a COMMIT that failed, and whether its outcome is not known: the server refused
-/// it (and rolled back) when it answered; otherwise the connection failed after COMMIT may have
-/// been sent, and the transaction may have committed.
+/// it (and rolled back) when it answered with an ordinary error; otherwise the connection failed
+/// after COMMIT may have been sent, or the answer says that the session or the server went away
+/// (see [`session_ended`]), and the transaction may have committed.
 pub(crate) fn commit_error(e: tokio_postgres::Error) -> (ApiError, bool) {
-    if e.as_db_error().is_some() {
+    if let Some(db) = e.as_db_error()
+        && !session_ended(db.code(), db.severity())
+    {
         return (ApiError::internal(e.into()), false);
     }
     // (said as it is: the caller is told that the outcome is not known)
@@ -382,6 +385,20 @@ pub(crate) fn commit_error(e: tokio_postgres::Error) -> (ApiError, bool) {
         ),
     );
     (err, true)
+}
+
+/// Whether an error the server (or a pooler in front of it) sent says that the session ended,
+/// which is not an answer to COMMIT: the transaction may have committed before it. That is a
+/// connection exception (class 08, such as the 08P01 a pooler sends when it loses its backend),
+/// the shutdown of the server (57P01 admin shutdown, 57P02 crash shutdown, 57P03 not accepting
+/// connections), or any error of severity FATAL or PANIC, which end the session. An error the
+/// server answers COMMIT with while the session goes on (a deferred constraint, a failed
+/// serialization) is a refusal, and the transaction was rolled back.
+fn session_ended(code: &tokio_postgres::error::SqlState, severity: &str) -> bool {
+    let code = code.code();
+    code.starts_with("08")
+        || matches!(code, "57P01" | "57P02" | "57P03")
+        || matches!(severity, "FATAL" | "PANIC")
 }
 
 /// Has the server end the process of a connection whose transaction was killed, from another
@@ -520,6 +537,45 @@ async fn fail_all(
             let _ = reply.send(Err(ApiError::internal(anyhow::anyhow!(
                 "the transaction couldn't start"
             ))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_ended;
+    use tokio_postgres::error::SqlState;
+
+    #[test]
+    fn an_error_that_ends_the_session_leaves_the_outcome_of_a_commit_unknown() {
+        for (code, severity) in [
+            // (a pooler that lost its backend)
+            ("08P01", "FATAL"),
+            ("08006", "ERROR"),
+            ("08003", "ERROR"),
+            ("57P01", "FATAL"),
+            ("57P02", "FATAL"),
+            ("57P03", "FATAL"),
+            // (any fatal error ends the session)
+            ("XX000", "FATAL"),
+            ("XX000", "PANIC"),
+        ] {
+            assert!(
+                session_ended(&SqlState::from_code(code), severity),
+                "{code} {severity}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_a_commit_is_a_known_failure() {
+        for code in [
+            "23505", "23503", "40001", "40P01", "57014", "53100", "P0001",
+        ] {
+            assert!(
+                !session_ended(&SqlState::from_code(code), "ERROR"),
+                "{code}"
+            );
         }
     }
 }
