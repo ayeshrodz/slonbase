@@ -127,6 +127,7 @@ where
     let current = Settings::load(&tx, core.secrets_key())
         .await
         .map_err(ApiError::internal)?;
+    let before = Before::of(&current);
     let mut next = change(&current, &ids)?;
     crate::assets::check_uses(&tx, &next).await?;
     // (the revision these settings have once committed)
@@ -149,33 +150,78 @@ where
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
     drop(client);
+    committed(core, next.clone(), &before);
+    Ok(next)
+}
+
+/// What a change of the settings started from, as the transaction that made it read them
+/// (not the cache, which a reload may have updated meanwhile): what follows the change on the
+/// instance that committed it depends on it.
+#[derive(Debug, Clone)]
+pub(crate) struct Before {
+    /// How many automatic backups were kept.
+    kept: u32,
+    /// What the dispatcher of record changes went by (see [`crate::events::state`]).
+    watching: (String, bool),
+}
+
+impl Before {
+    pub(crate) fn of(settings: &Settings) -> Self {
+        Self {
+            kept: settings.backups.cron_max_keep,
+            watching: crate::events::state(settings),
+        }
+    }
+}
+
+/// Publishes settings that this instance has just committed, changed from `before`, and runs
+/// what follows a committed change: what follows any change on every instance (from
+/// [`Core::publish`], here or when this instance hears its own notice, whichever comes first),
+/// and, here only, what is done once for the whole cluster or wakes this instance sooner.
+pub(crate) fn committed(core: &Arc<Core>, settings: Settings, before: &Before) {
+    let prune = before.kept != settings.backups.cron_max_keep;
+    let watching_changed = before.watching != crate::events::state(&settings);
     // (published only if the cache doesn't already hold a newer revision: a reload that got
     // there first has read this change or a later one; when the cache holds a newer one than
     // a change just committed has, the settings are read again, which also notices a database
     // that went back to an earlier state)
-    if !core.publish_and_reload(next.clone()) {
+    if !core
+        .publish(settings, crate::core::Accept::NotOlder)
+        .taken()
+    {
         crate::realtime::keep_reloading_settings(core);
     }
     if watching_changed {
         core.realtime.dispatch.notify_one();
     }
-    Ok(next)
+    // a lower number of automatic backups to keep applies at once, not at the next backup (and
+    // only then: listing the backups, maybe in S3, isn't for every change of the settings)
+    if prune {
+        let core = core.clone();
+        tokio::spawn(async move {
+            if let Err(err) = crate::backups::prune_automatic(&core).await {
+                tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
+            }
+        });
+    }
 }
 
 /// [`apply_patch`] in a transaction that someone else commits (a hook's): the settings are read
 /// under the lock, as stored, only the sections that changed are written, and who watches for
 /// record changes follows. Topic rules are checked against `registry`, the collections as the
-/// transaction has them. The caller publishes the result once the transaction commits.
+/// transaction has them. The caller publishes the result once the transaction commits (see
+/// [`committed`]), with what it was changed from.
 pub(crate) async fn patch_in(
     core: &Core,
     tx: &deadpool_postgres::Transaction<'_>,
     registry: &crate::collections::store::Registry,
     body: Map<String, Value>,
-) -> Result<(Settings, u32), ApiError> {
+) -> Result<(Settings, Before), ApiError> {
     lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
     let current = Settings::load(tx, core.secrets_key())
         .await
         .map_err(ApiError::internal)?;
+    let before = Before::of(&current);
     let mut next = prepare_patch(&current, body, registry)?;
     crate::assets::check_uses(tx, &next).await?;
     next.revision = next
@@ -190,8 +236,7 @@ pub(crate) async fn patch_in(
     crate::cluster::send(tx, &crate::cluster::Message::Settings)
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
-    // (and how many automatic backups were kept before: a lower number prunes at commit)
-    Ok((next, current.backups.cron_max_keep))
+    Ok((next, before))
 }
 
 /// Merges `body` (sections of settings) into the current settings, validates and saves them
@@ -202,24 +247,14 @@ pub(crate) async fn apply_patch(
 ) -> Result<Settings, ApiError> {
     let mut before = None;
     let settings = modify(core, |current| {
-        before = Some((current.revision, current.backups.cron_max_keep));
+        before = Some(current.revision);
         prepare_patch(current, body, &core.registry())
     })
     .await?;
     // a save that changed nothing runs the hooks too, as in PocketBase; one that changed
     // something ran them when it was published
-    if before.is_some_and(|(revision, _)| revision == settings.revision) {
+    if before == Some(settings.revision) {
         reloaded(core);
-    }
-    // changing how many automatic backups to keep applies at once, not at the next backup (and
-    // only then: listing the backups, maybe in S3, isn't for every change of the settings)
-    if before.is_some_and(|(_, kept)| kept != settings.backups.cron_max_keep) {
-        let core = core.clone();
-        tokio::spawn(async move {
-            if let Err(err) = crate::backups::prune_automatic(&core).await {
-                tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
-            }
-        });
     }
     Ok(settings)
 }
