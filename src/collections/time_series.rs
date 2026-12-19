@@ -248,13 +248,14 @@ pub async fn unsupported(
 }
 
 /// Lifts TimescaleDB's limit on the rows one transaction decompresses (100,000 by default)
-/// until the caller's transaction ends, for a write that may go over every compressed row of
-/// `c`, such as deleting them all. Nothing to do unless the table is compressed.
+/// until the caller's transaction ends, for a write that may go over every compressed row of a
+/// collection, such as deleting them all, its own or, by a cascade, another's. Nothing to do
+/// unless one of `collections` is compressed.
 pub async fn lift_decompression_limit(
     tx: &Transaction<'_>,
-    c: &Collection,
+    collections: &[Arc<Collection>],
 ) -> Result<(), tokio_postgres::Error> {
-    if compressed(c) {
+    if collections.iter().any(|c| compressed(c)) {
         tx.execute(
             "SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)",
             &[],

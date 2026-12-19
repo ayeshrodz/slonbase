@@ -994,3 +994,81 @@ async fn a_truncate_takes_any_number_of_compressed_records() {
     );
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_truncate_takes_any_number_of_compressed_records_by_cascade() {
+    let Some(tdb) = TestDb::create_with_timescaledb().await else {
+        eprintln!("no TimescaleDB, skipping");
+        return;
+    };
+    // (TimescaleDB's limit lowered to 10 again)
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET timescaledb.max_tuples_decompressed_per_dml_transaction = 10",
+            tdb.name
+        ))
+        .await
+        .unwrap();
+    let (app, token, _dir) = ready_app(&tdb).await;
+    if !compresses(&app, &token).await {
+        tdb.drop_db().await;
+        return;
+    }
+    // an ordinary collection, and a compressed series whose records go with theirs
+    let parents = ok(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        json!({ "name": "sites", "fields": [{ "name": "name", "type": "text" }] }),
+    )
+    .await;
+    let mut body = readings();
+    body["timeSeries"]["compressAfterDays"] = json!(1);
+    body["fields"].as_array_mut().unwrap().push(json!({
+        "name": "site", "type": "relation", "collectionId": parents["id"],
+        "maxSelect": 1, "cascadeDelete": true,
+    }));
+    let made = ok(&app, &token, "POST", "/api/collections", body).await;
+    let site = ok(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/sites/records",
+        json!({ "name": "north" }),
+    )
+    .await;
+    let core = app.core().unwrap();
+    core.db()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO slonbase.readings (id, at, site)
+             SELECT 'r' || lpad(g::text, 14, '0'), date_trunc('day', now(), 'UTC') - interval '5 days' + g * interval '1 second', $1
+             FROM generate_series(1, 30) g",
+            &[&site["id"].as_str().unwrap()],
+        )
+        .await
+        .unwrap();
+    maintain(&app, made["id"].as_str().unwrap()).await;
+    assert_eq!(chunks(&app, "readings").await, (1, 1));
+
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/sites/truncate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        query_i64(&app, "SELECT count(*) FROM slonbase.readings").await,
+        0
+    );
+    tdb.drop_db().await;
+}

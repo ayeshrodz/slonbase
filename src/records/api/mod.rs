@@ -767,8 +767,9 @@ pub async fn truncate(
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await
         .map_err(db_error)?;
-    // (every compressed row is decompressed to be deleted, however many there are)
-    crate::collections::time_series::lift_decompression_limit(&tx, &c)
+    // (every compressed row is decompressed to be deleted, however many there are, the
+    // collection's own or those a cascade reaches)
+    crate::collections::time_series::lift_decompression_limit(&tx, registry.all())
         .await
         .map_err(db_error)?;
     // nothing to do record by record (no hook, no relation to the collection): one statement
