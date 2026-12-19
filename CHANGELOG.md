@@ -172,6 +172,19 @@ changes, listed in its **Upgrading** section.
   as the one a pooler sends when it loses its backend, a server shutdown, or any fatal error) now
   counts as not known too, for batches and JavaScript transactions as well: only a refusal the
   server answers with (a deferred constraint, say) is a failure that is known.
+- **A collection import runs the validate hook (#334).** `onCollectionValidate` now runs for each
+  collection an import (`PUT /api/collections/import`, `import-pocketbase`,
+  `$app.importCollections`, `$app.save(collection)` in a hook or route) creates or updates, after
+  that collection's `onCollectionCreate`/`onCollectionUpdate`. A handler that throws fails the
+  import, and changes it makes to `e.collection` are ignored. Unlike for a single change, the
+  handler sees the definition as submitted, merged over the stored collection, before the import
+  validates it: a view's fields aren't inferred yet and new fields have no ids.
+- **A failed collection import reaches the after-error hooks (#334).** When an import fails, the
+  `onCollectionAfter{Create,Update,Delete}Error` hooks now run, with the import's error (not one
+  about the collection), for the collections it got to: those whose definitions were read before
+  the failure, and all it was to create, update or delete when it fails after its hooks ran (in
+  the database, say). A failure before the first definition is read reports nothing. This includes
+  the views `import-pocketbase` skips with a warning.
 - **A truncate no longer waits for its own database connection.** It kept its connection while
   the files of the records it deleted were removed, which takes connections of its own, so on a
   small pool (one connection, say) it stalled until the pool timeout and left the files behind.
