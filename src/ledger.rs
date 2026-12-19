@@ -368,7 +368,7 @@ impl Ledger {
     /// [`Ledger::apply`], telling the other instances of a change the realtime triggers don't
     /// see through `client` rather than a connection of the pool.
     pub(crate) async fn apply_on<T>(
-        self,
+        mut self,
         core: &Arc<Core>,
         client: Option<&impl deadpool_postgres::GenericClient>,
         outcome: Result<T, ApiError>,
@@ -413,9 +413,9 @@ impl Ledger {
         // The hooks are started before anything below waits (on the storage, say): a caller
         // that is stopped meanwhile (a request whose client hung up during the removal of many
         // files) has committed, and its after-success hooks run all the same.
-        Hooks::committed(core, self.changes);
+        Hooks::committed(core, std::mem::take(&mut self.changes));
         // writes that failed in a transaction that went on (an error caught in a migration)
-        Hooks::failed(core, self.failed);
+        Hooks::failed(core, std::mem::take(&mut self.failed));
         // (stored for a write that didn't use them: a hook changed the record's id, or the
         // settings moved the files elsewhere meanwhile)
         for file in self.unused_staged() {
