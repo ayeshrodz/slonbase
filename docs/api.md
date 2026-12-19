@@ -257,7 +257,8 @@ compressed:
   changes nothing, which triggers of your own on the table see as one more `UPDATE`. A
   compressed time series takes no unique index: TimescaleDB can't change a field of one in a
   compressed chunk. Emptying the collection decompresses every compressed record, past
-  TimescaleDB's limit of 100,000 a transaction (`timescaledb.max_tuples_decompressed_per_dml_transaction`). Fields
+  TimescaleDB's limit of 100,000 a transaction
+  (`timescaledb.max_tuples_decompressed_per_dml_transaction`). Fields
   can be added, renamed and removed; but TimescaleDB can't change the type of a field of a
   compressed table, or add a computed field to it. Set `compressAfterDays` to `0` in the same
   change, which decompresses the table first (and may take a while on a large one), and set it
