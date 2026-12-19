@@ -894,7 +894,12 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   hooks after the commit, so its memory doesn't grow with the collection; the record ids it walks
   are still held (about 200 bytes a record). The cascade of a single record's delete does the
   same, and the file is confirmed on disk before the commit (a disk that can't take it fails the
-  delete with a 500 and deletes nothing). The ledger keeps each spool with the number of changes
+  delete with a 500 and deletes nothing). What is bounded is the records the delete removes and
+  those whose reference it clears (the rows of a relation that doesn't cascade are read as the
+  statement that clears them returns them, one at a time, for the truncate too); the ids of the
+  records walked are still held. The bound is per delete, not per transaction: a batch or
+  JavaScript transaction holds up to 1 MiB, and one open file once it spills, for each such
+  delete until it commits. The ledger keeps each spool with the number of changes
   noted before it, so the hooks of a batch or a JavaScript transaction still get its changes in
   order, and a savepoint's rewind, a rollback, or a commit whose outcome is not known drops the
   spool unread. A delete that an after-error hook for updates or deletes is registered for (it

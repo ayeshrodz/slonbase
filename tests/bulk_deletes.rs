@@ -822,9 +822,9 @@ async fn a_truncate_that_cannot_keep_its_records_deletes_nothing() {
     tdb.drop_db().await;
 }
 
-/// Two parents, the first with `SPILLED` children (a kilobyte each, so the spool passes its buffer) that
-/// cascade, and a note that refers to it without cascading. Returns the app with the hooks of
-/// `ext` on `children` and `notes`.
+/// Two parents, the first with `SPILLED` children (a kilobyte each, so that the spool passes
+/// its buffer) that cascade, and five notes that refer to it without cascading. Returns the
+/// app, with the hooks of `ext`.
 async fn parent_with_children(
     tdb: &TestDb,
     ext: slonbase::Extensions,
@@ -879,7 +879,7 @@ async fn parent_with_children(
 /// A delete of one record whose cascade passes the spool's buffer gives each record to the
 /// after-success hooks once, in the order they were deleted (the children, then the record),
 /// with the values the rows had (types and key order kept); the notes whose reference is
-/// cleared reach their hook too, before the records that go.
+/// cleared reach their hook too.
 #[tokio::test]
 async fn a_single_delete_that_spills_gives_the_hooks_every_record_once_in_order() {
     let Some(tdb) = TestDb::create().await else {
@@ -1121,5 +1121,73 @@ async fn a_batch_of_deletes_gives_the_hooks_their_changes_in_order() {
         assert_eq!(deleted[1].1["id"], json!(format!("c{:014}", 1)));
         assert_eq!(deleted[SPILLED + 1].1["id"], "p00000000000001");
     }
+    tdb.drop_db().await;
+}
+
+/// A batch whose changes are in memory before and after a delete whose cascade spilled gives
+/// the hooks all of them in the order the writes ran: the spool is delivered between them.
+#[tokio::test]
+async fn a_batch_gives_the_hooks_the_changes_around_a_spool_in_order() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let mut ext = slonbase::Extensions::default();
+    for (hook, what) in [
+        (&mut ext.hooks.on_record_after_update_success, "update"),
+        (&mut ext.hooks.on_record_after_delete_success, "delete"),
+    ] {
+        let log = log.clone();
+        hook.add(&["parents", "children", "notes"], move |e, next| {
+            let id = e.record["id"].as_str().unwrap().to_string();
+            log.lock().unwrap().push(format!("{what}:{id}"));
+            async move { next.run(e).await }
+        });
+    }
+    let (app, token, _dir) = parent_with_children(&tdb, ext, None).await;
+    call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6, "timeout": 60 } })),
+    )
+    .await;
+    let note = "/api/collections/notes/records/n00000000000001";
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/batch",
+        Some(json!({ "requests": [
+            { "method": "PATCH", "url": note, "body": { "parent": "p00000000000002" } },
+            { "method": "DELETE", "url": "/api/collections/parents/records/p00000000000001" },
+            { "method": "PATCH", "url": note, "body": { "parent": "" } },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the first update, the four notes still on the parent, the children and the parent, the
+    // last update
+    let total = 1 + 4 + SPILLED + 1 + 1;
+    for _ in 0..500 {
+        if log.lock().unwrap().len() >= total {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log.len(), total);
+    assert_eq!(log[0], "update:n00000000000001");
+    assert_eq!(log[total - 2], "delete:p00000000000001");
+    assert_eq!(log[total - 1], "update:n00000000000001");
+    assert_eq!(
+        log[1..total - 2]
+            .iter()
+            .filter(|l| l.starts_with("delete:c"))
+            .count(),
+        SPILLED
+    );
     tdb.drop_db().await;
 }

@@ -54,7 +54,8 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 const ROWS: usize = 20_000;
-/// The most a delete cascading to `ROWS` rows of 4 KiB (about 80 MiB of values) may hold at once.
+/// The most a delete may hold at once that cascades to `ROWS` rows of 4 KiB and clears the
+/// reference in as many (about 160 MiB of values).
 const BOUND: usize = 16 * 1024 * 1024;
 
 async fn call(
@@ -74,7 +75,8 @@ async fn create(app: &Arc<App>, token: &str, body: Value) -> Value {
     res
 }
 
-/// One parent, and `ROWS` children of 4 KiB that its delete cascades to.
+/// One parent, `ROWS` children of 4 KiB that its delete cascades to, and `ROWS` notes of 4 KiB
+/// that refer to it without cascading (its delete clears them).
 async fn parent_with_children(tdb: &TestDb, app: &Arc<App>, token: &str) {
     let parents = create(
         app,
@@ -92,12 +94,24 @@ async fn parent_with_children(tdb: &TestDb, app: &Arc<App>, token: &str) {
         ] }),
     )
     .await;
+    create(
+        app,
+        token,
+        json!({ "name": "notes", "fields": [
+            { "name": "parent", "type": "relation", "collectionId": parents["id"], "maxSelect": 1 },
+            { "name": "body", "type": "text", "max": 5000 },
+        ] }),
+    )
+    .await;
     let client = tdb.pool().get().await.unwrap();
     client
         .batch_execute(&format!(
             "INSERT INTO slonbase.parents (id, title) VALUES ('p00000000000001', 'parent');
              INSERT INTO slonbase.children (id, parent, body)
              SELECT 'h' || lpad(g::text, 14, '0'), 'p00000000000001', repeat('x', 4096)
+             FROM generate_series(1, {ROWS}) g;
+             INSERT INTO slonbase.notes (id, parent, body)
+             SELECT 'n' || lpad(g::text, 14, '0'), 'p00000000000001', repeat('x', 4096)
              FROM generate_series(1, {ROWS}) g"
         ))
         .await
@@ -106,7 +120,8 @@ async fn parent_with_children(tdb: &TestDb, app: &Arc<App>, token: &str) {
 
 /// The records an after-success hook is given go to a file as they are deleted, and are read
 /// back for the hook once the delete has committed: the request and the replay each hold a
-/// small part of the 80 MiB the records come to, and the hook is given every record once.
+/// small part of the 160 MiB the records come to (those the cascade deletes and the notes whose
+/// reference is cleared), and the hooks are given every record once.
 #[tokio::test]
 async fn a_cascade_seen_by_after_success_hooks_keeps_its_memory_bounded() {
     let Some(tdb) = TestDb::create().await else {
@@ -127,6 +142,14 @@ async fn a_cascade_seen_by_after_success_hooks_keeps_its_memory_bounded() {
             }
             async move { next.run(e).await }
         });
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let counted = cleared.clone();
+    ext.hooks
+        .on_record_after_update_success
+        .add(&["notes"], move |e, next| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { next.run(e).await }
+        });
     let (app, token, _dir) = ready_app_with(&tdb, ext).await;
     parent_with_children(&tdb, &app, &token).await;
 
@@ -144,7 +167,9 @@ async fn a_cascade_seen_by_after_success_hooks_keeps_its_memory_bounded() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while seen.iter().any(|f| f.load(Ordering::SeqCst) == 0) {
+    while seen.iter().any(|f| f.load(Ordering::SeqCst) == 0)
+        || cleared.load(Ordering::SeqCst) < ROWS
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "the hook was given {} of {ROWS} records",
@@ -155,6 +180,11 @@ async fn a_cascade_seen_by_after_success_hooks_keeps_its_memory_bounded() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(again.load(Ordering::SeqCst), 0, "a record was given twice");
+    assert_eq!(
+        cleared.load(Ordering::SeqCst),
+        ROWS,
+        "a note was given twice"
+    );
     let held = PEAK.load(Ordering::SeqCst).saturating_sub(baseline);
     assert!(
         held < BOUND,
