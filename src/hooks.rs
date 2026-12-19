@@ -105,6 +105,11 @@ impl<E: Send + 'static> Hook<E> {
             .collect()
     }
 
+    /// Whether any handler is registered, for any collection.
+    pub fn has_any_handlers(&self) -> bool {
+        !self.handlers.is_empty()
+    }
+
     /// Whether any handler runs for the collection.
     pub fn has_handlers(&self, c: Option<&Collection>) -> bool {
         !self.applicable(c).is_empty()
