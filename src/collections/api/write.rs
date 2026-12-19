@@ -67,40 +67,39 @@ pub(super) async fn create_locked(
     c: Collection,
 ) -> Result<Arc<Collection>, ApiError> {
     let failed = "Failed to create collection.";
-    let since = core.schema_lock.writes();
+    let before = Checkpoint::now(core, failed);
     let registry = fresh_registry(core).await?;
 
     let mut c = before_hook(core, &core.hooks.on_collection_create, c).await?;
-    let registry = reread(core, registry, since).await?;
+    let registry = before.reread(registry).await?;
     infer_view(core, &mut c, None, "", failed).await?;
     let errors = validate::prepare(&mut c, None, &registry);
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(failed, &errors));
     }
     // changes are ignored: the collection is validated
-    let since = core.schema_lock.writes();
+    let validating = Checkpoint::now(core, failed);
     before_hook(core, &core.hooks.on_collection_validate, c.clone()).await?;
-    if core.schema_lock.writes() != since {
+    if let Some(registry) = validating.refresh().await? {
         // inferred and validated again against what the hook changed (a view's fields take
         // their visibility from the fields they read)
-        let registry = fresh_registry(core).await?;
         infer_view(core, &mut c, None, "", failed).await?;
         let errors = validate::prepare(&mut c, None, &registry);
         if !errors.is_empty() {
             return Err(ApiError::invalid_data(failed, &errors));
         }
     }
-    let since = core.schema_lock.writes();
+    let executing = Checkpoint::now(core, failed);
     let hook = &core.hooks.on_collection_create_execute;
     let (pool, new, key) = (core.pool.clone(), c.clone(), core.secrets_key_owned());
-    let lock_core = core.clone();
+    let (lock_core, at) = (core.clone(), executing.clone());
     let applied = execute_hook(core, hook, &c, move || async move {
         let mut new = new;
-        if lock_core.schema_lock.writes() != since {
+        if at.hooks_wrote() {
             infer_view(&lock_core, &mut new, None, "", failed).await?;
         }
         // a free id, and validation as before (the name is free, relations' collections exist)
-        still_holds(&lock_core, since, failed, |r| {
+        at.still_holds(|r| {
             r.by_id(&new.id).is_none() && validate::prepare(&mut new.clone(), None, r).is_empty()
         })
         .await?;
@@ -110,7 +109,7 @@ pub(super) async fn create_locked(
             .map_err(|e| write_error(e, failed))
     })
     .await?;
-    let registry = after_change(core, applied, since).await?;
+    let registry = executing.install(applied).await?;
     let saved = registry.by_id(&c.id).cloned().ok_or_else(not_found)?;
     tracing::info!(collection = %saved.name, "created collection");
     after_hook(core, |h| &h.on_collection_after_create_success, &saved);
@@ -224,7 +223,7 @@ pub(super) async fn update_locked(
     attempted: &mut Option<Collection>,
 ) -> Result<Arc<Collection>, ApiError> {
     let failed = "Failed to update collection.";
-    let since = core.schema_lock.writes();
+    let before = Checkpoint::now(core, failed);
     let registry = fresh_registry(core).await?;
     let old = registry.by_id(id).cloned().ok_or_else(not_found)?;
 
@@ -239,7 +238,7 @@ pub(super) async fn update_locked(
     *attempted = Some(new.clone());
     let mut new = before_hook(core, &core.hooks.on_collection_update, new).await?;
     *attempted = Some(new.clone());
-    let registry = reread(core, registry, since).await?;
+    let registry = before.reread(registry).await?;
     // a hook that changed this collection itself: what's stored isn't what was merged over
     if registry.by_id(id) != Some(&old) {
         return Err(changed_by_hook(failed));
@@ -250,10 +249,9 @@ pub(super) async fn update_locked(
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(failed, &errors));
     }
-    let since = core.schema_lock.writes();
+    let validating = Checkpoint::now(core, failed);
     before_hook(core, &core.hooks.on_collection_validate, new.clone()).await?;
-    if core.schema_lock.writes() != since {
-        let registry = fresh_registry(core).await?;
+    if let Some(registry) = validating.refresh().await? {
         if registry.by_id(id) != Some(&old) {
             return Err(changed_by_hook(failed));
         }
@@ -263,7 +261,7 @@ pub(super) async fn update_locked(
             return Err(ApiError::invalid_data(failed, &errors));
         }
     }
-    let since = core.schema_lock.writes();
+    let executing = Checkpoint::now(core, failed);
     let hook = &core.hooks.on_collection_update_execute;
     let (pool, stored, changed, key) = (
         core.pool.clone(),
@@ -271,13 +269,13 @@ pub(super) async fn update_locked(
         new.clone(),
         core.secrets_key_owned(),
     );
-    let lock_core = core.clone();
+    let (lock_core, at) = (core.clone(), executing.clone());
     let applied = execute_hook(core, hook, &new, move || async move {
         let mut changed = changed;
-        if lock_core.schema_lock.writes() != since {
+        if at.hooks_wrote() {
             infer_view(&lock_core, &mut changed, Some(&stored), "", failed).await?;
         }
-        still_holds(&lock_core, since, failed, |r| {
+        at.still_holds(|r| {
             r.by_id(&stored.id) == Some(&stored)
                 && validate::prepare(&mut changed.clone(), Some(&stored), r).is_empty()
         })
@@ -291,7 +289,7 @@ pub(super) async fn update_locked(
             .map_err(|e| write_error(e, failed))
     })
     .await?;
-    let registry = after_change(core, applied.registry, since).await?;
+    let registry = executing.install(applied.registry).await?;
     let saved = registry.by_id(&new.id).cloned().ok_or_else(not_found)?;
     tracing::info!(collection = %saved.name, "updated collection");
     after_hook(core, |h| &h.on_collection_after_update_success, &saved);
@@ -372,22 +370,21 @@ pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<
     validate::deletable(&registry, &c)?;
 
     // changes are ignored: the collection is deleted
-    let since = core.schema_lock.writes();
+    let before = Checkpoint::now(core, failed);
     before_hook(core, &core.hooks.on_collection_delete, c.as_ref().clone()).await?;
-    if core.schema_lock.writes() != since {
+    if let Some(registry) = before.refresh().await? {
         // checked again against what the hook changed
-        let registry = fresh_registry(core).await?;
         if registry.by_id(&c.id) != Some(&c) {
             return Err(changed_by_hook(failed));
         }
         validate::deletable(&registry, &c)?;
     }
-    let since = core.schema_lock.writes();
+    let executing = Checkpoint::now(core, failed);
     let hook = &core.hooks.on_collection_delete_execute;
     let (pool, deleted, key) = (core.pool.clone(), c.clone(), core.secrets_key_owned());
-    let lock_core = core.clone();
+    let (lock_core, at) = (core.clone(), executing.clone());
     let applied = execute_hook(core, hook, &c, move || async move {
-        still_holds(&lock_core, since, failed, |r| {
+        at.still_holds(|r| {
             r.by_id(&deleted.id) == Some(&deleted) && validate::deletable(r, &deleted).is_ok()
         })
         .await?;
@@ -403,7 +400,7 @@ pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<
         Ok(applied)
     })
     .await?;
-    after_change(core, applied, since).await?;
+    executing.install(applied).await?;
     after_hook(core, |h| &h.on_collection_after_delete_success, &c);
     tracing::info!(collection = %c.name, "deleted collection");
     Ok(())

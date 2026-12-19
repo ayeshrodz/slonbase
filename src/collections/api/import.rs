@@ -195,7 +195,7 @@ pub(super) async fn import_locked(
     importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let failed = "Failed to import collections.";
-    let since = core.schema_lock.writes();
+    let before = Checkpoint::now(core, failed);
     let registry = fresh_registry(core).await?;
 
     // the collection hooks see each definition merged over the stored one it matches
@@ -269,7 +269,7 @@ pub(super) async fn import_locked(
     }
     // A hook changed collections: the import builds on them as they are now, as long as what
     // it matched and what it deletes are still as the hooks saw them.
-    let registry = reread(core, registry, since).await?;
+    let registry = before.reread(registry).await?;
     for (definition, old) in definitions.iter().zip(&olds) {
         let id = definition
             .get("id")

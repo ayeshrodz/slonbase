@@ -29,6 +29,7 @@ mod write;
 use change_hooks::*;
 pub use import::*;
 pub use meta::*;
+use pipeline::Checkpoint;
 pub use write::*;
 
 fn not_found() -> ApiError {
@@ -153,52 +154,11 @@ async fn fresh_registry(core: &Core) -> Result<Registry, ApiError> {
     Ok(registry)
 }
 
-/// The collections again, when a hook changed some (a nested change, see
-/// [`super::lock`]) since the lock's count of nested changes was `since`; else `registry`.
-async fn reread(core: &Core, registry: Registry, since: u64) -> Result<Registry, ApiError> {
-    if core.schema_lock.writes() == since {
-        Ok(registry)
-    } else {
-        fresh_registry(core).await
-    }
-}
-
 /// A hook changed collections in a way this change can't build on.
 fn changed_by_hook(failed: &str) -> ApiError {
     ApiError::bad_request(format!(
         "{failed} A hook changed the collection while it was being saved."
     ))
-}
-
-/// Fails the change when a hook changed collections since `since` (before `e.next()` in an
-/// execute hook) so that what it was checked against no longer `holds`. A nested change that
-/// failed, or changed only collections this one doesn't build on, lets it through.
-async fn still_holds(
-    core: &Core,
-    since: u64,
-    failed: &str,
-    holds: impl FnOnce(&Registry) -> bool,
-) -> Result<(), ApiError> {
-    if core.schema_lock.writes() == since {
-        return Ok(());
-    }
-    let registry = fresh_registry(core).await?;
-    if holds(&registry) {
-        Ok(())
-    } else {
-        Err(changed_by_hook(failed))
-    }
-}
-
-/// The registry to keep after a change saved as `applied`: a hook may have changed other
-/// collections after it (after `e.next()` in an execute hook), which `applied` doesn't have.
-async fn after_change(core: &Core, applied: Registry, since: u64) -> Result<Registry, ApiError> {
-    if core.schema_lock.writes() == since {
-        core.set_registry(applied.clone());
-        Ok(applied)
-    } else {
-        fresh_registry(core).await
-    }
 }
 
 /// A collection as returned by the API: OAuth2 client secrets are left out.
