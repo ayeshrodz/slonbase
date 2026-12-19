@@ -628,7 +628,7 @@ async fn a_truncate_that_spills_gives_the_hooks_every_record_once_in_order() {
     // each parent, and the children that went with it
     wait_for(&deleted, SPILLED + SPILLED / 100).await;
     wait_for(&updated, SPILLED / 100).await;
-    let deleted = deleted.lock().unwrap();
+    let deleted = std::mem::take(&mut *deleted.lock().unwrap());
     assert_eq!(deleted.len(), SPILLED + SPILLED / 100);
     let parents: Vec<_> = deleted.iter().filter(|(c, _)| c == "parents").collect();
     assert_eq!(parents.len(), SPILLED);
@@ -655,14 +655,13 @@ async fn a_truncate_that_spills_gives_the_hooks_every_record_once_in_order() {
         );
     }
     assert_eq!(deleted.iter().filter(|(c, _)| c == "children").count(), 20);
-    let updated = updated.lock().unwrap();
+    let updated = std::mem::take(&mut *updated.lock().unwrap());
     assert_eq!(updated.len(), 20);
     assert!(
         updated
             .iter()
             .all(|(c, r)| c == "notes" && r["parent"] == "")
     );
-    drop((deleted, updated));
     assert_eq!(
         scalar(&client, "SELECT count(*) FROM slonbase.parents").await,
         0
@@ -707,11 +706,10 @@ async fn a_truncate_keeps_the_secrets_of_accounts_from_the_hooks() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     wait_for(&deleted, 1).await;
-    let deleted = deleted.lock().unwrap();
+    let deleted = std::mem::take(&mut *deleted.lock().unwrap());
     let record = &deleted[0].1;
     assert_eq!(record["email"], "a@example.com");
     assert!(!record.contains_key("password") && !record.contains_key("tokenKey"));
-    drop(deleted);
     tdb.drop_db().await;
 }
 
