@@ -212,6 +212,7 @@ fn keep_file(function: &str, bytes: Vec<u8>, name: &str) -> Result<Value, ApiErr
                 key: String::new(),
                 original_name: name.to_string(),
                 data: bytes.into(),
+                staged: None,
             },
         )
     });

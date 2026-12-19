@@ -151,6 +151,34 @@ pub async fn find_by_id(
     find_by(client, c, &format!("{ALIAS}.\"id\" = $1::text"), id).await
 }
 
+/// [`find_by_id`] for several records in one query: the values of those that exist, by id.
+pub async fn find_by_ids(
+    client: &impl GenericClient,
+    c: &Collection,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, Values>, tokio_postgres::Error> {
+    let fields = all_fields(c);
+    let sql = format!(
+        "SELECT {} FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = ANY($1::text[])",
+        select_list(&fields),
+        table_ref(&c.name)
+    );
+    let statement = client.prepare_cached(&sql).await?;
+    let rows = client.query(&statement, &[&ids]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let values = row_values(&fields, row);
+            let id = values
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            (id, values)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -82,6 +82,12 @@ changes, listed in its **Upgrading** section.
   PostgreSQL's detail, which names the dependent object. The deployment guide says what a
   restore does with changes made in SQL.
 
+- **Realtime delivery makes far fewer database round trips (#324).** Each event read every
+  signed-in subscriber's account and rendered every subscriber's `expand`, one after the other,
+  so a thousand signed-in clients cost about a thousand round trips per write. The accounts are
+  now read in one query per auth collection, access checks and renders run several at a time,
+  and subscribers who would get the same message (the same topic, and the same account or none)
+  share one rendering. What each subscriber receives is unchanged.
 - **Membership filters can use an index (#325).** `tags ?= "x"`, `members ?= @request.auth.id`,
   `members.id ?= "x"` and back-relation expands read every row's list. They now ask first whether
   the list contains the value, which a `USING gin` index on the field answers. Add the index to
@@ -146,6 +152,16 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A write that uploads files no longer holds a database connection while they transfer
+  (#326).** A create or update with files, batches included, opened its transaction and took the
+  record's file lock before it stored the files one by one, so slow uploads to S3 could take the
+  whole pool. The files are now stored first, a few at a time, and the connection is taken only
+  for the write. An update the update rule refuses, or a request with an invalid body, still
+  stores nothing; a write that fails inside its transaction (a relation that isn't there, a hook
+  that refuses it, a batch that is rolled back) now uploads its files and then deletes them,
+  where it uploaded nothing before. A batch's uploads count toward its time limit. If the files
+  can't be stored first, the write stores them inside its transaction, as before, and fails there
+  if they still can't be, so its after-error hooks run.
 - **`HEAD` requests count against rate limits (#391).** A `HEAD` of a list, a record, a file or
   a collection's auth methods now counts against the `list`, `view`, `file` and
   `listAuthMethods` rules, as its `GET` does, and a rule written for `GET /path` applies to its
@@ -157,6 +173,10 @@ changes, listed in its **Upgrading** section.
   errors on their rows (#393).** After a save refused for a rule or a link, removing one above
   it moved the rows up but not their errors, so another row was marked. The removed row's
   errors now go with it.
+- **Removing or moving an automation's step in the dashboard keeps the steps' errors on their
+  steps (#407).** The errors of a refused save or check are kept by a step's place, and removing
+  a step above one left them where they were, on another step, until the automation was checked
+  again. They now move with their steps, and a removed step's errors go with it.
 - **Each field of a rate-limit rule shows its own error in the dashboard (#408).** Only a
   rule's label was marked; an error on its audience, its number of requests or its seconds
   showed only in the notice, without saying which rule. Each field now shows its error under it.

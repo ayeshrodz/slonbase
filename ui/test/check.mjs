@@ -325,6 +325,35 @@ for (const theme of ["light", "dark"]) {
     } catch (err) {
       failures.push(`login links: ${String(err).split("\n")[0]}`);
     }
+    // an automation's step errors stay with their steps when one before them is removed or
+    // they are moved (the check as it is made is held back, so it can't put them right)
+    const held = [];
+    try {
+      await page.goto(`${base}/_/#/automations`);
+      await page.waitForLoadState("networkidle");
+      await page.getByRole("button", { name: "New automation" }).click();
+      await page.waitForSelector(".sheet-body");
+      const cards = page.locator(".step-card");
+      for (let i = 0; i < 3; i++) {
+        await page.getByRole("button", { name: "Continue only if" }).click();
+        await cards.nth(i).getByLabel("Expression").fill("true");
+      }
+      const nameOf = (n) => cards.nth(n - 1).locator(".field", { has: page.locator(".label", { hasText: /^Called$/ }) });
+      await nameOf(2).locator("input").fill("Not a name");
+      await nameOf(2).locator(".error").waitFor({ timeout: 10000 });
+      await page.route("**/api/cron-preview", (route) => held.push(route));
+      await cards.nth(0).getByRole("button", { name: "Remove step" }).click();
+      if (!(await nameOf(1).locator(".error").count())) failures.push("automation steps: the bad name's error went when the step before it was removed");
+      if (await nameOf(2).locator(".error").count()) failures.push("automation steps: removing a step moved another's error onto the step after it");
+      await cards.nth(0).getByRole("button", { name: "Move down" }).click();
+      if (!(await nameOf(2).locator(".error").count()) || (await nameOf(1).locator(".error").count())) failures.push("automation steps: moving a step left its error where it was");
+    } catch (err) {
+      failures.push(`automation steps: ${String(err).split("\n")[0]}`);
+    } finally {
+      await page.keyboard.press("Escape");
+      await page.unroute("**/api/cron-preview");
+      for (const route of held) await route.abort().catch(() => {});
+    }
   }
   await context.close();
 }
