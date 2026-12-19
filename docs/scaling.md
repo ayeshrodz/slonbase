@@ -246,7 +246,9 @@ both pools together.
 Within the API's connections, batches, uploads and upserts hold at most all of them but one, and
 writes that set a password (sign-ups, password changes, a batch that imports users) at most half of
 them, as hashing waits for a free CPU; the others wait for their turn without a connection, so
-reads always find one.
+reads always find one. A write with files uploads them to the storage before it takes its
+connection, so a slow transfer to S3 holds none; if the write then fails (a relation that isn't
+there, a hook that refuses it, a batch that is rolled back), the files are deleted again.
 
 The levers, in the order to reach for them:
 
@@ -456,8 +458,10 @@ Known limits:
 - **Realtime fan-out** is one PostgreSQL `LISTEN` per instance, and every instance reads the
   outbox: very write-heavy installations with many instances add read load to PostgreSQL.
   Delivering an event costs each instance one query for the accounts of its signed-in
-  subscribers (per auth collection), one access check per 50 subscribers, and each
-  subscription's `expand` once for the subscribers who see the same; at most 8 run at once.
+  subscribers (per auth collection), one access check per 50 matching subscriptions (a client
+  with 51 topics on the collection counts 51), and each subscription's `expand` once for the
+  subscribers who see the same; at most 8 run at once. While a record enrich hook is
+  registered, every subscriber's event is rendered on its own.
 - **Rolling upgrades** are not supported ([Upgrades](#upgrades)).
 - **Local files** are per instance ([C](#c-several-instances-behind-a-load-balancer)).
 - **One PostgreSQL primary** takes all the writes. slonbase does not shard, and does not send

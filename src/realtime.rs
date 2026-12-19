@@ -149,23 +149,24 @@ impl Topic {
                 continue;
             }
             let options: Value = serde_json::from_str(&value).ok()?;
-            let to_map = |v: Option<&Value>| -> HashMap<String, String> {
+            // (in the order the subscription gives them)
+            let pairs = |v: Option<&Value>| -> Vec<(String, String)> {
                 v.and_then(Value::as_object)
-                    .map(|m| {
-                        m.iter()
-                            .map(|(k, v)| {
-                                let v = match v {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                (k.clone(), v)
-                            })
-                            .collect()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        (k.clone(), v)
                     })
-                    .unwrap_or_default()
+                    .collect()
             };
-            query = to_map(options.get("query"));
-            headers = to_map(options.get("headers"))
+            query = pairs(options.get("query")).into_iter().collect();
+            // two names that normalize alike (`X-Pass` and `x_pass`) always leave the last one,
+            // so that equal subscriptions have equal headers
+            headers = pairs(options.get("headers"))
                 .into_iter()
                 .map(|(k, v)| (k.to_ascii_lowercase().replace('-', "_"), v))
                 .collect();
@@ -205,6 +206,22 @@ struct Client {
     /// refusal again. Kept on the client, not on its topics, which are replaced whenever it
     /// subscribes again.
     expand_refused: Mutex<HashSet<String>>,
+    /// Held while the client's subscriptions change (one change at a time).
+    subscribing: tokio::sync::Mutex<()>,
+    /// Set while they change: an event looking at the client waits for the change to end (see
+    /// [`Client::settled`]).
+    pending: std::sync::atomic::AtomicBool,
+}
+
+impl Client {
+    /// Waits for a change of the client's subscriptions to end, if one is under way. The change
+    /// took its snapshot (what its new topics leave out) before setting them, and an event
+    /// committed after that snapshot must find them set.
+    async fn settled(&self) {
+        if self.pending.load(std::sync::atomic::Ordering::SeqCst) {
+            drop(self.subscribing.lock().await);
+        }
+    }
 }
 
 /// What `server.realtime_*` limits (all 0 = off: nothing is limited unless asked).
@@ -274,6 +291,9 @@ pub struct Hub {
     announced: std::sync::atomic::AtomicBool,
     /// Held to keep events from being delivered (tests, see [`Hub::hold_delivery`]).
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Held to keep subscriptions from being set once their snapshot is taken (tests, see
+    /// [`Hub::hold_subscribing`]).
+    subscribe_gate: Arc<tokio::sync::Mutex<()>>,
     /// The queries delivery may run at once, whatever the events in flight (see
     /// [`Hub::delivery_slot`]).
     delivery_slots: Arc<tokio::sync::Semaphore>,
@@ -315,6 +335,7 @@ impl Default for Hub {
             others: Default::default(),
             announced: Default::default(),
             delivery_gate: Default::default(),
+            subscribe_gate: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
             dispatch: Default::default(),
@@ -397,6 +418,8 @@ impl Hub {
                 subscriptions: Mutex::new(Subscriptions::default()),
                 ip: if limits.max_per_ip > 0 { ip } else { None },
                 expand_refused: Mutex::default(),
+                subscribing: Default::default(),
+                pending: Default::default(),
             }),
         );
         Ok(receiver)
@@ -436,6 +459,34 @@ impl Hub {
             clients.index(id, &subscriptions.topics);
         }
         changed
+    }
+
+    /// Indexes a client under the collections of topics it is about to have, so that an event
+    /// committed from now on finds it (and waits for the topics, see [`Client::settled`]).
+    fn index_ahead(&self, id: &str, client: &Arc<Client>, topics: &[Topic]) {
+        let mut clients = self.clients.lock().expect("hub lock");
+        if clients
+            .all
+            .get(id)
+            .is_some_and(|held| Arc::ptr_eq(held, client))
+        {
+            clients.index(id, topics);
+        }
+    }
+
+    /// Indexes a client under the collections of the topics it has again, forgetting those it
+    /// was indexed under ahead of a change that didn't set them.
+    fn settle(&self, id: &str, client: &Arc<Client>, ahead: &[Topic]) {
+        let mut clients = self.clients.lock().expect("hub lock");
+        let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        clients.unindex(id, ahead);
+        if clients
+            .all
+            .get(id)
+            .is_some_and(|held| Arc::ptr_eq(held, client))
+        {
+            clients.index(id, &subscriptions.topics);
+        }
     }
 
     /// The clients with a topic naming one of `collections` (ids or names; they may have none
@@ -502,6 +553,24 @@ impl Hub {
     #[doc(hidden)]
     pub async fn hold_delivery(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.delivery_gate.clone().lock_owned().await
+    }
+
+    /// Keeps subscriptions from being set, once their snapshot is taken, until the guard is
+    /// dropped, so a test can commit between the two.
+    #[doc(hidden)]
+    pub async fn hold_subscribing(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.subscribe_gate.clone().lock_owned().await
+    }
+
+    /// Takes every turn delivery has at the database until the guard is dropped, so a test can
+    /// make delivery wait for one.
+    #[doc(hidden)]
+    pub async fn hold_delivery_queries(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.delivery_slots
+            .clone()
+            .acquire_many_owned(DELIVERY_QUERIES as u32)
+            .await
+            .expect("the delivery semaphore is never closed")
     }
 
     pub fn client_count(&self) -> usize {
@@ -1112,11 +1181,17 @@ async fn subscribe_here(
             .on_realtime_subscribe_request
             .trigger(None, e, move |e| async move {
                 let mut topics = parse_topics(&e.data["subscriptions"])?;
+                // An event committed after the snapshot below is sent to the new topics, so it
+                // must find them: the client is indexed under them first, and an event that looks
+                // at it meanwhile waits for them to be set (see `Client::settled`).
+                let _turn = client.subscribing.lock().await;
+                let _change = SubscriptionChange::start(&e.core, &client_id, &client, &topics);
                 // (taken before the topics are set: what commits from here on is sent)
                 let now = match topics.is_empty() {
                     true => Snapshot::default(),
                     false => subscription_snapshot(&e.core).await?,
                 };
+                drop(e.core.realtime.subscribe_gate.lock().await);
                 let authenticated = e.auth.superuser.is_some() || e.auth.record.is_some();
                 let auth = authenticated.then(|| e.auth.clone());
                 e.core
@@ -1143,6 +1218,41 @@ async fn subscribe_here(
     } else {
         StatusCode::OK.into_response()
     })
+}
+
+/// A change of a client's subscriptions under way: the client is marked as changing and indexed
+/// ahead under its new topics until this is dropped, when it is indexed under what it has.
+struct SubscriptionChange {
+    core: Arc<Core>,
+    id: String,
+    client: Arc<Client>,
+    ahead: Vec<Topic>,
+}
+
+impl SubscriptionChange {
+    fn start(core: &Arc<Core>, id: &str, client: &Arc<Client>, topics: &[Topic]) -> Self {
+        client
+            .pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        core.realtime.index_ahead(id, client, topics);
+        Self {
+            core: core.clone(),
+            id: id.to_string(),
+            client: client.clone(),
+            ahead: topics.to_vec(),
+        }
+    }
+}
+
+impl Drop for SubscriptionChange {
+    fn drop(&mut self) {
+        self.core
+            .realtime
+            .settle(&self.id, &self.client, &self.ahead);
+        self.client
+            .pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 async fn subscription_snapshot(core: &Core) -> Result<Snapshot, ApiError> {
@@ -1225,6 +1335,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
     }
     let mut targets = Vec::new();
     for (client_id, client) in core.realtime.subscribed_to(&[crate::topics::COLLECTION]) {
+        client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
         for topic in &subscriptions.topics {
             if topic.collection == crate::topics::COLLECTION
@@ -1346,6 +1457,7 @@ async fn prepare(
 
     let mut targets = Vec::new();
     for (client_id, client) in core.realtime.subscribed_to(&[&c.id, &c.name]) {
+        client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
         for topic in &subscriptions.topics {
             let matches_collection = registry
@@ -1405,22 +1517,15 @@ struct Accounts {
 /// streams of those are closed. The others get their account as it is now, so that rules (and
 /// what an event shows) follow a change of role or membership while the stream is open.
 async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
-    let settings = core.settings();
     let registry = core.registry();
-    let now = chrono::Utc::now().timestamp();
     let mut ended = HashSet::new();
     // the accounts to read, by collection (the collection as it is now: one changed or removed
     // since the stream opened would make the read fail, and so vouch for the session, or read
     // columns that are gone)
     let mut wanted: HashMap<String, Accounts> = HashMap::new();
+    let ended_before = credential_ended(core);
     for target in targets.iter() {
-        let credential = &target.auth.credential;
-        let expired = credential.token_expires.is_some_and(|exp| exp <= now)
-            || credential
-                .api_key
-                .as_deref()
-                .is_some_and(|id| !crate::roles::key_is_live(&settings, id));
-        if expired {
+        if ended_before(target) {
             ended.insert(target.client_id.clone());
             continue;
         }
@@ -1457,9 +1562,16 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         }
     }
     // each target's own token key is compared to its account's (two sessions of an account have
-    // two, and the newer must not vouch for the older)
+    // two, and the newer must not vouch for the older); and its credential is looked at again, as
+    // it is now: the read may have waited for a connection, as long as the pool lets a request
+    // wait, while a token expired or a key was deleted
+    let ended_now = credential_ended(core);
     for target in targets.iter_mut() {
         if ended.contains(&target.client_id) {
+            continue;
+        }
+        if ended_now(target) {
+            ended.insert(target.client_id.clone());
             continue;
         }
         let account = target
@@ -1501,6 +1613,20 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         core.realtime.remove(id);
     }
     targets.retain(|t| !ended.contains(&t.client_id));
+}
+
+/// Whether a target's token has expired or its API key is no longer live, as of now.
+fn credential_ended(core: &Core) -> impl Fn(&Target) -> bool {
+    let settings = core.settings();
+    let now = chrono::Utc::now().timestamp();
+    move |target| {
+        let credential = &target.auth.credential;
+        credential.token_expires.is_some_and(|exp| exp <= now)
+            || credential
+                .api_key
+                .as_deref()
+                .is_some_and(|id| !crate::roles::key_is_live(&settings, id))
+    }
 }
 
 /// Sends prepared messages to their clients.
@@ -2596,6 +2722,17 @@ mod tests {
         assert_eq!(t.query.get("filter").map(String::as_str), Some("a = 1"));
         assert_eq!(t.query.get("n").map(String::as_str), Some("5"));
         assert_eq!(t.headers.get("x_test").map(String::as_str), Some("y"));
+
+        // names that normalize alike leave the last one, whatever the parse
+        let raw = format!(
+            "posts/*?options={}",
+            form_urlencoded::byte_serialize(br#"{"headers":{"X-Pass":"a","x_pass":"b"}}"#)
+                .collect::<String>()
+        );
+        for _ in 0..50 {
+            let t = Topic::parse(&raw).unwrap();
+            assert_eq!(t.headers.get("x_pass").map(String::as_str), Some("b"));
+        }
 
         for bad in ["", "/x", "posts/", "posts/a/b", "posts?options=notjson"] {
             assert!(Topic::parse(bad).is_none(), "{bad}");
