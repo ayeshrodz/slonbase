@@ -782,12 +782,8 @@ pub async fn truncate(
         .get()
         .await
         .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
-    let tx = client.transaction().await.map_err(db_error)?;
-    crate::origin::mark(&tx).await.map_err(db_error)?;
-    // every row of the collection is locked and deleted, however many there are
-    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
-        .await
-        .map_err(db_error)?;
+    // (every row of the collection is locked and deleted, however many there are)
+    let tx = unit::begin(&mut client, true).await?;
     // (every compressed row is decompressed to be deleted, however many there are, the
     // collection's own or those a cascade reaches)
     crate::collections::time_series::lift_decompression_limit(&tx, registry.all())

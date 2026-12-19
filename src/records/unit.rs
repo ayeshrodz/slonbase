@@ -26,12 +26,19 @@ pub(crate) async fn begin(
     client: &mut Client,
     unbounded: bool,
 ) -> Result<Transaction<'_>, ApiError> {
+    begin_with(client, if unbounded { NO_STATEMENT_TIMEOUT } else { "" }).await
+}
+
+/// [`begin`], running `setup` (SQL for the transaction's settings) right after the mark, in one
+/// round trip when it isn't empty.
+pub(crate) async fn begin_with<'c>(
+    client: &'c mut Client,
+    setup: &str,
+) -> Result<Transaction<'c>, ApiError> {
     let tx = client.transaction().await.map_err(db_error)?;
     crate::origin::mark(&tx).await.map_err(db_error)?;
-    if unbounded {
-        tx.batch_execute(NO_STATEMENT_TIMEOUT)
-            .await
-            .map_err(db_error)?;
+    if !setup.is_empty() {
+        tx.batch_execute(setup).await.map_err(db_error)?;
     }
     Ok(tx)
 }
