@@ -1089,7 +1089,14 @@ pub(super) async fn delete_checked(
     // the write; changes to the record are ignored
     let hook = &hooks.on_record_delete_execute;
     execute_hook(ctx.core, hook, c, current.clone(), |_| async move {
-        let mut walk = DeleteWalk::start(tx, ctx.registry, &c.id, &[id.to_string()]).await?;
+        let mut walk = DeleteWalk::start(
+            tx,
+            ctx.registry,
+            &c.id,
+            &[id.to_string()],
+            Kept::new(ctx.core, true),
+        )
+        .await?;
         let walked = async {
             delete_with_references(
                 ctx.core,
@@ -1106,7 +1113,7 @@ pub(super) async fn delete_checked(
         .await;
         // also when the delete is refused: what it changed is rolled back, and the after-error
         // hooks are told (Ledger::apply); only a delete that went through removes files
-        effects.changed_all(&mut walk.changes);
+        walk.changes.report(effects);
         walked?;
         effects.deleted_records(walk.visited);
         Ok(((), current))

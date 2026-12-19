@@ -809,7 +809,7 @@ pub async fn truncate(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids).await?;
+    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids, Kept::new(&core, false)).await?;
     for id in ids {
         delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
     }
@@ -819,7 +819,7 @@ pub async fn truncate(
     // the after-error hooks nothing; and, as before, it doesn't wake the realtime reader)
     let mut ledger = Ledger::default();
     ledger.deleted_records(walk.visited);
-    ledger.changed_all(&mut walk.changes);
+    walk.changes.report(&mut ledger);
     ledger.apply(&core, Ok(())).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
