@@ -16,6 +16,7 @@ use crate::core::Core;
 use crate::error::ApiError;
 use crate::hooks::{Change, Hooks};
 use crate::records::files;
+use crate::records::spool::ChangeSpool;
 use crate::settings::Settings;
 
 /// What the writes of a transaction did, to act on once it ends.
@@ -38,6 +39,9 @@ pub(crate) struct Ledger {
     deleted_records: Vec<(String, String)>,
     /// Record changes, for the after-success hooks.
     changes: Vec<Change>,
+    /// Record changes a truncate kept in a file rather than in memory, for the after-success
+    /// hooks (only the truncate sets it, and it has no savepoint to rewind to).
+    spooled: Option<ChangeSpool>,
     /// Writes that failed, with their errors, for the after-error hooks.
     failed: Vec<(Change, ApiError)>,
     /// The transaction made record writes (through the record API, a batch, a Rust transaction
@@ -321,6 +325,11 @@ impl Ledger {
         self.changes.append(changes);
     }
 
+    /// Notes record changes a truncate spooled, for the after-success hooks.
+    pub(crate) fn changed_spooled(&mut self, spool: ChangeSpool) {
+        self.spooled = Some(spool);
+    }
+
     /// Notes a write that failed, for the after-error hooks.
     pub(crate) fn write_failed(&mut self, change: Change, err: ApiError) {
         self.failed.push((change, err));
@@ -334,6 +343,7 @@ impl Ledger {
         self.written_to.extend(other.written_to);
         self.deleted_records.extend(other.deleted_records);
         self.changes.extend(other.changes);
+        self.spooled = self.spooled.take().or(other.spooled);
         self.failed.extend(other.failed);
         self.hooks |= other.hooks;
         self.unattributed |= other.unattributed;
@@ -424,6 +434,9 @@ impl Ledger {
         // that is stopped meanwhile (a request whose client hung up during the removal of many
         // files) has committed, and its after-success hooks run all the same.
         Hooks::committed(core, std::mem::take(&mut self.changes));
+        if let Some(spool) = self.spooled.take() {
+            Hooks::committed_spooled(core, spool);
+        }
         // writes that failed in a transaction that went on (an error caught in a migration)
         Hooks::failed(core, std::mem::take(&mut self.failed));
         // (stored for a write that didn't use them: a hook changed the record's id, or the

@@ -156,6 +156,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A truncate that hooks see record by record keeps its memory bounded (#354).** The deleted
+  records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
+  reads aren't kept. Still one transaction; the hooks get the same records, once, after the
+  commit.
 - **A failed collection import reaches the after-error hooks (#334).** When an import fails, the
   `onCollectionAfter{Create,Update,Delete}Error` hooks now run for each collection it was to
   create, update or delete, with the error of the import, as they do for a single change that

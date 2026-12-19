@@ -755,9 +755,9 @@ pub async fn truncate(
         .unbounded()
         .run_then(
             move |tx, _, _| Box::pin(truncate_in(core, registry, tx, c)),
-            |(records, mut changes), ledger| {
+            |(records, changes), ledger| {
                 ledger.deleted_records(records);
-                ledger.changed_all(&mut changes);
+                changes.report(ledger);
             },
         )
         .await?;
@@ -765,8 +765,8 @@ pub async fn truncate(
 }
 
 /// The records a truncate deleted (collection id, record id), cascades included, and the changes
-/// made, for the hooks.
-type Truncated = (Vec<(String, String)>, Vec<Change>);
+/// made, for the hooks (kept in memory or spooled to a file, already confirmed on disk).
+type Truncated = (Vec<(String, String)>, Kept);
 
 /// Deletes every record of `c` in `tx`.
 async fn truncate_in(
@@ -787,7 +787,7 @@ async fn truncate_in(
         let ids = cascade::delete_in_bulk(tx, c, "true", &[]).await?;
         return Ok((
             ids.into_iter().map(|id| (c.id.clone(), id)).collect(),
-            Vec::new(),
+            Kept::new(core, false),
         ));
     }
     crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default())
@@ -803,10 +803,13 @@ async fn truncate_in(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut walk = DeleteWalk::start(tx, registry, &c.id, &ids).await?;
+    let mut walk = DeleteWalk::start(tx, registry, &c.id, &ids, Kept::spooled(core)).await?;
     for id in ids {
         delete_with_references(core, tx, registry, c.clone(), id, 0, &mut walk).await?;
     }
     walk.finish(tx, registry).await?;
+    // the records kept for the hooks are confirmed on disk before the commit (which `run_then`
+    // makes once this returns), so a disk that can't take them fails the truncate
+    walk.changes.finish().await?;
     Ok((walk.visited.into_iter().collect(), walk.changes))
 }
