@@ -178,8 +178,12 @@ pub fn compression_changes(old: &Collection, new: &Collection) -> (Vec<String>, 
     }
 }
 
-/// The oldest TimescaleDB taken: `create_hypertable` with `by_range` came in 2.13.
-pub const MIN_TIMESCALEDB: &str = "2.13";
+/// The oldest TimescaleDB taken. `create_hypertable` with `by_range` came in 2.13; from 2.14,
+/// `compress_chunk` compresses again the rows written to a chunk since it was compressed (2.13
+/// leaves a chunk compressed already as it is); and from 2.16, locking a compressed row fails
+/// as not supported ([`unpack`] then takes it out of its batch) rather than with an internal
+/// error.
+pub const MIN_TIMESCALEDB: &str = "2.16";
 
 /// Whether a TimescaleDB version (`extversion`, such as `2.17.2` or `2.14.0-dev`) is
 /// [`MIN_TIMESCALEDB`] or later.
@@ -690,10 +694,12 @@ mod tests {
     #[test]
     fn timescaledb_versions() {
         for (version, supported) in [
-            ("2.13.0", true),
-            ("2.13", true),
+            ("2.16.0", true),
+            ("2.16", true),
             ("2.32.3", true),
-            ("2.14.0-dev", true),
+            ("2.16.0-dev", true),
+            ("2.15.3", false),
+            ("2.13.1", false),
             ("3.0.0", true),
             ("2.12.2", false),
             ("2.9.3", false),

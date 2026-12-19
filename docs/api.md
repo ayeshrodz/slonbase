@@ -233,7 +233,7 @@ What partitioning asks in return:
 ### With TimescaleDB
 
 Where the database has the [TimescaleDB](https://github.com/timescale/timescaledb) extension,
-2.13 or later (`shared_preload_libraries = 'timescaledb'` in the server's configuration, then
+2.16 or later (`shared_preload_libraries = 'timescaledb'` in the server's configuration, then
 `CREATE EXTENSION timescaledb` in the database, in a schema on the search path such as
 `public`), a time series can be kept in a TimescaleDB hypertable instead, and its old records
 compressed:
