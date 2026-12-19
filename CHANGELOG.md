@@ -160,6 +160,12 @@ changes, listed in its **Upgrading** section.
   records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
   reads aren't kept. Still one transaction; the hooks get the same records, once, after the
   commit.
+- **A delete of one record that cascades to many keeps its memory bounded (#423).** The records
+  the cascade deletes or changes, which the after-success hooks receive, go to a temporary file in
+  the backups directory past 1 MiB, as for a truncate (#354), and are read back for the hooks after
+  the commit, once and in order. A disk that can't take the file now fails the delete with a 500
+  before it commits. With an after-error hook for updates or deletes registered, the changes are
+  still held in memory.
 - **A record write whose commit gets no answer keeps its files (#417).** When the connection
   failed after the server had received COMMIT, a create, update, delete or truncate through the
   REST API, or the Rust API's `save_record` and `delete_record`, was treated as failed and removed
