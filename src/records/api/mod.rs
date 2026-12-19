@@ -809,7 +809,7 @@ pub async fn truncate(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids, Kept::new(&core, false)).await?;
+    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids, Kept::spooled(&core)).await?;
     for id in ids {
         delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
     }

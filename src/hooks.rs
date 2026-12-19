@@ -693,6 +693,41 @@ impl Hooks {
         });
     }
 
+    /// Fires the after-success hooks of the committed changes a truncate kept in `spool`, in the
+    /// background, one by one in the order they were made, as [`Hooks::committed`] does. (The
+    /// collections written to were reported with the rest of the truncate.) A spool that can't
+    /// be read is logged, and what is left of it isn't delivered.
+    pub(crate) fn committed_spooled(core: &Arc<Core>, spool: crate::records::spool::ChangeSpool) {
+        let core = core.clone();
+        tokio::spawn(async move {
+            let hooks = core.hooks.clone();
+            let mut reader = match spool.into_reader().await {
+                Ok(reader) => reader,
+                Err(err) => {
+                    tracing::error!(error = %err, "the deleted records kept for the after-success hooks can't be read");
+                    return;
+                }
+            };
+            loop {
+                match reader.next().await {
+                    Ok(Some(change)) => {
+                        if hooks
+                            .after_hook(change.action)
+                            .has_handlers(Some(&change.collection))
+                        {
+                            Self::deliver(&core, &hooks, change).await;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::error!(error = %err, "the deleted records kept for the after-success hooks can't be read");
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
     /// Gives one committed change to its after-success hooks: hidden fields are included,
     /// secrets aren't. A hook that fails is logged.
     async fn deliver(core: &Arc<Core>, hooks: &Hooks, mut change: Change) {

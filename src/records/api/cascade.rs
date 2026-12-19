@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::collections::model::{Field, RelationOptions};
+use crate::records::spool::ChangeSpool;
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -31,6 +32,9 @@ pub(super) struct Kept {
     /// it undid) or only the after-success ones (a truncate reports nothing when it fails).
     errors_too: bool,
     kept: Vec<Change>,
+    /// Where the changes go instead, when there may be too many to hold (see
+    /// [`Kept::spooled`]).
+    spool: Option<ChangeSpool>,
     /// The collections (ids) a change was made in, whether kept or not.
     touched: BTreeSet<String>,
     /// A record of an auth collection was deleted: its OAuth2 links went with it.
@@ -45,26 +49,52 @@ impl Kept {
             hooks: core.hooks.clone(),
             errors_too,
             kept: Vec::new(),
+            spool: None,
             touched: BTreeSet::new(),
             auth_deleted: false,
         }
     }
 
+    /// Keeps the changes the after-success hooks read in a [`ChangeSpool`] in the backups
+    /// directory, for a truncate that may delete more records than fit in memory.
+    pub(super) fn spooled(core: &Core) -> Self {
+        Self {
+            spool: Some(ChangeSpool::new(core.backups_dir.clone())),
+            ..Self::new(core, false)
+        }
+    }
+
     /// Notes a change in `c`; `values` builds its record, and runs only if a hook reads it.
-    fn record(&mut self, c: &Arc<Collection>, action: Action, values: impl FnOnce() -> Values) {
+    async fn record(
+        &mut self,
+        c: &Arc<Collection>,
+        action: Action,
+        values: impl FnOnce() -> Values,
+    ) -> Result<(), ApiError> {
         if !self.touched.contains(&c.id) {
             self.touched.insert(c.id.clone());
         }
         self.auth_deleted |= action == Action::Delete && c.is_auth();
         let read = self.hooks.after_hook(action).has_handlers(Some(c))
             || (self.errors_too && self.hooks.error_hook(action).has_handlers(Some(c)));
-        if read {
-            self.kept.push(Change {
-                collection: c.clone(),
-                action,
-                values: values(),
-            });
+        if !read {
+            return Ok(());
         }
+        let change = Change {
+            collection: c.clone(),
+            action,
+            values: values(),
+        };
+        match &mut self.spool {
+            Some(spool) => spool.push(change).await.map_err(|e| {
+                ApiError::internal(
+                    anyhow::Error::new(e)
+                        .context("failed to keep the deleted records for the after-success hooks"),
+                )
+            })?,
+            None => self.kept.push(change),
+        }
+        Ok(())
     }
 
     /// Hands what was noted to `ledger`: the changes the hooks read, and the collections
@@ -78,6 +108,9 @@ impl Kept {
         }
         let mut kept = self.kept;
         ledger.changed_all(&mut kept);
+        if let Some(spool) = self.spool.filter(|s| s.len() > 0) {
+            ledger.changed_spooled(spool);
+        }
     }
 }
 
@@ -244,7 +277,9 @@ async fn clear_references(
     let mut short = false;
     for row in tx.query(&update, &params).await.map_err(db_error)? {
         short |= row.get::<_, bool>(other_fields.len());
-        changes.record(other, Action::Update, || row_values(&other_fields, &row));
+        changes
+            .record(other, Action::Update, || row_values(&other_fields, &row))
+            .await?;
     }
     if short {
         return Err(blocked_error());
@@ -530,7 +565,8 @@ pub(super) fn delete_with_references<'b>(
             .map_err(db_error)?;
         if let Some(row) = deleted {
             walk.changes
-                .record(&c, Action::Delete, || row_values(&fields, &row));
+                .record(&c, Action::Delete, || row_values(&fields, &row))
+                .await?;
             if c.is_auth() {
                 delete_sign_in_data(tx, &c.id, &[id]).await?;
             }
