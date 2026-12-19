@@ -687,7 +687,22 @@ impl Hooks {
                 .after_hook(change.action)
                 .has_handlers(Some(&change.collection))
         };
-        if spools.is_empty() && !changes.iter().any(read) {
+        // only the changes some hook reads are kept for the delivery, and the spools' places
+        // among them move with them
+        let spools: Vec<_> = spools
+            .into_iter()
+            .map(|(at, spool)| {
+                (
+                    changes[..at.min(changes.len())]
+                        .iter()
+                        .filter(|c| read(c))
+                        .count(),
+                    spool,
+                )
+            })
+            .collect();
+        let changes: Vec<Change> = changes.into_iter().filter(|c| read(c)).collect();
+        if spools.is_empty() && changes.is_empty() {
             return;
         }
         let core = core.clone();
@@ -697,13 +712,13 @@ impl Hooks {
             let mut taken = 0;
             for (at, spool) in spools {
                 for change in changes.by_ref().take(at.saturating_sub(taken)) {
-                    Self::deliver_if_read(&core, &hooks, change).await;
+                    Self::deliver(&core, &hooks, change).await;
                 }
                 taken = taken.max(at);
                 Self::deliver_spooled(&core, &hooks, spool).await;
             }
             for change in changes {
-                Self::deliver_if_read(&core, &hooks, change).await;
+                Self::deliver(&core, &hooks, change).await;
             }
         });
     }
