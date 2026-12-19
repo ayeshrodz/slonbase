@@ -896,7 +896,7 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   same, and the file is confirmed on disk before the commit (a disk that can't take it fails the
   delete with a 500 and deletes nothing). What is bounded is the records the delete removes and
   those whose reference it clears (the rows of a relation that doesn't cascade are read as the
-  statement that clears them returns them, one at a time, for the truncate too); the ids of the
+  statement that clears them returns them, for the truncate too); the ids of the
   records walked are still held. The bound is per delete, not per transaction: a batch or
   JavaScript transaction holds up to 1 MiB, and one open file once it spills, for each such
   delete until it commits. The ledger keeps each spool with the number of changes

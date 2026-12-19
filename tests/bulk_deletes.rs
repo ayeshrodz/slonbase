@@ -1125,7 +1125,8 @@ async fn a_batch_of_deletes_gives_the_hooks_their_changes_in_order() {
 }
 
 /// A batch whose changes are in memory before and after a delete whose cascade spilled gives
-/// the hooks all of them in the order the writes ran: the spool is delivered between them.
+/// the hooks all of them in the order the writes ran: the spool is delivered between them,
+/// and the writes no hook reads (before, between and after) don't move it.
 #[tokio::test]
 async fn a_batch_gives_the_hooks_the_changes_around_a_spool_in_order() {
     let Some(tdb) = TestDb::create().await else {
@@ -1150,9 +1151,21 @@ async fn a_batch_gives_the_hooks_the_changes_around_a_spool_in_order() {
         &token,
         "PATCH",
         "/api/settings",
-        Some(json!({ "batch": { "enabled": true, "maxRequests": 6, "timeout": 60 } })),
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 10, "timeout": 60 } })),
     )
     .await;
+    // (a collection no hook reads: what is written in it is dropped from what is delivered)
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "plain", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let plain = json!({ "method": "POST", "url": "/api/collections/plain/records",
+                        "body": { "title": "x" } });
     let note = "/api/collections/notes/records/n00000000000001";
     let (status, res) = call(
         &app,
@@ -1160,9 +1173,13 @@ async fn a_batch_gives_the_hooks_the_changes_around_a_spool_in_order() {
         "POST",
         "/api/batch",
         Some(json!({ "requests": [
+            plain,
             { "method": "PATCH", "url": note, "body": { "parent": "p00000000000002" } },
+            plain,
             { "method": "DELETE", "url": "/api/collections/parents/records/p00000000000001" },
+            plain,
             { "method": "PATCH", "url": note, "body": { "parent": "" } },
+            plain,
         ] })),
     )
     .await;
