@@ -156,6 +156,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A truncate that hooks see record by record keeps its memory bounded (#354).** The deleted
+  records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
+  reads aren't kept. Still one transaction; the hooks get the same records, once, after the
+  commit.
 - **A truncate no longer waits for its own database connection.** It kept its connection while
   the files of the records it deleted were removed, which takes connections of its own, so on a
   small pool (one connection, say) it stalled until the pool timeout and left the files behind.
