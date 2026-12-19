@@ -27,6 +27,28 @@ pub(super) async fn before_hook(
     Ok(changed)
 }
 
+/// Runs a collection validate hook on `c`: a handler's error fails the change, and what the
+/// handlers do to the collection is ignored (it isn't read back).
+pub(super) async fn validate_hook(
+    core: &Arc<Core>,
+    hook: &crate::hooks::Hook<crate::hooks::CollectionEvent>,
+    c: &Collection,
+) -> Result<(), ApiError> {
+    if !hook.has_handlers(Some(c)) {
+        return Ok(());
+    }
+    let collection = match serde_json::to_value(c).expect("serializes") {
+        Value::Object(map) => map,
+        _ => unreachable!(),
+    };
+    let e = crate::hooks::CollectionEvent {
+        core: core.clone(),
+        collection,
+    };
+    hook.trigger(Some(c), e, |e| async { Ok(e) }).await?;
+    Ok(())
+}
+
 /// Runs a collection execute hook (`on_collection_create_execute`, ...) around `apply`, the
 /// schema change: handlers' `next` applies it. A handler that doesn't call `next` cancels it.
 pub(super) async fn execute_hook<T, F, Fut>(
@@ -86,7 +108,21 @@ pub(super) fn after_error(
     let Some(c) = c else {
         return;
     };
-    if err.status == StatusCode::NOT_FOUND || !pick(&core.hooks).has_handlers(Some(c)) {
+    if err.status == StatusCode::NOT_FOUND {
+        return;
+    }
+    report_error(core, pick, c, err);
+}
+
+/// Reports a failed change of `c` to its after-error hook, in the background, whatever the error
+/// (an import's: a hook of it may answer 404 for a collection that is there).
+pub(super) fn report_error(
+    core: &Arc<Core>,
+    pick: fn(&crate::hooks::Hooks) -> &crate::hooks::Hook<crate::hooks::CollectionErrorEvent>,
+    c: &Collection,
+    err: &ApiError,
+) {
+    if !pick(&core.hooks).has_handlers(Some(c)) {
         return;
     }
     let (core, c, error) = (core.clone(), c.clone(), err.clone());

@@ -184,7 +184,19 @@ pub(super) async fn import_definitions_as(
     delete_missing: bool,
     importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
-    pipeline::locked(core, import_locked(core, items, delete_missing, importer)).await
+    // the collections the import got to, for the after-error hooks of a failed one
+    let mut attempted = Vec::new();
+    let result = pipeline::locked(
+        core,
+        import_locked(core, items, delete_missing, importer, &mut attempted),
+    )
+    .await;
+    if let Err(err) = &result {
+        for planned in &attempted {
+            report_error(core, planned.after_error(), planned.collection(), err);
+        }
+    }
+    result
 }
 
 /// [`import_definitions_as`] with the lock held.
@@ -193,6 +205,7 @@ pub(super) async fn import_locked(
     items: Vec<Value>,
     delete_missing: bool,
     importer: Importer,
+    attempted: &mut Vec<Planned>,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
     let failed = "Failed to import collections.";
     let before = Checkpoint::now(core, failed);
@@ -237,7 +250,18 @@ pub(super) async fn import_locked(
             },
             None => Planned::Create(c),
         };
-        let c = planned.before(core).await?.into_collection();
+        // reported as submitted if its hook fails, and as the hook left it once that ran
+        attempted.push(planned.clone());
+        let planned = planned.before(core).await?;
+        *attempted.last_mut().expect("just pushed") = planned.clone();
+        // as for a single change, a hook validates the collection, and what it returns is ignored
+        validate_hook(
+            core,
+            &core.hooks.on_collection_validate,
+            planned.collection(),
+        )
+        .await?;
+        let c = planned.into_collection();
         if c.is_view()
             && !core.sql_console
             && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
@@ -267,7 +291,9 @@ pub(super) async fn import_locked(
     };
     let deleted = missing(&registry);
     for c in &deleted {
-        Planned::Delete(c.clone()).before(core).await?;
+        let planned = Planned::Delete(c.clone());
+        attempted.push(planned.clone());
+        planned.before(core).await?;
     }
     // A hook changed collections: the import builds on them as they are now, as long as what
     // it matched and what it deletes are still as the hooks saw them.
