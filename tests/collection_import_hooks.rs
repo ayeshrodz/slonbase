@@ -259,3 +259,73 @@ async fn a_failed_import_reaches_the_after_error_hooks() {
     assert_eq!(settled(&log, 1).await, Vec::<String>::new());
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_hook_answering_not_found_still_reports_the_import_to_the_error_hooks() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let log: Log = Arc::default();
+    let mut ext = slonbase::Extensions::default();
+    error_hooks(&mut ext, &log);
+    ext.hooks
+        .on_collection_validate
+        .add(&[], |e, next| async move {
+            if name(&e) == "missing" {
+                return Err(ApiError::not_found());
+            }
+            next.run(e).await
+        });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, res) = go(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [{ "name": "missing", "type": "base" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{res}");
+    let message = res["message"].as_str().unwrap().to_string();
+    assert_eq!(
+        settled(&log, 1).await,
+        [format!("create missing {message}")]
+    );
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn what_a_validate_hook_does_to_the_collection_doesnt_fail_the_import() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_collection_validate
+        .add(&[], |mut e, next| async move {
+            e.collection.insert("fields".into(), json!("not a list"));
+            next.run(e).await
+        });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let (status, res) = go(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [
+            { "name": "kept", "type": "base", "fields": [{ "name": "x", "type": "text" }] },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (_, stored) = go(&app, &token, "GET", "/api/collections/kept", None).await;
+    assert!(
+        stored["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "x"),
+        "{stored}"
+    );
+    tdb.drop_db().await;
+}

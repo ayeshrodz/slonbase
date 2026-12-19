@@ -193,7 +193,7 @@ pub(super) async fn import_definitions_as(
     .await;
     if let Err(err) = &result {
         for planned in &attempted {
-            after_error(core, planned.after_error(), Some(planned.collection()), err);
+            report_error(core, planned.after_error(), planned.collection(), err);
         }
     }
     result
@@ -255,10 +255,10 @@ pub(super) async fn import_locked(
         let planned = planned.before(core).await?;
         *attempted.last_mut().expect("just pushed") = planned.clone();
         // as for a single change, a hook validates the collection, and what it returns is ignored
-        before_hook(
+        validate_hook(
             core,
             &core.hooks.on_collection_validate,
-            planned.collection().clone(),
+            planned.collection(),
         )
         .await?;
         let c = planned.into_collection();
