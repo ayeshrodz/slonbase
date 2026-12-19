@@ -41,6 +41,13 @@ pub(super) struct Kept {
     auth_deleted: bool,
 }
 
+fn spool_error(e: std::io::Error) -> ApiError {
+    ApiError::internal(
+        anyhow::Error::new(e)
+            .context("failed to keep the deleted records for the after-success hooks"),
+    )
+}
+
 impl Kept {
     /// Keeps the changes the after-success hooks read, and those of the after-error hooks when
     /// `errors_too`.
@@ -71,9 +78,7 @@ impl Kept {
         action: Action,
         values: impl FnOnce() -> Values,
     ) -> Result<(), ApiError> {
-        if !self.touched.contains(&c.id) {
-            self.touched.insert(c.id.clone());
-        }
+        self.touched.insert(c.id.clone());
         self.auth_deleted |= action == Action::Delete && c.is_auth();
         let read = self.hooks.after_hook(action).has_handlers(Some(c))
             || (self.errors_too && self.hooks.error_hook(action).has_handlers(Some(c)));
@@ -86,13 +91,17 @@ impl Kept {
             values: values(),
         };
         match &mut self.spool {
-            Some(spool) => spool.push(change).await.map_err(|e| {
-                ApiError::internal(
-                    anyhow::Error::new(e)
-                        .context("failed to keep the deleted records for the after-success hooks"),
-                )
-            })?,
+            Some(spool) => spool.push(change).await.map_err(spool_error)?,
             None => self.kept.push(change),
+        }
+        Ok(())
+    }
+
+    /// Confirms that the spooled changes are on disk. Called before the transaction commits: a
+    /// disk that can't take them fails the truncate while it can still be rolled back.
+    pub(super) async fn finish(&mut self) -> Result<(), ApiError> {
+        if let Some(spool) = &mut self.spool {
+            spool.finish().await.map_err(spool_error)?;
         }
         Ok(())
     }

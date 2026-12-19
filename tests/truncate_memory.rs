@@ -91,6 +91,11 @@ async fn fill(tdb: &TestDb, table: &str) {
 async fn truncate_peak(app: &Arc<App>, token: &str, name: &str) -> usize {
     let baseline = CURRENT.load(Ordering::SeqCst);
     PEAK.store(baseline, Ordering::SeqCst);
+    truncate(app, token, name).await;
+    PEAK.load(Ordering::SeqCst).saturating_sub(baseline)
+}
+
+async fn truncate(app: &Arc<App>, token: &str, name: &str) {
     let (status, res) = call(
         app,
         token,
@@ -100,7 +105,6 @@ async fn truncate_peak(app: &Arc<App>, token: &str, name: &str) -> usize {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
-    PEAK.load(Ordering::SeqCst).saturating_sub(baseline)
 }
 
 /// A collection that is walked record by record only because a relation refers to it has no
@@ -168,15 +172,11 @@ async fn a_truncate_seen_by_after_success_hooks_keeps_its_memory_bounded() {
     .await;
     fill(&tdb, "hooked").await;
 
-    let held = truncate_peak(&app, &token, "hooked").await;
-    assert!(
-        held < BOUND,
-        "a truncate of {ROWS} rows of 4 KiB held {held} bytes at its peak"
-    );
-
-    // the hooks run after the answer: what the replay holds is bounded too
+    // one window from the request to the last record given to the hook (the replay starts at
+    // the commit, before the answer)
     let baseline = CURRENT.load(Ordering::SeqCst);
     PEAK.store(baseline, Ordering::SeqCst);
+    truncate(&app, &token, "hooked").await;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while seen.iter().any(|f| f.load(Ordering::SeqCst) == 0) {
         assert!(
@@ -189,10 +189,10 @@ async fn a_truncate_seen_by_after_success_hooks_keeps_its_memory_bounded() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(again.load(Ordering::SeqCst), 0, "a record was given twice");
-    let replayed = PEAK.load(Ordering::SeqCst).saturating_sub(baseline);
+    let held = PEAK.load(Ordering::SeqCst).saturating_sub(baseline);
     assert!(
-        replayed < BOUND,
-        "the replay of {ROWS} rows of 4 KiB held {replayed} bytes at its peak"
+        held < BOUND,
+        "a truncate of {ROWS} rows of 4 KiB and its hook held {held} bytes at their peak"
     );
     tdb.drop_db().await;
 }

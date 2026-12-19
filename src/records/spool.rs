@@ -130,6 +130,20 @@ impl ChangeSpool {
         Ok(())
     }
 
+    /// Writes what is still in memory to the file and waits for it to be on disk, so that a
+    /// write that fails (a full disk) fails here, while the transaction can still be rolled
+    /// back, and not when the spool is read after the commit. A spool that never wrote a file
+    /// has nothing to confirm.
+    pub(crate) async fn finish(&mut self) -> io::Result<()> {
+        if let Some(file) = &mut self.file {
+            file.write_all(&self.buffer).await?;
+            self.buffer.clear();
+            file.flush().await?;
+            file.sync_data().await?;
+        }
+        Ok(())
+    }
+
     /// Reads the changes back, in the order they were added.
     pub(crate) async fn into_reader(mut self) -> io::Result<SpoolReader> {
         let source = match self.file.take() {
@@ -333,6 +347,19 @@ mod tests {
         assert!(!keys.contains(&&"password".to_string()), "{keys:?}");
         assert!(!keys.contains(&&"tokenKey".to_string()), "{keys:?}");
         assert!(keys.contains(&&"name".to_string()));
+    }
+
+    #[tokio::test]
+    async fn the_last_write_is_confirmed_by_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = collection("pbc_a", "base");
+        let mut spool = ChangeSpool::with_limit(dir.path().to_path_buf(), 1 << 20);
+        spool.push(delete(&c, 0)).await.unwrap();
+        // a file that was made and can't be written to: the buffered change is only found
+        // out not to fit when it is written
+        let unwritable = std::fs::File::open("/dev/null").unwrap();
+        spool.file = Some(File::from_std(unwritable));
+        assert!(spool.finish().await.is_err());
     }
 
     #[tokio::test]

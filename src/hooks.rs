@@ -708,6 +708,7 @@ impl Hooks {
                     return;
                 }
             };
+            let mut delivered = 0usize;
             loop {
                 match reader.next().await {
                     Ok(Some(change)) => {
@@ -717,10 +718,11 @@ impl Hooks {
                         {
                             Self::deliver(&core, &hooks, change).await;
                         }
+                        delivered += 1;
                     }
                     Ok(None) => break,
                     Err(err) => {
-                        tracing::error!(error = %err, "the deleted records kept for the after-success hooks can't be read");
+                        tracing::error!(error = %err, delivered, "the deleted records kept for the after-success hooks can't be read; the rest is not delivered");
                         break;
                     }
                 }

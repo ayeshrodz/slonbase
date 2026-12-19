@@ -814,6 +814,8 @@ pub async fn truncate(
         delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
     }
     walk.finish(&tx, &registry).await?;
+    // (the records kept for the hooks are confirmed on disk before the commit)
+    walk.changes.finish().await?;
     tx.commit().await.map_err(db_error)?;
     // (applied once committed only: unlike a failed record delete, a truncate that fails tells
     // the after-error hooks nothing; and, as before, it doesn't wake the realtime reader)
