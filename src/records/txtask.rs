@@ -358,21 +358,30 @@ async fn commit(
         done = tx.commit() => done,
     };
     Some(done.map_err(|e| {
-        if e.as_db_error().is_some() {
-            // (the server answered: it refused the commit, which rolled back)
-            return ApiError::internal(e.into());
+        let (err, lost) = commit_error(e);
+        if lost {
+            progress.commit_lost.store(true, SeqCst);
         }
-        // no answer from the server: the connection failed after COMMIT may have been sent
-        progress.commit_lost.store(true, SeqCst);
-        // (said as it is: the caller is told that the outcome is not known)
-        ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "The connection failed while the transaction was being committed, and whether \
-                 it was committed is not known ({e})."
-            ),
-        )
+        err
     }))
+}
+
+/// The error of a COMMIT that failed, and whether its outcome is not known: the server refused
+/// it (and rolled back) when it answered; otherwise the connection failed after COMMIT may have
+/// been sent, and the transaction may have committed.
+pub(crate) fn commit_error(e: tokio_postgres::Error) -> (ApiError, bool) {
+    if e.as_db_error().is_some() {
+        return (ApiError::internal(e.into()), false);
+    }
+    // (said as it is: the caller is told that the outcome is not known)
+    let err = ApiError::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        format!(
+            "The connection failed while the transaction was being committed, and whether \
+             it was committed is not known ({e})."
+        ),
+    );
+    (err, true)
 }
 
 /// Has the server end the process of a connection whose transaction was killed, from another

@@ -156,6 +156,12 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A create, update or delete whose commit gets no answer keeps its files (#417).** When the
+  connection failed after the server had received COMMIT, a write through the REST API or the
+  Rust API's `save_record` and `delete_record` was treated as failed and removed the files it had
+  stored, although it may have committed, leaving the record pointing at files that were gone.
+  Like batches and JavaScript transactions, such a write now removes nothing, runs no hooks, and
+  answers that whether it was committed is not known.
 - **A truncate no longer waits for its own database connection.** It kept its connection while
   the files of the records it deleted were removed, which takes connections of its own, so on a
   small pool (one connection, say) it stalled until the pool timeout and left the files behind.
