@@ -549,7 +549,8 @@ fn note_records(ext: &mut slonbase::Extensions, names: &[&str]) -> (Given, Given
 }
 
 async fn wait_for(given: &Given, count: usize) {
-    for _ in 0..500 {
+    // (a generous limit: a slow runner is several times slower than a development machine)
+    for _ in 0..3000 {
         if given.lock().unwrap().len() >= count {
             return;
         }
@@ -1097,7 +1098,7 @@ async fn a_batch_of_deletes_gives_the_hooks_their_changes_in_order() {
         &token,
         "PATCH",
         "/api/settings",
-        Some(json!({ "batch": { "enabled": true, "maxRequests": 6 } })),
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6, "timeout": 60 } })),
     )
     .await;
     let (status, res) = call(
@@ -1187,7 +1188,7 @@ async fn a_batch_gives_the_hooks_the_changes_around_a_spool_in_order() {
     // the first update, the four notes still on the parent, the children and the parent, the
     // last update
     let total = 1 + 4 + SPILLED + 1 + 1;
-    for _ in 0..500 {
+    for _ in 0..3000 {
         if log.lock().unwrap().len() >= total {
             break;
         }

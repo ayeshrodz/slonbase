@@ -166,7 +166,7 @@ async fn a_cascade_seen_by_after_success_hooks_keeps_its_memory_bounded() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
     while seen.iter().any(|f| f.load(Ordering::SeqCst) == 0)
         || cleared.load(Ordering::SeqCst) < ROWS
     {
