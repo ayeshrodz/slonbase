@@ -888,6 +888,12 @@ async fn a_collection_cant_take_a_name_postgresql_gave_another_collections_relat
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     assert!(res["data"]["name"].is_object(), "{res}");
+    // nor to one of its own: renamed, a table keeps its relations and their names
+    for name in ["posts_pkey", "posts__seq_seq"] {
+        let (status, res) = go("PATCH", "/api/collections/posts", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {res}");
+        assert!(res["data"]["name"].is_object(), "{name}: {res}");
+    }
     let import = json!({
         "collections": [{ "name": "posts__seq_seq", "type": "base", "fields": [] }],
         "deleteMissing": false,

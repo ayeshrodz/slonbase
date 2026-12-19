@@ -117,6 +117,17 @@ fn prepare_inner(
         // (so is an index; checked for a new name only, so that a collection saved before this
         // check, beside an index of its name in another case, can still be changed)
         errors.invalid("name", "An index has this name.");
+    } else if let Some(old) = old
+        && !old.name.eq_ignore_ascii_case(&c.name)
+        && let Some((_, what)) = made_relations(old)
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&c.name))
+    {
+        // (the table keeps them when it is renamed: they still hold their names)
+        errors.invalid(
+            "name",
+            format!("PostgreSQL gives this name to the {what} of this collection's table."),
+        );
     } else if old.is_none_or(|old| !old.name.eq_ignore_ascii_case(&c.name))
         && let Some((other, what)) = registry
             .all()
@@ -1781,5 +1792,32 @@ mod tests {
         let mut changed = notes.clone();
         changed.list_rule = Some(String::new());
         assert!(prepare(&mut changed, Some(&notes), &registry).is_empty());
+
+        // a collection's own table keeps its relations' names when it is renamed: it can't take
+        // one of them (shortened as PostgreSQL shortens them)
+        for taken in ["notes_pkey", "NOTES__SEQ_SEQ"] {
+            let mut renamed = notes.clone();
+            renamed.name = taken.into();
+            let errors = prepare(&mut renamed, Some(&notes), &registry);
+            assert_eq!(paths(&errors), ["name"], "{taken}");
+        }
+        let mut long = parse(json!({ "name": "a".repeat(63) }));
+        assert!(prepare(&mut long, None, &Registry::default()).is_empty());
+        let mut renamed = long.clone();
+        renamed.name = format!("{}__seq_seq", "a".repeat(54));
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&long), &Registry::default())),
+            ["name"]
+        );
+        // a time series' sequence is named after its id
+        let mut readings = parse(json!({
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "day" },
+            "fields": [{ "name": "at", "type": "date", "required": true }],
+        }));
+        assert!(prepare(&mut readings, None, &Registry::default()).is_empty());
+        let mut renamed = readings.clone();
+        renamed.name = "readings__seq_seq".into();
+        assert!(prepare(&mut renamed, Some(&readings), &Registry::default()).is_empty());
     }
 }
