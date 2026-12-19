@@ -575,6 +575,7 @@ async fn create(
                     key: field.name.clone(),
                     original_name: "avatar".into(),
                     data: Bytes::from(file),
+                    staged: None,
                 });
             }
         } else {

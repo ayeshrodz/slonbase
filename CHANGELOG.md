@@ -17,6 +17,10 @@ changes, listed in its **Upgrading** section.
   `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
   week or month, with old partitions dropped after `retentionDays`.
+- **TimescaleDB time series (#350).** Where the database has TimescaleDB, a time series made
+  with `"engine": "timescaledb"` is a hypertable, and `compressAfterDays` compresses its old
+  chunks (with TimescaleDB's community edition). A compressed series takes no unique index.
+  PostgreSQL's partitioning stays the default.
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL
   (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the
   `realtime.topics` setting says who receives.
@@ -152,6 +156,43 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A write that uploads files no longer holds a database connection while they transfer
+  (#326).** A create or update with files, batches included, opened its transaction and took the
+  record's file lock before it stored the files one by one, so slow uploads to S3 could take the
+  whole pool. The files are now stored first, a few at a time, and the connection is taken only
+  for the write. An update the update rule refuses, or a request with an invalid body, still
+  stores nothing; a write that fails inside its transaction (a relation that isn't there, a hook
+  that refuses it, a batch that is rolled back) now uploads its files and then deletes them,
+  where it uploaded nothing before. A batch's uploads count toward its time limit. If the files
+  can't be stored first, the write stores them inside its transaction, as before, and fails there
+  if they still can't be, so its after-error hooks run.
+- **`HEAD` requests count against rate limits (#391).** A `HEAD` of a list, a record, a file or
+  a collection's auth methods now counts against the `list`, `view`, `file` and
+  `listAuthMethods` rules, as its `GET` does, and a rule written for `GET /path` applies to its
+  `HEAD`. The dashboard's rule tester takes `HEAD` too.
+- **The installer retries package downloads that fail (#392).** A mirror that answered with a 404
+  or was briefly unreachable stopped `install.sh`. It now tries the download twice more, with the
+  package lists refreshed in between; other package manager errors still stop it at once.
+- **Removing a rate-limit rule or a login-screen link in the dashboard keeps the other rows'
+  errors on their rows (#393).** After a save refused for a rule or a link, removing one above
+  it moved the rows up but not their errors, so another row was marked. The removed row's
+  errors now go with it.
+- **Removing or moving an automation's step in the dashboard keeps the steps' errors on their
+  steps (#407).** The errors of a refused save or check are kept by a step's place, and removing
+  a step above one left them where they were, on another step, until the automation was checked
+  again. They now move with their steps, and a removed step's errors go with it.
+- **Each field of a rate-limit rule shows its own error in the dashboard (#408).** Only a
+  rule's label was marked; an error on its audience, its number of requests or its seconds
+  showed only in the notice, without saying which rule. Each field now shows its error under it.
+- **A collection can't be named after an index (#395).** Tables and indexes share one namespace
+  in PostgreSQL, but a new or renamed collection was only checked against the other collections
+  and exclude constraints, so naming it after another collection's index passed validation and
+  failed in the database. It is now refused on `name`, also in an import or a migration.
+- **A restore makes views after the views they read (#394).** It dropped and made view
+  collections in the order they were created, so a view whose query was changed to read a later
+  view, or a view read by a later one, stopped the restore. Each view is now made after the
+  views it reads and dropped before them. A backup with a view that can't be made is refused
+  with that view's error, and nothing is changed.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write

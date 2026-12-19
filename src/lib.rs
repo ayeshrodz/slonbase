@@ -66,6 +66,7 @@ pub mod oauth2;
 pub mod origin;
 pub mod passwords;
 pub mod picker;
+pub mod policy;
 pub mod projects;
 pub mod queue;
 pub mod realtime;

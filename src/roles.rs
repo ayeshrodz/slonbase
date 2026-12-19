@@ -10,8 +10,8 @@
 //!   branding only to look at. (The SQL console is for owners only.)
 //! - **Viewer**: looks at everything (no backups to download), changes nothing.
 //!
-//! The check is one place, [`allowed`], run by the request guard for every request by a
-//! superuser who isn't an owner, so routes added by extensions are covered too.
+//! The check is one place, [`crate::policy`], run by the request guard for every request by a
+//! superuser, so routes added by extensions are covered too.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -92,20 +92,6 @@ pub fn role_of(core: &Core, superuser_id: &str) -> Role {
         .unwrap_or(Role::Owner)
 }
 
-/// Whether `path` is a collection's, or under it (`/api/collections/{name}/...`).
-fn under_collection(path: &str, name: &str) -> bool {
-    path.strip_prefix("/api/collections/")
-        .and_then(|rest| rest.strip_prefix(name))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-fn superuser_action(rest: &str) -> bool {
-    // signing in and the like: everyone may, for themselves
-    // (revoking tokens: the handler allows it for the superuser themselves, or an owner)
-    (!rest.starts_with("records") || rest.ends_with("/revoke-tokens"))
-        && !rest.starts_with("impersonate")
-}
-
 /// The path with its collection segment as the handlers see it: percent-decoded, as the router
 /// decodes a path parameter, and with a collection's id replaced by its name
 /// (`/api/collections/pbc_…/records` and `/api/collections/%5Fsuperusers/records` both become
@@ -180,108 +166,20 @@ pub fn may_write_record(
     own_update.is_some_and(|id| auth.superuser.as_ref().is_some_and(|su| su.id() == id))
 }
 
-/// Whether `path` is a write to the superusers, their impersonation, or their OAuth2 links, or
-/// to the definition of either collection (its rules, its OTP and OAuth2 settings), or one of
-/// the few things that give access outside a key's limits another way: restoring a backup (the
-/// whole installation, its accounts and keys included), adding a backup file to restore,
-/// changing a member's role, and the SQL console (it reads the signing secret and the password
-/// hashes): not for an API key of any role (an owner's too). The key may expire and be limited to
-/// some addresses, and an account or a token it made, or a way in it opened, would have neither
-/// limit. (A settings patch is held to the same by `settings::key_may_not_change`.)
+/// Whether no API key, of any role (an owner's too), may make a request (`method` and the
+/// installation's `path`): writes to the superusers, their impersonation or their OAuth2 links,
+/// or to the definition of either collection, and the few things that give access outside a
+/// key's limits another way (restoring a backup or adding one to restore, changing a member's
+/// role, the SQL console). See [`crate::policy::KeyRefusal::OutsideItsLimits`]. (A settings patch
+/// is held to the same by `settings::key_may_not_change`.)
 pub fn key_may_not(method: &Method, path: &str) -> bool {
-    let read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
-    let externals = crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME;
-    let outside_the_limits = path == "/api/sql"
-        || path == "/api/backups/upload"
-        || (path.starts_with("/api/backups/") && path.ends_with("/restore"))
-        || (*method == Method::PATCH && path.starts_with("/api/team/members/"));
-    !read
-        && (outside_the_limits
-            || under_collection(path, "_superusers")
-                && path
-                    .strip_prefix("/api/collections/_superusers")
-                    .is_some_and(|rest| {
-                        let rest = rest.trim_start_matches('/');
-                        rest.is_empty()
-                        // ending a superuser's sessions only closes doors, so a key may do it
-                        || (rest.starts_with("records") && !rest.ends_with("/revoke-tokens"))
-                        || rest.starts_with("impersonate")
-                        || rest.starts_with("truncate")
-                        || rest.starts_with("import")
-                    })
-            || under_collection(path, externals))
+    crate::policy::no_key_may(method, path)
 }
 
-/// Whether `role` may make a request (`method` and the installation's `path`).
+/// Whether `role` may make a request (`method` and the installation's `path`), as a superuser
+/// signed in (see [`crate::policy`] for the rules, and an API key's).
 pub fn allowed(role: Role, method: &Method, path: &str) -> bool {
-    allowed_for(role, method, path, false)
-}
-
-/// [`allowed`], for a credential that may be an API key (`via_key`). A key acts for its superuser
-/// with at most its own role, so the things every superuser may do for themselves (changing their
-/// password, ending their sessions) are not its to do: a read-only key must not be able to take
-/// over the account it belongs to.
-pub fn allowed_for(role: Role, method: &Method, path: &str, via_key: bool) -> bool {
-    if role == Role::Owner {
-        return true;
-    }
-    let read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
-    // the whole installation in one file: owners and admins
-    let backup_file = path.starts_with("/api/backups/")
-        && !path.ends_with("/restore")
-        && path.matches('/').count() == 3;
-    // what code the instance has loaded: those who work with it
-    let extensions = path == "/api/extensions" || path == "/api/extensions/settings";
-    if read {
-        return !(backup_file && role < Role::Admin) && !(extensions && role < Role::Developer);
-    }
-    // what every superuser does for themselves
-    if !via_key {
-        if let Some(rest) = path.strip_prefix("/api/collections/_superusers/") {
-            if superuser_action(rest) {
-                return true;
-            }
-        }
-    }
-    if path == "/api/realtime" || path == "/api/files/token" || path == "/api/team/me" {
-        return true;
-    }
-    // the accounts' links to OAuth2 providers: a link to a superuser signs in as that superuser,
-    // so writing them is an owner's, as is writing superusers
-    if under_collection(
-        path,
-        crate::collections::system::EXTERNAL_AUTHS_COLLECTION_NAME,
-    ) {
-        return false;
-    }
-    // (a key reaches every other path only through its role below)
-    match role {
-        Role::Owner => true,
-        Role::Viewer => false,
-        Role::Developer => {
-            let data = path.starts_with("/api/collections")
-                && !path.starts_with("/api/collections/_superusers")
-                && !path.contains("/impersonate/");
-            data || path == "/api/batch"
-                || (*method == Method::POST && path.starts_with("/api/crons/"))
-                || (*method == Method::POST && path.starts_with("/api/automations/"))
-                || path == "/api/settings/mail/preview"
-                || path == "/api/templates/preview"
-                || (*method == Method::POST
-                    && path.starts_with("/api/templates/")
-                    && path.ends_with("/send"))
-        }
-        Role::Admin => {
-            let superusers = path.starts_with("/api/collections/_superusers");
-            let roles = path.starts_with("/api/team/members");
-            let owner_keys = false; // checked when the key is made
-            let restore = path.starts_with("/api/backups/") && path.ends_with("/restore");
-            let delete_project = *method == Method::DELETE && path.starts_with("/api/projects/");
-            // the console reads every table, the signing secret and password hashes included
-            let console = path == "/api/sql";
-            !(superusers || roles || owner_keys || restore || delete_project || console)
-        }
-    }
+    crate::policy::person_may(role, method, path)
 }
 
 /// What the dashboard's table of roles shows: each capability, with a request that stands for
@@ -945,6 +843,11 @@ mod tests {
         ),
         ("GET", "/api/collections/meta/counts", Some(Role::Viewer)),
         ("GET", "/api/collections/meta/scaffolds", Some(Role::Viewer)),
+        (
+            "GET",
+            "/api/collections/meta/time-series",
+            Some(Role::Viewer),
+        ),
         ("GET", "/api/collections/{collection}", Some(Role::Viewer)),
         (
             "GET",
@@ -1286,6 +1189,7 @@ mod tests {
             Key::Allowed,
         ),
         ("GET", "/api/collections/meta/scaffolds", Key::Allowed),
+        ("GET", "/api/collections/meta/time-series", Key::Allowed),
         ("GET", "/api/collections/{collection}", Key::Allowed),
         (
             "GET",
@@ -1550,8 +1454,8 @@ mod tests {
             )),
             ("POST", "/api/team/keys") | ("DELETE", "/api/team/keys/{id}") => Some((
                 "via_key",
-                include_str!("guard.rs"),
-                r#"role_path == "/api/team/keys" || role_path.starts_with("/api/team/keys/")"#,
+                include_str!("policy.rs"),
+                "Operation::ManageKeys => rule(Admin, Never(ManagesKeys))",
             )),
             ("POST", "/api/files/token") => Some((
                 "via_key",
@@ -1563,7 +1467,7 @@ mod tests {
             | ("POST", "/api/collections/{collection}/import") => Some((
                 "key_may_not",
                 include_str!("guard.rs"),
-                "via_key && crate::roles::key_may_not(",
+                "policy::decide(&Operation::of(request.method(), &path), caller)",
             )),
             ("POST", "/api/collections") => Some((
                 "require_sql",

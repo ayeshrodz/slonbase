@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use deadpool_postgres::{GenericClient, Pool};
+use tokio_postgres::error::SqlState;
 
 use super::model::{Collection, FieldKind, RuleAction};
 use super::schema;
@@ -557,35 +558,7 @@ pub async fn apply_in_with_views_pending(
         for view in &readers {
             rebuild.push((view.as_ref().clone(), pending_views.contains(&view.id)));
         }
-        let mut to_drop = readers;
-        while !to_drop.is_empty() {
-            let before = to_drop.len();
-            let mut left = Vec::new();
-            let mut first_error = None;
-            for view in to_drop {
-                tx.batch_execute("SAVEPOINT drop_view").await?;
-                let mut dropped = Ok(());
-                for statement in schema::drop(&view) {
-                    if let Err(e) = tx.batch_execute(&statement).await {
-                        dropped = Err(e);
-                        break;
-                    }
-                }
-                match dropped {
-                    Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
-                    Err(e) => {
-                        tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
-                        tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
-                        first_error.get_or_insert(e);
-                        left.push(view);
-                    }
-                }
-            }
-            if left.len() == before {
-                return Err(first_error.expect("a view left has an error").into());
-            }
-            to_drop = left;
-        }
+        drop_views(tx, readers.iter().map(|v| v.as_ref())).await?;
     }
     if touches_tables {
         let changed: Vec<&str> = changes
@@ -595,7 +568,7 @@ pub async fn apply_in_with_views_pending(
                 Change::Update { new, .. } => new.id.as_str(),
             })
             .collect();
-        let mut to_drop: Vec<Arc<Collection>> = load_with(tx, key)
+        let to_drop: Vec<Arc<Collection>> = load_with(tx, key)
             .await?
             .all()
             .iter()
@@ -605,41 +578,16 @@ pub async fn apply_in_with_views_pending(
         for view in &to_drop {
             rebuild.push((view.as_ref().clone(), pending_views.contains(&view.id)));
         }
-        // a view that others read can only be dropped after them, and the collections come in
-        // no such order: the ones PostgreSQL refuses wait until the others are gone
-        while !to_drop.is_empty() {
-            let before = to_drop.len();
-            let mut left = Vec::new();
-            let mut first_error = None;
-            for view in to_drop {
-                tx.batch_execute("SAVEPOINT drop_view").await?;
-                let mut dropped = Ok(());
-                for statement in schema::drop(&view) {
-                    if let Err(e) = tx.batch_execute(&statement).await {
-                        dropped = Err(e);
-                        break;
-                    }
-                }
-                match dropped {
-                    Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
-                    Err(e) => {
-                        tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
-                        tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
-                        first_error.get_or_insert(e);
-                        left.push(view);
-                    }
-                }
-            }
-            if left.len() == before {
-                return Err(first_error.expect("a view left has an error").into());
-            }
-            to_drop = left;
-        }
+        // (a view that others read is dropped after them)
+        drop_views(tx, to_drop.iter().map(|v| v.as_ref())).await?;
     }
 
     for change in &changes {
         if let Change::Create(c) | Change::Update { new: c, .. } = change {
             check_rule_json_paths(tx, c).await?;
+            if let Some(reason) = super::time_series::unsupported(tx, c).await? {
+                return Err(WriteError::Conflict(reason));
+            }
         }
     }
 
@@ -690,6 +638,158 @@ pub async fn apply_in_with_views_pending(
         removed_files,
         unbuilt_views,
     })
+}
+
+/// Drops the `views`, each after the views that read it: PostgreSQL refuses to drop a view that
+/// another reads, and the collections come in no such order, so the ones it refuses for that
+/// wait until the others are gone. Any other error fails at once. When a round drops none, the
+/// refusal returned is that of a view none of the others left reads, if there is one: what
+/// still reads it is outside slonbase.
+pub(crate) async fn drop_views(
+    tx: &deadpool_postgres::Transaction<'_>,
+    views: impl IntoIterator<Item = &Collection>,
+) -> Result<(), tokio_postgres::Error> {
+    let mut to_drop: Vec<&Collection> = views.into_iter().collect();
+    while !to_drop.is_empty() {
+        let before = to_drop.len();
+        let mut left = Vec::new();
+        let mut refusals = Vec::new();
+        for view in to_drop {
+            tx.batch_execute("SAVEPOINT drop_view").await?;
+            let mut dropped = Ok(());
+            for statement in schema::drop(view) {
+                if let Err(e) = tx.batch_execute(&statement).await {
+                    dropped = Err(e);
+                    break;
+                }
+            }
+            match dropped {
+                Ok(()) => tx.batch_execute("RELEASE SAVEPOINT drop_view").await?,
+                Err(e) if e.code() == Some(&SqlState::DEPENDENT_OBJECTS_STILL_EXIST) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT drop_view").await?;
+                    tx.batch_execute("RELEASE SAVEPOINT drop_view").await?;
+                    refusals.push(e);
+                    left.push(view);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if left.len() == before {
+            let outside = left
+                .iter()
+                .position(|v| !left.iter().any(|o| o.id != v.id && view_reads(o, &v.name)));
+            return Err(refusals.swap_remove(outside.unwrap_or(0)));
+        }
+        to_drop = left;
+    }
+    Ok(())
+}
+
+/// Whether the query of `view` names the collection `name` (looked for in its text, so a
+/// column of that name counts too; comments and quoted strings are left out).
+pub(crate) fn view_reads(view: &Collection, name: &str) -> bool {
+    let query = without_comments_and_strings(view.view_query.as_deref().unwrap_or_default());
+    super::tx::mentions(&query.to_lowercase(), &name.to_lowercase())
+}
+
+/// `sql` with its comments (`--` and nested `/* */`), single-quoted strings (also `E'..'` with
+/// backslash escapes) and dollar-quoted strings (`$$..$$`, `$tag$..$tag$`) replaced by a space,
+/// so that what is written in them isn't taken for a name. Quoted identifiers stay.
+fn without_comments_and_strings(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match c {
+            '-' if next == Some('-') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            '/' if next == Some('*') => {
+                i += 2;
+                let mut depth = 1;
+                while depth > 0 && i < chars.len() {
+                    match (chars[i], chars.get(i + 1).copied()) {
+                        ('/', Some('*')) => {
+                            depth += 1;
+                            i += 2;
+                        }
+                        ('*', Some('/')) => {
+                            depth -= 1;
+                            i += 2;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                out.push(' ');
+            }
+            '\'' => {
+                // `E'..'` takes a backslash as an escape: `\'` doesn't end it
+                let escapes =
+                    out.ends_with(['e', 'E']) && !out.chars().rev().nth(1).is_some_and(word);
+                i += 1;
+                while i < chars.len() {
+                    if escapes && chars[i] == '\\' {
+                        i += 2;
+                    } else if chars[i] == '\'' {
+                        // a doubled quote is one inside the string
+                        if chars.get(i + 1) == Some(&'\'') {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if escapes {
+                    out.pop();
+                }
+                out.push(' ');
+            }
+            '$' if !out.chars().next_back().is_some_and(word) => {
+                // `$tag$` opens a string that ends at the next `$tag$`
+                let tag_len = match chars.get(i + 1) {
+                    Some(c) if c.is_alphabetic() || *c == '_' => {
+                        chars[i + 1..].iter().take_while(|c| word(**c)).count()
+                    }
+                    _ => 0,
+                };
+                if chars.get(i + 1 + tag_len) == Some(&'$') {
+                    let tag: String = chars[i..i + tag_len + 2].iter().collect();
+                    let rest: String = chars[i + tag.chars().count()..].iter().collect();
+                    let end = rest.find(&tag).map_or(rest.len(), |at| at + tag.len());
+                    i += tag.chars().count() + rest[..end].chars().count();
+                    out.push(' ');
+                } else {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+            '"' => {
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                    if chars[i - 1] == '"' {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// The stored files of the file fields of `old` that `new` no longer has, read before their
@@ -768,4 +868,40 @@ pub async fn apply_in(
 /// [`heal_views_with`] without an encryption key.
 pub async fn heal_views(pool: &Pool) -> Result<()> {
     heal_views_with(pool, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(query: &str) -> Collection {
+        serde_json::from_value(serde_json::json!({
+            "id": "pbc_1", "name": "v", "type": "view", "viewQuery": query, "fields": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_view_reads_what_its_query_names_outside_comments_and_strings() {
+        let reads = |query: &str| view_reads(&reading(query), "titles");
+        assert!(reads("SELECT id FROM titles"));
+        assert!(reads("SELECT id FROM \"titles\" -- note"));
+        assert!(!reads("SELECT id FROM posts /* titles */"));
+        assert!(!reads("SELECT id FROM posts /* a /* nested */ titles */"));
+        assert!(!reads("SELECT id FROM posts -- titles\n"));
+        assert!(!reads("SELECT 'it''s titles' AS t FROM posts"));
+        // a name after a comment or string still counts
+        assert!(reads("SELECT '-- x' AS t FROM /* c */ titles"));
+        assert!(reads("SELECT id FROM posts -- c\nJOIN titles USING (id)"));
+        // a quote inside an escaped or dollar-quoted string doesn't end it early or begin one
+        let reads = |query: &str| view_reads(&reading(query), "late");
+        assert!(reads("SELECT id, E'it\\'s' AS title FROM late"));
+        assert!(reads("SELECT id, $$'$$ AS title FROM late"));
+        assert!(reads("SELECT id, $a$ $$ ' $a$ AS title FROM late"));
+        assert!(reads("SELECT id, 'it''s' AS title FROM late"));
+        assert!(!reads("SELECT E'a\\'late' AS title FROM posts"));
+        assert!(!reads("SELECT $t$ late $$ $t$ AS title FROM posts"));
+        // `$1` is a parameter and `e'` ends a word: neither opens a string
+        assert!(reads("SELECT $1 AS a, name'x' FROM late"));
+    }
 }

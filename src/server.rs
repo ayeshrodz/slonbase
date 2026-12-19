@@ -184,6 +184,10 @@ fn app_router(app: Arc<App>) -> Router {
             get(collections::api::oauth2_providers),
         )
         .route(
+            "/api/collections/meta/time-series",
+            get(collections::api::time_series),
+        )
+        .route(
             "/api/collections/import",
             axum::routing::put(collections::api::import),
         )

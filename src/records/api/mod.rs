@@ -415,7 +415,12 @@ pub(crate) async fn create_request(
                 request: &e.request,
             };
             let mut effects = FileEffects::default();
+            let mut uploads = uploads;
             let outcome = async {
+                // (the files are stored before the write takes its connection, and removed if
+                // the request is dropped before its transaction has begun)
+                let staged =
+                    stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create).await;
                 let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
                 let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
@@ -426,10 +431,12 @@ pub(crate) async fn create_request(
                 {
                     // one statement (after any reads): BEGIN and COMMIT would only add round
                     // trips
+                    effects.stage(staged.hand_over());
                     return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
                         .await;
                 }
                 let tx = transaction(&mut client).await?;
+                effects.stage(staged.hand_over());
                 let record =
                     create_in(&ctx, &tx, &e.collection, body, uploads, &mut effects).await?;
                 tx.commit().await.map_err(db_error)?;
@@ -538,11 +545,23 @@ pub async fn update(
                 request: &e.request,
             };
             let mut effects = FileEffects::default();
+            let mut uploads = uploads;
             let outcome = async {
+                // (the files are stored before the write takes its connection, and removed if
+                // the request is dropped before its transaction has begun)
+                let staged = stage_uploads(
+                    &ctx,
+                    &e.collection,
+                    &body,
+                    &mut uploads,
+                    Staging::Update(&id),
+                )
+                .await;
                 let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
                 let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
                 let tx = transaction(&mut client).await?;
+                effects.stage(staged.hand_over());
                 let record =
                     update_in(&ctx, &tx, &e.collection, &id, body, uploads, &mut effects).await?;
                 tx.commit().await.map_err(db_error)?;
@@ -767,10 +786,18 @@ pub async fn truncate(
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
         .await
         .map_err(db_error)?;
+    // (every compressed row is decompressed to be deleted, however many there are, the
+    // collection's own or those a cascade reaches)
+    crate::collections::time_series::lift_decompression_limit(&tx, registry.all())
+        .await
+        .map_err(db_error)?;
     // nothing to do record by record (no hook, no relation to the collection): one statement
     if cascade::deleted_in_bulk(&core, &registry, &c) {
         return truncate_in_bulk(&core, tx, &c).await;
     }
+    crate::collections::time_series::unpack(&tx, &c, "t", "TRUE", &Params::default())
+        .await
+        .map_err(db_error)?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),

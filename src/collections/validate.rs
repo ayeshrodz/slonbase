@@ -108,6 +108,15 @@ fn prepare_inner(
     }) {
         // an exclude constraint is an index of that name, in the tables' namespace
         errors.invalid("name", "An exclude constraint has this name.");
+    } else if old.is_none_or(|old| !old.name.eq_ignore_ascii_case(&c.name))
+        && registry
+            .all()
+            .iter()
+            .any(|other| other.id != c.id && index_named(other, &c.name))
+    {
+        // (so is an index; checked for a new name only, so that a collection saved before this
+        // check, beside an index of its name in another case, can still be changed)
+        errors.invalid("name", "An index has this name.");
     }
 
     if let Some(old) = old {
@@ -925,9 +934,51 @@ fn validate_time_series(
         );
     }
     if let Some(was) = was
-        && (was.field != options.field || was.interval != options.interval)
+        && (was.field != options.field
+            || was.interval != options.interval
+            || was.engine != options.engine)
     {
-        errors.invalid("timeSeries", "The field and the interval can't change.");
+        errors.invalid(
+            "timeSeries",
+            "The field, the interval and the engine can't change.",
+        );
+    }
+    if options.compress_after_days > 0 && options.engine != Engine::Timescaledb {
+        errors.invalid(
+            "timeSeries.compressAfterDays",
+            "Only a time series kept by TimescaleDB (engine \"timescaledb\") is compressed.",
+        );
+    }
+    if options.compress_after_days > MAX_RETENTION_DAYS {
+        errors.invalid(
+            "timeSeries.compressAfterDays",
+            format!("Must be at most {MAX_RETENTION_DAYS}."),
+        );
+    }
+    // TimescaleDB takes neither change while the table is compressed; turning compression off
+    // in the same change decompresses it first
+    let compressed = |o: &TimeSeriesOptions| o.compress_after_days > 0;
+    if let Some(old) = old
+        && was.is_some_and(compressed)
+        && compressed(options)
+    {
+        let changed: Vec<usize> = c
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| match old.field_by_id(&f.id) {
+                Some(o) => o.column_type() != f.column_type() || o.generated != f.generated,
+                None => f.is_generated(),
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for i in changed {
+            errors.invalid(
+                format!("fields.{i}"),
+                "A compressed time series takes no new type for a field, and no new computed \
+                 field: set compressAfterDays to 0 first.",
+            );
+        }
     }
     let time = c.fields.iter().find(|f| f.name == options.field);
     let fixed = time.is_some_and(|f| match &f.kind {
@@ -996,6 +1047,16 @@ fn validate_time_series(
                     "A unique index of a time series includes {}.",
                     options.field
                 ),
+            );
+        }
+        // TimescaleDB writes no column of a unique index in a compressed chunk, and an update
+        // of a record writes all its fields
+        if options.compress_after_days > 0 && Index::parse(raw).is_ok_and(|index| index.unique) {
+            errors.invalid(
+                format!("indexes.{i}"),
+                "A compressed time series takes no unique index: TimescaleDB can't change its \
+                 records' fields in a compressed chunk. Drop the index, or set \
+                 compressAfterDays to 0.",
             );
         }
     }
@@ -1116,9 +1177,7 @@ fn prepare_indexes(
         let lower = index.name.to_ascii_lowercase();
         let taken_elsewhere = registry.all().iter().filter(|o| o.id != c.id).any(|o| {
             o.name.eq_ignore_ascii_case(&index.name)
-                || o.indexes.iter().any(|raw| {
-                    Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(&index.name))
-                })
+                || index_named(o, &index.name)
                 || exclusion_names(o).any(|name| name.eq_ignore_ascii_case(&index.name))
         });
         if !names.insert(lower)
@@ -1247,18 +1306,20 @@ fn prepare_constraints(c: &mut Collection, registry: &Registry, errors: &mut Err
     c.constraints = constraints;
 }
 
+/// Whether one of a collection's indexes is named `name` (case insensitive).
+fn index_named(c: &Collection, name: &str) -> bool {
+    c.indexes
+        .iter()
+        .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
+}
+
 /// Whether an exclusion constraint's name is a table's or an index's already (or will be one).
 fn exclusion_name_taken(c: &Collection, registry: &Registry, name: &str) -> bool {
-    let index_named = |o: &Collection| {
-        o.indexes
-            .iter()
-            .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
-    };
     name.eq_ignore_ascii_case(&c.name)
-        || index_named(c)
+        || index_named(c, name)
         || registry.all().iter().filter(|o| o.id != c.id).any(|o| {
             o.name.eq_ignore_ascii_case(name)
-                || index_named(o)
+                || index_named(o, name)
                 || exclusion_names(o).any(|n| n.eq_ignore_ascii_case(name))
         })
 }
@@ -1607,5 +1668,43 @@ mod tests {
         let mut renamed = first.clone();
         renamed.name = "rooms_c".into();
         assert!(prepare(&mut renamed, Some(&first), &registry).is_empty());
+    }
+
+    #[test]
+    fn collection_names_are_not_index_names() {
+        let mut posts = parse(json!({
+            "name": "posts",
+            "fields": [{ "name": "title", "type": "text" }],
+            "indexes": ["CREATE INDEX idx_title ON posts (title)"]
+        }));
+        assert!(prepare(&mut posts, None, &Registry::default()).is_empty());
+        let mut notes = parse(json!({ "name": "notes" }));
+        assert!(prepare(&mut notes, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts.clone(), notes.clone()]);
+
+        // indexes share the tables' namespace in PostgreSQL, case insensitively here
+        let mut new = parse(json!({ "name": "IDX_title" }));
+        assert_eq!(paths(&prepare(&mut new, None, &registry)), ["name"]);
+        let mut renamed = notes.clone();
+        renamed.name = "idx_title".into();
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&notes), &registry)),
+            ["name"]
+        );
+
+        let mut new = parse(json!({ "name": "idx_other" }));
+        assert!(prepare(&mut new, None, &registry).is_empty());
+
+        // a collection that has such a name already (saved before it was checked: PostgreSQL
+        // took it, in another case) can still be changed, as long as its name stays
+        let mut older = parse(json!({ "name": "IDX_TITLE" }));
+        assert!(prepare(&mut older, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts.clone(), older.clone()]);
+        let mut changed = older.clone();
+        changed.list_rule = Some(String::new());
+        assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
+        let mut changed = older.clone();
+        changed.name = "Idx_Title".into();
+        assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
     }
 }
