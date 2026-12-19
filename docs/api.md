@@ -48,7 +48,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `GET /api/realtime`, `POST /api/realtime` | Realtime: an SSE stream, and setting its subscriptions (`posts/*`, `posts/{id}`) |
 | PB | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
 | PB | `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
-| PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
+| PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role). When a delete hook is registered or a relation refers to the collection, it runs record by record: it needs free disk in the backups directory about the size of the records the after-success hooks receive |
 | SB | `GET /api/collections/{collection}/aggregate` | Counts, sums, averages and extremes of the records the caller can list, grouped by fields and time spans (see [aggregates](#aggregates)) |
 | SB | `POST /api/collections/{collection}/import` | Load many records from CSV or NDJSON with `COPY` (superusers; see [bulk import](#bulk-import)) |
 | SB | `POST /api/collections/{collection}/refresh` | Run a materialized view's query again (superusers; see [materialized views](#materialized-views)) |

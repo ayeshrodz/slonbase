@@ -156,6 +156,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A truncate that hooks see record by record keeps its memory bounded (#354).** The deleted
+  records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
+  reads aren't kept. Still one transaction; the hooks get the same records, once, after the
+  commit.
 - **A write that uploads files no longer holds a database connection while they transfer
   (#326).** A create or update with files, batches included, opened its transaction and took the
   record's file lock before it stored the files one by one, so slow uploads to S3 could take the
