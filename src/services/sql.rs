@@ -5,6 +5,8 @@
 //! statement runs as the console's role with its time limits, and only an owner (or the server,
 //! for something an owner set up) may run one.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::core::Core;
@@ -45,7 +47,7 @@ pub fn check(core: &Core, statement: &str) -> Result<(), String> {
 /// Runs `statement` and returns the console's answer, rows included (at most `max_rows`): for
 /// what passes them on to something the same people set up, never to a history or a log.
 pub async fn query(
-    core: &Core,
+    core: &Arc<Core>,
     access: Access,
     statement: &str,
     max_rows: usize,
@@ -65,7 +67,7 @@ pub async fn query(
 
 /// Runs `statement` and returns what it did (at most `max_rows` rows are read).
 pub async fn run(
-    core: &Core,
+    core: &Arc<Core>,
     access: Access,
     statement: &str,
     max_rows: usize,

@@ -697,14 +697,13 @@ pub async fn import<E: std::fmt::Display>(
         return Ok(report);
     }
     tx.commit().await.map_err(db_error)?;
-    if options.realtime {
-        // (the events say what changed, here and on the other instances)
-        crate::realtime::written_to(core, [c.id.as_str()]);
-    } else {
-        // no event says it: the other instances are told
+    if !options.realtime {
+        // no event says what changed: the other instances are told
         core.data_changed_everywhere_in(&client, &c.id).await;
     }
-    Ok(report)
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.wrote_to(&c.id);
+    ledger.apply(core, Ok(report)).await
 }
 
 #[cfg(test)]

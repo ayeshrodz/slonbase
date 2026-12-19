@@ -236,7 +236,8 @@ async fn a_cascade_to_records_nothing_else_refers_to_is_one_delete() {
 }
 
 /// A collection whose deletes a hook sees, or that a relation refers to, is still deleted record
-/// by record (the hook gets each record, and the references to it are dropped).
+/// by record (the hook gets each record, and the references to it are dropped). Once it
+/// commits, the cached totals go and the deleted records' files with them.
 #[tokio::test]
 async fn hooks_and_references_keep_the_record_by_record_delete() {
     let Some(tdb) = TestDb::create().await else {
@@ -244,10 +245,15 @@ async fn hooks_and_references_keep_the_record_by_record_delete() {
     };
     let mut ext = slonbase::Extensions::default();
     // (a truncate reports its records to the after-success hooks, which need each one)
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = told.clone();
     ext.hooks
         .on_record_after_delete_success
-        .add(&["hooked"], |e, next| async move { next.run(e).await });
-    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+        .add(&["hooked"], move |e, next| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { next.run(e).await }
+        });
+    let (app, token, dir) = ready_app_with(&tdb, ext).await;
     let mut ids = Vec::new();
     for body in [
         json!({ "name": "hooked", "fields": [{ "name": "title", "type": "text" }] }),
@@ -282,8 +288,16 @@ async fn hooks_and_references_keep_the_record_by_record_delete() {
         .unwrap();
     count_deletes(&client, "hooked").await;
     count_deletes(&client, "tags").await;
+    let folder = dir
+        .path()
+        .join("storage")
+        .join(ids[1].as_str().unwrap())
+        .join("tag000000000001");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"x").unwrap();
 
     for name in ["hooked", "tags"] {
+        assert_eq!(total(&app, &token, name).await, 5, "{name}");
         let (status, res) = call(
             &app,
             &token,
@@ -298,7 +312,20 @@ async fn hooks_and_references_keep_the_record_by_record_delete() {
             5,
             "{name}: one statement per record"
         );
+        assert_eq!(total(&app, &token, name).await, 0, "{name}: the total goes");
     }
+    assert!(!folder.exists(), "the deleted records' files go");
+    for _ in 0..100 {
+        if told.load(std::sync::atomic::Ordering::SeqCst) == 5 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        told.load(std::sync::atomic::Ordering::SeqCst),
+        5,
+        "the after-success hooks are told of each record"
+    );
     let tag: String = client
         .query_one("SELECT tag FROM slonbase.posts", &[])
         .await
