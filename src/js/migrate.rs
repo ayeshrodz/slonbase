@@ -80,8 +80,9 @@ struct TxState {
     /// The collections were compared with the stored ones under the schema lock (see
     /// `schema_unchanged`).
     schema_checked: bool,
-    /// `backups.cron_max_keep` as the first settings save of the transaction read it (stored).
-    keep_before: Option<u32>,
+    /// The settings as the first settings save of the transaction read them (stored), for what
+    /// follows the change once it commits.
+    settings_before: Option<crate::settings::Before>,
 }
 
 /// What a savepoint's rollback brings back of [`TxState`].
@@ -92,7 +93,7 @@ struct StateMark {
     deleted: usize,
     removed_files: usize,
     truncated: bool,
-    keep_before: Option<u32>,
+    settings_before: Option<crate::settings::Before>,
     /// (a check made inside a savepoint that is rolled back is undone with it: the lock it took
     /// is released by the rollback, so the check is made again)
     schema_checked: bool,
@@ -166,7 +167,7 @@ impl TxState {
             deleted: self.deleted.len(),
             removed_files: self.removed_files.len(),
             truncated: self.truncated,
-            keep_before: self.keep_before,
+            settings_before: self.settings_before.clone(),
             schema_checked: self.schema_checked,
         }
     }
@@ -180,7 +181,7 @@ impl TxState {
         self.deleted.truncate(mark.deleted);
         self.removed_files.truncate(mark.removed_files);
         self.truncated = mark.truncated;
-        self.keep_before = mark.keep_before;
+        self.settings_before = mark.settings_before;
         self.schema_checked = mark.schema_checked;
     }
 }
@@ -285,7 +286,7 @@ impl TxContext {
                 queried: false,
                 base_generation: generation,
                 schema_checked: false,
-                keep_before: None,
+                settings_before: None,
             })),
             kept: Arc::default(),
             nested: false,
@@ -677,7 +678,7 @@ pub(super) fn call_in_tx(
             })?;
             {
                 let mut state = ctx.state.lock().expect("state lock");
-                state.keep_before.get_or_insert(before);
+                state.settings_before.get_or_insert(before);
             }
             let value = serde_json::to_value(&settings).map_err(internal)?;
             ctx.state.lock().expect("state lock").settings = Some(settings);
@@ -1020,7 +1021,7 @@ async fn conclude(
     effects.append(std::mem::take(&mut *kept_files(&ctx.kept)));
     let committed = outcome.is_ok();
 
-    let (registry, settings, deleted, removed_files, truncated, queried, keep_before, current) = {
+    let (registry, settings, deleted, removed_files, truncated, queried, before, current) = {
         let mut state = ctx.state.lock().expect("state lock");
         (
             state
@@ -1031,7 +1032,7 @@ async fn conclude(
             std::mem::take(&mut state.removed_files),
             std::mem::take(&mut state.truncated),
             std::mem::take(&mut state.queried),
-            state.keep_before.take(),
+            state.settings_before.take(),
             state.registry.clone(),
         )
     };
@@ -1053,22 +1054,9 @@ async fn conclude(
     }
     effects.settle(core, outcome).await?;
     if let Some(settings) = settings {
-        // (against what the transaction read, not the cache, which a reload may have updated)
-        let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
-        // (as after a change made through the API)
-        if !core.publish_and_reload(settings) {
-            crate::realtime::keep_reloading_settings(core);
-        }
-        if prune {
-            // a lower limit of automatic backups applies at once, not at the next backup
-            let core = core.clone();
-            tokio::spawn(async move {
-                if let Err(err) = crate::backups::prune_automatic(&core).await {
-                    tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
-                }
-            });
-        }
-        core.realtime.dispatch.notify_one();
+        // (as after a change made through the API; `before` is set with the settings)
+        let before = before.unwrap_or_else(|| crate::settings::Before::of(&settings));
+        crate::settings::committed(core, settings, &before);
     }
     // row changes reach the realtime triggers, a TRUNCATE doesn't
     if truncated && committed {
