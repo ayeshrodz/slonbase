@@ -657,8 +657,16 @@ impl Hooks {
         }
     }
 
-    /// Fires the after-success hooks of committed changes, in the background.
-    pub(crate) fn committed(core: &Arc<Core>, changes: Vec<Change>) {
+    /// Fires the after-success hooks of committed changes, in the background. `spools` hold
+    /// changes a delete kept in a file rather than in memory, each as it was made after the
+    /// first `at` of `changes` (see [`crate::ledger::Ledger::changed_spooled`]): all are
+    /// delivered one by one, in the order they were made. (The collections the spools' changes
+    /// were made in are reported with the rest of the write.)
+    pub(crate) fn committed(
+        core: &Arc<Core>,
+        changes: Vec<Change>,
+        spools: Vec<(usize, crate::records::spool::ChangeSpool)>,
+    ) {
         if !changes.is_empty() {
             // here at once (the poller delivers the events); the other instances hear of it
             // through the announcer
@@ -674,60 +682,70 @@ impl Hooks {
             );
         }
         let hooks = core.hooks.clone();
-        let changes: Vec<Change> = changes
-            .into_iter()
-            .filter(|change| {
-                hooks
-                    .after_hook(change.action)
-                    .has_handlers(Some(&change.collection))
-            })
-            .collect();
-        if changes.is_empty() {
+        let read = |change: &Change| {
+            hooks
+                .after_hook(change.action)
+                .has_handlers(Some(&change.collection))
+        };
+        if spools.is_empty() && !changes.iter().any(read) {
             return;
         }
         let core = core.clone();
         tokio::spawn(async move {
+            let hooks = core.hooks.clone();
+            let mut changes = changes.into_iter();
+            let mut taken = 0;
+            for (at, spool) in spools {
+                for change in changes.by_ref().take(at.saturating_sub(taken)) {
+                    Self::deliver_if_read(&core, &hooks, change).await;
+                }
+                taken = taken.max(at);
+                Self::deliver_spooled(&core, &hooks, spool).await;
+            }
             for change in changes {
-                Self::deliver(&core, &hooks, change).await;
+                Self::deliver_if_read(&core, &hooks, change).await;
             }
         });
     }
 
-    /// Fires the after-success hooks of the committed changes a truncate kept in `spool`, in the
-    /// background, one by one in the order they were made, as [`Hooks::committed`] does. (The
-    /// collections written to were reported with the rest of the truncate.) A spool that can't
-    /// be read is logged, and what is left of it isn't delivered.
-    pub(crate) fn committed_spooled(core: &Arc<Core>, spool: crate::records::spool::ChangeSpool) {
-        let core = core.clone();
-        tokio::spawn(async move {
-            let hooks = core.hooks.clone();
-            let mut reader = match spool.into_reader().await {
-                Ok(reader) => reader,
-                Err(err) => {
-                    tracing::error!(error = %err, "the deleted records kept for the after-success hooks can't be read");
-                    return;
+    async fn deliver_if_read(core: &Arc<Core>, hooks: &Hooks, change: Change) {
+        if hooks
+            .after_hook(change.action)
+            .has_handlers(Some(&change.collection))
+        {
+            Self::deliver(core, hooks, change).await;
+        }
+    }
+
+    /// Gives the committed changes a delete kept in `spool` to the after-success hooks, one by
+    /// one in the order they were made. A spool that can't be read is logged, and what is left
+    /// of it isn't delivered.
+    async fn deliver_spooled(
+        core: &Arc<Core>,
+        hooks: &Hooks,
+        spool: crate::records::spool::ChangeSpool,
+    ) {
+        let mut reader = match spool.into_reader().await {
+            Ok(reader) => reader,
+            Err(err) => {
+                tracing::error!(error = %err, "the deleted records kept for the after-success hooks can't be read");
+                return;
+            }
+        };
+        let mut delivered = 0usize;
+        loop {
+            match reader.next().await {
+                Ok(Some(change)) => {
+                    Self::deliver_if_read(core, hooks, change).await;
+                    delivered += 1;
                 }
-            };
-            let mut delivered = 0usize;
-            loop {
-                match reader.next().await {
-                    Ok(Some(change)) => {
-                        if hooks
-                            .after_hook(change.action)
-                            .has_handlers(Some(&change.collection))
-                        {
-                            Self::deliver(&core, &hooks, change).await;
-                        }
-                        delivered += 1;
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        tracing::error!(error = %err, delivered, "the deleted records kept for the after-success hooks can't be read; the rest is not delivered");
-                        break;
-                    }
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::error!(error = %err, delivered, "the deleted records kept for the after-success hooks can't be read; the rest is not delivered");
+                    break;
                 }
             }
-        });
+        }
     }
 
     /// Gives one committed change to its after-success hooks: hidden fields are included,

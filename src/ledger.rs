@@ -39,9 +39,9 @@ pub(crate) struct Ledger {
     deleted_records: Vec<(String, String)>,
     /// Record changes, for the after-success hooks.
     changes: Vec<Change>,
-    /// Record changes a truncate kept in a file rather than in memory, for the after-success
-    /// hooks (only the truncate sets it, and it has no savepoint to rewind to).
-    spooled: Option<ChangeSpool>,
+    /// Record changes a delete kept in a file rather than in memory, for the after-success
+    /// hooks, each with how many of `changes` came before it.
+    spooled: Vec<(usize, ChangeSpool)>,
     /// Writes that failed, with their errors, for the after-error hooks.
     failed: Vec<(Change, ApiError)>,
     /// The transaction made record writes (through the record API, a batch, a Rust transaction
@@ -98,6 +98,7 @@ pub(crate) struct LedgerMark {
     written_to: usize,
     deleted_records: usize,
     changes: usize,
+    spooled: usize,
     unreported: bool,
     /// The registry, collections deleted and files removed of the schema change, if any.
     schema: Option<(Arc<Registry>, usize, usize)>,
@@ -121,6 +122,7 @@ impl Ledger {
             written_to: self.written_to.len(),
             deleted_records: self.deleted_records.len(),
             changes: self.changes.len(),
+            spooled: self.spooled.len(),
             unreported: self.unreported,
             schema: self
                 .schema
@@ -152,6 +154,7 @@ impl Ledger {
         self.written_to.truncate(mark.written_to);
         self.deleted_records.truncate(mark.deleted_records);
         self.changes.truncate(mark.changes);
+        self.spooled.truncate(mark.spooled);
         self.unreported = mark.unreported;
         self.schema = match (self.schema.take(), &mark.schema) {
             (Some(mut schema), Some((registry, deleted, removed_files))) => {
@@ -325,9 +328,10 @@ impl Ledger {
         self.changes.append(changes);
     }
 
-    /// Notes record changes a truncate spooled, for the after-success hooks.
+    /// Notes record changes a delete spooled, for the after-success hooks: they come after
+    /// the changes noted so far and before those noted later.
     pub(crate) fn changed_spooled(&mut self, spool: ChangeSpool) {
-        self.spooled = Some(spool);
+        self.spooled.push((self.changes.len(), spool));
     }
 
     /// Notes a write that failed, for the after-error hooks.
@@ -342,8 +346,14 @@ impl Ledger {
         self.replaced.extend(other.replaced);
         self.written_to.extend(other.written_to);
         self.deleted_records.extend(other.deleted_records);
+        let before = self.changes.len();
         self.changes.extend(other.changes);
-        self.spooled = self.spooled.take().or(other.spooled);
+        self.spooled.extend(
+            other
+                .spooled
+                .into_iter()
+                .map(|(at, spool)| (before + at, spool)),
+        );
         self.failed.extend(other.failed);
         self.hooks |= other.hooks;
         self.unattributed |= other.unattributed;
@@ -433,10 +443,11 @@ impl Ledger {
         // The hooks are started before anything below waits (on the storage, say): a caller
         // that is stopped meanwhile (a request whose client hung up during the removal of many
         // files) has committed, and its after-success hooks run all the same.
-        Hooks::committed(core, std::mem::take(&mut self.changes));
-        if let Some(spool) = self.spooled.take() {
-            Hooks::committed_spooled(core, spool);
-        }
+        Hooks::committed(
+            core,
+            std::mem::take(&mut self.changes),
+            std::mem::take(&mut self.spooled),
+        );
         // writes that failed in a transaction that went on (an error caught in a migration)
         Hooks::failed(core, std::mem::take(&mut self.failed));
         // (stored for a write that didn't use them: a hook changed the record's id, or the
@@ -608,5 +619,46 @@ mod tests {
         let ids: Vec<&str> = ledger.dropped.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["gone", "also_gone"]);
         assert_eq!(ledger.dropped_files.len(), 1);
+    }
+
+    fn change(id: &str) -> Change {
+        let mut values = serde_json::Map::new();
+        values.insert("id".into(), serde_json::json!(id));
+        Change {
+            collection: collection("c"),
+            action: crate::realtime::Action::Delete,
+            values,
+        }
+    }
+
+    fn spool() -> ChangeSpool {
+        ChangeSpool::new(std::env::temp_dir())
+    }
+
+    /// A spool is kept with the changes noted before it: what a nested call kept comes after
+    /// what the ledger held, and a rewind forgets the spools of the rolled back call.
+    #[test]
+    fn spools_keep_their_place_among_the_changes() {
+        let mut ledger = Ledger::default();
+        ledger.changed(change("a"));
+        ledger.changed_spooled(spool());
+        let mark = ledger.mark();
+        ledger.changed(change("b"));
+        ledger.changed_spooled(spool());
+        ledger.rewind_forgetting_files(&mark);
+        assert_eq!(ledger.changes.len(), 1);
+        let at: Vec<usize> = ledger.spooled.iter().map(|(at, _)| *at).collect();
+        assert_eq!(at, [1]);
+
+        let mut nested = Ledger::default();
+        nested.changed(change("c"));
+        nested.changed_spooled(spool());
+        nested.changed(change("d"));
+        nested.changed_spooled(spool());
+        ledger.changed(change("e"));
+        ledger.append(nested);
+        let at: Vec<usize> = ledger.spooled.iter().map(|(at, _)| *at).collect();
+        assert_eq!(at, [1, 3, 4]);
+        assert_eq!(ledger.changes.len(), 4);
     }
 }
