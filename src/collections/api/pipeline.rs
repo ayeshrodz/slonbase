@@ -76,3 +76,120 @@ impl Checkpoint {
         }
     }
 }
+
+type CollectionHook = crate::hooks::Hook<crate::hooks::CollectionEvent>;
+
+/// What one change does, as its caller describes it. The collections in it are the ones the
+/// change would save: the before hooks may replace them.
+#[derive(Clone)]
+pub(super) enum Planned {
+    Create(Collection),
+    Update {
+        /// The collection as stored, which the change builds on.
+        old: Arc<Collection>,
+        new: Collection,
+    },
+    Delete(Arc<Collection>),
+}
+
+impl Planned {
+    /// The start of the message of a failure.
+    pub(super) fn failed(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "Failed to create collection.",
+            Self::Update { .. } => "Failed to update collection.",
+            Self::Delete(_) => "Failed to delete collection.",
+        }
+    }
+
+    /// The collection the hooks are shown.
+    pub(super) fn collection(&self) -> &Collection {
+        match self {
+            Self::Create(c) => c,
+            Self::Update { new, .. } => new,
+            Self::Delete(c) => c,
+        }
+    }
+
+    /// The hook that runs before the change, which may change what is saved.
+    pub(super) fn before_hook<'a>(&self, hooks: &'a crate::hooks::Hooks) -> &'a CollectionHook {
+        match self {
+            Self::Create(_) => &hooks.on_collection_create,
+            Self::Update { .. } => &hooks.on_collection_update,
+            Self::Delete(_) => &hooks.on_collection_delete,
+        }
+    }
+
+    /// The hook around the change itself.
+    pub(super) fn execute_hook<'a>(&self, hooks: &'a crate::hooks::Hooks) -> &'a CollectionHook {
+        match self {
+            Self::Create(_) => &hooks.on_collection_create_execute,
+            Self::Update { .. } => &hooks.on_collection_update_execute,
+            Self::Delete(_) => &hooks.on_collection_delete_execute,
+        }
+    }
+
+    /// Whether the collections `r` still have what the change builds on: the collection it
+    /// replaces or deletes, as it was read. (A new collection builds on nothing but the
+    /// collections its checks read.)
+    pub(super) fn identity_holds(&self, r: &Registry) -> bool {
+        match self {
+            Self::Create(_) => true,
+            Self::Update { old, .. } => r.by_id(&old.id) == Some(old),
+            Self::Delete(c) => r.by_id(&c.id) == Some(c),
+        }
+    }
+
+    /// Fills a view's fields from its query, as the change would save it.
+    pub(super) async fn infer(&mut self, core: &Core) -> Result<(), ApiError> {
+        let failed = self.failed();
+        match self {
+            Self::Create(c) => infer_view(core, c, None, "", failed).await,
+            Self::Update { old, new } => infer_view(core, new, Some(old), "", failed).await,
+            Self::Delete(_) => Ok(()),
+        }
+    }
+
+    /// Checks the change against `r`: the collection is inferred (a view) and validated, or
+    /// may be deleted.
+    pub(super) async fn check(&mut self, core: &Core, r: &Registry) -> Result<(), ApiError> {
+        self.infer(core).await?;
+        let failed = self.failed();
+        let errors = match self {
+            Self::Create(c) => validate::prepare(c, None, r),
+            Self::Update { old, new } => validate::prepare(new, Some(old), r),
+            Self::Delete(c) => return validate::deletable(r, c),
+        };
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ApiError::invalid_data(failed, &errors))
+        }
+    }
+
+    /// Whether the change, checked before, still stands against `r` (for a change the hooks
+    /// around it may have moved on from).
+    pub(super) fn holds(&self, r: &Registry) -> bool {
+        match self {
+            // a free id, and validation as before (the name is free, relations' collections
+            // exist)
+            Self::Create(c) => {
+                r.by_id(&c.id).is_none() && validate::prepare(&mut c.clone(), None, r).is_empty()
+            }
+            Self::Update { old, new } => {
+                self.identity_holds(r)
+                    && validate::prepare(&mut new.clone(), Some(old), r).is_empty()
+            }
+            Self::Delete(c) => self.identity_holds(r) && validate::deletable(r, c).is_ok(),
+        }
+    }
+
+    /// The change for the store.
+    pub(super) fn change(&self) -> Change<'_> {
+        match self {
+            Self::Create(c) => Change::Create(c),
+            Self::Update { old, new } => Change::Update { old, new },
+            Self::Delete(c) => Change::Delete(c),
+        }
+    }
+}

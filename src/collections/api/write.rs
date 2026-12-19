@@ -70,47 +70,43 @@ pub(super) async fn create_locked(
     let before = Checkpoint::now(core, failed);
     let registry = fresh_registry(core).await?;
 
-    let mut c = before_hook(core, &core.hooks.on_collection_create, c).await?;
+    let c = before_hook(core, &core.hooks.on_collection_create, c).await?;
+    let mut planned = Planned::Create(c);
     let registry = before.reread(registry).await?;
-    infer_view(core, &mut c, None, "", failed).await?;
-    let errors = validate::prepare(&mut c, None, &registry);
-    if !errors.is_empty() {
-        return Err(ApiError::invalid_data(failed, &errors));
-    }
+    planned.check(core, &registry).await?;
     // changes are ignored: the collection is validated
     let validating = Checkpoint::now(core, failed);
-    before_hook(core, &core.hooks.on_collection_validate, c.clone()).await?;
+    before_hook(
+        core,
+        &core.hooks.on_collection_validate,
+        planned.collection().clone(),
+    )
+    .await?;
     if let Some(registry) = validating.refresh().await? {
         // inferred and validated again against what the hook changed (a view's fields take
         // their visibility from the fields they read)
-        infer_view(core, &mut c, None, "", failed).await?;
-        let errors = validate::prepare(&mut c, None, &registry);
-        if !errors.is_empty() {
-            return Err(ApiError::invalid_data(failed, &errors));
-        }
+        planned.check(core, &registry).await?;
     }
     let executing = Checkpoint::now(core, failed);
-    let hook = &core.hooks.on_collection_create_execute;
-    let (pool, new, key) = (core.pool.clone(), c.clone(), core.secrets_key_owned());
-    let (lock_core, at) = (core.clone(), executing.clone());
-    let applied = execute_hook(core, hook, &c, move || async move {
-        let mut new = new;
+    let hook = planned.execute_hook(&core.hooks);
+    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
+    let (lock_core, at, mut change) = (core.clone(), executing.clone(), planned.clone());
+    let applied = execute_hook(core, hook, planned.collection(), move || async move {
         if at.hooks_wrote() {
-            infer_view(&lock_core, &mut new, None, "", failed).await?;
+            change.infer(&lock_core).await?;
         }
-        // a free id, and validation as before (the name is free, relations' collections exist)
-        at.still_holds(|r| {
-            r.by_id(&new.id).is_none() && validate::prepare(&mut new.clone(), None, r).is_empty()
-        })
-        .await?;
-        store::apply_with(&pool, Change::Create(&new), key.as_deref())
+        at.still_holds(|r| change.holds(r)).await?;
+        store::apply_with(&pool, change.change(), key.as_deref())
             .await
             .map(|applied| applied.registry)
             .map_err(|e| write_error(e, failed))
     })
     .await?;
     let registry = executing.install(applied).await?;
-    let saved = registry.by_id(&c.id).cloned().ok_or_else(not_found)?;
+    let saved = registry
+        .by_id(&planned.collection().id)
+        .cloned()
+        .ok_or_else(not_found)?;
     tracing::info!(collection = %saved.name, "created collection");
     after_hook(core, |h| &h.on_collection_after_create_success, &saved);
     #[cfg(feature = "js")]
@@ -236,61 +232,50 @@ pub(super) async fn update_locked(
     merged.insert("id".into(), Value::String(old.id.clone()));
     let new = parse(merged)?;
     *attempted = Some(new.clone());
-    let mut new = before_hook(core, &core.hooks.on_collection_update, new).await?;
+    let new = before_hook(core, &core.hooks.on_collection_update, new).await?;
     *attempted = Some(new.clone());
+    let mut planned = Planned::Update {
+        old: old.clone(),
+        new,
+    };
     let registry = before.reread(registry).await?;
     // a hook that changed this collection itself: what's stored isn't what was merged over
-    if registry.by_id(id) != Some(&old) {
+    if !planned.identity_holds(&registry) {
         return Err(changed_by_hook(failed));
     }
-
-    infer_view(core, &mut new, Some(&old), "", failed).await?;
-    let errors = validate::prepare(&mut new, Some(&old), &registry);
-    if !errors.is_empty() {
-        return Err(ApiError::invalid_data(failed, &errors));
-    }
+    planned.check(core, &registry).await?;
     let validating = Checkpoint::now(core, failed);
-    before_hook(core, &core.hooks.on_collection_validate, new.clone()).await?;
+    before_hook(
+        core,
+        &core.hooks.on_collection_validate,
+        planned.collection().clone(),
+    )
+    .await?;
     if let Some(registry) = validating.refresh().await? {
-        if registry.by_id(id) != Some(&old) {
+        if !planned.identity_holds(&registry) {
             return Err(changed_by_hook(failed));
         }
-        infer_view(core, &mut new, Some(&old), "", failed).await?;
-        let errors = validate::prepare(&mut new, Some(&old), &registry);
-        if !errors.is_empty() {
-            return Err(ApiError::invalid_data(failed, &errors));
-        }
+        planned.check(core, &registry).await?;
     }
     let executing = Checkpoint::now(core, failed);
-    let hook = &core.hooks.on_collection_update_execute;
-    let (pool, stored, changed, key) = (
-        core.pool.clone(),
-        old.clone(),
-        new.clone(),
-        core.secrets_key_owned(),
-    );
-    let (lock_core, at) = (core.clone(), executing.clone());
-    let applied = execute_hook(core, hook, &new, move || async move {
-        let mut changed = changed;
+    let hook = planned.execute_hook(&core.hooks);
+    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
+    let (lock_core, at, mut change) = (core.clone(), executing.clone(), planned.clone());
+    let applied = execute_hook(core, hook, planned.collection(), move || async move {
         if at.hooks_wrote() {
-            infer_view(&lock_core, &mut changed, Some(&stored), "", failed).await?;
+            change.infer(&lock_core).await?;
         }
-        at.still_holds(|r| {
-            r.by_id(&stored.id) == Some(&stored)
-                && validate::prepare(&mut changed.clone(), Some(&stored), r).is_empty()
-        })
-        .await?;
-        let change = Change::Update {
-            old: &stored,
-            new: &changed,
-        };
-        store::apply_with(&pool, change, key.as_deref())
+        at.still_holds(|r| change.holds(r)).await?;
+        store::apply_with(&pool, change.change(), key.as_deref())
             .await
             .map_err(|e| write_error(e, failed))
     })
     .await?;
     let registry = executing.install(applied.registry).await?;
-    let saved = registry.by_id(&new.id).cloned().ok_or_else(not_found)?;
+    let saved = registry
+        .by_id(&planned.collection().id)
+        .cloned()
+        .ok_or_else(not_found)?;
     tracing::info!(collection = %saved.name, "updated collection");
     after_hook(core, |h| &h.on_collection_after_update_success, &saved);
     crate::records::files::remove_field_files(core, &applied.removed_files).await;
@@ -367,34 +352,36 @@ pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<
     let failed = "Failed to delete collection.";
     let registry = fresh_registry(core).await?;
     let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
-    validate::deletable(&registry, &c)?;
+    let mut planned = Planned::Delete(c.clone());
+    planned.check(core, &registry).await?;
 
     // changes are ignored: the collection is deleted
     let before = Checkpoint::now(core, failed);
-    before_hook(core, &core.hooks.on_collection_delete, c.as_ref().clone()).await?;
+    before_hook(core, planned.before_hook(&core.hooks), c.as_ref().clone()).await?;
     if let Some(registry) = before.refresh().await? {
         // checked again against what the hook changed
-        if registry.by_id(&c.id) != Some(&c) {
+        if !planned.identity_holds(&registry) {
             return Err(changed_by_hook(failed));
         }
-        validate::deletable(&registry, &c)?;
+        planned.check(core, &registry).await?;
     }
     let executing = Checkpoint::now(core, failed);
-    let hook = &core.hooks.on_collection_delete_execute;
-    let (pool, deleted, key) = (core.pool.clone(), c.clone(), core.secrets_key_owned());
-    let (lock_core, at) = (core.clone(), executing.clone());
+    let hook = planned.execute_hook(&core.hooks);
+    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
+    let (lock_core, at, change) = (core.clone(), executing.clone(), planned.clone());
     let applied = execute_hook(core, hook, &c, move || async move {
-        at.still_holds(|r| {
-            r.by_id(&deleted.id) == Some(&deleted) && validate::deletable(r, &deleted).is_ok()
-        })
-        .await?;
-        let applied = store::apply_with(&pool, Change::Delete(&deleted), key.as_deref())
+        at.still_holds(|r| change.holds(r)).await?;
+        let applied = store::apply_with(&pool, change.change(), key.as_deref())
             .await
             .map(|applied| applied.registry)
             .map_err(|e| write_error(e, failed))?;
         // its files go now, before the handler goes on after `e.next()`: a collection it
         // creates with the same id keeps the files it is given
-        if let Err(err) = lock_core.storage().delete_prefix(&deleted.id).await {
+        if let Err(err) = lock_core
+            .storage()
+            .delete_prefix(&change.collection().id)
+            .await
+        {
             tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
         }
         Ok(applied)

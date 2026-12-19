@@ -29,7 +29,7 @@ mod write;
 use change_hooks::*;
 pub use import::*;
 pub use meta::*;
-use pipeline::Checkpoint;
+use pipeline::{Checkpoint, Planned};
 pub use write::*;
 
 fn not_found() -> ApiError {
