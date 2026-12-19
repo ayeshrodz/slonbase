@@ -585,6 +585,9 @@ pub async fn apply_in_with_views_pending(
     for change in &changes {
         if let Change::Create(c) | Change::Update { new: c, .. } = change {
             check_rule_json_paths(tx, c).await?;
+            if let Some(reason) = super::time_series::unsupported(tx, c).await? {
+                return Err(WriteError::Conflict(reason));
+            }
         }
     }
 

@@ -497,6 +497,10 @@ GET,HEAD,OPTIONS /api/collections/meta/scaffolds  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/meta/scaffolds  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/collections/meta/scaffolds/  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/meta/scaffolds/  role ok ok ok role ok ok ok
+GET,HEAD,OPTIONS /api/collections/meta/time-series  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/meta/time-series  role ok ok ok role ok ok ok
+GET,HEAD,OPTIONS /api/collections/meta/time-series/  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /api/collections/meta/time-series/  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/collections/posts  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /api/collections/posts  role ok ok ok role ok ok ok
 GET,HEAD,OPTIONS /api/collections/posts/  ok ok ok ok ok ok ok ok
@@ -1245,6 +1249,8 @@ GET,HEAD,OPTIONS /p/demo/api/collections/meta/oauth2-providers  ok ok ok ok ok o
 POST,PUT,PATCH,DELETE /p/demo/api/collections/meta/oauth2-providers  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/meta/scaffolds  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/meta/scaffolds  role role ok ok role role ok ok
+GET,HEAD,OPTIONS /p/demo/api/collections/meta/time-series  ok ok ok ok ok ok ok ok
+POST,PUT,PATCH,DELETE /p/demo/api/collections/meta/time-series  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/posts  ok ok ok ok ok ok ok ok
 POST,PUT,PATCH,DELETE /p/demo/api/collections/posts  role role ok ok role role ok ok
 GET,HEAD,OPTIONS /p/demo/api/collections/posts/aggregate  ok ok ok ok ok ok ok ok

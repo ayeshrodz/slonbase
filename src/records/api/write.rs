@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use super::*;
 use crate::collections::model::{Field, Storage};
+use crate::collections::time_series;
 use crate::records::oauth2_api::remove_links;
 
 /// Checks `passwordConfirm` for auth collections.
@@ -561,6 +562,9 @@ async fn allowed_record<'a>(
     let id_param = params.push(id.to_string());
     let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
     let lock = if lock {
+        time_series::unpack(client, c, ALIAS, &where_sql, &params)
+            .await
+            .map_err(db_error)?;
         format!(" FOR UPDATE OF {ALIAS}")
     } else {
         String::new()
@@ -1241,6 +1245,9 @@ pub(super) async fn delete_checked(
         // changes are ignored: the record is deleted
         model_hook(ctx, &hooks.on_record_delete, c, record, &mut Map::new()).await?;
     }
+    time_series::unpack(tx, c, ALIAS, &where_sql, &params)
+        .await
+        .map_err(db_error)?;
     tx.query_text_opt(
         &format!(
             "SELECT 1 FROM {} {ALIAS} WHERE {where_sql} FOR UPDATE OF {ALIAS}",
