@@ -415,7 +415,7 @@ pub(crate) async fn create_request(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = Ledger::default();
+            let mut effects = Ledger::with_hooks();
             let mut uploads = uploads;
             let outcome = async {
                 // (the files are stored before the write takes its connection)
@@ -544,7 +544,7 @@ pub async fn update(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = Ledger::default();
+            let mut effects = Ledger::with_hooks();
             let mut uploads = uploads;
             let outcome = async {
                 // (the files are stored before the write takes its connection)
@@ -613,7 +613,7 @@ pub async fn delete(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = Ledger::default();
+            let mut effects = Ledger::with_hooks();
             let outcome = async {
                 let mut client = pooled(ctx.core).await?;
                 let tx = transaction(&mut client).await?;

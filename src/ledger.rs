@@ -40,6 +40,9 @@ pub(crate) struct Ledger {
     changes: Vec<Change>,
     /// Writes that failed, with their errors, for the after-error hooks.
     failed: Vec<(Change, ApiError)>,
+    /// Hooks ran in the transaction, whose SQL (`$app.db()`) may have written records without
+    /// saying so: the realtime reader looks for their events as soon as it commits.
+    hooks: bool,
     /// SQL ran whose writes name no collection (`$app.db()`): every cached total is dropped
     /// once the transaction commits, before the caller is answered. (Kept through a savepoint's
     /// rollback: dropping them then only costs a count.)
@@ -91,6 +94,14 @@ pub(crate) struct LedgerMark {
 }
 
 impl Ledger {
+    /// A ledger for writes that run hooks (see [`Ledger::hooks`]).
+    pub(crate) fn with_hooks() -> Self {
+        Self {
+            hooks: true,
+            ..Self::default()
+        }
+    }
+
     /// What is held now, to go back to with [`Ledger::rewind`].
     pub(crate) fn mark(&self) -> LedgerMark {
         LedgerMark {
@@ -290,6 +301,7 @@ impl Ledger {
         self.deleted_records.extend(other.deleted_records);
         self.changes.extend(other.changes);
         self.failed.extend(other.failed);
+        self.hooks |= other.hooks;
         self.unattributed |= other.unattributed;
         self.unreported |= other.unreported;
         if let Some(other) = other.schema {
@@ -376,9 +388,11 @@ impl Ledger {
         // that is there after the commit names (made again, or put back by SQL that ran in
         // the call)
         files::remove_deleted(core, &self.deleted_records).await;
-        // SQL run in the transaction may have written records too (`$app.db()` in a hook):
-        // they're read and announced at once, not on the reader's timer
-        core.realtime.maybe_written();
+        if self.hooks {
+            // SQL run in the transaction may have written records too (`$app.db()` in a
+            // hook): they're read and announced at once, not on the reader's timer
+            core.realtime.maybe_written();
+        }
         Hooks::committed(core, self.changes);
         // writes that failed in a transaction that went on (an error caught in a migration)
         Hooks::failed(core, self.failed);

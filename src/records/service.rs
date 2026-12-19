@@ -347,7 +347,7 @@ impl Core {
     ) -> Result<Record, ApiError> {
         let c = self.collection(collection)?;
         let registry = self.registry();
-        let mut effects = Ledger::default();
+        let mut effects = Ledger::with_hooks();
         let outcome = async {
             let mut client = self.client().await?;
             let tx = client.transaction().await.map_err(db_error)?;
@@ -368,7 +368,7 @@ impl Core {
     ) -> Result<(), ApiError> {
         let c = self.collection(collection)?;
         let registry = self.registry();
-        let mut effects = Ledger::default();
+        let mut effects = Ledger::with_hooks();
         let outcome = async {
             let mut client = self.client().await?;
             let tx = client.transaction().await.map_err(db_error)?;

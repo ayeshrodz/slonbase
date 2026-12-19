@@ -108,7 +108,7 @@ impl TxHandle {
         Arc<tokio::sync::Mutex<Ledger>>,
         tokio::task::JoinHandle<()>,
     ) {
-        let effects = Arc::new(tokio::sync::Mutex::new(Ledger::default()));
+        let effects = Arc::new(tokio::sync::Mutex::new(Ledger::with_hooks()));
         let (sender, receiver) = mpsc::channel(1);
         // (the transaction's task is the caller's work: it writes under the same chain)
         let kill = Arc::new(tokio::sync::Notify::new());
