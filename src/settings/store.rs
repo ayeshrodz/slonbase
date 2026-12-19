@@ -146,18 +146,18 @@ where
     crate::cluster::send(&tx, &crate::cluster::Message::Settings)
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
-    tx.commit()
-        .await
-        .map_err(|e| ApiError::internal(e.into()))?;
+    let committed = tx.commit().await.map_err(|e| ApiError::internal(e.into()));
     drop(client);
-    committed(core, next.clone(), &before);
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.saved_settings(next.clone(), before);
+    ledger.apply(core, committed).await?;
     Ok(next)
 }
 
 /// What a change of the settings started from, as the transaction that made it read them
 /// (not the cache, which a reload may have updated meanwhile): what follows the change on the
 /// instance that committed it depends on it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Before {
     /// How many automatic backups were kept.
     kept: u32,

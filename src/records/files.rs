@@ -655,7 +655,7 @@ pub async fn write(
     for file in std::mem::take(&mut plan.new) {
         if let Some(staged) = &file.staged {
             // stored before the write took its connection, and tracked since (see
-            // `FileEffects::claim_staged`). The record's file lock is held now: a removal of the
+            // `Ledger::claim_staged`). The record's file lock is held now: a removal of the
             // record's files that ran before it was taken may have taken this one (the record was
             // deleted, and made again with the same id), and it is stored again
             if staged.fresh_id {

@@ -786,10 +786,14 @@ JSON, or multipart with the JSON in `@jsonPayload` and files named `requests.{in
 responses are `[{"status", "body"}]`, and a failure answers `400` with
 `data.requests.{index}` holding the failing request's error.
 - The record handlers' work is split into `create_in`/`update_in`/`delete_in`, which run in a
-  caller's transaction; single requests and batches use the same code. File changes are collected
-  (`FileEffects`): new files are removed if the transaction fails, replaced and deleted files once
-  it commits. Realtime events go to the outbox in the same transaction (the tables' trigger
-  writes them), so they're delivered only if the whole batch commits.
+  caller's transaction; single requests and batches use the same code. What a write did is
+  recorded in the transaction's ledger (`src/ledger.rs`): new files are removed if the transaction
+  fails, replaced and deleted files once it commits. The record API, batches, imports,
+  truncates, JavaScript transactions, SQL from hooks, the SQL console and the settings store apply
+  their ledgers the same way once their transactions end; the auth flows (OAuth2, passwords,
+  OTPs), time-series retention and the collections API still act on their writes themselves.
+  Realtime events go to the outbox in the same transaction (the tables' trigger writes them), so
+  they're delivered only if the whole batch commits.
 - `PUT .../records` is an upsert (an update when the body's `id` exists).
 - The batch's `Authorization` is used for every request (theirs are ignored), and rules apply per
   request. The whole batch is limited by `batch.timeout`; dropping the transaction rolls it back.
@@ -881,9 +885,10 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   loaded with the caller's rule first (404 otherwise, so hooks never see records the caller can't
   touch); for updates it's merged with the request body, and only keys that differ from the stored
   record are written. Batch requests run request hooks too (see "Phase 4e").
-- After-success hooks get every change of a transaction (`FileEffects.changes`, including
-  cascades and relations cleared by a delete) once it commits, from `settle`. They're local to the
-  instance that made the change, unlike realtime events, so each change runs them once.
+- After-success hooks get every change of a transaction (recorded in the ledger, including
+  cascades and relations cleared by a delete) once it commits, from `Ledger::apply`, which starts
+  them before it removes any file. They're local to the instance that made the change, unlike
+  realtime events, so each change runs them once.
 - Cron jobs are checked by the listener's 20-second tick; each matching minute is queued once per
   job in the job queue, and a worker of one instance runs it (the function registered under the
   job's id on that instance).
@@ -948,7 +953,7 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   all others, so they run inside the record and collection handlers' `next`, as PocketBase's
   record hooks (priority -99) wrap its model hooks.
 - After-error hooks: `create_in`/`update_in`/`delete_in` record a failed write (not 403/404,
-  which PocketBase rejects before its save) in `FileEffects`, and `settle` reports those, plus
+  which PocketBase rejects before its save) in the ledger, and `Ledger::apply` reports those, plus
   the writes of a transaction that failed, in a background task once it rolled back. Updates and
   deletes report the stored record (read then), with an update's data applied.
 - Collection hooks run in the collections API under the schema lock: the handlers get the full
