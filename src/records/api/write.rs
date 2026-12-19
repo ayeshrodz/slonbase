@@ -117,20 +117,6 @@ pub(crate) struct WriteContext<'a> {
     pub request: &'a RequestInfo,
 }
 
-pub(super) async fn transaction(
-    client: &mut deadpool_postgres::Client,
-) -> Result<Transaction<'_>, ApiError> {
-    let tx = client.transaction().await.map_err(db_error)?;
-    crate::origin::mark(&tx).await.map_err(db_error)?;
-    Ok(tx)
-}
-
-pub(super) async fn pooled(core: &Core) -> Result<deadpool_postgres::Client, ApiError> {
-    core.db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))
-}
 /// The request as create and update rules see it: every field of `current` the body or an
 /// upload sets stands in `@request.body` under its own name, in the form it will be stored in
 /// (as PocketBase has it). A rule about `tags` so covers `tags+` and a file sent for it, and a
@@ -335,7 +321,7 @@ async fn stored_for_staging(
     uploads: &[files::Upload],
 ) -> Option<Values> {
     ensure_allowed(c, RuleAction::Update, auth).ok()?;
-    let client = pooled(core).await.ok()?;
+    let client = crate::records::unit::pooled(core).await.ok()?;
     let stored = all_fields(c);
     allowed_record(
         &client,
@@ -1132,7 +1118,7 @@ pub(super) async fn current_for_hook(
     request: &RequestInfo,
     uploads: &[files::Upload],
 ) -> Result<Values, ApiError> {
-    let client = pooled(core).await?;
+    let client = crate::records::unit::pooled(core).await?;
     current_in(&client, c, id, action, auth, request, uploads).await
 }
 

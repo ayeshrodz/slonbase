@@ -518,6 +518,21 @@ impl Core {
         }
     }
 
+    /// [`Core::data_changed_everywhere`], of one collection's data only (records imported
+    /// with their realtime events off): the cached totals of the others stay, here and on the
+    /// other instances.
+    pub(crate) async fn data_changed_everywhere_in(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+        collection: &str,
+    ) {
+        crate::realtime::written_to(self, [collection]);
+        let message = crate::cluster::Message::CountsStaleIn(collection.to_string());
+        if let Err(err) = crate::cluster::send(client, &message).await {
+            tracing::debug!(error = %err, "failed to tell the other instances about a data change");
+        }
+    }
+
     /// [`Core::secrets_key`], to keep (in a task, say).
     pub(crate) fn secrets_key_owned(&self) -> Option<Arc<crate::secrets::SecretsKey>> {
         self.secrets_key.clone()

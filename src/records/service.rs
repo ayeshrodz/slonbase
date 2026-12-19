@@ -24,6 +24,7 @@ use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql_with_params};
 use crate::ledger::Ledger;
+use crate::records::unit::RecordWrite;
 
 pub type Record = Map<String, Value>;
 
@@ -347,17 +348,12 @@ impl Core {
     ) -> Result<Record, ApiError> {
         let c = self.collection(collection)?;
         let registry = self.registry();
-        let mut effects = Ledger::with_hooks();
-        let outcome = async {
-            let mut client = self.client().await?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            crate::origin::mark(&tx).await.map_err(db_error)?;
-            let record = save_in(self, &registry, &tx, &c, data, uploads, &mut effects).await?;
-            tx.commit().await.map_err(db_error)?;
-            Ok(record)
-        }
-        .await;
-        effects.apply(self, outcome).await
+        let (registry, c) = (&registry, &c);
+        RecordWrite::new(self)
+            .run(move |tx, effects, _| {
+                Box::pin(save_in(self, registry, tx, c, data, uploads, effects))
+            })
+            .await
     }
 
     /// Deletes a record (with its cascades and files).
@@ -368,16 +364,9 @@ impl Core {
     ) -> Result<(), ApiError> {
         let c = self.collection(collection)?;
         let registry = self.registry();
-        let mut effects = Ledger::with_hooks();
-        let outcome = async {
-            let mut client = self.client().await?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            crate::origin::mark(&tx).await.map_err(db_error)?;
-            delete_in_tx(self, &registry, &tx, &c, id, &mut effects).await?;
-            tx.commit().await.map_err(db_error)?;
-            Ok(())
-        }
-        .await;
-        effects.apply(self, outcome).await
+        let (registry, c) = (&registry, &c);
+        RecordWrite::new(self)
+            .run(move |tx, effects, _| Box::pin(delete_in_tx(self, registry, tx, c, id, effects)))
+            .await
     }
 }

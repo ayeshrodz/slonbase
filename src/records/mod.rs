@@ -16,5 +16,6 @@ pub mod service;
 pub(crate) mod spool;
 pub mod store;
 pub(crate) mod txtask;
+pub(crate) mod unit;
 pub(crate) mod upsert;
 pub mod values;

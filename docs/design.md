@@ -1225,7 +1225,9 @@ under load (`/proc` ticks per process), instruction profiles of the server (call
   join), so a busy collection doesn't drop the totals of the others. A collection's generation
   moves on every change any instance or program makes to it (the new outbox events the poller
   reads, which `changed` notifications wake it for), and at once on this instance's own
-  commits (`Hooks::committed`, auth updates). The generation of all data moves on changes that
+  commits (`Hooks::committed`, auth updates). Records imported with their events off move it
+  here at once and on the other instances by a `counts:<collection id>` notification. The
+  generation of all data moves on changes that
   don't say where: collection changes, restores and imports, SQL a hook ran in a transaction,
   and SQL the triggers don't see (the SQL console, and `TRUNCATE` from hooks), which the other
   instances hear of by a `counts` notification. They're read before counting, so a write

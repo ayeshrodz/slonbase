@@ -160,6 +160,10 @@ changes, listed in its **Upgrading** section.
   records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
   reads aren't kept. Still one transaction; the hooks get the same records, once, after the
   commit.
+- **A truncate no longer waits for its own database connection.** It kept its connection while
+  the files of the records it deleted were removed, which takes connections of its own, so on a
+  small pool (one connection, say) it stalled until the pool timeout and left the files behind.
+  It now gives its connection back first.
 - **A write that uploads files no longer holds a database connection while they transfer
   (#326).** A create or update with files, batches included, opened its transaction and took the
   record's file lock before it stored the files one by one, so slow uploads to S3 could take the
@@ -192,6 +196,10 @@ changes, listed in its **Upgrading** section.
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and
   failed in the database. It is now refused on `name`, also in an import or a migration.
+- **An import without realtime events no longer leaves other instances' totals stale (#411).**
+  Records imported with `realtime` off record no event, so the other instances kept serving
+  cached list totals of the collection without them until those expired. The importing
+  instance now tells them to drop the collection's totals.
 - **A restore makes views after the views they read (#394).** It dropped and made view
   collections in the order they were created, so a view whose query was changed to read a later
   view, or a view read by a later one, stopped the restore. Each view is now made after the

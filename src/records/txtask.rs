@@ -250,8 +250,7 @@ async fn run_transaction(
             biased;
             _ = kill.notified() => None,
             started = async {
-                let tx = client.transaction().await.map_err(|e| ApiError::internal(e.into()))?;
-                crate::origin::mark(&tx).await.map_err(|e| ApiError::internal(e.into()))?;
+                let tx = super::unit::begin(&mut client, false).await?;
                 // (the process and when this transaction started on it: behind a pooler in
                 // transaction mode the process may serve another client by the time it is ended)
                 let pid: Option<(i32, String)> = if killable {
