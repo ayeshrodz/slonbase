@@ -40,12 +40,16 @@ pub(crate) struct Ledger {
     changes: Vec<Change>,
     /// Writes that failed, with their errors, for the after-error hooks.
     failed: Vec<(Change, ApiError)>,
-    /// Hooks ran in the transaction, whose SQL (`$app.db()`) may have written records without
-    /// saying so: the realtime reader looks for their events as soon as it commits.
+    /// The transaction made record writes (through the record API, a batch, a Rust transaction
+    /// or a JavaScript one) whose hooks may have run SQL in it (`$app.db()`) that wrote records
+    /// without saying so: the realtime reader looks for their events as soon as it commits, not
+    /// on its timer. (A record-by-record truncate runs hooks but doesn't set it: it never woke
+    /// the reader.)
     hooks: bool,
     /// SQL ran whose writes name no collection (`$app.db()`): every cached total is dropped
-    /// once the transaction commits, before the caller is answered. (Kept through a savepoint's
-    /// rollback: dropping them then only costs a count.)
+    /// once the transaction commits, before the caller is answered. (A rewind to a mark keeps
+    /// it: dropping them then only costs a count. A nested call's own ledger that is dropped
+    /// when the call fails takes it along, as it takes the call's other writes.)
     unattributed: bool,
     /// Data changed in a way the realtime triggers don't see (a `TRUNCATE`): the cached totals
     /// are dropped here and on the other instances once the transaction commits.
@@ -555,6 +559,18 @@ mod tests {
         assert!(!ledger.unreported);
         assert!(ledger.written_to.is_empty());
         assert!(ledger.unattributed);
+    }
+
+    /// Only the writes that may run hooks wake the realtime reader at their commit.
+    #[test]
+    fn only_a_ledger_for_writes_with_hooks_wakes_the_reader() {
+        assert!(Ledger::with_hooks().hooks);
+        assert!(!Ledger::default().hooks);
+        let mut ledger = Ledger::default();
+        ledger.append(Ledger::default());
+        assert!(!ledger.hooks);
+        ledger.append(Ledger::with_hooks());
+        assert!(ledger.hooks);
     }
 
     /// Settings saved twice are published as the last save left them, compared with what the

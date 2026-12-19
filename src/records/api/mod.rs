@@ -807,8 +807,8 @@ pub async fn truncate(
     }
     walk.finish(&tx, &registry).await?;
     tx.commit().await.map_err(db_error)?;
-    // (what follows a delete that committed: what the rollback of one that failed undoes is
-    // nothing the after-error hooks are told of)
+    // (applied once committed only: unlike a failed record delete, a truncate that fails tells
+    // the after-error hooks nothing; and, as before, it doesn't wake the realtime reader)
     let mut ledger = Ledger::default();
     ledger.deleted_records(walk.visited);
     ledger.changed_all(&mut walk.changes);

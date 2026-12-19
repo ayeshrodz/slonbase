@@ -398,6 +398,12 @@ impl TxContext {
                     .await
                     .inspect_err(lost)
                     .map_err(db_error)?;
+                // (`f` records what it did, collections and settings included, before the
+                // savepoint is released: if the release or the rollback to it fails, the call
+                // fails and what it recorded is kept, but the transaction can't commit then (the
+                // connection is gone or the transaction ended), so it is applied only as a
+                // transaction that failed, which acts on none of it, or as one whose commit isn't
+                // known, which reads the collections and settings again from the database)
                 let result = f(tx, &mut *own.effects).await;
                 let end = if result.is_ok() {
                     format!("RELEASE SAVEPOINT {savepoint}")

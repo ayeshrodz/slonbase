@@ -788,10 +788,12 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
 - The record handlers' work is split into `create_in`/`update_in`/`delete_in`, which run in a
   caller's transaction; single requests and batches use the same code. What a write did is
   recorded in the transaction's ledger (`src/ledger.rs`): new files are removed if the transaction
-  fails, replaced and deleted files once it commits. Every write path (record API, batches,
-  imports, JavaScript transactions, SQL from hooks, the SQL console, settings) applies its ledger
-  the same way once its transaction ends. Realtime events go to the outbox in the same transaction (the tables' trigger
-  writes them), so they're delivered only if the whole batch commits.
+  fails, replaced and deleted files once it commits. The record API, batches, imports,
+  truncates, JavaScript transactions, SQL from hooks, the SQL console and the settings store apply
+  their ledgers the same way once their transactions end; the auth flows (OAuth2, passwords,
+  OTPs), time-series retention and the collections API still act on their writes themselves.
+  Realtime events go to the outbox in the same transaction (the tables' trigger writes them), so
+  they're delivered only if the whole batch commits.
 - `PUT .../records` is an upsert (an update when the body's `id` exists).
 - The batch's `Authorization` is used for every request (theirs are ignored), and rules apply per
   request. The whole batch is limited by `batch.timeout`; dropping the transaction rolls it back.
