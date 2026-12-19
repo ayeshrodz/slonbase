@@ -1,5 +1,6 @@
 //! What a write did that has to be acted on once its transaction ends: the files it stored, the
-//! files it replaced or orphaned, the record changes the hooks are told of.
+//! files it replaced or orphaned, the record changes the hooks are told of, the data changes the
+//! cached totals and the other instances are told of, the collections and settings it changed.
 //!
 //! A transaction carries one [`Ledger`]; the writes in it record what they did, and
 //! [`Ledger::apply`] acts on it for the transaction's outcome: what follows a commit once it
@@ -9,10 +10,13 @@
 
 use std::sync::Arc;
 
+use crate::collections::model::Collection;
+use crate::collections::store::{Registry, RemovedFile};
 use crate::core::Core;
 use crate::error::ApiError;
 use crate::hooks::{Change, Hooks};
 use crate::records::files;
+use crate::settings::Settings;
 
 /// What the writes of a transaction did, to act on once it ends.
 #[derive(Default)]
@@ -36,6 +40,41 @@ pub(crate) struct Ledger {
     changes: Vec<Change>,
     /// Writes that failed, with their errors, for the after-error hooks.
     failed: Vec<(Change, ApiError)>,
+    /// SQL ran whose writes name no collection (`$app.db()`): every cached total is dropped
+    /// once the transaction commits, before the caller is answered. (Kept through a savepoint's
+    /// rollback: dropping them then only costs a count.)
+    unattributed: bool,
+    /// Data changed in a way the realtime triggers don't see (a `TRUNCATE`): the cached totals
+    /// are dropped here and on the other instances once the transaction commits.
+    unreported: bool,
+    /// The collections the transaction changed.
+    schema: Option<SchemaChange>,
+    /// The settings the transaction saved.
+    settings: Option<SettingsChange>,
+}
+
+/// Collections a transaction changed: installed once it commits, and the files that went with
+/// them removed.
+struct SchemaChange {
+    /// The registry's generation the transaction's collections started from.
+    base_generation: u64,
+    /// The collections as the transaction left them.
+    registry: Arc<Registry>,
+    /// Collections deleted, whose files go.
+    deleted: Vec<Arc<Collection>>,
+    /// The files of removed file fields.
+    removed_files: Vec<RemovedFile>,
+}
+
+/// Settings a transaction saved: published once it commits.
+#[derive(Clone)]
+struct SettingsChange {
+    settings: Settings,
+    /// `backups.cron_max_keep` as stored before the transaction's first save: a lower number
+    /// prunes the automatic backups at once.
+    keep_before: Option<u32>,
+    /// Who watches for record changes may have changed: the realtime dispatcher looks again.
+    watchers: bool,
 }
 
 /// How much a [`Ledger`] held at some point (see [`Ledger::mark`]).
@@ -45,6 +84,10 @@ pub(crate) struct LedgerMark {
     written_to: usize,
     deleted_records: usize,
     changes: usize,
+    unreported: bool,
+    /// The registry, collections deleted and files removed of the schema change, if any.
+    schema: Option<(Arc<Registry>, usize, usize)>,
+    settings: Option<SettingsChange>,
 }
 
 impl Ledger {
@@ -56,6 +99,12 @@ impl Ledger {
             written_to: self.written_to.len(),
             deleted_records: self.deleted_records.len(),
             changes: self.changes.len(),
+            unreported: self.unreported,
+            schema: self
+                .schema
+                .as_ref()
+                .map(|s| (s.registry.clone(), s.deleted.len(), s.removed_files.len())),
+            settings: self.settings.clone(),
         }
     }
 
@@ -81,6 +130,17 @@ impl Ledger {
         self.written_to.truncate(mark.written_to);
         self.deleted_records.truncate(mark.deleted_records);
         self.changes.truncate(mark.changes);
+        self.unreported = mark.unreported;
+        self.schema = match (self.schema.take(), &mark.schema) {
+            (Some(mut schema), Some((registry, deleted, removed_files))) => {
+                schema.registry = registry.clone();
+                schema.deleted.truncate(*deleted);
+                schema.removed_files.truncate(*removed_files);
+                Some(schema)
+            }
+            _ => None,
+        };
+        self.settings = mark.settings.clone();
     }
 
     /// What this holds of record deletions (for tests).
@@ -153,6 +213,54 @@ impl Ledger {
         self.written_to.push(collection_id.into());
     }
 
+    /// Notes SQL that ran whose writes name no collection (see [`Ledger::unattributed`]).
+    pub(crate) fn wrote_unattributed(&mut self) {
+        self.unattributed = true;
+    }
+
+    /// Notes a change of data the realtime triggers don't see (see [`Ledger::unreported`]).
+    pub(crate) fn changed_unreported(&mut self) {
+        self.unreported = true;
+    }
+
+    /// Notes collections the transaction changed: `registry` is what they are now, from the
+    /// registry of generation `base_generation`; `deleted` and `removed_files` the collections
+    /// and the files of file fields that went.
+    pub(crate) fn changed_collections(
+        &mut self,
+        base_generation: u64,
+        registry: Arc<Registry>,
+        deleted: Vec<Arc<Collection>>,
+        removed_files: Vec<RemovedFile>,
+    ) {
+        let schema = self.schema.get_or_insert_with(|| SchemaChange {
+            base_generation,
+            registry: registry.clone(),
+            deleted: Vec::new(),
+            removed_files: Vec::new(),
+        });
+        schema.registry = registry;
+        schema.deleted.extend(deleted);
+        schema.removed_files.extend(removed_files);
+    }
+
+    /// Notes settings the transaction saved. `keep_before` is `backups.cron_max_keep` as the save
+    /// read it, `watchers` whether who watches for record changes may have changed.
+    pub(crate) fn saved_settings(
+        &mut self,
+        settings: Settings,
+        keep_before: Option<u32>,
+        watchers: bool,
+    ) {
+        let before = self.settings.take();
+        self.settings = Some(SettingsChange {
+            settings,
+            // (what the first save of the transaction read)
+            keep_before: before.as_ref().and_then(|b| b.keep_before).or(keep_before),
+            watchers: watchers || before.is_some_and(|b| b.watchers),
+        });
+    }
+
     /// Notes deleted records (collection id, record id), cascades included.
     pub(crate) fn deleted_records(&mut self, records: impl IntoIterator<Item = (String, String)>) {
         self.deleted_records.extend(records);
@@ -182,6 +290,31 @@ impl Ledger {
         self.deleted_records.extend(other.deleted_records);
         self.changes.extend(other.changes);
         self.failed.extend(other.failed);
+        self.unattributed |= other.unattributed;
+        self.unreported |= other.unreported;
+        if let Some(other) = other.schema {
+            self.changed_collections(
+                other.base_generation,
+                other.registry,
+                other.deleted,
+                other.removed_files,
+            );
+        }
+        if let Some(other) = other.settings {
+            self.saved_settings(other.settings, other.keep_before, other.watchers);
+        }
+    }
+
+    /// Acts on what was recorded for a transaction whose COMMIT was sent and never answered:
+    /// it may have committed, so no file is removed, new or old, no write is reported as
+    /// failed, and the collections and settings it changed are read again from the database.
+    pub(crate) async fn apply_unknown(self, core: &Arc<Core>) {
+        if self.schema.is_some() {
+            reload_registry(core).await;
+        }
+        if self.settings.is_some() {
+            crate::realtime::keep_reloading_settings(core);
+        }
     }
 
     /// Acts on what was recorded for the transaction's outcome, and returns it.
@@ -190,43 +323,149 @@ impl Ledger {
         core: &Arc<Core>,
         outcome: Result<T, ApiError>,
     ) -> Result<T, ApiError> {
-        match outcome {
+        self.apply_on(core, None::<&deadpool_postgres::Client>, outcome)
+            .await
+    }
+
+    /// [`Ledger::apply`], telling the other instances of a change the realtime triggers don't
+    /// see through `client` rather than a connection of the pool.
+    pub(crate) async fn apply_on<T>(
+        self,
+        core: &Arc<Core>,
+        client: Option<&impl deadpool_postgres::GenericClient>,
+        outcome: Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let value = match outcome {
             Err(err) => {
                 files::discard(core, &self.written).await;
                 files::discard(core, &self.staged).await;
                 // the failed writes, and the ones the rollback undid
                 let undone = self.changes.into_iter().map(|c| (c, err.clone()));
                 Hooks::failed(core, self.failed.into_iter().chain(undone).collect());
-                Err(err)
+                return Err(err);
             }
-            Ok(value) => {
-                // (stored for a write that didn't use them: a hook changed the record's id)
-                files::discard(core, &self.staged).await;
-                if !self.deleted_records.is_empty() {
-                    // (cascades deleted in bulk report no change)
-                    deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
-                }
-                if !self.written_to.is_empty() {
-                    crate::realtime::written_to(core, self.written_to.iter().map(String::as_str));
-                }
-                for (collection_id, record_id, names) in &self.replaced {
-                    files::remove_replaced(core, collection_id, record_id, names).await;
-                }
-                // the files of every deleted record (including cascades), except the ones a record
-                // that is there after the commit names (made again, or put back by SQL that ran in
-                // the call)
-                files::remove_deleted(core, &self.deleted_records).await;
-                // SQL run in the transaction may have written records too (`$app.db()` in a
-                // hook): they're read and announced at once, not on the reader's timer
-                core.realtime.maybe_written();
-                Hooks::committed(core, self.changes);
-                // writes that failed in a transaction that went on (an error caught in a
-                // migration)
-                Hooks::failed(core, self.failed);
-                Ok(value)
+            Ok(value) => value,
+        };
+        // The committed collections are installed before the files are removed: what is removed
+        // reads them (which files a record that was deleted and made again names, in a
+        // collection or a file field the transaction made).
+        if let Some(schema) = &self.schema {
+            // (the registry the transaction started from, with its changes: unless another one
+            // was installed since, which the committed collections are read again for)
+            if !core.set_registry_if(schema.base_generation, schema.registry.as_ref().clone()) {
+                reload_registry(core).await;
             }
         }
+        if self.unattributed {
+            // (before the caller is answered: what it wrote is counted by the next list)
+            crate::realtime::written(core);
+        }
+        // (stored for a write that didn't use them: a hook changed the record's id)
+        files::discard(core, &self.staged).await;
+        if !self.deleted_records.is_empty() {
+            // (cascades deleted in bulk report no change)
+            deleted_from(core, self.deleted_records.iter().map(|(c, _)| c.as_str()));
+        }
+        if !self.written_to.is_empty() {
+            crate::realtime::written_to(core, self.written_to.iter().map(String::as_str));
+        }
+        for (collection_id, record_id, names) in &self.replaced {
+            files::remove_replaced(core, collection_id, record_id, names).await;
+        }
+        // the files of every deleted record (including cascades), except the ones a record
+        // that is there after the commit names (made again, or put back by SQL that ran in
+        // the call)
+        files::remove_deleted(core, &self.deleted_records).await;
+        // SQL run in the transaction may have written records too (`$app.db()` in a hook):
+        // they're read and announced at once, not on the reader's timer
+        core.realtime.maybe_written();
+        Hooks::committed(core, self.changes);
+        // writes that failed in a transaction that went on (an error caught in a migration)
+        Hooks::failed(core, self.failed);
+        if let Some(change) = self.settings {
+            publish_settings(core, change);
+        }
+        if self.unreported {
+            // row changes reach the realtime triggers, a TRUNCATE doesn't: the cached totals go
+            // here, and the other instances are told (if the pool gives a connection)
+            match client {
+                Some(client) => core.data_changed_everywhere(client).await,
+                None => match core.db().get().await {
+                    Ok(client) => core.data_changed_everywhere(&client).await,
+                    Err(err) => tracing::warn!(
+                        error = %err,
+                        "failed to tell the other instances that a TRUNCATE changed data"
+                    ),
+                },
+            }
+        }
+        if let Some(schema) = self.schema {
+            for c in schema.deleted {
+                // (a collection deleted and made again with the same id in the transaction: its
+                // files are the replacement's too, and the ones of the old records stay as
+                // orphans rather than a file a committed row names being removed)
+                if schema.registry.by_id(&c.id).is_some() {
+                    continue;
+                }
+                if let Err(err) = core.storage().delete_prefix(&c.id).await {
+                    tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
+                }
+            }
+            files::remove_field_files(core, &schema.removed_files).await;
+        }
+        Ok(value)
     }
+}
+
+/// Publishes settings a transaction committed, as after a change made through the API.
+fn publish_settings(core: &Arc<Core>, change: SettingsChange) {
+    let SettingsChange {
+        settings,
+        keep_before,
+        watchers,
+    } = change;
+    // (against what the transaction read, not the cache, which a reload may have updated)
+    let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
+    // (published only if the cache doesn't already hold a newer revision: a reload that got
+    // there first has read this change or a later one; when the cache holds a newer one than
+    // a change just committed has, the settings are read again, which also notices a database
+    // that went back to an earlier state)
+    if !core.publish_and_reload(settings) {
+        crate::realtime::keep_reloading_settings(core);
+    }
+    if prune {
+        // a lower limit of automatic backups applies at once, not at the next backup (and only
+        // then: listing the backups, maybe in S3, isn't for every change of the settings)
+        let core = core.clone();
+        tokio::spawn(async move {
+            if let Err(err) = crate::backups::prune_automatic(&core).await {
+                tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
+            }
+        });
+    }
+    if watchers {
+        core.realtime.dispatch.notify_one();
+    }
+}
+
+/// Installs the collections as they are stored, once, unless another change gets there first
+/// (a few tries).
+async fn reload_registry(core: &Arc<Core>) {
+    for _ in 0..3 {
+        let generation = core.registry_generation();
+        let loaded = async {
+            let client = core.db().get().await.ok()?;
+            crate::collections::store::load_with(&client, core.secrets_key())
+                .await
+                .ok()
+        }
+        .await;
+        let Some(registry) = loaded else { break };
+        if core.set_registry_if(generation, registry) {
+            return;
+        }
+    }
+    tracing::warn!("the collections changed by a transaction couldn't be read again");
 }
 
 /// Drops the cached totals of the collections (ids) records were deleted from, and of the

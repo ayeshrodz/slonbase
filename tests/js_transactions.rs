@@ -631,6 +631,31 @@ routerAdd("POST", "/api/js/truncate", (e) => {
   e.json(200, { ok: true });
 });
 
+routerAdd("POST", "/api/js/drop-collection", (e) => {
+  $app.runInTransaction((txApp) => {
+    txApp.delete(txApp.findCollectionByNameOrId("dropped"));
+  });
+  e.json(200, { ok: true });
+});
+
+routerAdd("POST", "/api/js/truncate-outside", (e) => {
+  $app.db().newQuery("TRUNCATE notes").execute();
+  e.json(200, { ok: true });
+});
+
+// rows written by SQL, in a transaction and outside one
+routerAdd("POST", "/api/js/insert-in-transaction", (e) => {
+  $app.runInTransaction((txApp) => {
+    txApp.db().newQuery("INSERT INTO notes (id, title) VALUES ('bysql0000000001', 'a')").execute();
+  });
+  e.json(200, { ok: true });
+});
+
+routerAdd("POST", "/api/js/insert-outside", (e) => {
+  $app.db().newQuery("INSERT INTO notes (id, title) VALUES ('bysql0000000002', 'b')").execute();
+  e.json(200, { ok: true });
+});
+
 // a record saved in the transaction: its password and tokens are read there
 routerAdd("POST", "/api/js/new-user", (e) => {
   let result = {};
@@ -1376,6 +1401,121 @@ async fn a_truncate_in_a_transaction_drops_the_cached_totals() {
     let (status, res) = request(&app, "POST", "/api/js/truncate", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(total().await, 0);
+}
+
+/// Rows SQL in a hook writes, in a transaction or outside one, drop the cached totals before the
+/// hook answers, also when no event reports them (the realtime trigger of `notes` is off here,
+/// so a total that stays is one served from the cache).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_written_by_sql_in_a_hook_drop_the_cached_totals() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("ALTER TABLE slonbase.notes DISABLE TRIGGER _slonbase_realtime")
+        .await
+        .unwrap();
+    let bearer = format!("Bearer {token}");
+    let total = || async {
+        let (status, res) = request(
+            &app,
+            "GET",
+            "/api/collections/notes/records?perPage=1",
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["totalItems"].as_i64().unwrap()
+    };
+    assert_eq!(total().await, 0);
+    for (route, expected) in [("insert-in-transaction", 1), ("insert-outside", 2)] {
+        let uri = format!("/api/js/{route}");
+        let (status, res) = request(&app, "POST", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {res}");
+        assert_eq!(total().await, expected, "{route}");
+    }
+}
+
+/// The files of a collection deleted in a transaction go once it commits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_files_of_a_collection_deleted_in_a_transaction_go() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "id": "droppedcoll001",
+            "name": "dropped",
+            "fields": [{ "name": "doc", "type": "file", "maxSelect": 1 }],
+        }),
+    )
+    .await;
+    let folder = dir.path().join("storage/droppedcoll001/record00000001");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"x").unwrap();
+    let (status, res) = request(&app, "POST", "/api/js/drop-collection", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!folder.exists(), "the collection's files go with it");
+}
+
+/// Listens on the channel the instances tell each other on, and passes on what is said there.
+async fn listen(
+    url: &str,
+) -> (
+    tokio_postgres::Client,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    let (client, mut connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            if let tokio_postgres::AsyncMessage::Notification(notice) = message {
+                let _ = sender.send(notice.payload().to_string());
+            }
+        }
+    });
+    client.batch_execute("LISTEN slonbase").await.unwrap();
+    (client, receiver)
+}
+
+/// Whether `what` is said on the channel within a few seconds.
+async fn told(said: &mut tokio::sync::mpsc::UnboundedReceiver<String>, what: &str) -> bool {
+    let wait = async {
+        while let Some(payload) = said.recv().await {
+            if payload == what {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .unwrap_or(false)
+}
+
+/// A TRUNCATE run by SQL in a hook, which the realtime triggers don't see, is told to the other
+/// instances once it commits (their cached totals go), in a transaction and outside one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_truncate_by_sql_in_a_hook_is_told_to_the_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (_listening, mut said) = listen(&tdb.url).await;
+    for route in ["truncate", "truncate-outside"] {
+        let uri = format!("/api/js/{route}");
+        let (status, res) = request(&app, "POST", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {res}");
+        assert!(told(&mut said, "counts").await, "{route}");
+    }
 }
 
 /// A password and tokens are read from the record as the transaction has it.

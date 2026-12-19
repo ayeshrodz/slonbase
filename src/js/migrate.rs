@@ -53,46 +53,29 @@ pub(super) struct TxContext {
     db_wait: Option<std::time::Duration>,
 }
 
+/// What the transaction sees of the collections and settings it changed, and how it is going.
+/// (What is to be done once it ends is in its [`Ledger`].)
 struct TxState {
     /// The collections as the transaction sees them.
     registry: Arc<Registry>,
-    collections_changed: bool,
     /// The settings, once the migration saved them.
     settings: Option<Settings>,
-    /// Collections deleted, whose files go once the migration commits.
-    deleted: Vec<Arc<Collection>>,
-    /// The files of removed file fields, deleted once the migration commits.
-    removed_files: Vec<crate::collections::store::RemovedFile>,
     /// Why the transaction was ended before its function was done (a call took too long).
     failed: Option<ApiError>,
     /// The commit was cut short after COMMIT was sent: whether it took effect is not known, so
     /// the files are left as they are.
     commit_unknown: bool,
-    /// A query that ran a TRUNCATE (which the realtime triggers don't see): the cached totals
-    /// are dropped once the transaction commits.
-    truncated: bool,
-    /// A query ran (`$app.db()`): its writes name no collection until the reader here reads
-    /// their events, so every cached total is dropped once the transaction commits. (Kept
-    /// through a savepoint's rollback: dropping them then only costs a count.)
-    queried: bool,
     /// The registry generation the staged registry started from.
     base_generation: u64,
     /// The collections were compared with the stored ones under the schema lock (see
     /// `schema_unchanged`).
     schema_checked: bool,
-    /// `backups.cron_max_keep` as the first settings save of the transaction read it (stored).
-    keep_before: Option<u32>,
 }
 
 /// What a savepoint's rollback brings back of [`TxState`].
 struct StateMark {
     registry: Arc<Registry>,
-    collections_changed: bool,
     settings: Option<Settings>,
-    deleted: usize,
-    removed_files: usize,
-    truncated: bool,
-    keep_before: Option<u32>,
     /// (a check made inside a savepoint that is rolled back is undone with it: the lock it took
     /// is released by the rollback, so the check is made again)
     schema_checked: bool,
@@ -161,26 +144,15 @@ impl TxState {
     fn mark(&self) -> StateMark {
         StateMark {
             registry: self.registry.clone(),
-            collections_changed: self.collections_changed,
             settings: self.settings.clone(),
-            deleted: self.deleted.len(),
-            removed_files: self.removed_files.len(),
-            truncated: self.truncated,
-            keep_before: self.keep_before,
             schema_checked: self.schema_checked,
         }
     }
 
-    /// Forgets what a call that was rolled back staged: collections and settings it changed,
-    /// the files that would have gone with them.
+    /// Forgets what a call that was rolled back staged: the collections and settings it changed.
     fn rewind(&mut self, mark: StateMark) {
         self.registry = mark.registry;
-        self.collections_changed = mark.collections_changed;
         self.settings = mark.settings;
-        self.deleted.truncate(mark.deleted);
-        self.removed_files.truncate(mark.removed_files);
-        self.truncated = mark.truncated;
-        self.keep_before = mark.keep_before;
         self.schema_checked = mark.schema_checked;
     }
 }
@@ -275,17 +247,11 @@ impl TxContext {
             tx,
             state: Arc::new(Mutex::new(TxState {
                 registry,
-                collections_changed: false,
                 settings: None,
-                deleted: Vec::new(),
-                removed_files: Vec::new(),
                 failed: None,
                 commit_unknown: false,
-                truncated: false,
-                queried: false,
                 base_generation: generation,
                 schema_checked: false,
-                keep_before: None,
             })),
             kept: Arc::default(),
             nested: false,
@@ -542,17 +508,14 @@ impl TxContext {
         err
     }
 
-    fn collections_saved(
-        &self,
-        registry: Registry,
-        deleted: Vec<Arc<Collection>>,
-        removed_files: Vec<crate::collections::store::RemovedFile>,
-    ) {
-        let mut state = self.state.lock().expect("state lock");
-        state.registry = Arc::new(registry);
-        state.collections_changed = true;
-        state.deleted.extend(deleted);
-        state.removed_files.extend(removed_files);
+    /// The registry generation the transaction's collections started from.
+    fn base_generation(&self) -> u64 {
+        self.state.lock().expect("state lock").base_generation
+    }
+
+    /// The collections as a call of the transaction left them.
+    fn collections_saved(&self, registry: Arc<Registry>) {
+        self.state.lock().expect("state lock").registry = registry;
     }
 }
 
@@ -654,17 +617,18 @@ pub(super) fn call_in_tx(
                 )));
             }
             let truncates = sql.to_ascii_lowercase().contains("truncate");
-            let result = ctx.run(handle, move |tx, _| {
+            ctx.run(handle, move |tx, effects| {
                 Box::pin(async move {
-                    super::native::db_query_in(tx, &sql, &params, &mode, records.as_deref()).await
+                    let result =
+                        super::native::db_query_in(tx, &sql, &params, &mode, records.as_deref())
+                            .await?;
+                    effects.wrote_unattributed();
+                    if truncates {
+                        effects.changed_unreported();
+                    }
+                    Ok(result)
                 })
-            })?;
-            let mut state = ctx.state.lock().expect("state lock");
-            state.queried = true;
-            if truncates {
-                state.truncated = true;
-            }
-            Ok(result)
+            })
         })(),
         "settings" => serde_json::to_value(ctx.settings()).map_err(internal),
         "saveSettings" => (|| {
@@ -672,13 +636,16 @@ pub(super) fn call_in_tx(
             let core = ctx.core.clone();
             // (rules may name collections saved earlier in the transaction)
             let registry = ctx.registry();
-            let (settings, before) = ctx.run(handle, move |tx, _| {
-                Box::pin(async move { crate::settings::patch_in(&core, tx, &registry, body).await })
+            let settings = ctx.run(handle, move |tx, effects| {
+                Box::pin(async move {
+                    let (settings, before) =
+                        crate::settings::patch_in(&core, tx, &registry, body).await?;
+                    // (published as after a change made through the API, the watchers looked at
+                    // again whatever changed)
+                    effects.saved_settings(settings.clone(), Some(before), true);
+                    Ok(settings)
+                })
             })?;
-            {
-                let mut state = ctx.state.lock().expect("state lock");
-                state.keep_before.get_or_insert(before);
-            }
             let value = serde_json::to_value(&settings).map_err(internal)?;
             ctx.state.lock().expect("state lock").settings = Some(settings);
             Ok(value)
@@ -696,7 +663,8 @@ pub(super) fn call_in_tx(
             let registry = ctx.registry();
             let single = name == "saveCollection";
             let key = ctx.core.secrets_key_owned();
-            let imported = ctx.run(handle, move |tx, _| {
+            let generation = ctx.base_generation();
+            let (saved, registry) = ctx.run(handle, move |tx, effects| {
                 Box::pin(async move {
                     // (it may build an index on, or rewrite, a large table)
                     let bound = crate::db::lift_statement_timeout(tx)
@@ -715,11 +683,18 @@ pub(super) fn call_in_tx(
                     crate::db::restore_statement_timeout(tx, &bound)
                         .await
                         .map_err(db_error)?;
-                    Ok(imported)
+                    let saved = imported.saved.first().map(|c| collection_json(c));
+                    let registry = Arc::new(imported.registry);
+                    effects.changed_collections(
+                        generation,
+                        registry.clone(),
+                        imported.deleted,
+                        imported.removed_files,
+                    );
+                    Ok((saved, registry))
                 })
             })?;
-            let saved = imported.saved.first().map(|c| collection_json(c));
-            ctx.collections_saved(imported.registry, imported.deleted, imported.removed_files);
+            ctx.collections_saved(registry);
             Ok(saved.unwrap_or(Value::Null))
         })(),
         "deleteCollection" => (|| {
@@ -727,20 +702,28 @@ pub(super) fn call_in_tx(
             let registry = ctx.registry();
             let id = a.str(0);
             let key = ctx.core.secrets_key_owned();
-            let (registry, deleted) = ctx.run(handle, move |tx, _| {
+            let generation = ctx.base_generation();
+            let registry = ctx.run(handle, move |tx, effects| {
                 Box::pin(async move {
                     let bound = crate::db::lift_statement_timeout(tx)
                         .await
                         .map_err(db_error)?;
-                    let deleted =
+                    let (registry, deleted) =
                         crate::collections::tx::delete(tx, &registry, &id, key.as_deref()).await?;
                     crate::db::restore_statement_timeout(tx, &bound)
                         .await
                         .map_err(db_error)?;
-                    Ok(deleted)
+                    let registry = Arc::new(registry);
+                    effects.changed_collections(
+                        generation,
+                        registry.clone(),
+                        vec![deleted],
+                        Vec::new(),
+                    );
+                    Ok(registry)
                 })
             })?;
-            ctx.collections_saved(registry, vec![deleted], Vec::new());
+            ctx.collections_saved(registry);
             Ok(Value::Null)
         })(),
         _ => return None,
@@ -960,8 +943,8 @@ async fn run_one(
 /// How long [`conclude`] waits for the task of a transaction that was killed to end.
 const KILLED_TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Ends a transaction whose handles are gone: waits for its task, settles the files and, when
-/// `outcome` is a success, publishes the collections and settings it changed.
+/// Ends a transaction whose handles are gone: waits for its task, and acts on its ledger for
+/// `outcome` (the collections and settings it changed are published when it is a success).
 async fn conclude(
     core: &Arc<Core>,
     ctx: &TxContext,
@@ -1000,120 +983,14 @@ async fn conclude(
     if ctx.tx.commit_watch().lost() {
         ctx.state.lock().expect("state lock").commit_unknown = true;
     }
-    if ctx.state.lock().expect("state lock").commit_unknown {
-        // (the commit may have taken effect: no file is removed, new or old, and what the
-        // transaction changed in the collections and settings is read from the database)
-        let (collections, settings) = {
-            let state = ctx.state.lock().expect("state lock");
-            (state.collections_changed, state.settings.is_some())
-        };
-        if collections {
-            reload_registry(core).await;
-        }
-        if settings {
-            crate::realtime::keep_reloading_settings(core);
-        }
-        return outcome;
-    }
     let mut effects = std::mem::take(&mut *effects.lock().await);
     // (what the model hooks of a call kept, when the call didn't get to hand it over)
     effects.append(std::mem::take(&mut *kept_files(&ctx.kept)));
-    let committed = outcome.is_ok();
-
-    let (registry, settings, deleted, removed_files, truncated, queried, keep_before, current) = {
-        let mut state = ctx.state.lock().expect("state lock");
-        (
-            state
-                .collections_changed
-                .then(|| (state.base_generation, state.registry.clone())),
-            state.settings.take(),
-            std::mem::take(&mut state.deleted),
-            std::mem::take(&mut state.removed_files),
-            std::mem::take(&mut state.truncated),
-            std::mem::take(&mut state.queried),
-            state.keep_before.take(),
-            state.registry.clone(),
-        )
-    };
-    // The committed collections are installed before the files are settled: what is settled
-    // reads them (which files a record that was deleted and made again names, in a collection
-    // or a file field the transaction made). A transaction that didn't commit installs nothing.
-    if committed {
-        if let Some((generation, registry)) = registry {
-            // (the registry the transaction started from, with its changes: unless another one
-            // was installed since, which the committed collections are read again for)
-            if !core.set_registry_if(generation, registry.as_ref().clone()) {
-                reload_registry(core).await;
-            }
-        }
+    if ctx.state.lock().expect("state lock").commit_unknown {
+        effects.apply_unknown(core).await;
+        return outcome;
     }
-    if queried && committed {
-        // (before the call answers: what it wrote is counted by the next list)
-        crate::realtime::written(core);
-    }
-    effects.apply(core, outcome).await?;
-    if let Some(settings) = settings {
-        // (against what the transaction read, not the cache, which a reload may have updated)
-        let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
-        // (as after a change made through the API)
-        if !core.publish_and_reload(settings) {
-            crate::realtime::keep_reloading_settings(core);
-        }
-        if prune {
-            // a lower limit of automatic backups applies at once, not at the next backup
-            let core = core.clone();
-            tokio::spawn(async move {
-                if let Err(err) = crate::backups::prune_automatic(&core).await {
-                    tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
-                }
-            });
-        }
-        core.realtime.dispatch.notify_one();
-    }
-    // row changes reach the realtime triggers, a TRUNCATE doesn't
-    if truncated && committed {
-        // (the cached totals go whatever the pool does; the other instances are told if it
-        // gives a connection)
-        crate::realtime::written(core);
-        match core.db().get().await {
-            Ok(client) => core.data_changed_everywhere(&client).await,
-            Err(err) => tracing::warn!(
-                error = %err,
-                "failed to tell the other instances that a TRUNCATE changed data"
-            ),
-        }
-    }
-    for c in deleted {
-        // (a collection deleted and made again with the same id in the transaction: its files
-        // are the replacement's too, and the ones of the old records stay as orphans rather
-        // than a file a committed row names being removed)
-        if current.by_id(&c.id).is_some() {
-            continue;
-        }
-        if let Err(err) = core.storage().delete_prefix(&c.id).await {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
-        }
-    }
-    crate::records::files::remove_field_files(core, &removed_files).await;
-    Ok(())
-}
-
-/// Installs the collections as they are stored, once, unless another change gets there first
-/// (a few tries).
-async fn reload_registry(core: &Arc<Core>) {
-    for _ in 0..3 {
-        let generation = core.registry_generation();
-        let loaded = async {
-            let client = core.db().get().await.ok()?;
-            store::load_with(&client, core.secrets_key()).await.ok()
-        }
-        .await;
-        let Some(registry) = loaded else { break };
-        if core.set_registry_if(generation, registry) {
-            return;
-        }
-    }
-    tracing::warn!("the collections changed by a transaction couldn't be read again");
+    effects.apply(core, outcome).await
 }
 
 /// The transaction of a `$app.runInTransaction` call in a hook, until it ends.
