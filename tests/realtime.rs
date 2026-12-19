@@ -2646,6 +2646,15 @@ async fn delivery_round_trips_dont_grow_with_subscribers() {
         .into_iter()
         .filter(|s| s.contains("slonbase.\"users\"") || s.contains(" FROM (SELECT "))
         .collect();
+    // each kind was seen (a relay that missed the statements would count none)
+    let count = |what: &str| delivery.iter().filter(|s| s.contains(what)).count();
+    let accounts = count("= ANY($1::text[])");
+    let checks = count(" FROM (SELECT ");
+    let expands = delivery.len() - accounts - checks;
+    assert!(
+        accounts >= EVENTS && checks >= EVENTS && expands >= EVENTS,
+        "{accounts} account reads, {checks} access checks, {expands} expands: {delivery:#?}"
+    );
     // per event: the accounts (one auth collection), the access checks (one chunk) and the
     // guests' shared `expand` (it was one per subscriber)
     let bound = EVENTS * 3 + 4;
