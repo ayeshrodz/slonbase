@@ -358,21 +358,57 @@ async fn commit(
         done = tx.commit() => done,
     };
     Some(done.map_err(|e| {
-        if e.as_db_error().is_some() {
-            // (the server answered: it refused the commit, which rolled back)
-            return ApiError::internal(e.into());
+        let (err, lost) = commit_error(e);
+        if lost {
+            progress.commit_lost.store(true, SeqCst);
         }
-        // no answer from the server: the connection failed after COMMIT may have been sent
-        progress.commit_lost.store(true, SeqCst);
-        // (said as it is: the caller is told that the outcome is not known)
-        ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "The connection failed while the transaction was being committed, and whether \
-                 it was committed is not known ({e})."
-            ),
-        )
+        err
     }))
+}
+
+/// The error of a COMMIT that failed, and whether its outcome is not known: the server refused
+/// it (and rolled back) when it answered with an ordinary error; otherwise the connection failed
+/// after COMMIT may have been sent, or the answer says that the session or the server went away
+/// (see [`session_ended`]), and the transaction may have committed.
+pub(crate) fn commit_error(e: tokio_postgres::Error) -> (ApiError, bool) {
+    if let Some(db) = e.as_db_error()
+        && !session_ended(db.code(), db.severity(), db.parsed_severity())
+    {
+        return (ApiError::internal(e.into()), false);
+    }
+    // (said as it is: the caller is told that the outcome is not known)
+    let err = ApiError::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        format!(
+            "The connection failed while the transaction was being committed, and whether \
+             it was committed is not known ({e})."
+        ),
+    );
+    (err, true)
+}
+
+/// Whether an error the server (or a pooler in front of it) sent says that the session ended,
+/// which is not an answer to COMMIT: the transaction may have committed before it. That is a
+/// connection exception (class 08, such as the 08P01 a pooler sends when it loses its backend),
+/// the shutdown of the server (57P01 admin shutdown, 57P02 crash shutdown, 57P03 not accepting
+/// connections), or any error of severity FATAL or PANIC, which end the session. An error the
+/// server answers COMMIT with while the session goes on (a deferred constraint, a failed
+/// serialization) is a refusal, and the transaction was rolled back.
+/// The severity is taken from the nonlocalized field (`parsed`) when the server sent it, as the
+/// text in `severity` is translated (`lc_messages`); the text is read only when it is missing
+/// (before PostgreSQL 9.6).
+fn session_ended(
+    code: &tokio_postgres::error::SqlState,
+    severity: &str,
+    parsed: Option<tokio_postgres::error::Severity>,
+) -> bool {
+    use tokio_postgres::error::Severity;
+    let fatal = match parsed {
+        Some(parsed) => matches!(parsed, Severity::Fatal | Severity::Panic),
+        None => matches!(severity, "FATAL" | "PANIC"),
+    };
+    let code = code.code();
+    code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03") || fatal
 }
 
 /// Has the server end the process of a connection whose transaction was killed, from another
@@ -511,6 +547,61 @@ async fn fail_all(
             let _ = reply.send(Err(ApiError::internal(anyhow::anyhow!(
                 "the transaction couldn't start"
             ))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_ended;
+    use tokio_postgres::error::{Severity, SqlState};
+
+    #[test]
+    fn an_error_that_ends_the_session_leaves_the_outcome_of_a_commit_unknown() {
+        for (code, severity) in [
+            // (a pooler that lost its backend)
+            ("08P01", "FATAL"),
+            ("08006", "ERROR"),
+            ("08003", "ERROR"),
+            ("57P01", "FATAL"),
+            ("57P02", "FATAL"),
+            ("57P03", "FATAL"),
+            // (any fatal error ends the session; the text is read when the server sent no
+            // nonlocalized severity)
+            ("XX000", "FATAL"),
+            ("XX000", "PANIC"),
+        ] {
+            assert!(
+                session_ended(&SqlState::from_code(code), severity, None),
+                "{code} {severity}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_nonlocalized_severity_decides_when_the_text_is_translated() {
+        let code = SqlState::from_code("XX000");
+        // (a message in another language: the text names no severity this knows)
+        assert!(session_ended(&code, "FATALE", Some(Severity::Fatal)));
+        assert!(session_ended(&code, "PÂNICO", Some(Severity::Panic)));
+        assert!(!session_ended(&code, "FEHLER", Some(Severity::Error)));
+        // (it is what the server says that counts, not the text)
+        assert!(!session_ended(&code, "FATAL", Some(Severity::Error)));
+    }
+
+    #[test]
+    fn a_refusal_of_a_commit_is_a_known_failure() {
+        for code in [
+            "23505", "23503", "40001", "40P01", "57014", "53100", "P0001",
+        ] {
+            assert!(
+                !session_ended(&SqlState::from_code(code), "ERROR", Some(Severity::Error)),
+                "{code}"
+            );
+            assert!(
+                !session_ended(&SqlState::from_code(code), "ERROR", None),
+                "{code}"
+            );
         }
     }
 }

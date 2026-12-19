@@ -2123,32 +2123,6 @@ async fn an_async_function_in_run_in_transaction_is_refused_and_rolled_back() {
     assert!(!kept.contains(&"promise-1".to_string()), "{kept:?}");
 }
 
-/// Waits until PostgreSQL shows `count` statements with `text` active (a bound of a few seconds).
-async fn until_active(url: &str, text: &str, count: i64) {
-    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    let mut seen = 0i64;
-    for _ in 0..400 {
-        seen = client
-            .query_one(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND state = 'active'
-                   AND query LIKE $1 AND pid <> pg_backend_pid()",
-                &[&format!("%{text}%")],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if seen == count {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    panic!("{seen} of {count} statements with {text} became active");
-}
-
 /// The connection of a transaction that timed out is out of the pool when the callback catches
 /// the error, even while the server is slow to end its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2390,17 +2364,6 @@ async fn a_commit_waiting_for_a_lock_ends_with_the_time_limit() {
     assert_eq!(waiting, 1, "{message}");
 }
 
-/// `url` with the host and port of its authority (after any credentials, before the path and
-/// the options) replaced by `address`; nothing else in it is touched. A port left out is the
-/// default one.
-fn url_through(url: &str, address: std::net::SocketAddr) -> String {
-    let (scheme, rest) = url.split_once("://").expect("a url with a scheme");
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    let credentials = authority.rfind('@').map_or("", |at| &authority[..=at]);
-    format!("{scheme}://{credentials}{address}{tail}")
-}
-
 #[test]
 fn the_relay_url_replaces_only_the_host_and_port() {
     let address: std::net::SocketAddr = "127.0.0.1:6000".parse().unwrap();
@@ -2414,44 +2377,16 @@ fn the_relay_url_replaces_only_the_host_and_port() {
             "postgres://u:p@127.0.0.1:6000/db?host=localhost:5432&sslmode=disable",
         ),
         ("postgres://localhost", "postgres://127.0.0.1:6000"),
+        (
+            "postgres://u:p@localhost:5432/db?hostaddr=10.0.0.5&sslmode=disable",
+            "postgres://u:p@127.0.0.1:6000/db?sslmode=disable",
+        ),
+        (
+            "postgres://u:p@localhost/db?HostAddr=10.0.0.5",
+            "postgres://u:p@127.0.0.1:6000/db",
+        ),
     ] {
         assert_eq!(url_through(url, address), expected);
-    }
-}
-
-/// A TCP relay to the database that can drop every connection it holds, as a network failure
-/// would: no answer reaches the server's client, which doesn't know what the server did.
-struct CutRelay {
-    address: std::net::SocketAddr,
-    cut: std::sync::Arc<tokio::sync::Notify>,
-}
-
-impl CutRelay {
-    async fn start(to: std::net::SocketAddr) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let cut = std::sync::Arc::new(tokio::sync::Notify::new());
-        let signal = cut.clone();
-        tokio::spawn(async move {
-            while let Ok((mut from, _)) = listener.accept().await {
-                let cut = signal.clone();
-                tokio::spawn(async move {
-                    let Ok(mut onward) = tokio::net::TcpStream::connect(to).await else {
-                        return;
-                    };
-                    let cut = cut.notified();
-                    tokio::select! {
-                        _ = cut => {}
-                        _ = tokio::io::copy_bidirectional(&mut from, &mut onward) => {}
-                    }
-                });
-            }
-        });
-        CutRelay { address, cut }
-    }
-
-    fn cut(&self) {
-        self.cut.notify_waiters();
     }
 }
 
@@ -2462,29 +2397,7 @@ async fn a_commit_whose_answer_is_lost_keeps_the_files() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let config: tokio_postgres::Config = tdb.url.parse().unwrap();
-    let port = config.get_ports()[0];
-    // (the host as the url names it: an address, or a name such as localhost)
-    let host = match &config.get_hosts()[0] {
-        tokio_postgres::config::Host::Tcp(host) => host.clone(),
-        other => panic!("a TCP host is needed: {other:?}"),
-    };
-    // (the first address the server answers on: a name may resolve to several, such as ::1 and
-    // 127.0.0.1, and the server listen on one of them only)
-    let mut target = None;
-    for address in tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .unwrap()
-    {
-        if tokio::net::TcpStream::connect(address).await.is_ok() {
-            target = Some(address);
-            break;
-        }
-    }
-    let target = target.expect("no address of the database host answers");
-    let relay = CutRelay::start(target).await;
-    let through = tdb.through(url_through(&tdb.url, relay.address));
-    assert_ne!(through.url, tdb.url);
+    let (relay, through) = relay_to(&tdb).await;
     let (app, _token, dir, _hooks) = round2_app(&through, 0).await;
     let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
         .await
