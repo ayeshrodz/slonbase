@@ -28,6 +28,8 @@ struct FakeS3 {
     puts: Arc<AtomicUsize>,
     /// Held uploads wait for a permit when set.
     gate: Arc<std::sync::Mutex<Option<Arc<Semaphore>>>>,
+    /// Uploads fail when set.
+    failing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FakeS3 {
@@ -85,6 +87,10 @@ async fn serve(State(s3): State<FakeS3>, request: Request) -> Response {
         .query()
         .is_some_and(|q| q.contains("list-type"));
     match *request.method() {
+        Method::PUT if s3.failing.load(Ordering::SeqCst) => {
+            s3.puts.fetch_add(1, Ordering::SeqCst);
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
         Method::PUT => {
             s3.puts.fetch_add(1, Ordering::SeqCst);
             let data = axum::body::to_bytes(request.into_body(), usize::MAX)
@@ -376,13 +382,9 @@ async fn a_failed_batch_removes_the_files_stored_for_requests_it_did_not_reach()
     s.tdb.drop_db().await;
 }
 
-/// A file stored before its write in a storage the settings replace meanwhile is stored by the
-/// write in the new one, and removed from the old one.
-#[tokio::test]
-async fn a_storage_replaced_during_the_upload_gets_the_file() {
-    let Some(s) = setup(4, Default::default()).await else {
-        return;
-    };
+/// Holds a create's upload, applies `settings` while it is held, lets it go, and returns the
+/// record and the path of its file in storage.
+async fn create_while_settings_change(s: &Setup, settings: Value) -> (Value, String) {
     let gate = s.s3.hold();
     let write = s.send(
         "POST",
@@ -392,28 +394,79 @@ async fn a_storage_replaced_during_the_upload_gets_the_file() {
         vec![("file", "a.txt", b"some text".to_vec())],
     );
     assert!(s.s3.arrived(1).await, "the upload never started");
-    let (status, body) = s
-        .json(
-            "PATCH",
-            "/api/settings",
-            &s.token,
-            json!({ "s3": { "enabled": false } }),
-        )
-        .await;
+    let (status, body) = s.json("PATCH", "/api/settings", &s.token, settings).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     gate.add_permits(1000);
     let (status, body) = write.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
-    let uri = format!(
-        "/api/files/{}/{}/{}",
+    let path = format!(
+        "{}/{}/{}",
         body["collectionId"].as_str().unwrap(),
         body["id"].as_str().unwrap(),
         body["file"].as_str().unwrap()
     );
-    let (status, _, served) = raw_request(&s.app, "GET", &uri, &[], vec![]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(served, b"some text");
+    (body, path)
+}
+
+/// The file at `path`, as the API serves it.
+async fn served(s: &Setup, path: &str) -> (StatusCode, Vec<u8>) {
+    let (status, _, served) =
+        raw_request(&s.app, "GET", &format!("/api/files/{path}"), &[], vec![]).await;
+    (status, served)
+}
+
+/// A file stored before its write in a storage the settings replace meanwhile is stored by the
+/// write in the new one, and removed from the old one.
+#[tokio::test]
+async fn a_storage_replaced_during_the_upload_gets_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let (_, path) = create_while_settings_change(&s, json!({ "s3": { "enabled": false } })).await;
+    assert_eq!(
+        served(&s, &path).await,
+        (StatusCode::OK, b"some text".to_vec())
+    );
     assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
+    s.tdb.drop_db().await;
+}
+
+/// Settings that make a new storage for the same bucket (downloads now presigned) while a file is
+/// stored before its write keep it: the write takes it as it is.
+#[tokio::test]
+async fn a_storage_remade_for_the_same_bucket_keeps_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let settings = json!({ "s3": { "presignedDownloads": true } });
+    let (_, path) = create_while_settings_change(&s, settings).await;
+    assert_eq!(
+        s.s3.keys(),
+        std::slice::from_ref(&path),
+        "the file the record names is gone"
+    );
+    assert_eq!(s.s3.puts(), 1, "the file was uploaded again");
+    s.tdb.drop_db().await;
+}
+
+/// So do new credentials for the same bucket.
+#[tokio::test]
+async fn new_credentials_for_the_same_bucket_keep_the_file() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let settings = json!({ "s3": { "accessKey": "other-key", "secret": "other-secret" } });
+    let (_, path) = create_while_settings_change(&s, settings).await;
+    assert_eq!(
+        s.s3.keys(),
+        std::slice::from_ref(&path),
+        "the file the record names is gone"
+    );
+    assert_eq!(
+        served(&s, &path).await,
+        (StatusCode::OK, b"some text".to_vec())
+    );
+    assert_eq!(s.s3.puts(), 1, "the file was uploaded again");
     s.tdb.drop_db().await;
 }
 
@@ -526,5 +579,119 @@ async fn a_batch_whose_uploads_outlast_its_time_limit_fails() {
     let (status, list) = s.json("GET", DOCS, &s.token, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["totalItems"], 0, "{list}");
+    s.tdb.drop_db().await;
+}
+
+/// A write whose files can't be stored before it fails as a write does: its after-error hooks
+/// are told.
+#[tokio::test]
+async fn a_write_whose_files_cant_be_stored_tells_the_after_error_hooks() {
+    let told = Arc::new(AtomicUsize::new(0));
+    let mut ext = slonbase::Extensions::default();
+    let counter = told.clone();
+    ext.hooks
+        .on_record_after_create_error
+        .add(&["docs"], move |e, next| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                next.run(e).await
+            }
+        });
+    let Some(s) = setup(4, ext).await else {
+        return;
+    };
+    s.s3.failing.store(true, Ordering::SeqCst);
+    let fields = vec![("title", "t".to_string())];
+    let file = vec![("file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s
+        .send("POST", DOCS.into(), &s.token, fields, file)
+        .await
+        .unwrap();
+    assert!(status.is_server_error(), "{status}: {body}");
+    for _ in 0..500 {
+        if told.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        1,
+        "the after-error hooks weren't told"
+    );
+    s.tdb.drop_db().await;
+}
+
+/// A request dropped while its write waits for a connection (a hook gave up on it) removes the
+/// files it stored before.
+#[tokio::test]
+async fn a_write_dropped_before_its_transaction_removes_its_files() {
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_create_request
+        .add(&["docs"], |e, next| async move {
+            match tokio::time::timeout(Duration::from_millis(500), next.run(e)).await {
+                Ok(result) => result,
+                Err(_) => Err(slonbase::error::ApiError::bad_request("Gave up.")),
+            }
+        });
+    let Some(s) = setup(4, ext).await else {
+        return;
+    };
+    // every connection taken: the write waits for one once its file is stored
+    let pool = s.app.core().unwrap().pool.clone();
+    let mut held = Vec::new();
+    for _ in 0..pool.status().max_size {
+        held.push(pool.get().await.unwrap());
+    }
+    let fields = vec![("title", "t".to_string())];
+    let file = vec![("file", "a.txt", b"some text".to_vec())];
+    // (nobody signed in: no account to read, which would wait for a connection too)
+    let (status, body) = s.send("POST", DOCS.into(), "", fields, file).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(s.s3.puts(), 1, "the file wasn't stored before the write");
+    for _ in 0..500 {
+        if s.s3.keys().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(s.s3.keys().is_empty(), "left behind: {:?}", s.s3.keys());
+    drop(held);
+    s.tdb.drop_db().await;
+}
+
+/// A batch's create with a generated id (`id:autogenerate`) writes the id its file was stored
+/// for: the file isn't stored again inside the transaction.
+#[tokio::test]
+async fn a_batch_create_with_a_generated_id_stores_its_file_once() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let payload = json!({ "requests": [
+        { "method": "POST", "url": "/api/collections/docs/records",
+          "body": { "title": "new", "id:autogenerate": "" } },
+    ]});
+    let fields = vec![("@jsonPayload", payload.to_string())];
+    let files = vec![("requests.0.file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s
+        .send("POST", "/api/batch".into(), &s.token, fields, files)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = &body[0]["body"];
+    let path = format!(
+        "{}/{}/{}",
+        record["collectionId"].as_str().unwrap(),
+        record["id"].as_str().unwrap(),
+        record["file"].as_str().unwrap()
+    );
+    assert_eq!(s.s3.keys(), std::slice::from_ref(&path));
+    assert_eq!(
+        s.s3.puts(),
+        1,
+        "the file was stored again inside the transaction"
+    );
     s.tdb.drop_db().await;
 }

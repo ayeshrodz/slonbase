@@ -418,11 +418,10 @@ pub(crate) async fn create_request(
             let mut effects = Ledger::with_hooks();
             let mut uploads = uploads;
             let outcome = async {
-                // (the files are stored before the write takes its connection)
+                // (the files are stored before the write takes its connection, and removed if
+                // the request is dropped before its transaction has begun)
                 let staged =
-                    stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create)
-                        .await?;
-                effects.stage(staged.hand_over());
+                    stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create).await;
                 let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
                 let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
@@ -433,10 +432,12 @@ pub(crate) async fn create_request(
                 {
                     // one statement (after any reads): BEGIN and COMMIT would only add round
                     // trips
+                    effects.stage(staged.hand_over());
                     return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
                         .await;
                 }
                 let tx = transaction(&mut client).await?;
+                effects.stage(staged.hand_over());
                 let record =
                     create_in(&ctx, &tx, &e.collection, body, uploads, &mut effects).await?;
                 tx.commit().await.map_err(db_error)?;
@@ -547,7 +548,8 @@ pub async fn update(
             let mut effects = Ledger::with_hooks();
             let mut uploads = uploads;
             let outcome = async {
-                // (the files are stored before the write takes its connection)
+                // (the files are stored before the write takes its connection, and removed if
+                // the request is dropped before its transaction has begun)
                 let staged = stage_uploads(
                     &ctx,
                     &e.collection,
@@ -555,12 +557,12 @@ pub async fn update(
                     &mut uploads,
                     Staging::Update(&id),
                 )
-                .await?;
-                effects.stage(staged.hand_over());
+                .await;
                 let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
                 let _turn = password_turn(ctx.core, turn).await;
                 let mut client = pooled(ctx.core).await?;
                 let tx = transaction(&mut client).await?;
+                effects.stage(staged.hand_over());
                 let record =
                     update_in(&ctx, &tx, &e.collection, &id, body, uploads, &mut effects).await?;
                 tx.commit().await.map_err(db_error)?;

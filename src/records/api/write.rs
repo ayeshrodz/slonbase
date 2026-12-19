@@ -197,16 +197,36 @@ pub(crate) enum Staging<'a> {
 /// Stores the files sent with a write before the write takes a connection, so that no pooled
 /// connection, transaction or lock is held while they are transferred (see [`plan_staging`]).
 /// It returns the files stored, to be handed over to the write's [`Ledger`], which removes
-/// them if it fails or doesn't use them.
+/// them if it fails or doesn't use them. When they can't be stored, none is: the write stores
+/// them itself, and fails as a write does, its after-error hooks told.
 pub(crate) async fn stage_uploads(
     ctx: &WriteContext<'_>,
     c: &Collection,
     body: &Map<String, Value>,
     uploads: &mut [files::Upload],
     target: Staging<'_>,
-) -> Result<files::HeldFiles, ApiError> {
+) -> files::HeldFiles {
     let plan = plan_staging(ctx, c, body, uploads, target).await;
-    files::store_staged(&ctx.core.storage(), plan).await
+    store_or_unmark(ctx.core, plan, uploads.iter_mut()).await
+}
+
+/// Stores the files of `plan` (see [`files::store_staged`]); when that fails, takes the marks off
+/// `uploads`, so that their writes store them (and report the failure as theirs).
+pub(crate) async fn store_or_unmark<'u>(
+    core: &Core,
+    plan: files::FilePlan,
+    uploads: impl Iterator<Item = &'u mut files::Upload>,
+) -> files::HeldFiles {
+    match files::store_staged(&core.storage(), plan).await {
+        Ok(held) => held,
+        Err(err) => {
+            tracing::warn!(error = ?err.details, "failed to store files before their write");
+            for upload in uploads {
+                upload.staged = None;
+            }
+            files::HeldFiles::default()
+        }
+    }
 }
 
 /// The files of a write to store before it takes a connection, with the uploads marked with the

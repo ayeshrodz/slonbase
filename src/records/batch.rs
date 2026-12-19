@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::txtask::TxHandle;
 
 use super::api::{Staging, WriteContext, create_in, delete_in, plan_staging, update_in};
-use super::files::{self, FilePlan, RecordBody, Upload};
+use super::files::{FilePlan, RecordBody, Upload};
 use super::upsert::ConflictKey;
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -60,6 +60,9 @@ pub(super) struct SubRequest {
     pub(super) uploads: Vec<Upload>,
     /// `batch` for a batch's requests, `default` for an upsert on its own.
     pub(super) context: RequestContext,
+    /// Whether the time-series rules refuse the id the body chooses, when it was asked before
+    /// the body's generated values were made (see [`plan_request`]).
+    pub(super) chosen_id: Option<Result<(), ApiError>>,
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -180,6 +183,7 @@ fn parse(
         body,
         uploads: own_uploads,
         context: RequestContext::Batch,
+        chosen_id: None,
     })
 }
 
@@ -439,15 +443,15 @@ pub(super) async fn transact(
                     .new,
             );
         }
-        files::store_staged(&core.storage(), plan).await
+        let uploads = requests.iter_mut().flat_map(|r| r.uploads.iter_mut());
+        super::api::store_or_unmark(core, plan, uploads).await
     };
     let staged = match timeout {
         None => staging.await,
         Some(timeout) => tokio::time::timeout(timeout, staging)
             .await
-            .unwrap_or_else(|_| Err(too_long())),
-    }
-    .map_err(|e| Box::new((None, e)))?;
+            .map_err(|_| Box::new((None, too_long())))?,
+    };
     let timeout = timeout.map(|t| t.saturating_sub(staging_started.elapsed()));
 
     // (before the transaction takes its connection; the request hooks run inside it, for an
@@ -465,7 +469,6 @@ pub(super) async fn transact(
     let turn = super::api::password_turn(core, may_set_password).await;
 
     let (tx, effects, worker) = TxHandle::start(core);
-    effects.lock().await.stage(staged.hand_over());
 
     // a batch that deletes superusers takes the owners lock before anything else it does, so
     // it never holds a row another change to the owners waits for while it waits for the
@@ -480,6 +483,10 @@ pub(super) async fn transact(
     } else {
         Ok(())
     };
+
+    // (the staged files are the transaction's from here; until now, a batch that is dropped
+    // removes them)
+    effects.lock().await.stage(staged.hand_over());
 
     let outcome = match locked {
         Err(e) => Err(Box::new((None, e))),
@@ -567,6 +574,11 @@ async fn plan_request(
         _ => return FilePlan::default(),
     };
     let c = &request.collection;
+    // the generated values (`id:autogenerate`, say) are made here, for the write too, so that
+    // the id the files are stored for is the one it writes; whether the chosen id is refused is
+    // asked of the body as it was sent, as `run_request` does
+    request.chosen_id = Some(super::api::refuse_chosen_id(c, &request.body));
+    crate::records::values::resolve_autogenerate(c, &mut request.body);
     let mut body = request.body.clone();
     if !auth.is_superuser() {
         // (the request's own uploads: run_request leaves the others as they are)
@@ -575,7 +587,6 @@ async fn plan_request(
     if from_form {
         form_values(c, &mut body);
     }
-    crate::records::values::resolve_autogenerate(c, &mut body);
     let mut info = super::api::request_info(
         &request.method,
         &request.query,
@@ -625,6 +636,7 @@ async fn run_request(
         mut body,
         mut uploads,
         context,
+        chosen_id,
     } = request;
     if !auth.is_superuser() {
         crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
@@ -634,7 +646,7 @@ async fn run_request(
         form_values(&c, &mut body);
     }
     // (asked before an id is generated; an upsert may still turn out to update that record)
-    let chosen_id = super::api::refuse_chosen_id(&c, &body);
+    let chosen_id = chosen_id.unwrap_or_else(|| super::api::refuse_chosen_id(&c, &body));
     crate::records::values::resolve_autogenerate(&c, &mut body);
     // the record an upsert's `onConflict` fields match keeps its id: the body's `id` is set
     // aside, so the update's rules and hooks don't see it, and put back for a create

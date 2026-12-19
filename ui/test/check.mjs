@@ -255,6 +255,81 @@ for (const theme of ["light", "dark"]) {
     } catch (err) {
       failures.push(`realtime topics: ${String(err).split("\n")[0]}`);
     }
+    // the same for the rate-limit rules (after the ones there are: ours are "first", a blank
+    // label and "next")
+    try {
+      const card = page.locator(".card", { hasText: "Requests per IP, per rule" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      const label = (n) => page.getByLabel(`Rule ${n}: label`);
+      const invalid = (n) => label(n).evaluate((el) => el.classList.contains("invalid"));
+      const count = await card.getByLabel(/^Rule \d+: label$/).count();
+      for (const name of ["first", "", "next"]) {
+        await card.getByRole("button", { name: "Add rule" }).click();
+        await card.getByLabel(/^Rule \d+: label$/).last().fill(name);
+      }
+      await save.click();
+      await label(count + 2).and(page.locator(".invalid")).waitFor({ timeout: 10000 });
+      await card.locator(".row", { has: label(count + 1) }).getByRole("button", { name: "Remove" }).click();
+      if (!(await invalid(count + 1))) failures.push("rate limits: the blank label's error went when the rule before it was removed");
+      if (await invalid(count + 2)) failures.push("rate limits: removing a rule moved another's error onto the rule after it");
+      await page.getByRole("button", { name: "Discard" }).click();
+    } catch (err) {
+      failures.push(`rate limits: ${String(err).split("\n")[0]}`);
+    }
+    // and for the login screen's links (at most three: these are "first", a blank label and
+    // "next", after removing any there are)
+    try {
+      await page.goto(`${base}/_/#/settings/login`);
+      await page.waitForLoadState("networkidle");
+      const card = page.locator(".card", { hasText: "Up to three, under the form" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      const rows = card.locator(".row.top");
+      const failed = (n) => rows.nth(n - 1).locator(".error").count();
+      while (await rows.count()) await rows.first().getByRole("button", { name: "Remove the link" }).click();
+      for (const name of ["first", "", "next"]) {
+        await card.getByRole("button", { name: "Add a link" }).click();
+        const row = rows.last();
+        await row.locator("input").first().fill(name);
+        await row.locator("input").nth(1).fill("https://example.com");
+      }
+      await save.click();
+      await rows.nth(1).locator(".error").waitFor({ timeout: 10000 });
+      await rows.first().getByRole("button", { name: "Remove the link" }).click();
+      if (!(await failed(1))) failures.push("login links: the blank label's error went when the link before it was removed");
+      if (await failed(2)) failures.push("login links: removing a link moved another's error onto the link after it");
+      await page.getByRole("button", { name: "Discard" }).click();
+    } catch (err) {
+      failures.push(`login links: ${String(err).split("\n")[0]}`);
+    }
+    // an automation's step errors stay with their steps when one before them is removed or
+    // they are moved (the check as it is made is held back, so it can't put them right)
+    const held = [];
+    try {
+      await page.goto(`${base}/_/#/automations`);
+      await page.waitForLoadState("networkidle");
+      await page.getByRole("button", { name: "New automation" }).click();
+      await page.waitForSelector(".sheet-body");
+      const cards = page.locator(".step-card");
+      for (let i = 0; i < 3; i++) {
+        await page.getByRole("button", { name: "Continue only if" }).click();
+        await cards.nth(i).getByLabel("Expression").fill("true");
+      }
+      const nameOf = (n) => cards.nth(n - 1).locator(".field", { has: page.locator(".label", { hasText: /^Called$/ }) });
+      await nameOf(2).locator("input").fill("Not a name");
+      await nameOf(2).locator(".error").waitFor({ timeout: 10000 });
+      await page.route("**/api/cron-preview", (route) => held.push(route));
+      await cards.nth(0).getByRole("button", { name: "Remove step" }).click();
+      if (!(await nameOf(1).locator(".error").count())) failures.push("automation steps: the bad name's error went when the step before it was removed");
+      if (await nameOf(2).locator(".error").count()) failures.push("automation steps: removing a step moved another's error onto the step after it");
+      await cards.nth(0).getByRole("button", { name: "Move down" }).click();
+      if (!(await nameOf(2).locator(".error").count()) || (await nameOf(1).locator(".error").count())) failures.push("automation steps: moving a step left its error where it was");
+    } catch (err) {
+      failures.push(`automation steps: ${String(err).split("\n")[0]}`);
+    } finally {
+      await page.keyboard.press("Escape");
+      await page.unroute("**/api/cron-preview");
+      for (const route of held) await route.abort().catch(() => {});
+    }
   }
   await context.close();
 }

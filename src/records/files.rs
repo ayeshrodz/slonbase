@@ -899,12 +899,10 @@ async fn remove_deleted_one(
             );
         }
     }
-    if keep.is_empty() {
-        storage.delete_prefix(&prefix).await?;
-    } else {
-        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
-        storage.delete_prefix_except(&prefix, &keep).await?;
-    }
+    // (not `delete_prefix`, also when nothing is kept: a write may be storing a file for the
+    // record before it takes the lock, see `store_staged`)
+    let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+    storage.delete_prefix_except(&prefix, &keep).await?;
     tx.commit().await?;
     Ok(())
 }
