@@ -222,53 +222,14 @@ pub(crate) async fn delete_collection(core: &Arc<Core>, id_or_name: &str) -> Res
 }
 
 pub(super) async fn delete_checked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
-    pipeline::locked(core, delete_locked(core, id_or_name)).await
-}
-
-/// [`delete_checked`] with the lock held.
-pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
-    let failed = "Failed to delete collection.";
-    let registry = fresh_registry(core).await?;
-    let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
-    let mut planned = Planned::Delete(c.clone());
-    planned.check(core, &registry).await?;
-
-    // changes are ignored: the collection is deleted
-    let before = Checkpoint::now(core, failed);
-    before_hook(core, planned.before_hook(&core.hooks), c.as_ref().clone()).await?;
-    if let Some(registry) = before.refresh().await? {
-        // checked again against what the hook changed
-        if !planned.identity_holds(&registry) {
-            return Err(changed_by_hook(failed));
-        }
-        planned.check(core, &registry).await?;
-    }
-    let executing = Checkpoint::now(core, failed);
-    let hook = planned.execute_hook(&core.hooks);
-    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
-    let (lock_core, at, change) = (core.clone(), executing.clone(), planned.clone());
-    let applied = execute_hook(core, hook, &c, move || async move {
-        at.still_holds(|r| change.holds(r)).await?;
-        let applied = store::apply_with(&pool, change.change(), key.as_deref())
-            .await
-            .map(|applied| applied.registry)
-            .map_err(|e| write_error(e, failed))?;
-        // its files go now, before the handler goes on after `e.next()`: a collection it
-        // creates with the same id keeps the files it is given
-        if let Err(err) = lock_core
-            .storage()
-            .delete_prefix(&change.collection().id)
-            .await
-        {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
-        }
-        Ok(applied)
-    })
-    .await?;
-    executing.install(applied).await?;
-    after_hook(core, |h| &h.on_collection_after_delete_success, &c);
-    tracing::info!(collection = %c.name, "deleted collection");
-    Ok(())
+    let plan = |registry: &Registry| {
+        let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
+        validate::deletable(registry, &c)?;
+        Ok(Planned::Delete(c))
+    };
+    pipeline::locked(core, pipeline::run(core, plan, &mut None))
+        .await
+        .map(|_| ())
 }
 
 /// Creates or updates one collection from its JSON definition (see
