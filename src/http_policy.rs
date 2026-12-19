@@ -170,17 +170,19 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         )
     };
 
+    // the path as the handlers read it, worked out once for this check and the guard's
+    let canonical = crate::roles::canonical_path(&path, &core.registry());
+    let mut request = request;
     // maintenance: superusers only (signed in, or with an API key), on the path as the handlers
     // read it
-    let mut request = request;
-    if security.maintenance
-        && !open_in_maintenance(
-            request.method(),
-            crate::roles::canonical_path(&path, &core.registry())
-                .as_deref()
-                .unwrap_or(&path),
-        )
-    {
+    let open = open_in_maintenance(request.method(), canonical.as_deref().unwrap_or(&path));
+    request
+        .extensions_mut()
+        .insert(crate::guard::CanonicalPath {
+            sent: path,
+            path: canonical,
+        });
+    if security.maintenance && !open {
         let token = request
             .headers()
             .get(header::AUTHORIZATION)

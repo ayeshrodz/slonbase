@@ -520,7 +520,8 @@ imported ones, start with them off. A rule's `label` is one of:
 - a path prefix ending in `/`.
 
 Each rule can apply only to `@guest` or `@auth` requests, and allows `maxRequests` per
-`duration` seconds per client IP. Over the limit, requests get `429`. Superusers and
+`duration` seconds per client IP. A `HEAD` request counts as the `GET` of the same path, against
+its action's rule or a `GET /path` rule. Over the limit, requests get `429`. Superusers and
 `excludedIPs` aren't limited. A single instance counts in memory; with several on one
 database, the counters are shared through PostgreSQL, so the limits apply across instances.
 

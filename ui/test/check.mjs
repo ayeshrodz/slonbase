@@ -255,6 +255,52 @@ for (const theme of ["light", "dark"]) {
     } catch (err) {
       failures.push(`realtime topics: ${String(err).split("\n")[0]}`);
     }
+    // the same for the rate-limit rules (after the ones there are: ours are "first", a blank
+    // label and "next")
+    try {
+      const card = page.locator(".card", { hasText: "Requests per IP, per rule" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      const label = (n) => page.getByLabel(`Rule ${n}: label`);
+      const invalid = (n) => label(n).evaluate((el) => el.classList.contains("invalid"));
+      const count = await card.getByLabel(/^Rule \d+: label$/).count();
+      for (const name of ["first", "", "next"]) {
+        await card.getByRole("button", { name: "Add rule" }).click();
+        await card.getByLabel(/^Rule \d+: label$/).last().fill(name);
+      }
+      await save.click();
+      await label(count + 2).and(page.locator(".invalid")).waitFor({ timeout: 10000 });
+      await card.locator(".row", { has: label(count + 1) }).getByRole("button", { name: "Remove" }).click();
+      if (!(await invalid(count + 1))) failures.push("rate limits: the blank label's error went when the rule before it was removed");
+      if (await invalid(count + 2)) failures.push("rate limits: removing a rule moved another's error onto the rule after it");
+      await page.getByRole("button", { name: "Discard" }).click();
+    } catch (err) {
+      failures.push(`rate limits: ${String(err).split("\n")[0]}`);
+    }
+    // and for the login screen's links (at most three: these are "first", a blank label and
+    // "next", after removing any there are)
+    try {
+      await page.goto(`${base}/_/#/settings/login`);
+      await page.waitForLoadState("networkidle");
+      const card = page.locator(".card", { hasText: "Up to three, under the form" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      const rows = card.locator(".row.top");
+      const failed = (n) => rows.nth(n - 1).locator(".error").count();
+      while (await rows.count()) await rows.first().getByRole("button", { name: "Remove the link" }).click();
+      for (const name of ["first", "", "next"]) {
+        await card.getByRole("button", { name: "Add a link" }).click();
+        const row = rows.last();
+        await row.locator("input").first().fill(name);
+        await row.locator("input").nth(1).fill("https://example.com");
+      }
+      await save.click();
+      await rows.nth(1).locator(".error").waitFor({ timeout: 10000 });
+      await rows.first().getByRole("button", { name: "Remove the link" }).click();
+      if (!(await failed(1))) failures.push("login links: the blank label's error went when the link before it was removed");
+      if (await failed(2)) failures.push("login links: removing a link moved another's error onto the link after it");
+      await page.getByRole("button", { name: "Discard" }).click();
+    } catch (err) {
+      failures.push(`login links: ${String(err).split("\n")[0]}`);
+    }
   }
   await context.close();
 }
