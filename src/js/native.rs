@@ -1025,7 +1025,7 @@ fn bind(sql: &str, params: &Map<String, Value>) -> Result<String, ApiError> {
 }
 
 async fn db_query(
-    core: &Core,
+    core: &Arc<Core>,
     sql: &str,
     params: &Map<String, Value>,
     mode: &str,
@@ -1091,20 +1091,19 @@ async fn db_query(
 
 /// After a hook's query: tell the other instances about what it changed.
 async fn finish_query(
-    core: &Core,
+    core: &Arc<Core>,
     sql: &str,
     result: Result<Value, ApiError>,
 ) -> Result<Value, ApiError> {
-    // row changes reach the realtime triggers, a TRUNCATE doesn't
-    if result.is_ok() && sql.to_ascii_lowercase().contains("truncate") {
-        if let Ok(client) = core.db().get().await {
-            core.data_changed_everywhere(&client).await;
-        }
-    } else if result.is_ok() {
-        // the poller picks up what the triggers recorded
-        crate::realtime::written(core);
+    let mut ledger = crate::ledger::Ledger::default();
+    // row changes reach the realtime triggers (the poller picks up what they recorded), a
+    // TRUNCATE doesn't
+    if sql.to_ascii_lowercase().contains("truncate") {
+        ledger.changed_unreported();
+    } else {
+        ledger.wrote_unattributed();
     }
-    result
+    ledger.apply(core, result).await
 }
 
 /// `$app.db().newQuery(sql)` run in the transaction `client`, with collections found by their
