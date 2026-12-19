@@ -2923,6 +2923,103 @@ async fn enrich_handlers_run_for_each_subscriber() {
     tdb.drop_db().await;
 }
 
+/// An event committed while a client changes its subscriptions, after the change took its
+/// snapshot, reaches the new topics.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_committed_while_a_subscription_is_set_reaches_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let core = app.core().unwrap();
+    let mut stream = Stream::open(&app).await;
+    let held = core.realtime.hold_subscribing().await;
+    let subscribing = {
+        let (app, id) = (app.clone(), stream.client_id.clone());
+        tokio::spawn(async move { subscribe(&app, None, &id, &["posts/*"]).await })
+    };
+    // (the snapshot is taken; the topics wait to be set)
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let body = json!({ "title": "meanwhile" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    // (its delivery looks for the subscribers now)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    drop(held);
+    assert_eq!(subscribing.await.unwrap(), StatusCode::NO_CONTENT);
+    let (event, data) = stream.expect().await;
+    assert_eq!(event, "posts/*");
+    assert_eq!(data["record"]["title"], "meanwhile", "{data}");
+    drop((stream, app));
+    tdb.drop_db().await;
+}
+
+/// A token that expires while delivery waits for the database ends the stream: the event isn't
+/// sent with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_that_expires_while_delivery_waits_gets_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = json!({ "name": "users", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let signed = json!({
+        "name": "signed", "listRule": "@request.auth.id != ''",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(signed)).await;
+    let body = json!({
+        "email": "short@example.com", "password": "secret1234", "passwordConfirm": "secret1234",
+    });
+    let user = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/users/records",
+        Some(body),
+    )
+    .await;
+    let uri = format!(
+        "/api/collections/users/impersonate/{}",
+        user["id"].as_str().unwrap()
+    );
+    let token = as_admin(&app, &admin, "POST", &uri, Some(json!({ "duration": 3 }))).await;
+    let token = token["token"].as_str().unwrap().to_string();
+    let mut stream = Stream::open(&app).await;
+    let status = subscribe(&app, Some(&token), &stream.client_id, &["signed/*"]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_delivery_queries().await;
+    let body = json!({ "title": "late" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/signed/records",
+        Some(body),
+    )
+    .await;
+    // (delivery checked the token, still valid, and waits to read the account; it expires)
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    drop(held);
+    stream.expect_none().await;
+    drop((stream, app));
+    tdb.drop_db().await;
+}
+
 /// The related records of an `expand` give their connection back before the enrich hooks run,
 /// which may need one: with a pool of one, a realtime event is still expanded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
