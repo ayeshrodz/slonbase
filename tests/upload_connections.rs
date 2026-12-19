@@ -104,8 +104,24 @@ async fn serve(State(s3): State<FakeS3>, request: Request) -> Response {
             (StatusCode::OK, [("etag", "\"x\"")]).into_response()
         }
         Method::GET if listing => {
-            // (nothing listed: a removal of a record's files deletes what it named)
-            let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+            let prefix = request
+                .uri()
+                .query()
+                .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("prefix=")))
+                .unwrap_or_default()
+                .replace("%2F", "/");
+            let listed: String = s3
+                .objects
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .map(|k| format!("<Contents><Key>{k}</Key></Contents>"))
+                .collect();
+            // (a prefix is sent with its slashes as %2F: all these tests' keys need)
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><IsTruncated>false</IsTruncated>{listed}</ListBucketResult>"
+            );
             (StatusCode::OK, xml).into_response()
         }
         Method::GET | Method::HEAD => match s3.objects.lock().unwrap().get(&key).cloned() {
@@ -116,7 +132,19 @@ async fn serve(State(s3): State<FakeS3>, request: Request) -> Response {
             s3.objects.lock().unwrap().remove(&key);
             StatusCode::NO_CONTENT.into_response()
         }
-        Method::POST => (StatusCode::OK, "<DeleteResult></DeleteResult>").into_response(),
+        Method::POST => {
+            // (a multi-object delete: the keys it names are removed)
+            let body = axum::body::to_bytes(request.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            for named in body.split("<Key>").skip(1) {
+                if let Some((named_key, _)) = named.split_once("</Key>") {
+                    s3.objects.lock().unwrap().remove(named_key);
+                }
+            }
+            (StatusCode::OK, "<DeleteResult></DeleteResult>").into_response()
+        }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }
@@ -294,6 +322,64 @@ async fn creates_and_updates_hold_no_connection_while_their_files_upload() {
     // not again inside it)
     assert_eq!(s.s3.keys().len(), 3, "{:?}", s.s3.keys());
     assert_eq!(s.s3.puts(), 3, "files uploaded again inside their writes");
+    s.tdb.drop_db().await;
+}
+
+/// Truncates `docs`, two records with files, on a pool of one connection: the removal of their
+/// files takes a connection once the truncate has given its own back.
+async fn truncating_removes_the_files(s: &Setup) {
+    for i in 0..2 {
+        let fields = vec![("title", format!("doc {i}"))];
+        let file = vec![("file", "a.txt", format!("file {i}").into_bytes())];
+        let (status, body) = s
+            .send("POST", DOCS.into(), &s.token, fields, file)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(s.s3.keys().len(), 2);
+    let (status, body) = s
+        .json(
+            "DELETE",
+            "/api/collections/docs/truncate",
+            &s.token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(s.s3.keys().is_empty(), "{:?}", s.s3.keys());
+}
+
+/// A truncate hands its connection back before its deleted records' files are removed, which
+/// take connections of their own: even a pool of one serves it (one statement for a collection
+/// nothing refers to).
+#[tokio::test]
+async fn a_truncate_leaves_a_connection_for_the_removal_of_the_files_it_deleted() {
+    let Some(s) = setup(1, Default::default()).await else {
+        return;
+    };
+    truncating_removes_the_files(&s).await;
+    s.tdb.drop_db().await;
+}
+
+/// The same when the records are deleted one by one, as a relation to the collection requires.
+#[tokio::test]
+async fn a_truncate_record_by_record_leaves_a_connection_for_the_removal_of_the_files() {
+    let Some(s) = setup(1, Default::default()).await else {
+        return;
+    };
+    let (status, docs) = s
+        .json("GET", "/api/collections/docs", &s.token, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{docs}");
+    let notes = json!({
+        "name": "notes",
+        "type": "base",
+        "fields": [{ "name": "doc", "type": "relation", "collectionId": docs["id"], "maxSelect": 1 }],
+    });
+    let (status, body) = s.json("POST", "/api/collections", &s.token, notes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    truncating_removes_the_files(&s).await;
     s.tdb.drop_db().await;
 }
 
