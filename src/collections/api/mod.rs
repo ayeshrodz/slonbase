@@ -23,6 +23,7 @@ use crate::hooks::{self, DataEvent};
 mod change_hooks;
 mod import;
 mod meta;
+mod pipeline;
 mod write;
 
 use change_hooks::*;

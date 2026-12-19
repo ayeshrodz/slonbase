@@ -58,8 +58,7 @@ pub(super) async fn create_checked(
     core: &Arc<Core>,
     c: Collection,
 ) -> Result<Arc<Collection>, ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard.scope(create_locked(core, c)).await
+    pipeline::locked(core, create_locked(core, c)).await
 }
 
 /// [`create_checked`] with the lock held.
@@ -214,10 +213,7 @@ pub(super) async fn update_checked(
     definition: Map<String, Value>,
     attempted: &mut Option<Collection>,
 ) -> Result<Arc<Collection>, ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard
-        .scope(update_locked(core, id, definition, attempted))
-        .await
+    pipeline::locked(core, update_locked(core, id, definition, attempted)).await
 }
 
 /// [`update_checked`] with the lock held.
@@ -365,8 +361,7 @@ pub(crate) async fn delete_collection(core: &Arc<Core>, id_or_name: &str) -> Res
 }
 
 pub(super) async fn delete_checked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard.scope(delete_locked(core, id_or_name)).await
+    pipeline::locked(core, delete_locked(core, id_or_name)).await
 }
 
 /// [`delete_checked`] with the lock held.

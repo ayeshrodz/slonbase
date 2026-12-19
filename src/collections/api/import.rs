@@ -184,10 +184,7 @@ pub(super) async fn import_definitions_as(
     delete_missing: bool,
     importer: Importer,
 ) -> Result<Vec<Arc<Collection>>, ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard
-        .scope(import_locked(core, items, delete_missing, importer))
-        .await
+    pipeline::locked(core, import_locked(core, items, delete_missing, importer)).await
 }
 
 /// [`import_definitions_as`] with the lock held.
