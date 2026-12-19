@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::txtask::TxHandle;
 
 use super::api::{Staging, WriteContext, create_in, delete_in, plan_staging, update_in};
-use super::files::{self, FilePlan, RecordBody, Upload};
+use super::files::{FilePlan, RecordBody, Upload};
 use super::upsert::ConflictKey;
 use crate::app::App;
 use crate::auth::RequestAuth;
