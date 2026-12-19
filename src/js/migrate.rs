@@ -646,9 +646,9 @@ pub(super) fn call_in_tx(
                 Box::pin(async move {
                     let (settings, before) =
                         crate::settings::patch_in(&core, tx, &registry, body).await?;
-                    // (published as after a change made through the API, the watchers looked at
-                    // again whatever changed)
-                    effects.saved_settings(settings.clone(), Some(before), true);
+                    // (published as after a change made through the API, against the settings
+                    // as the transaction's first save read them)
+                    effects.saved_settings(settings.clone(), before);
                     Ok(settings)
                 })
             })?;

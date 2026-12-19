@@ -73,15 +73,14 @@ struct SchemaChange {
     removed_files: Vec<RemovedFile>,
 }
 
-/// Settings a transaction saved: published once it commits.
+/// Settings a transaction saved: published once it commits, with what follows the change (see
+/// [`crate::settings::committed`]).
 #[derive(Clone)]
 struct SettingsChange {
     settings: Settings,
-    /// `backups.cron_max_keep` as stored before the transaction's first save: a lower number
-    /// prunes the automatic backups at once.
-    keep_before: Option<u32>,
-    /// Who watches for record changes may have changed: the realtime dispatcher looks again.
-    watchers: bool,
+    /// The settings as the transaction's first save read them (stored), which what follows the
+    /// change is decided against.
+    before: crate::settings::Before,
 }
 
 /// How much a [`Ledger`] held at some point (see [`Ledger::mark`]).
@@ -281,20 +280,14 @@ impl Ledger {
         schema.removed_files.extend(removed_files);
     }
 
-    /// Notes settings the transaction saved. `keep_before` is `backups.cron_max_keep` as the save
-    /// read it, `watchers` whether who watches for record changes may have changed.
-    pub(crate) fn saved_settings(
-        &mut self,
-        settings: Settings,
-        keep_before: Option<u32>,
-        watchers: bool,
-    ) {
-        let before = self.settings.take();
+    /// Notes settings the transaction saved, changed from `before`, the settings as the save
+    /// read them.
+    pub(crate) fn saved_settings(&mut self, settings: Settings, before: crate::settings::Before) {
+        let first = self.settings.take();
         self.settings = Some(SettingsChange {
             settings,
             // (what the first save of the transaction read)
-            keep_before: before.as_ref().and_then(|b| b.keep_before).or(keep_before),
-            watchers: watchers || before.is_some_and(|b| b.watchers),
+            before: first.map_or(before, |first| first.before),
         });
     }
 
@@ -339,7 +332,7 @@ impl Ledger {
             );
         }
         if let Some(other) = other.settings {
-            self.saved_settings(other.settings, other.keep_before, other.watchers);
+            self.saved_settings(other.settings, other.before);
         }
     }
 
@@ -429,7 +422,7 @@ impl Ledger {
         // the call)
         files::remove_deleted(core, &self.deleted_records).await;
         if let Some(change) = self.settings {
-            publish_settings(core, change);
+            crate::settings::committed(core, change.settings, &change.before);
         }
         if self.unreported {
             // row changes reach the realtime triggers, a TRUNCATE doesn't: the cached totals go
@@ -460,37 +453,6 @@ impl Ledger {
             files::remove_field_files(core, &schema.removed_files).await;
         }
         Ok(value)
-    }
-}
-
-/// Publishes settings a transaction committed, as after a change made through the API.
-fn publish_settings(core: &Arc<Core>, change: SettingsChange) {
-    let SettingsChange {
-        settings,
-        keep_before,
-        watchers,
-    } = change;
-    // (against what the transaction read, not the cache, which a reload may have updated)
-    let prune = keep_before.is_some_and(|before| before != settings.backups.cron_max_keep);
-    // (published only if the cache doesn't already hold a newer revision: a reload that got
-    // there first has read this change or a later one; when the cache holds a newer one than
-    // a change just committed has, the settings are read again, which also notices a database
-    // that went back to an earlier state)
-    if !core.publish_and_reload(settings) {
-        crate::realtime::keep_reloading_settings(core);
-    }
-    if prune {
-        // a lower limit of automatic backups applies at once, not at the next backup (and only
-        // then: listing the backups, maybe in S3, isn't for every change of the settings)
-        let core = core.clone();
-        tokio::spawn(async move {
-            if let Err(err) = crate::backups::prune_automatic(&core).await {
-                tracing::warn!(error = %err, "failed to delete the automatic backups beyond the new limit");
-            }
-        });
-    }
-    if watchers {
-        core.realtime.dispatch.notify_one();
     }
 }
 
@@ -533,6 +495,7 @@ fn deleted_from<'a>(core: &Core, collections: impl IntoIterator<Item = &'a str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Before;
 
     fn keeping(n: u32) -> Settings {
         let mut settings = Settings::default();
@@ -545,17 +508,16 @@ mod tests {
     #[test]
     fn a_rewind_forgets_what_the_call_recorded_but_that_sql_ran() {
         let mut ledger = Ledger::default();
-        ledger.saved_settings(keeping(5), Some(9), false);
+        ledger.saved_settings(keeping(5), Before::of(&keeping(9)));
         let mark = ledger.mark();
-        ledger.saved_settings(keeping(3), Some(5), true);
+        ledger.saved_settings(keeping(3), Before::of(&keeping(5)));
         ledger.wrote_unattributed();
         ledger.changed_unreported();
         ledger.wrote_to("c");
         assert!(ledger.rewind_forgetting_files(&mark).is_empty());
         let settings = ledger.settings.as_ref().unwrap();
         assert_eq!(settings.settings.backups.cron_max_keep, 5);
-        assert_eq!(settings.keep_before, Some(9));
-        assert!(!settings.watchers);
+        assert_eq!(settings.before, Before::of(&keeping(9)));
         assert!(!ledger.unreported);
         assert!(ledger.written_to.is_empty());
         assert!(ledger.unattributed);
@@ -578,14 +540,13 @@ mod tests {
     #[test]
     fn the_last_settings_saved_are_published_against_what_the_first_save_read() {
         let mut ledger = Ledger::default();
-        ledger.saved_settings(keeping(1), Some(4), true);
+        ledger.saved_settings(keeping(1), Before::of(&keeping(4)));
         let mut nested = Ledger::with_hooks();
-        nested.saved_settings(keeping(2), Some(1), false);
+        nested.saved_settings(keeping(2), Before::of(&keeping(1)));
         ledger.append(nested);
         let settings = ledger.settings.as_ref().unwrap();
         assert_eq!(settings.settings.backups.cron_max_keep, 2);
-        assert_eq!(settings.keep_before, Some(4));
-        assert!(settings.watchers);
+        assert_eq!(settings.before, Before::of(&keeping(4)));
         assert!(ledger.hooks);
     }
 }
