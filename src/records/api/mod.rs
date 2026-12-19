@@ -416,36 +416,33 @@ pub(crate) async fn create_request(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = Ledger::with_hooks();
             let mut uploads = uploads;
-            let outcome = async {
-                // (the files are stored before the write takes its connection, and removed if
-                // the request is dropped before its transaction has begun)
-                let staged =
-                    stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create).await;
-                let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
-                let _turn = password_turn(ctx.core, turn).await;
-                let mut client = unit::pooled(ctx.core).await?;
-                // (a create that stores files holds its record's file lock until it commits:
-                // see `files::lock_record_files`)
-                if uploads.is_empty()
-                    && creates_without_transaction(ctx.core, &e.collection, &e.auth)
-                {
-                    // one statement (after any reads): BEGIN and COMMIT would only add round
-                    // trips
-                    effects.stage(staged.hand_over());
-                    return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
-                        .await;
-                }
-                let tx = unit::begin(&mut client, false).await?;
-                effects.stage(staged.hand_over());
-                let record =
-                    create_in(&ctx, &tx, &e.collection, body, uploads, &mut effects).await?;
-                tx.commit().await.map_err(db_error)?;
-                Ok(record)
-            }
-            .await;
-            let record = effects.apply(&e.core, outcome).await?;
+            // (the files are stored before the write takes its connection, and removed if the
+            // request is dropped before its transaction has begun)
+            let staged =
+                stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create).await;
+            let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
+            let write = unit::RecordWrite::new(ctx.core)
+                .sets_password(turn)
+                .holding(staged);
+            let (ctx, c) = (&ctx, &e.collection);
+            // (a create that stores files holds its record's file lock until it commits: see
+            // `files::lock_record_files`)
+            let record = if uploads.is_empty() && creates_without_transaction(ctx.core, c, &e.auth)
+            {
+                // one statement (after any reads): BEGIN and COMMIT would only add round trips
+                write
+                    .run_autocommit(move |client, effects, _| {
+                        Box::pin(create_in(ctx, client, c, body, uploads, effects))
+                    })
+                    .await?
+            } else {
+                write
+                    .run(move |tx, effects, _| {
+                        Box::pin(create_in(ctx, tx, c, body, uploads, effects))
+                    })
+                    .await?
+            };
             e.record = into_map(record);
             Ok(e)
         })
@@ -546,31 +543,26 @@ pub async fn update(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = Ledger::with_hooks();
             let mut uploads = uploads;
-            let outcome = async {
-                // (the files are stored before the write takes its connection, and removed if
-                // the request is dropped before its transaction has begun)
-                let staged = stage_uploads(
-                    &ctx,
-                    &e.collection,
-                    &body,
-                    &mut uploads,
-                    Staging::Update(&id),
-                )
-                .await;
-                let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
-                let _turn = password_turn(ctx.core, turn).await;
-                let mut client = unit::pooled(ctx.core).await?;
-                let tx = unit::begin(&mut client, false).await?;
-                effects.stage(staged.hand_over());
-                let record =
-                    update_in(&ctx, &tx, &e.collection, &id, body, uploads, &mut effects).await?;
-                tx.commit().await.map_err(db_error)?;
-                Ok(record)
-            }
+            // (the files are stored before the write takes its connection, and removed if the
+            // request is dropped before its transaction has begun)
+            let staged = stage_uploads(
+                &ctx,
+                &e.collection,
+                &body,
+                &mut uploads,
+                Staging::Update(&id),
+            )
             .await;
-            let record = effects.apply(&e.core, outcome).await?;
+            let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
+            let (ctx, c, id) = (&ctx, &e.collection, &id);
+            let record = unit::RecordWrite::new(ctx.core)
+                .sets_password(turn)
+                .holding(staged)
+                .run(move |tx, effects, _| {
+                    Box::pin(update_in(ctx, tx, c, id, body, uploads, effects))
+                })
+                .await?;
             e.record = into_map(record);
             Ok(e)
         })
@@ -616,16 +608,10 @@ pub async fn delete(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = Ledger::with_hooks();
-            let outcome = async {
-                let mut client = unit::pooled(ctx.core).await?;
-                let tx = unit::begin(&mut client, false).await?;
-                delete_in(&ctx, &tx, &e.collection, &id, &mut effects).await?;
-                tx.commit().await.map_err(db_error)?;
-                Ok(())
-            }
-            .await;
-            effects.apply(&e.core, outcome).await?;
+            let (ctx, c, id) = (&ctx, &e.collection, &id);
+            unit::RecordWrite::new(ctx.core)
+                .run(move |tx, effects, _| Box::pin(delete_in(ctx, tx, c, id, effects)))
+                .await?;
             Ok(e)
         })
         .await?;

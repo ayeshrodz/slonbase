@@ -1,11 +1,17 @@
 //! How a write to records starts: a pooled connection, and a transaction marked with the
 //! origin of the work.
 
+use std::sync::Arc;
+
 use deadpool_postgres::{Client, Transaction};
+use futures_util::future::BoxFuture;
 
 use crate::core::Core;
 use crate::db::{NO_STATEMENT_TIMEOUT, describe_pool_error};
 use crate::error::ApiError;
+use crate::ledger::Ledger;
+use crate::records::api::password_turn;
+use crate::records::files::HeldFiles;
 
 fn db_error(err: tokio_postgres::Error) -> ApiError {
     ApiError::internal(err.into())
@@ -41,4 +47,93 @@ pub(crate) async fn begin_with<'c>(
         tx.batch_execute(setup).await.map_err(db_error)?;
     }
     Ok(tx)
+}
+
+/// What a body returns: its work in the transaction, noting in the ledger what it did.
+type Body<'a, T> = BoxFuture<'a, Result<T, ApiError>>;
+
+/// Given to a body to tell the compiler that what it borrows (`'b`) outlives the transaction
+/// (`'a`): a bound a closure can't state itself.
+pub(crate) type Outlives<'a, 'b> = &'a &'b ();
+
+/// One write to records, from the connection to what follows the commit. It takes a
+/// connection, begins a transaction (see [`begin`]), runs the body of the write in it and
+/// commits; the connection goes back to the pool, and only then does the [`Ledger`] act on the
+/// outcome: the files removed or kept, the hooks run, the totals dropped, the readers woken.
+///
+/// A body that borrows from its caller is given as a closure returning a boxed future, as
+/// `Transaction` borrows the connection it runs on.
+pub(crate) struct RecordWrite<'c> {
+    core: &'c Arc<Core>,
+    ledger: Ledger,
+    /// Whether the write may hash a password: it takes a turn before its connection.
+    password: bool,
+    /// Files stored before the write took its connection.
+    staged: Option<HeldFiles>,
+}
+
+impl<'c> RecordWrite<'c> {
+    /// A write whose failures are reported to the after-error hooks.
+    pub(crate) fn new(core: &'c Arc<Core>) -> Self {
+        Self {
+            core,
+            ledger: Ledger::with_hooks(),
+            password: false,
+            staged: None,
+        }
+    }
+
+    /// Takes a turn to write a password before the connection, and keeps it until the commit
+    /// (see [`password_turn`]), when `may` (see `may_set_password`).
+    pub(crate) fn sets_password(mut self, may: bool) -> Self {
+        self.password = may;
+        self
+    }
+
+    /// Hands the write the files stored for it before it took its connection: they are removed
+    /// if it fails, as its own are. Until the transaction has begun they are removed if the
+    /// write is dropped.
+    pub(crate) fn holding(mut self, files: HeldFiles) -> Self {
+        self.staged = Some(files);
+        self
+    }
+
+    /// Runs `body` on the connection as it is, in autocommit: without BEGIN and COMMIT, which
+    /// would only add round trips to a write of one statement (and without marking the
+    /// origin, which needs a transaction). Otherwise as [`RecordWrite::run`].
+    pub(crate) async fn run_autocommit<'b, T, F>(mut self, body: F) -> Result<T, ApiError>
+    where
+        F: for<'a> FnOnce(&'a Client, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
+    {
+        let outcome = async {
+            let _turn = password_turn(self.core, self.password).await;
+            let client = pooled(self.core).await?;
+            if let Some(staged) = self.staged.take() {
+                self.ledger.stage(staged.hand_over());
+            }
+            body(&client, &mut self.ledger, &&()).await
+        }
+        .await;
+        self.ledger.apply(self.core, outcome).await
+    }
+
+    /// Runs `body` in the write's transaction, commits, and applies the ledger to the outcome.
+    pub(crate) async fn run<'b, T, F>(mut self, body: F) -> Result<T, ApiError>
+    where
+        F: for<'a> FnOnce(&'a Transaction<'a>, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
+    {
+        let outcome = async {
+            let _turn = password_turn(self.core, self.password).await;
+            let mut client = pooled(self.core).await?;
+            let tx = begin(&mut client, false).await?;
+            if let Some(staged) = self.staged.take() {
+                self.ledger.stage(staged.hand_over());
+            }
+            let value = body(&tx, &mut self.ledger, &&()).await?;
+            tx.commit().await.map_err(db_error)?;
+            Ok(value)
+        }
+        .await;
+        self.ledger.apply(self.core, outcome).await
+    }
 }
