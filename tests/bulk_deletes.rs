@@ -549,7 +549,8 @@ fn note_records(ext: &mut slonbase::Extensions, names: &[&str]) -> (Given, Given
 }
 
 async fn wait_for(given: &Given, count: usize) {
-    for _ in 0..500 {
+    // (a generous limit: a slow runner is several times slower than a development machine)
+    for _ in 0..3000 {
         if given.lock().unwrap().len() >= count {
             return;
         }
@@ -819,5 +820,392 @@ async fn a_truncate_that_cannot_keep_its_records_deletes_nothing() {
         SPILLED as i64
     );
     assert!(deleted.lock().unwrap().is_empty());
+    tdb.drop_db().await;
+}
+
+/// Two parents, the first with `SPILLED` children (a kilobyte each, so that the spool passes
+/// its buffer) that cascade, and five notes that refer to it without cascading. Returns the
+/// app, with the hooks of `ext`.
+async fn parent_with_children(
+    tdb: &TestDb,
+    ext: slonbase::Extensions,
+    backups: Option<std::path::PathBuf>,
+) -> (Arc<App>, String, tempfile::TempDir) {
+    let (app, token, dir) = ready_app_configured(tdb, ext, |o| {
+        o.backups_path = backups;
+    })
+    .await;
+    let (status, parents_collection) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "parents", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{parents_collection}");
+    for body in [
+        json!({ "name": "children", "fields": [
+            { "name": "parent", "type": "relation", "collectionId": parents_collection["id"],
+              "maxSelect": 1, "cascadeDelete": true },
+            { "name": "n", "type": "number" },
+            { "name": "meta", "type": "json" },
+            { "name": "body", "type": "text", "max": 2000 },
+        ] }),
+        json!({ "name": "notes", "fields": [{ "name": "parent", "type": "relation",
+            "collectionId": parents_collection["id"], "maxSelect": 1 }] }),
+    ] {
+        let (status, res) = call(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO slonbase.parents (id, title)
+               SELECT 'p' || lpad(g::text, 14, '0'), 'parent' FROM generate_series(1, 2) g;
+             INSERT INTO slonbase.children (id, parent, n, meta, body)
+               SELECT 'c' || lpad(g::text, 14, '0'), 'p00000000000001', g,
+                      jsonb_build_object('z', g, 'a', jsonb_build_array(g, null)),
+                      repeat('x', 1024)
+               FROM generate_series(1, {SPILLED}) g;
+             INSERT INTO slonbase.notes (id, parent)
+               SELECT 'n' || lpad(g::text, 14, '0'), 'p00000000000001'
+               FROM generate_series(1, 5) g;"
+        ))
+        .await
+        .unwrap();
+    (app, token, dir)
+}
+
+/// A delete of one record whose cascade passes the spool's buffer gives each record to the
+/// after-success hooks once, in the order they were deleted (the children, then the record),
+/// with the values the rows had (types and key order kept); the notes whose reference is
+/// cleared reach their hook too.
+#[tokio::test]
+async fn a_single_delete_that_spills_gives_the_hooks_every_record_once_in_order() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, updated) = note_records(&mut ext, &["parents", "children", "notes"]);
+    let (app, token, _dir) = parent_with_children(&tdb, ext, None).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/parents/records/p00000000000001",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    wait_for(&deleted, SPILLED + 1).await;
+    wait_for(&updated, 5).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let deleted = std::mem::take(&mut *deleted.lock().unwrap());
+    assert_eq!(deleted.len(), SPILLED + 1, "each record once");
+    for (i, (collection, record)) in deleted[..SPILLED].iter().enumerate() {
+        let n = i as u64 + 1;
+        assert_eq!(collection, "children");
+        assert_eq!(record["id"], json!(format!("c{n:014}")));
+        assert_eq!(record["n"], json!(n));
+        assert_eq!(record["parent"], "p00000000000001");
+        assert_eq!(
+            serde_json::to_string(&record["meta"]).unwrap(),
+            format!("{{\"a\":[{n},null],\"z\":{n}}}"),
+            "key order (jsonb's own)"
+        );
+    }
+    assert_eq!(deleted[SPILLED].0, "parents");
+    assert_eq!(deleted[SPILLED].1["id"], "p00000000000001");
+    let updated = std::mem::take(&mut *updated.lock().unwrap());
+    assert_eq!(updated.len(), 5);
+    assert!(
+        updated
+            .iter()
+            .all(|(c, r)| c == "notes" && r["parent"] == "")
+    );
+    let client = tdb.pool().get().await.unwrap();
+    assert_eq!(
+        scalar(&client, "SELECT count(*) FROM slonbase.children").await,
+        0
+    );
+    tdb.drop_db().await;
+}
+
+/// Makes the delete of the first parent refused once its cascade has run: a record that needs
+/// it (a required relation that doesn't cascade) is left.
+async fn make_the_delete_refused(app: &Arc<App>, token: &str, tdb: &TestDb) {
+    let (_, parents) = call(app, token, "GET", "/api/collections/parents", None).await;
+    let (status, res) = call(
+        app,
+        token,
+        "POST",
+        "/api/collections",
+        Some(
+            json!({ "name": "needs", "fields": [{ "name": "parent", "type": "relation",
+            "collectionId": parents["id"], "maxSelect": 1, "required": true }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "INSERT INTO slonbase.needs (id, parent) VALUES ('r00000000000001', 'p00000000000001')",
+        )
+        .await
+        .unwrap();
+}
+
+/// A delete that a relation's minimum refuses after its cascade has spooled the records
+/// deletes nothing and tells no after-success hook; an after-error hook for deletes is told of
+/// the records the cascade undid.
+#[tokio::test]
+async fn a_refused_single_delete_tells_only_the_after_error_hooks() {
+    for with_error_hook in [false, true] {
+        let Some(tdb) = TestDb::create().await else {
+            return;
+        };
+        let mut ext = slonbase::Extensions::default();
+        let (deleted, updated) = note_records(&mut ext, &["parents", "children", "notes"]);
+        let failed: Given = Arc::default();
+        if with_error_hook {
+            let f = failed.clone();
+            ext.hooks
+                .on_record_after_delete_error
+                .add(&["children"], move |e, next| {
+                    f.lock()
+                        .unwrap()
+                        .push((e.collection.name.clone(), e.record.clone()));
+                    async move { next.run(e).await }
+                });
+        }
+        let (app, token, _dir) = parent_with_children(&tdb, ext, None).await;
+        make_the_delete_refused(&app, &token, &tdb).await;
+        let (status, res) = call(
+            &app,
+            &token,
+            "DELETE",
+            "/api/collections/parents/records/p00000000000001",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+        if with_error_hook {
+            wait_for(&failed, SPILLED).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(deleted.lock().unwrap().is_empty() && updated.lock().unwrap().is_empty());
+        assert_eq!(
+            failed.lock().unwrap().len(),
+            if with_error_hook { SPILLED } else { 0 }
+        );
+        let client = tdb.pool().get().await.unwrap();
+        assert_eq!(
+            scalar(&client, "SELECT count(*) FROM slonbase.children").await,
+            SPILLED as i64
+        );
+        tdb.drop_db().await;
+    }
+}
+
+/// With an after-error hook for deletes registered, a delete that goes through still gives
+/// every record to the after-success hooks once (the changes are held in memory then).
+#[tokio::test]
+async fn a_single_delete_with_an_after_error_hook_gives_the_hooks_every_record_once() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, _) = note_records(&mut ext, &["parents", "children"]);
+    ext.hooks
+        .on_record_after_delete_error
+        .add(&["children"], |e, next| async move { next.run(e).await });
+    let (app, token, _dir) = parent_with_children(&tdb, ext, None).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/parents/records/p00000000000001",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    wait_for(&deleted, SPILLED + 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(deleted.lock().unwrap().len(), SPILLED + 1);
+    tdb.drop_db().await;
+}
+
+/// A delete whose records can't be kept for the hooks (the backups directory is a file)
+/// answers 500 and deletes nothing: not the record, and none of what cascades.
+#[tokio::test]
+async fn a_single_delete_that_cannot_keep_its_records_deletes_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, updated) = note_records(&mut ext, &["parents", "children", "notes"]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let not_a_directory = elsewhere.path().join("backups");
+    std::fs::write(&not_a_directory, b"x").unwrap();
+    let (app, token, _dir) = parent_with_children(&tdb, ext, Some(not_a_directory)).await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "DELETE",
+        "/api/collections/parents/records/p00000000000001",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let client = tdb.pool().get().await.unwrap();
+    for (table, rows) in [("parents", 2), ("children", SPILLED as i64), ("notes", 5)] {
+        assert_eq!(
+            scalar(&client, &format!("SELECT count(*) FROM slonbase.{table}")).await,
+            rows,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        scalar(
+            &client,
+            "SELECT count(*) FROM slonbase.notes WHERE parent = ''"
+        )
+        .await,
+        0,
+        "the notes still refer to the parent"
+    );
+    assert!(deleted.lock().unwrap().is_empty() && updated.lock().unwrap().is_empty());
+    tdb.drop_db().await;
+}
+
+/// The hooks of a batch get the changes of its deletes in the order they ran, those of a delete
+/// whose cascade spilled included, whatever the spools are between.
+#[tokio::test]
+async fn a_batch_of_deletes_gives_the_hooks_their_changes_in_order() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let (deleted, _) = note_records(&mut ext, &["parents", "children"]);
+    let (app, token, _dir) = parent_with_children(&tdb, ext, None).await;
+    call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6, "timeout": 60 } })),
+    )
+    .await;
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/batch",
+        Some(json!({ "requests": [
+            { "method": "DELETE", "url": "/api/collections/parents/records/p00000000000002" },
+            { "method": "DELETE", "url": "/api/collections/parents/records/p00000000000001" },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    wait_for(&deleted, SPILLED + 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    {
+        let deleted = deleted.lock().unwrap();
+        assert_eq!(deleted.len(), SPILLED + 2);
+        assert_eq!(deleted[0].1["id"], "p00000000000002");
+        assert_eq!(deleted[1].1["id"], json!(format!("c{:014}", 1)));
+        assert_eq!(deleted[SPILLED + 1].1["id"], "p00000000000001");
+    }
+    tdb.drop_db().await;
+}
+
+/// A batch whose changes are in memory before and after a delete whose cascade spilled gives
+/// the hooks all of them in the order the writes ran: the spool is delivered between them,
+/// and the writes no hook reads (before, between and after) don't move it.
+#[tokio::test]
+async fn a_batch_gives_the_hooks_the_changes_around_a_spool_in_order() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let mut ext = slonbase::Extensions::default();
+    for (hook, what) in [
+        (&mut ext.hooks.on_record_after_update_success, "update"),
+        (&mut ext.hooks.on_record_after_delete_success, "delete"),
+    ] {
+        let log = log.clone();
+        hook.add(&["parents", "children", "notes"], move |e, next| {
+            let id = e.record["id"].as_str().unwrap().to_string();
+            log.lock().unwrap().push(format!("{what}:{id}"));
+            async move { next.run(e).await }
+        });
+    }
+    let (app, token, _dir) = parent_with_children(&tdb, ext, None).await;
+    call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 10, "timeout": 60 } })),
+    )
+    .await;
+    // (a collection no hook reads: what is written in it is dropped from what is delivered)
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "plain", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let plain = json!({ "method": "POST", "url": "/api/collections/plain/records",
+                        "body": { "title": "x" } });
+    let note = "/api/collections/notes/records/n00000000000001";
+    let (status, res) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/batch",
+        Some(json!({ "requests": [
+            plain,
+            { "method": "PATCH", "url": note, "body": { "parent": "p00000000000002" } },
+            plain,
+            { "method": "DELETE", "url": "/api/collections/parents/records/p00000000000001" },
+            plain,
+            { "method": "PATCH", "url": note, "body": { "parent": "" } },
+            plain,
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the first update, the four notes still on the parent, the children and the parent, the
+    // last update
+    let total = 1 + 4 + SPILLED + 1 + 1;
+    for _ in 0..3000 {
+        if log.lock().unwrap().len() >= total {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log.len(), total);
+    assert_eq!(log[0], "update:n00000000000001");
+    assert_eq!(log[total - 2], "delete:p00000000000001");
+    assert_eq!(log[total - 1], "update:n00000000000001");
+    assert_eq!(
+        log[1..total - 2]
+            .iter()
+            .filter(|l| l.starts_with("delete:c"))
+            .count(),
+        SPILLED
+    );
     tdb.drop_db().await;
 }

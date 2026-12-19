@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use futures_util::TryStreamExt;
+
 use super::*;
 use crate::collections::model::{Field, RelationOptions};
 use crate::records::spool::ChangeSpool;
@@ -62,8 +64,24 @@ impl Kept {
         }
     }
 
+    /// Keeps the changes of a delete of one record: in a [`ChangeSpool`] as for a truncate (its
+    /// cascade may delete more records than fit in memory), unless an after-error hook for
+    /// updates or deletes is registered. That hook is given what the delete undid, from memory:
+    /// the changes are held there then, as [`Kept::new`] does.
+    pub(super) fn for_delete(core: &Core) -> Self {
+        let hooks = &core.hooks;
+        let errors_read = [Action::Update, Action::Delete]
+            .into_iter()
+            .any(|action| hooks.error_hook(action).has_any_handlers());
+        if errors_read {
+            Self::new(core, true)
+        } else {
+            Self::spooled(core)
+        }
+    }
+
     /// Keeps the changes the after-success hooks read in a [`ChangeSpool`] in the backups
-    /// directory, for a truncate that may delete more records than fit in memory.
+    /// directory, for a delete that may remove more records than fit in memory.
     pub(super) fn spooled(core: &Core) -> Self {
         Self {
             spool: Some(ChangeSpool::new(core.backups_dir.clone())),
@@ -98,7 +116,7 @@ impl Kept {
     }
 
     /// Confirms that the spooled changes are on disk. Called before the transaction commits: a
-    /// disk that can't take them fails the truncate while it can still be rolled back.
+    /// disk that can't take them fails the delete while it can still be rolled back.
     pub(super) async fn finish(&mut self) -> Result<(), ApiError> {
         if let Some(spool) = &mut self.spool {
             spool.finish().await.map_err(spool_error)?;
@@ -284,7 +302,14 @@ async fn clear_references(
     }
     let other_fields = all_fields(other);
     let mut short = false;
-    for row in tx.query(&update, &params).await.map_err(db_error)? {
+    // (read as they arrive, so that the rows of a record many others refer to aren't held
+    // together: each goes to the spool, or is dropped when no hook reads it)
+    let rows = tx
+        .query_raw(&update, params.iter().copied())
+        .await
+        .map_err(db_error)?;
+    futures_util::pin_mut!(rows);
+    while let Some(row) = rows.try_next().await.map_err(db_error)? {
         short |= row.get::<_, bool>(other_fields.len());
         changes
             .record(other, Action::Update, || row_values(&other_fields, &row))

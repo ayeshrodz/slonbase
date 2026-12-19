@@ -892,8 +892,18 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   changes some after-success hook reads, and once those pass 1 MiB it writes them to an unlinked
   temporary file next to the backups (one JSON line each, secrets left out), read back for the
   hooks after the commit, so its memory doesn't grow with the collection; the record ids it walks
-  are still held (about 200 bytes a record). A single delete's cascade keeps what its hooks read,
-  in memory.
+  are still held (about 200 bytes a record). The cascade of a single record's delete does the
+  same, and the file is confirmed on disk before the commit (a disk that can't take it fails the
+  delete with a 500 and deletes nothing). What is bounded is the records the delete removes and
+  those whose reference it clears (the rows of a relation that doesn't cascade are read as the
+  statement that clears them returns them, for the truncate too); the ids of the
+  records walked are still held. The bound is per delete, not per transaction: a batch or
+  JavaScript transaction holds up to 1 MiB, and one open file once it spills, for each such
+  delete until it commits. The ledger keeps each spool with the number of changes
+  noted before it, so the hooks of a batch or a JavaScript transaction still get its changes in
+  order, and a savepoint's rewind, a rollback, or a commit whose outcome is not known drops the
+  spool unread. A delete that an after-error hook for updates or deletes is registered for (it
+  is told what the delete undid) keeps its changes in memory instead.
 - Cron jobs are checked by the listener's 20-second tick; each matching minute is queued once per
   job in the job queue, and a worker of one instance runs it (the function registered under the
   job's id on that instance).
