@@ -100,7 +100,7 @@ async fn an_import_runs_the_validate_hook_of_each_collection() {
                 async move {
                     let name = name(&e);
                     order.lock().unwrap().push(format!("validate {name}"));
-                    if name == "refused" {
+                    if name == "refused" || e.collection["listRule"] == "refuse" {
                         return Err(ApiError::bad_request("Not this collection."));
                     }
                     // what a handler changes in the collection isn't saved
@@ -173,10 +173,18 @@ async fn an_import_runs_the_validate_hook_of_each_collection() {
         &token,
         "PUT",
         "/api/collections/import",
-        Some(json!({ "collections": [{ "name": "refused", "type": "base" }] })),
+        Some(json!({ "collections": [{ "name": "fine", "viewRule": "", "listRule": "refuse" }] })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(*order.lock().unwrap(), ["update fine", "validate fine"]);
+    assert_eq!(
+        settled(&errors, 1).await,
+        ["update fine Not this collection."]
+    );
+    let (_, stored) = go(&app, &token, "GET", "/api/collections/fine", None).await;
+    assert_eq!(stored["viewRule"], Value::Null);
+    assert_eq!(stored["listRule"], Value::Null);
     let (status, res) = go(
         &app,
         &token,
@@ -186,15 +194,6 @@ async fn an_import_runs_the_validate_hook_of_each_collection() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
-    assert_eq!(
-        *order.lock().unwrap(),
-        [
-            "create refused",
-            "validate refused",
-            "update fine",
-            "validate fine"
-        ]
-    );
     let (_, stored) = go(&app, &token, "GET", "/api/collections/fine", None).await;
     assert_eq!(stored["viewRule"], "");
     assert_eq!(stored["listRule"], Value::Null);
@@ -246,7 +245,8 @@ async fn a_failed_import_reaches_the_after_error_hooks() {
     assert_eq!(settled(&log, 3).await, expected);
     log.lock().unwrap().clear();
 
-    // one that fails before a definition is read reports nothing
+    // one that fails before a definition is read reports nothing (a pin of that boundary: it
+    // holds without the reporting too)
     let (status, res) = go(
         &app,
         &token,
