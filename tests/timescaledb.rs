@@ -698,7 +698,9 @@ async fn without_timescaledb_the_engine_is_refused() {
     tdb.drop_db().await;
 }
 
-/// A compressed series with records of each of the last `days` days, written in SQL.
+/// A compressed series with records of `days` days, written in SQL: the record of
+/// `r…0000g` is `g + 3` days old, alone in its chunk, which is past compressing (a day old)
+/// whatever the time of day.
 async fn compressed_days(app: &Arc<App>, token: &str, days: i32) -> Option<String> {
     let mut body = readings();
     body["timeSeries"]["compressAfterDays"] = json!(1);
@@ -711,7 +713,7 @@ async fn compressed_days(app: &Arc<App>, token: &str, days: i32) -> Option<Strin
     client
         .execute(
             "INSERT INTO slonbase.readings (id, at, value)
-             SELECT 'r' || lpad(g::text, 14, '0'), now() - make_interval(days => g), g
+             SELECT 'r' || lpad(g::text, 14, '0'), now() - make_interval(days => g + 3), g
              FROM generate_series(1, $1) g",
             &[&days],
         )
@@ -727,33 +729,19 @@ async fn compression_goes_a_few_chunks_a_run() {
         return;
     };
     let (app, token, _dir) = ready_app(&tdb).await;
-    let Some(id) = compressed_days(&app, &token, 30).await else {
+    let due = 30;
+    let Some(id) = compressed_days(&app, &token, due as i32).await else {
         tdb.drop_db().await;
         return;
     };
-    // the chunks whose records are all more than a day old
-    let due = query_i64(
-        &app,
-        "SELECT count(*) FROM timescaledb_information.chunks
-         WHERE hypertable_name = 'readings' AND range_end <= now() - interval '1 day'",
-    )
-    .await;
-    assert!(due > 20, "{due}");
+    assert_eq!(chunks(&app, "readings").await, (due, 0));
     let per_run = slonbase::collections::time_series::COMPRESSED_PER_RUN as i64;
     let mut compressed = Vec::new();
     for _ in 0..4 {
         maintain(&app, &id).await;
         compressed.push(chunks(&app, "readings").await.1);
     }
-    assert_eq!(
-        compressed,
-        [
-            per_run,
-            2 * per_run,
-            due.min(3 * per_run),
-            due.min(4 * per_run)
-        ]
-    );
+    assert_eq!(compressed, [per_run, 2 * per_run, 3 * per_run, due]);
     let (_, list) = call(&app, &token, "GET", RECORDS, None).await;
     assert_eq!(list["totalItems"], 30, "{list}");
     tdb.drop_db().await;
@@ -781,6 +769,7 @@ async fn retention_holds_when_compression_fails() {
         json!({ "timeSeries": options }),
     )
     .await;
+    // (the records are 4 to 43 days old: those of 4 to 30 days are kept)
     // compression turned off behind slonbase's back: compressing fails
     let core = app.core().unwrap();
     core.db()
@@ -794,7 +783,7 @@ async fn retention_holds_when_compression_fails() {
     assert!(failed.is_err());
     let (_, list) = call(&app, &token, "GET", RECORDS, None).await;
     let left = list["totalItems"].as_i64().unwrap();
-    assert!((29..=31).contains(&left), "{list}");
+    assert!((26..=28).contains(&left), "{list}");
     tdb.drop_db().await;
 }
 
@@ -836,7 +825,7 @@ async fn only_compressed_records_are_written_twice() {
     let uri = format!("{RECORDS}/{}", recent["id"].as_str().unwrap());
     ok(&app, &token, "PATCH", &uri, json!({ "value": 1 })).await;
     assert_eq!(query_i64(&app, "SELECT count(*) FROM public.seen").await, 1);
-    // (a record of 9 days ago, in a compressed chunk)
+    // (a record of 12 days ago, in a compressed chunk)
     let uri = format!("{RECORDS}/r00000000000009");
     let changed = ok(&app, &token, "PATCH", &uri, json!({ "value": 90 })).await;
     assert_eq!(changed["value"], 90, "{changed}");
@@ -883,17 +872,12 @@ async fn a_chunk_that_fails_to_compress_holds_up_no_other() {
         .await
         .unwrap();
     let (app, token, _dir) = ready_app(&tdb).await;
-    let Some(id) = compressed_days(&app, &token, 6).await else {
+    let due = 6;
+    let Some(id) = compressed_days(&app, &token, due as i32).await else {
         tdb.drop_db().await;
         return;
     };
-    let due = query_i64(
-        &app,
-        "SELECT count(*) FROM timescaledb_information.chunks
-         WHERE hypertable_name = 'readings' AND range_end <= now() - interval '1 day'",
-    )
-    .await;
-    assert!(due >= 4, "{due}");
+    assert_eq!(chunks(&app, "readings").await, (due, 0));
     // the oldest chunk, which is compressed first, is held by another transaction
     let holder = tdb.pool().get().await.unwrap();
     let oldest: String = holder
