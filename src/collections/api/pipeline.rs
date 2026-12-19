@@ -162,7 +162,7 @@ impl Planned {
     }
 
     /// Runs the before hook, which may replace the collection that is saved (a delete's can't).
-    async fn before(&mut self, core: &Arc<Core>) -> Result<(), ApiError> {
+    pub(super) async fn before(&mut self, core: &Arc<Core>) -> Result<(), ApiError> {
         let hook = self.before_hook(&core.hooks);
         let hooked = before_hook(core, hook, self.collection().clone()).await?;
         match self {

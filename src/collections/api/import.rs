@@ -230,12 +230,15 @@ pub(super) async fn import_locked(
         if new_query && importer == (Importer::Request { owner: false }) {
             return Err(ApiError::forbidden(VIEW_OWNER_ONLY));
         }
-        let hook = if old.is_some() {
-            &core.hooks.on_collection_update
-        } else {
-            &core.hooks.on_collection_create
+        let mut planned = match &old {
+            Some(old) => Planned::Update {
+                old: old.clone(),
+                new: c,
+            },
+            None => Planned::Create(c),
         };
-        let c = before_hook(core, hook, c).await?;
+        planned.before(core).await?;
+        let c = planned.collection().clone();
         if c.is_view()
             && !core.sql_console
             && old.as_ref().is_none_or(|o| o.view_query != c.view_query)
@@ -265,7 +268,7 @@ pub(super) async fn import_locked(
     };
     let deleted = missing(&registry);
     for c in &deleted {
-        before_hook(core, &core.hooks.on_collection_delete, c.as_ref().clone()).await?;
+        Planned::Delete(c.clone()).before(core).await?;
     }
     // A hook changed collections: the import builds on them as they are now, as long as what
     // it matched and what it deletes are still as the hooks saw them.
