@@ -1080,7 +1080,7 @@ pub(super) async fn delete_checked(
             ctx.registry,
             &c.id,
             &[id.to_string()],
-            Kept::new(ctx.core, true),
+            Kept::for_delete(ctx.core),
         )
         .await?;
         let walked = async {
@@ -1094,7 +1094,10 @@ pub(super) async fn delete_checked(
                 &mut walk,
             )
             .await?;
-            walk.finish(tx, ctx.registry).await
+            walk.finish(tx, ctx.registry).await?;
+            // the records kept for the hooks are confirmed on disk before the commit, so a disk
+            // that can't take them fails the delete, which is rolled back
+            walk.changes.finish().await
         }
         .await;
         // also when the delete is refused: what it changed is rolled back, and the after-error
