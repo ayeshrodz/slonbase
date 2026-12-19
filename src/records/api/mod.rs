@@ -721,22 +721,6 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
 
 /// `DELETE /api/collections/{collection}/truncate` (superusers): deletes every record,
 /// with the same cascades, realtime events and file cleanup as deleting them one by one.
-/// A truncate that nothing has to see record by record ([`cascade::deleted_in_bulk`]): one
-/// statement, then the deleted records' files (only theirs: a record written meanwhile, to a
-/// file field added on another instance, keeps its own).
-async fn truncate_in_bulk(
-    core: &Arc<Core>,
-    tx: Transaction<'_>,
-    c: &Collection,
-) -> Result<Response, ApiError> {
-    let ids = cascade::delete_in_bulk(&tx, c, "true", &[]).await?;
-    tx.commit().await.map_err(db_error)?;
-    let mut ledger = Ledger::default();
-    ledger.deleted_records(ids.into_iter().map(|id| (c.id.clone(), id)));
-    ledger.apply(core, Ok(())).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
 pub async fn truncate(
     State(app): State<Arc<App>>,
     Path(collection): Path<String>,
@@ -763,23 +747,50 @@ pub async fn truncate(
         return Err(ApiError::bad_request("View collections are read-only."));
     }
 
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    // (applied once committed only: unlike a failed record delete, a truncate that fails tells
+    // the after-error hooks nothing; and, as before, it doesn't wake the realtime reader)
+    let (core, registry, c) = (&core, &registry, &c);
     // (every row of the collection is locked and deleted, however many there are)
-    let tx = unit::begin(&mut client, true).await?;
+    unit::RecordWrite::without_hooks(core)
+        .unbounded()
+        .run_then(
+            move |tx, _, _| Box::pin(truncate_in(core, registry, tx, c)),
+            |(records, mut changes), ledger| {
+                ledger.deleted_records(records);
+                ledger.changed_all(&mut changes);
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The records a truncate deleted (collection id, record id), cascades included, and the changes
+/// made, for the hooks.
+type Truncated = (Vec<(String, String)>, Vec<Change>);
+
+/// Deletes every record of `c` in `tx`.
+async fn truncate_in(
+    core: &Arc<Core>,
+    registry: &Arc<Registry>,
+    tx: &Transaction<'_>,
+    c: &Arc<Collection>,
+) -> Result<Truncated, ApiError> {
     // (every compressed row is decompressed to be deleted, however many there are, the
     // collection's own or those a cascade reaches)
-    crate::collections::time_series::lift_decompression_limit(&tx, registry.all())
+    crate::collections::time_series::lift_decompression_limit(tx, registry.all())
         .await
         .map_err(db_error)?;
-    // nothing to do record by record (no hook, no relation to the collection): one statement
-    if cascade::deleted_in_bulk(&core, &registry, &c) {
-        return truncate_in_bulk(&core, tx, &c).await;
+    // nothing to do record by record (no hook, no relation to the collection): one statement,
+    // then the deleted records' files (only theirs: a record written meanwhile, to a file field
+    // added on another instance, keeps its own)
+    if cascade::deleted_in_bulk(core, registry, c) {
+        let ids = cascade::delete_in_bulk(tx, c, "true", &[]).await?;
+        return Ok((
+            ids.into_iter().map(|id| (c.id.clone(), id)).collect(),
+            Vec::new(),
+        ));
     }
-    crate::collections::time_series::unpack(&tx, &c, "t", "TRUE", &Params::default())
+    crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default())
         .await
         .map_err(db_error)?;
     let ids: Vec<String> = tx
@@ -792,17 +803,10 @@ pub async fn truncate(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids).await?;
+    let mut walk = DeleteWalk::start(tx, registry, &c.id, &ids).await?;
     for id in ids {
-        delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
+        delete_with_references(core, tx, registry, c.clone(), id, 0, &mut walk).await?;
     }
-    walk.finish(&tx, &registry).await?;
-    tx.commit().await.map_err(db_error)?;
-    // (applied once committed only: unlike a failed record delete, a truncate that fails tells
-    // the after-error hooks nothing; and, as before, it doesn't wake the realtime reader)
-    let mut ledger = Ledger::default();
-    ledger.deleted_records(walk.visited);
-    ledger.changed_all(&mut walk.changes);
-    ledger.apply(&core, Ok(())).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    walk.finish(tx, registry).await?;
+    Ok((walk.visited.into_iter().collect(), walk.changes))
 }

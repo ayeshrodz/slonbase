@@ -68,6 +68,8 @@ pub(crate) struct RecordWrite<'c> {
     ledger: Ledger,
     /// Whether the write may hash a password: it takes a turn before its connection.
     password: bool,
+    /// Whether the transaction runs without a statement timeout.
+    unbounded: bool,
     /// Files stored before the write took its connection.
     staged: Option<HeldFiles>,
 }
@@ -79,8 +81,24 @@ impl<'c> RecordWrite<'c> {
             core,
             ledger: Ledger::with_hooks(),
             password: false,
+            unbounded: false,
             staged: None,
         }
+    }
+
+    /// A write whose failures tell the after-error hooks nothing (see [`RecordWrite::run_then`]).
+    pub(crate) fn without_hooks(core: &'c Arc<Core>) -> Self {
+        Self {
+            ledger: Ledger::default(),
+            ..Self::new(core)
+        }
+    }
+
+    /// Lifts the statement timeout for the whole transaction (a write that touches every
+    /// record of a collection).
+    pub(crate) fn unbounded(mut self) -> Self {
+        self.unbounded = true;
+        self
     }
 
     /// Takes a turn to write a password before the connection, and keeps it until the commit
@@ -118,20 +136,34 @@ impl<'c> RecordWrite<'c> {
     }
 
     /// Runs `body` in the write's transaction, commits, and applies the ledger to the outcome.
-    pub(crate) async fn run<'b, T, F>(mut self, body: F) -> Result<T, ApiError>
+    pub(crate) async fn run<'b, T, F>(self, body: F) -> Result<T, ApiError>
+    where
+        F: for<'a> FnOnce(&'a Transaction<'a>, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
+    {
+        self.run_then(body, |value, _| value).await
+    }
+
+    /// [`RecordWrite::run`], then `note` records in the ledger what the body returned, once the
+    /// commit has succeeded. For a write whose effects are known only as a whole (a truncate):
+    /// one that fails tells the after-error hooks nothing.
+    pub(crate) async fn run_then<'b, T, R, F>(
+        mut self,
+        body: F,
+        note: impl FnOnce(T, &mut Ledger) -> R,
+    ) -> Result<R, ApiError>
     where
         F: for<'a> FnOnce(&'a Transaction<'a>, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
     {
         let outcome = async {
             let _turn = password_turn(self.core, self.password).await;
             let mut client = pooled(self.core).await?;
-            let tx = begin(&mut client, false).await?;
+            let tx = begin(&mut client, self.unbounded).await?;
             if let Some(staged) = self.staged.take() {
                 self.ledger.stage(staged.hand_over());
             }
             let value = body(&tx, &mut self.ledger, &&()).await?;
             tx.commit().await.map_err(db_error)?;
-            Ok(value)
+            Ok(note(value, &mut self.ledger))
         }
         .await;
         self.ledger.apply(self.core, outcome).await
