@@ -129,6 +129,50 @@ impl Planned {
         }
     }
 
+    /// Whether the collection is validated by a hook of its own, after the before hook.
+    fn validated_by_hook(&self) -> bool {
+        !matches!(self, Self::Delete(_))
+    }
+
+    /// The hook that follows the change once it is saved.
+    fn after_success(&self) -> fn(&crate::hooks::Hooks) -> &CollectionHook {
+        match self {
+            Self::Create(_) => |h| &h.on_collection_after_create_success,
+            Self::Update { .. } => |h| &h.on_collection_after_update_success,
+            Self::Delete(_) => |h| &h.on_collection_after_delete_success,
+        }
+    }
+
+    /// What the log says of the change once it is made.
+    fn made(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "created collection",
+            Self::Update { .. } => "updated collection",
+            Self::Delete(_) => "deleted collection",
+        }
+    }
+
+    /// The collection the change would save, for the after-error hook (a new one is reported
+    /// as it was submitted, by the caller).
+    fn attempted(&self) -> Option<&Collection> {
+        match self {
+            Self::Update { new, .. } => Some(new),
+            Self::Create(_) | Self::Delete(_) => None,
+        }
+    }
+
+    /// Runs the before hook, which may replace the collection that is saved (a delete's can't).
+    async fn before(&mut self, core: &Arc<Core>) -> Result<(), ApiError> {
+        let hook = self.before_hook(&core.hooks);
+        let hooked = before_hook(core, hook, self.collection().clone()).await?;
+        match self {
+            Self::Create(c) => *c = hooked,
+            Self::Update { new, .. } => *new = hooked,
+            Self::Delete(_) => {}
+        }
+        Ok(())
+    }
+
     /// Whether the collections `r` still have what the change builds on: the collection it
     /// replaces or deletes, as it was read. (A new collection builds on nothing but the
     /// collections its checks read.)
@@ -192,4 +236,100 @@ impl Planned {
             Self::Delete(c) => Change::Delete(c),
         }
     }
+}
+
+/// Runs a planned change under the schema lock, which the caller holds (see [`locked`]), through
+/// the hooks and checks around it; returns the collection as it was saved (as it was, for a
+/// delete). `plan` builds the change from the collections as they are now. `attempted` becomes
+/// what an update would save, for the after-error hook.
+pub(super) async fn run(
+    core: &Arc<Core>,
+    plan: impl FnOnce(&Registry) -> Result<Planned, ApiError>,
+    attempted: &mut Option<Collection>,
+) -> Result<Arc<Collection>, ApiError> {
+    let registry = fresh_registry(core).await?;
+    let mut planned = plan(&registry)?;
+    let failed = planned.failed();
+    let before = Checkpoint::now(core, failed);
+    if let Some(c) = planned.attempted() {
+        *attempted = Some(c.clone());
+    }
+
+    // (a delete's changes are ignored: the collection is deleted)
+    planned.before(core).await?;
+    if let Some(c) = planned.attempted() {
+        *attempted = Some(c.clone());
+    }
+    let registry = before.reread(registry).await?;
+    // a hook that changed this collection itself: what's stored isn't what was read
+    if !planned.identity_holds(&registry) {
+        return Err(changed_by_hook(failed));
+    }
+    planned.check(core, &registry).await?;
+
+    if planned.validated_by_hook() {
+        // changes are ignored: the collection is validated
+        let validating = Checkpoint::now(core, failed);
+        before_hook(
+            core,
+            &core.hooks.on_collection_validate,
+            planned.collection().clone(),
+        )
+        .await?;
+        if let Some(registry) = validating.refresh().await? {
+            // inferred and validated again against what the hook changed (a view's fields take
+            // their visibility from the fields they read)
+            if !planned.identity_holds(&registry) {
+                return Err(changed_by_hook(failed));
+            }
+            planned.check(core, &registry).await?;
+        }
+    }
+
+    let executing = Checkpoint::now(core, failed);
+    let hook = planned.execute_hook(&core.hooks);
+    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
+    let (lock_core, at, mut change) = (core.clone(), executing.clone(), planned.clone());
+    let applied = execute_hook(core, hook, planned.collection(), move || async move {
+        if at.hooks_wrote() {
+            change.infer(&lock_core).await?;
+        }
+        at.still_holds(|r| change.holds(r)).await?;
+        let applied = store::apply_with(&pool, change.change(), key.as_deref())
+            .await
+            .map_err(|e| write_error(e, failed))?;
+        if let Planned::Delete(deleted) = &change {
+            // its files go now, before the handler goes on after `e.next()`: a collection it
+            // creates with the same id keeps the files it is given
+            if let Err(err) = lock_core.storage().delete_prefix(&deleted.id).await {
+                tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
+            }
+        }
+        Ok(applied)
+    })
+    .await?;
+    let registry = executing.install(applied.registry).await?;
+    let saved = match &planned {
+        Planned::Delete(deleted) => deleted.clone(),
+        _ => registry
+            .by_id(&planned.collection().id)
+            .cloned()
+            .ok_or_else(not_found)?,
+    };
+    tracing::info!(collection = %saved.name, "{}", planned.made());
+    after_hook(core, planned.after_success(), &saved);
+    crate::records::files::remove_field_files(core, &applied.removed_files).await;
+    #[cfg(feature = "js")]
+    {
+        use crate::js::migrate::{Change as Written, automigrate};
+        match &planned {
+            Planned::Create(_) => automigrate(core, vec![Written::Created(&saved)]).await,
+            Planned::Update { old, .. } if saved.as_ref() != old.as_ref() => {
+                automigrate(core, vec![Written::Updated { old, new: &saved }]).await
+            }
+            // (a delete writes its migration where the request is answered)
+            Planned::Update { .. } | Planned::Delete(_) => {}
+        }
+    }
+    Ok(saved)
 }

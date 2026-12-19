@@ -58,60 +58,8 @@ pub(super) async fn create_checked(
     core: &Arc<Core>,
     c: Collection,
 ) -> Result<Arc<Collection>, ApiError> {
-    pipeline::locked(core, create_locked(core, c)).await
-}
-
-/// [`create_checked`] with the lock held.
-pub(super) async fn create_locked(
-    core: &Arc<Core>,
-    c: Collection,
-) -> Result<Arc<Collection>, ApiError> {
-    let failed = "Failed to create collection.";
-    let before = Checkpoint::now(core, failed);
-    let registry = fresh_registry(core).await?;
-
-    let c = before_hook(core, &core.hooks.on_collection_create, c).await?;
-    let mut planned = Planned::Create(c);
-    let registry = before.reread(registry).await?;
-    planned.check(core, &registry).await?;
-    // changes are ignored: the collection is validated
-    let validating = Checkpoint::now(core, failed);
-    before_hook(
-        core,
-        &core.hooks.on_collection_validate,
-        planned.collection().clone(),
-    )
-    .await?;
-    if let Some(registry) = validating.refresh().await? {
-        // inferred and validated again against what the hook changed (a view's fields take
-        // their visibility from the fields they read)
-        planned.check(core, &registry).await?;
-    }
-    let executing = Checkpoint::now(core, failed);
-    let hook = planned.execute_hook(&core.hooks);
-    let (pool, key) = (core.pool.clone(), core.secrets_key_owned());
-    let (lock_core, at, mut change) = (core.clone(), executing.clone(), planned.clone());
-    let applied = execute_hook(core, hook, planned.collection(), move || async move {
-        if at.hooks_wrote() {
-            change.infer(&lock_core).await?;
-        }
-        at.still_holds(|r| change.holds(r)).await?;
-        store::apply_with(&pool, change.change(), key.as_deref())
-            .await
-            .map(|applied| applied.registry)
-            .map_err(|e| write_error(e, failed))
-    })
-    .await?;
-    let registry = executing.install(applied).await?;
-    let saved = registry
-        .by_id(&planned.collection().id)
-        .cloned()
-        .ok_or_else(not_found)?;
-    tracing::info!(collection = %saved.name, "created collection");
-    after_hook(core, |h| &h.on_collection_after_create_success, &saved);
-    #[cfg(feature = "js")]
-    crate::js::migrate::automigrate(core, vec![crate::js::migrate::Change::Created(&saved)]).await;
-    Ok(saved)
+    let plan = |_: &Registry| Ok(Planned::Create(c));
+    pipeline::locked(core, pipeline::run(core, plan, &mut None)).await
 }
 
 /// `PATCH /api/collections/{collection}`. Top-level keys in the body replace the stored ones.
