@@ -369,35 +369,12 @@ pub(super) async fn delete_checked(core: &Arc<Core>, id_or_name: &str) -> Result
     guard.scope(delete_locked(core, id_or_name)).await
 }
 
-/// Whether `c` may be deleted from `registry`: not a system collection, nor one other
-/// collections refer to.
-pub(super) fn deletable(registry: &Registry, c: &Collection) -> Result<(), ApiError> {
-    if c.system {
-        return Err(ApiError::bad_request(
-            "System collections can't be deleted.",
-        ));
-    }
-    let referencing: Vec<String> = registry
-        .references_to(&c.id)
-        .into_iter()
-        .filter(|(other, _)| other.id != c.id)
-        .map(|(other, field)| format!("{}.{field}", other.name))
-        .collect();
-    if !referencing.is_empty() {
-        return Err(ApiError::bad_request(format!(
-            "The collection is referenced by other collections ({}); remove those relation fields first.",
-            referencing.join(", ")
-        )));
-    }
-    Ok(())
-}
-
 /// [`delete_checked`] with the lock held.
 pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
     let failed = "Failed to delete collection.";
     let registry = fresh_registry(core).await?;
     let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
-    deletable(&registry, &c)?;
+    validate::deletable(&registry, &c)?;
 
     // changes are ignored: the collection is deleted
     let since = core.schema_lock.writes();
@@ -408,7 +385,7 @@ pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<
         if registry.by_id(&c.id) != Some(&c) {
             return Err(changed_by_hook(failed));
         }
-        deletable(&registry, &c)?;
+        validate::deletable(&registry, &c)?;
     }
     let since = core.schema_lock.writes();
     let hook = &core.hooks.on_collection_delete_execute;
@@ -416,7 +393,7 @@ pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<
     let lock_core = core.clone();
     let applied = execute_hook(core, hook, &c, move || async move {
         still_holds(&lock_core, since, failed, |r| {
-            r.by_id(&deleted.id) == Some(&deleted) && deletable(r, &deleted).is_ok()
+            r.by_id(&deleted.id) == Some(&deleted) && validate::deletable(r, &deleted).is_ok()
         })
         .await?;
         let applied = store::apply_with(&pool, Change::Delete(&deleted), key.as_deref())
