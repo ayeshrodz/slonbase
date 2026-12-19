@@ -578,7 +578,7 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
 
     // other instances reload the collections
     if let Ok(client) = core.db().get().await {
-        let _ = crate::realtime::notify(&client, "collections").await;
+        let _ = crate::cluster::send(&client, &crate::cluster::Message::Collections).await;
     }
     report.migrations = import_migration_history(core, &source).await?;
     Ok(report)

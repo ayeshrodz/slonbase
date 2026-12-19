@@ -276,6 +276,30 @@ for (const theme of ["light", "dark"]) {
     } catch (err) {
       failures.push(`rate limits: ${String(err).split("\n")[0]}`);
     }
+    // each field of a rule shows its own error (an audience the select doesn't offer is put in
+    // as a user of an older dashboard or the API could have it)
+    try {
+      const card = page.locator(".card", { hasText: "Requests per IP, per rule" });
+      const save = page.getByRole("button", { name: "Save settings" });
+      await card.getByRole("button", { name: "Add rule" }).click();
+      const n = await card.getByLabel(/^Rule \d+: label$/).count();
+      const audience = page.getByLabel(`Rule ${n}: audience`);
+      await audience.evaluate((el) => el.add(new Option("@nobody", "@nobody")));
+      await audience.selectOption("@nobody");
+      await page.getByLabel(`Rule ${n}: max requests`).fill("0");
+      await page.getByLabel(`Rule ${n}: per seconds`).fill("0");
+      await save.click();
+      const errorOf = (field) => card.locator(".field", { has: page.getByLabel(`Rule ${n}: ${field}`) }).locator(".error");
+      await page.getByLabel(`Rule ${n}: label`).and(page.locator(".invalid")).waitFor({ timeout: 10000 });
+      for (const [field, message] of [["label", "Cannot be blank."], ["audience", "Must be empty, @guest or @auth."], ["max requests", "Must be at least 1."], ["per seconds", "Must be at least 1."]]) {
+        const shown = (await errorOf(field).count()) ? await errorOf(field).innerText() : "";
+        if (shown !== message) failures.push(`rate limits: the ${field} of a rule shows "${shown}", not its error "${message}"`);
+      }
+      if (await card.locator(".row", { hasNot: page.getByLabel(`Rule ${n}: label`) }).locator(".error").count()) failures.push("rate limits: errors show on other rules than the one refused");
+      await page.getByRole("button", { name: "Discard" }).click();
+    } catch (err) {
+      failures.push(`rate-limit fields: ${String(err).split("\n")[0]}`);
+    }
     // and for the login screen's links (at most three: these are "first", a blank label and
     // "next", after removing any there are)
     try {
@@ -300,6 +324,35 @@ for (const theme of ["light", "dark"]) {
       await page.getByRole("button", { name: "Discard" }).click();
     } catch (err) {
       failures.push(`login links: ${String(err).split("\n")[0]}`);
+    }
+    // an automation's step errors stay with their steps when one before them is removed or
+    // they are moved (the check as it is made is held back, so it can't put them right)
+    const held = [];
+    try {
+      await page.goto(`${base}/_/#/automations`);
+      await page.waitForLoadState("networkidle");
+      await page.getByRole("button", { name: "New automation" }).click();
+      await page.waitForSelector(".sheet-body");
+      const cards = page.locator(".step-card");
+      for (let i = 0; i < 3; i++) {
+        await page.getByRole("button", { name: "Continue only if" }).click();
+        await cards.nth(i).getByLabel("Expression").fill("true");
+      }
+      const nameOf = (n) => cards.nth(n - 1).locator(".field", { has: page.locator(".label", { hasText: /^Called$/ }) });
+      await nameOf(2).locator("input").fill("Not a name");
+      await nameOf(2).locator(".error").waitFor({ timeout: 10000 });
+      await page.route("**/api/cron-preview", (route) => held.push(route));
+      await cards.nth(0).getByRole("button", { name: "Remove step" }).click();
+      if (!(await nameOf(1).locator(".error").count())) failures.push("automation steps: the bad name's error went when the step before it was removed");
+      if (await nameOf(2).locator(".error").count()) failures.push("automation steps: removing a step moved another's error onto the step after it");
+      await cards.nth(0).getByRole("button", { name: "Move down" }).click();
+      if (!(await nameOf(2).locator(".error").count()) || (await nameOf(1).locator(".error").count())) failures.push("automation steps: moving a step left its error where it was");
+    } catch (err) {
+      failures.push(`automation steps: ${String(err).split("\n")[0]}`);
+    } finally {
+      await page.keyboard.press("Escape");
+      await page.unroute("**/api/cron-preview");
+      for (const route of held) await route.abort().catch(() => {});
     }
   }
   await context.close();

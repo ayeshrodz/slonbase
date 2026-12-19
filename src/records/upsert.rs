@@ -73,6 +73,7 @@ pub async fn upsert(
         body: data,
         uploads,
         context: RequestContext::Default,
+        chosen_id: None,
     };
     let done = transact(&core, &registry, &auth, vec![request], false, None)
         .await

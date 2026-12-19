@@ -5,8 +5,8 @@
 //! `pg_notify` by a trigger on each collection table (`migrations/0010_realtime_triggers.sql`),
 //! in the transaction of the change, so changes made outside the API (SQL, other programs)
 //! are delivered too, and rolled-back changes never are. Every
-//! instance listens on the channel, so subscribers get changes made through any
-//! instance. The same channel tells instances to reload collections and settings.
+//! instance listens on the [cluster bus](crate::cluster), so subscribers get changes made
+//! through any instance. The same bus tells instances to reload collections and settings.
 //!
 //! Access is checked per subscriber with the collection's `listRule` (for `collection/*`
 //! topics) or `viewRule` (for `collection/{id}` topics), evaluated in one SQL query per
@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::app::App;
 use crate::auth::RequestAuth;
+use crate::cluster::{self, Message as ClusterMessage};
 use crate::collections::model::{Collection, RuleAction, Storage};
 use crate::collections::store;
 use crate::config::DatabaseConfig;
@@ -42,25 +43,16 @@ use crate::records::access::{email_visible_sql, rule_sql};
 use crate::records::store::{ALIAS, record_json, visible_fields};
 use crate::records::values::{self, Values};
 use crate::settings::Settings;
-use crate::{db, ids};
-
-/// The notification channel shared by all instances.
-pub const CHANNEL: &str = "slonbase";
+use crate::{db, ids, scheduler};
 
 const CLIENT_BUFFER: usize = 512;
 
-/// A pooled connection unused for this long is closed.
-const IDLE_CONNECTION: Duration = Duration::from_secs(120);
 const MAX_SUBSCRIPTIONS: usize = 1000;
 const MAX_TOPIC_LENGTH: usize = 2500;
-/// Outbox rows are kept this long (for catching up after a listener reconnect).
-const EVENT_RETENTION_SECS: i64 = 300;
 /// Conditions evaluated per access check query.
 const CHECK_CHUNK: usize = 50;
 /// The topic of OAuth2 redirects (the SDKs' popup sign-in flow).
 pub const OAUTH2_TOPIC: &str = "@oauth2";
-/// OTPs and MFA sessions are removed this long after creation (their longest duration).
-const AUTH_RETENTION_SECS: i64 = 86_400;
 
 // ---------------------------------------------------------------------------
 // outbox
@@ -89,23 +81,6 @@ impl Action {
             _ => None,
         }
     }
-}
-
-/// The notice that data changed where no event says (a `TRUNCATE`, SQL the console ran): the
-/// other instances drop every cached total. It's sent with `changed`, which instances before
-/// this one drop them on (and which only wakes the reader since).
-pub(crate) const COUNTS_STALE: &str = "counts";
-/// The notice that the data of one collection changed where no event says (records imported
-/// with their events off), followed by the collection's id: the other instances drop the
-/// cached totals that read it.
-pub(crate) const COUNTS_STALE_IN: &str = "counts:";
-
-/// Announces a change of collections or settings to all instances.
-pub async fn notify(client: &impl GenericClient, what: &str) -> Result<(), tokio_postgres::Error> {
-    client
-        .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &what])
-        .await?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -174,23 +149,24 @@ impl Topic {
                 continue;
             }
             let options: Value = serde_json::from_str(&value).ok()?;
-            let to_map = |v: Option<&Value>| -> HashMap<String, String> {
+            // (in the order the subscription gives them)
+            let pairs = |v: Option<&Value>| -> Vec<(String, String)> {
                 v.and_then(Value::as_object)
-                    .map(|m| {
-                        m.iter()
-                            .map(|(k, v)| {
-                                let v = match v {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                (k.clone(), v)
-                            })
-                            .collect()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        (k.clone(), v)
                     })
-                    .unwrap_or_default()
+                    .collect()
             };
-            query = to_map(options.get("query"));
-            headers = to_map(options.get("headers"))
+            query = pairs(options.get("query")).into_iter().collect();
+            // two names that normalize alike (`X-Pass` and `x_pass`) always leave the last one,
+            // so that equal subscriptions have equal headers
+            headers = pairs(options.get("headers"))
                 .into_iter()
                 .map(|(k, v)| (k.to_ascii_lowercase().replace('-', "_"), v))
                 .collect();
@@ -207,6 +183,7 @@ impl Topic {
     }
 }
 
+#[derive(Clone)]
 struct Message {
     event: String,
     data: String,
@@ -229,6 +206,22 @@ struct Client {
     /// refusal again. Kept on the client, not on its topics, which are replaced whenever it
     /// subscribes again.
     expand_refused: Mutex<HashSet<String>>,
+    /// Held while the client's subscriptions change (one change at a time).
+    subscribing: tokio::sync::Mutex<()>,
+    /// Set while they change: an event looking at the client waits for the change to end (see
+    /// [`Client::settled`]).
+    pending: std::sync::atomic::AtomicBool,
+}
+
+impl Client {
+    /// Waits for a change of the client's subscriptions to end, if one is under way. The change
+    /// took its snapshot (what its new topics leave out) before setting them, and an event
+    /// committed after that snapshot must find them set.
+    async fn settled(&self) {
+        if self.pending.load(std::sync::atomic::Ordering::SeqCst) {
+            drop(self.subscribing.lock().await);
+        }
+    }
 }
 
 /// What `server.realtime_*` limits (all 0 = off: nothing is limited unless asked).
@@ -251,8 +244,41 @@ impl From<&crate::config::ServerConfig> for Limits {
     }
 }
 
+/// The clients of an instance, with the collections their topics name.
+#[derive(Default)]
+struct Clients {
+    all: HashMap<String, Arc<Client>>,
+    /// The ids of the clients with a topic of each collection, by the collection as their topics
+    /// name it, in lowercase (a name matches in any case). Changed with the topics, under the
+    /// same lock, so that an event looks only at the clients that may want it.
+    by_collection: HashMap<String, HashSet<String>>,
+}
+
+impl Clients {
+    fn index(&mut self, id: &str, topics: &[Topic]) {
+        for topic in topics {
+            self.by_collection
+                .entry(topic.collection.to_ascii_lowercase())
+                .or_default()
+                .insert(id.to_string());
+        }
+    }
+
+    fn unindex(&mut self, id: &str, topics: &[Topic]) {
+        for topic in topics {
+            let key = topic.collection.to_ascii_lowercase();
+            if let Some(ids) = self.by_collection.get_mut(&key) {
+                ids.remove(id);
+                if ids.is_empty() {
+                    self.by_collection.remove(&key);
+                }
+            }
+        }
+    }
+}
+
 pub struct Hub {
-    clients: Mutex<HashMap<String, Arc<Client>>>,
+    clients: Mutex<Clients>,
     limits: Limits,
     /// This instance's id in `_slonbase.instances`.
     instance: String,
@@ -265,6 +291,12 @@ pub struct Hub {
     announced: std::sync::atomic::AtomicBool,
     /// Held to keep events from being delivered (tests, see [`Hub::hold_delivery`]).
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Held to keep subscriptions from being set once their snapshot is taken (tests, see
+    /// [`Hub::hold_subscribing`]).
+    subscribe_gate: Arc<tokio::sync::Mutex<()>>,
+    /// The queries delivery may run at once, whatever the events in flight (see
+    /// [`Hub::delivery_slot`]).
+    delivery_slots: Arc<tokio::sync::Semaphore>,
     /// Wakes the poller reading new events (a write here, or a notice from elsewhere).
     poll: Arc<tokio::sync::Notify>,
     /// Wakes what turns changes into runs of automations (see [`crate::events`]).
@@ -303,6 +335,8 @@ impl Default for Hub {
             others: Default::default(),
             announced: Default::default(),
             delivery_gate: Default::default(),
+            subscribe_gate: Default::default(),
+            delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
             dispatch: Default::default(),
             announce: Default::default(),
@@ -364,6 +398,7 @@ impl Hub {
     ) -> Result<mpsc::Receiver<Message>, ApiError> {
         let (sender, receiver) = mpsc::channel(CLIENT_BUFFER);
         let mut clients = self.clients.lock().expect("hub lock");
+        let clients = &mut clients.all;
         let limits = &self.limits;
         let busy = (limits.max_connections > 0 && clients.len() >= limits.max_connections)
             || (limits.max_per_ip > 0
@@ -383,31 +418,107 @@ impl Hub {
                 subscriptions: Mutex::new(Subscriptions::default()),
                 ip: if limits.max_per_ip > 0 { ip } else { None },
                 expand_refused: Mutex::default(),
+                subscribing: Default::default(),
+                pending: Default::default(),
             }),
         );
         Ok(receiver)
     }
 
     fn remove(&self, id: &str) {
-        self.clients.lock().expect("hub lock").remove(id);
+        let mut clients = self.clients.lock().expect("hub lock");
+        if let Some(client) = clients.all.remove(id) {
+            let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+            clients.unindex(id, &subscriptions.topics);
+        }
     }
 
     fn get(&self, id: &str) -> Option<Arc<Client>> {
-        self.clients.lock().expect("hub lock").get(id).cloned()
+        self.clients.lock().expect("hub lock").all.get(id).cloned()
     }
 
-    fn snapshot(&self) -> Vec<(String, Arc<Client>)> {
-        self.clients
-            .lock()
-            .expect("hub lock")
+    /// Changes a client's subscriptions, and the index of what they name with them.
+    fn update_subscriptions<T>(
+        &self,
+        id: &str,
+        client: &Arc<Client>,
+        change: impl FnOnce(&mut Subscriptions) -> T,
+    ) -> T {
+        let mut clients = self.clients.lock().expect("hub lock");
+        let mut subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        // (a client that is gone is not indexed again)
+        let held = clients
+            .all
+            .get(id)
+            .is_some_and(|held| Arc::ptr_eq(held, client));
+        if held {
+            clients.unindex(id, &subscriptions.topics);
+        }
+        let changed = change(&mut subscriptions);
+        if held {
+            clients.index(id, &subscriptions.topics);
+        }
+        changed
+    }
+
+    /// Indexes a client under the collections of topics it is about to have, so that an event
+    /// committed from now on finds it (and waits for the topics, see [`Client::settled`]).
+    fn index_ahead(&self, id: &str, client: &Arc<Client>, topics: &[Topic]) {
+        let mut clients = self.clients.lock().expect("hub lock");
+        if clients
+            .all
+            .get(id)
+            .is_some_and(|held| Arc::ptr_eq(held, client))
+        {
+            clients.index(id, topics);
+        }
+    }
+
+    /// Indexes a client under the collections of the topics it has again, forgetting those it
+    /// was indexed under ahead of a change that didn't set them.
+    fn settle(&self, id: &str, client: &Arc<Client>, ahead: &[Topic]) {
+        let mut clients = self.clients.lock().expect("hub lock");
+        let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        clients.unindex(id, ahead);
+        if clients
+            .all
+            .get(id)
+            .is_some_and(|held| Arc::ptr_eq(held, client))
+        {
+            clients.index(id, &subscriptions.topics);
+        }
+    }
+
+    /// The clients with a topic naming one of `collections` (ids or names; they may have none
+    /// of them any more by the time their topics are read).
+    fn subscribed_to(&self, collections: &[&str]) -> Vec<(String, Arc<Client>)> {
+        let clients = self.clients.lock().expect("hub lock");
+        let mut ids: Vec<&String> = collections
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .filter_map(|c| clients.by_collection.get(&c.to_ascii_lowercase()))
+            .flatten()
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| Some((id.clone(), clients.all.get(id)?.clone())))
             .collect()
+    }
+
+    /// Waits for a turn to run a delivery query: delivery takes at most [`DELIVERY_QUERIES`]
+    /// pooled connections at once, so that the API keeps the rest.
+    async fn delivery_slot(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.delivery_slots
+            .acquire()
+            .await
+            .expect("the delivery semaphore is never closed")
     }
 
     /// Disconnects every client (their streams end).
     pub fn disconnect_all(&self) {
-        self.clients.lock().expect("hub lock").clear();
+        let mut clients = self.clients.lock().expect("hub lock");
+        clients.all.clear();
+        clients.by_collection.clear();
     }
 
     /// Ends the listener now, closing its connection, instead of when it next notices that
@@ -444,8 +555,26 @@ impl Hub {
         self.delivery_gate.clone().lock_owned().await
     }
 
+    /// Keeps subscriptions from being set, once their snapshot is taken, until the guard is
+    /// dropped, so a test can commit between the two.
+    #[doc(hidden)]
+    pub async fn hold_subscribing(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.subscribe_gate.clone().lock_owned().await
+    }
+
+    /// Takes every turn delivery has at the database until the guard is dropped, so a test can
+    /// make delivery wait for one.
+    #[doc(hidden)]
+    pub async fn hold_delivery_queries(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.delivery_slots
+            .clone()
+            .acquire_many_owned(DELIVERY_QUERIES as u32)
+            .await
+            .expect("the delivery semaphore is never closed")
+    }
+
     pub fn client_count(&self) -> usize {
-        self.clients.lock().expect("hub lock").len()
+        self.clients.lock().expect("hub lock").all.len()
     }
 }
 
@@ -818,7 +947,15 @@ async fn forward(
         core: core.clone(),
         id,
     };
-    let announced = notify_with(core, &format!("forward:{id}:{}:{client_id}", hub.instance)).await;
+    let announced = send_from_pool(
+        core,
+        &ClusterMessage::Forward {
+            id,
+            instance: hub.instance.clone(),
+            client: client_id.to_string(),
+        },
+    )
+    .await;
     let held = match announced {
         Ok(()) => tokio::time::timeout(FORWARD_TIMEOUT, async {
             let mut missing = 0;
@@ -885,9 +1022,9 @@ impl Drop for ForwardWaiting {
     }
 }
 
-async fn notify_with(core: &Core, payload: &str) -> anyhow::Result<()> {
+async fn send_from_pool(core: &Core, message: &ClusterMessage) -> anyhow::Result<()> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
-    notify(&client, payload).await?;
+    cluster::send(&client, message).await?;
     Ok(())
 }
 
@@ -906,21 +1043,13 @@ fn stored_response(response: &Value) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// Another instance's forwarded subscribe request (`forward:{id}:{instance}:{client}`): run it
-/// here if this instance holds the client, else say so.
-fn handle_forward(core: &Arc<Core>, payload: &str) {
-    let mut parts = payload.splitn(3, ':');
-    let (Some(Ok(id)), Some(instance), Some(client_id)) = (
-        parts.next().map(str::parse::<i64>),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return;
-    };
+/// Another instance's forwarded subscribe request ([`ClusterMessage::Forward`]): run it here if
+/// this instance holds the client, else say so.
+fn handle_forward(core: &Arc<Core>, id: i64, instance: &str, client_id: String) {
     if instance == core.realtime.instance {
         return;
     }
-    let (core, client_id) = (core.clone(), client_id.to_string());
+    let core = core.clone();
     tokio::spawn(async move {
         let held = core.realtime.get(&client_id).is_some();
         if held {
@@ -928,7 +1057,7 @@ fn handle_forward(core: &Arc<Core>, payload: &str) {
                 tracing::error!(error = %format!("{err:#}"), "failed to run a forwarded realtime request");
             }
         }
-        if let Err(err) = notify_with(&core, &format!("forwarded:{id}:{}", u8::from(held))).await {
+        if let Err(err) = send_from_pool(&core, &ClusterMessage::Forwarded { id, held }).await {
             tracing::error!(error = %format!("{err:#}"), "failed to answer a forwarded realtime request");
         }
     });
@@ -1047,25 +1176,35 @@ async fn subscribe_here(
     let applied = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let e = {
         let applied = applied.clone();
+        let client_id = client_id.to_string();
         core.hooks
             .on_realtime_subscribe_request
             .trigger(None, e, move |e| async move {
                 let mut topics = parse_topics(&e.data["subscriptions"])?;
+                // An event committed after the snapshot below is sent to the new topics, so it
+                // must find them: the client is indexed under them first, and an event that looks
+                // at it meanwhile waits for them to be set (see `Client::settled`).
+                let _turn = client.subscribing.lock().await;
+                let _change = SubscriptionChange::start(&e.core, &client_id, &client, &topics);
                 // (taken before the topics are set: what commits from here on is sent)
                 let now = match topics.is_empty() {
                     true => Snapshot::default(),
                     false => subscription_snapshot(&e.core).await?,
                 };
-                let mut subscriptions = client.subscriptions.lock().expect("subscriptions lock");
-                // a topic the client already had goes on from when it was first made
-                for topic in &mut topics {
-                    let had = subscriptions.topics.iter().find(|t| t.raw == topic.raw);
-                    topic.since = had.map_or_else(|| now.clone(), |t| t.since.clone());
-                }
+                drop(e.core.realtime.subscribe_gate.lock().await);
                 let authenticated = e.auth.superuser.is_some() || e.auth.record.is_some();
-                subscriptions.auth = authenticated.then(|| e.auth.clone());
-                subscriptions.topics = topics;
-                drop(subscriptions);
+                let auth = authenticated.then(|| e.auth.clone());
+                e.core
+                    .realtime
+                    .update_subscriptions(&client_id, &client, |subscriptions| {
+                        // a topic the client already had goes on from when it was first made
+                        for topic in &mut topics {
+                            let had = subscriptions.topics.iter().find(|t| t.raw == topic.raw);
+                            topic.since = had.map_or_else(|| now.clone(), |t| t.since.clone());
+                        }
+                        subscriptions.auth = auth;
+                        subscriptions.topics = topics;
+                    });
                 applied.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(e)
             })
@@ -1079,6 +1218,41 @@ async fn subscribe_here(
     } else {
         StatusCode::OK.into_response()
     })
+}
+
+/// A change of a client's subscriptions under way: the client is marked as changing and indexed
+/// ahead under its new topics until this is dropped, when it is indexed under what it has.
+struct SubscriptionChange {
+    core: Arc<Core>,
+    id: String,
+    client: Arc<Client>,
+    ahead: Vec<Topic>,
+}
+
+impl SubscriptionChange {
+    fn start(core: &Arc<Core>, id: &str, client: &Arc<Client>, topics: &[Topic]) -> Self {
+        client
+            .pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        core.realtime.index_ahead(id, client, topics);
+        Self {
+            core: core.clone(),
+            id: id.to_string(),
+            client: client.clone(),
+            ahead: topics.to_vec(),
+        }
+    }
+}
+
+impl Drop for SubscriptionChange {
+    fn drop(&mut self) {
+        self.core
+            .realtime
+            .settle(&self.id, &self.client, &self.ahead);
+        self.client
+            .pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 async fn subscription_snapshot(core: &Core) -> Result<Snapshot, ApiError> {
@@ -1144,10 +1318,14 @@ struct Target {
     client: Arc<Client>,
     auth: RequestAuth,
     topic: Topic,
+    /// Whether its account was read for this event (so its values are those of every target
+    /// signed in with the same account).
+    account_read: bool,
 }
 
 /// A published message for the subscribers of its topic who may receive it.
 async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<(Target, Message)> {
+    use futures_util::FutureExt;
     let Some(name) = message.get("topic").and_then(Value::as_str) else {
         return Vec::new();
     };
@@ -1156,7 +1334,8 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
         return Vec::new();
     }
     let mut targets = Vec::new();
-    for (client_id, client) in core.realtime.snapshot() {
+    for (client_id, client) in core.realtime.subscribed_to(&[crate::topics::COLLECTION]) {
+        client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
         for topic in &subscriptions.topics {
             if topic.collection == crate::topics::COLLECTION
@@ -1168,6 +1347,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                     client: client.clone(),
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
+                    account_read: false,
                 });
             }
         }
@@ -1176,31 +1356,49 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
     let data = message.get("data").unwrap_or(&Value::Null).to_string();
     let settings = core.settings();
     let found = crate::topics::rule_for(&settings.realtime.topics, name);
-    let mut messages = Vec::new();
+    // (each subscriber's rule is a query of its own: several run at once)
+    let mut checks = Vec::with_capacity(targets.len());
     for target in targets {
-        let allowed = target.auth.is_superuser()
-            || match found {
-                Some((topic, matched)) => match &topic.rule {
-                    None => false,
-                    Some(rule) if rule.trim().is_empty() => true,
-                    Some(rule) => may_receive(core, rule, name, matched, &target)
-                        .await
-                        .unwrap_or_else(|err| {
-                            tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
-                            false
-                        }),
-                },
-                None => false,
-            };
-        if allowed {
-            let message = Message {
-                event: target.topic.raw.clone(),
-                data: data.clone(),
-            };
-            messages.push((target, message));
-        }
+        checks.push(
+            async move {
+                let allowed = target.auth.is_superuser()
+                    || match found {
+                        Some((topic, matched)) => match &topic.rule {
+                            None => false,
+                            Some(rule) if rule.trim().is_empty() => true,
+                            Some(rule) => may_receive(core, rule, name, matched, &target)
+                                .await
+                                .unwrap_or_else(|err| {
+                                    tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
+                                    false
+                                }),
+                        },
+                        None => false,
+                    };
+                allowed.then_some(target)
+            }
+            .boxed(),
+        );
+    }
+    let mut messages = Vec::new();
+    for target in run_several(checks).await.into_iter().flatten() {
+        let message = Message {
+            event: target.topic.raw.clone(),
+            data: data.clone(),
+        };
+        messages.push((target, message));
     }
     messages
+}
+
+/// Runs delivery work several at a time (each waits for its turn at the database, see
+/// [`Hub::delivery_slot`]), and gives the results in order.
+async fn run_several<'a, T: 'a>(jobs: Vec<futures_util::future::BoxFuture<'a, T>>) -> Vec<T> {
+    use futures_util::StreamExt;
+    stream::iter(jobs)
+        .buffered(DELIVERY_QUERIES)
+        .collect()
+        .await
 }
 
 /// Whether a topic's rule holds for a subscriber. The rule reads the topic as
@@ -1219,6 +1417,7 @@ async fn may_receive(
     let mut params = Params::default();
     let condition = crate::topics::condition(rule, &request, &mut params)
         .map_err(|e| anyhow::anyhow!("invalid stored topic rule: {e}"))?;
+    let _slot = core.realtime.delivery_slot().await;
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
     let row = client
         .query_text_opt(&format!("SELECT 1 WHERE {condition}"), &params)
@@ -1234,6 +1433,7 @@ async fn prepare(
     mut record: Values,
     xid: u64,
 ) -> Vec<(Target, Message)> {
+    use futures_util::FutureExt;
     let registry = core.registry();
     let Some(c) = registry.by_id(collection_id).cloned() else {
         return Vec::new();
@@ -1256,7 +1456,8 @@ async fn prepare(
         .to_string();
 
     let mut targets = Vec::new();
-    for (client_id, client) in core.realtime.snapshot() {
+    for (client_id, client) in core.realtime.subscribed_to(&[&c.id, &c.name]) {
+        client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
         for topic in &subscriptions.topics {
             let matches_collection = registry
@@ -1269,23 +1470,28 @@ async fn prepare(
                     client: client.clone(),
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
+                    account_read: false,
                 });
             }
         }
     }
     drop_ended_sessions(core, &mut targets).await;
-    let mut messages = Vec::new();
-    // what each client has had expanded for this event: one budget for all of its topics
-    let mut spent: HashMap<String, Arc<std::sync::atomic::AtomicUsize>> = HashMap::new();
+    // (one query per chunk of subscribers: several run at once)
+    let (checked, collection) = (exact.as_ref().unwrap_or(&record), &c);
+    let mut checks = Vec::new();
     for chunk in targets.chunks(CHECK_CHUNK) {
-        match check_access(core, &c, exact.as_ref().unwrap_or(&record), chunk).await {
+        checks.push(
+            async move { (chunk, check_access(core, collection, checked, chunk).await) }.boxed(),
+        );
+    }
+    let checks = run_several(checks).await;
+    let mut allowed = Vec::new();
+    for (chunk, checked) in checks {
+        match checked {
             Ok(results) => {
                 for (target, access) in chunk.iter().zip(results) {
                     if let Some(email_visible) = access {
-                        let used = spent.entry(target.client_id.clone()).or_default().clone();
-                        let message =
-                            render(core, &c, action, &record, target, email_visible, &used).await;
-                        messages.push((target.clone(), message));
+                        allowed.push((target.clone(), email_visible));
                     }
                 }
             }
@@ -1294,7 +1500,15 @@ async fn prepare(
             }
         }
     }
-    messages
+    render_all(core, &c, action, &record, allowed).await
+}
+
+/// The accounts of one collection that an event's subscribers are signed in with, and what was
+/// read of them (`None`: not read).
+struct Accounts {
+    collection: Arc<Collection>,
+    ids: HashSet<String>,
+    found: Option<HashMap<String, Values>>,
 }
 
 /// Removes the targets whose session has ended, so that ending a session also ends what it
@@ -1303,25 +1517,61 @@ async fn prepare(
 /// streams of those are closed. The others get their account as it is now, so that rules (and
 /// what an event shows) follow a change of role or membership while the stream is open.
 async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
-    // each account is read once per event; each target's own token key is compared to it (two
-    // sessions of an account have two, and the newer must not vouch for the older)
-    let mut accounts: HashMap<(String, String), Option<Option<Values>>> = HashMap::new();
-    let Ok(client) = core.db().get().await else {
-        return;
-    };
-    let settings = core.settings();
     let registry = core.registry();
-    let now = chrono::Utc::now().timestamp();
-    let mut ended = Vec::new();
+    let mut ended = HashSet::new();
+    // the accounts to read, by collection (the collection as it is now: one changed or removed
+    // since the stream opened would make the read fail, and so vouch for the session, or read
+    // columns that are gone)
+    let mut wanted: HashMap<String, Accounts> = HashMap::new();
+    let ended_before = credential_ended(core);
+    for target in targets.iter() {
+        if ended_before(target) {
+            ended.insert(target.client_id.clone());
+            continue;
+        }
+        let auth = &target.auth;
+        let Some(account) = auth.superuser.as_ref().or(auth.record.as_ref()) else {
+            continue;
+        };
+        let Some(current_collection) = registry.by_id(&account.collection.id) else {
+            ended.insert(target.client_id.clone());
+            continue;
+        };
+        wanted
+            .entry(current_collection.id.clone())
+            .or_insert_with(|| Accounts {
+                collection: current_collection.clone(),
+                ids: HashSet::new(),
+                found: None,
+            })
+            .ids
+            .insert(account.id().to_string());
+    }
+    // each account is read once per event, those of a collection in one query (an error, or no
+    // connection: can't tell, don't cut anyone off; the expired ones still end)
+    if !wanted.is_empty() {
+        let _slot = core.realtime.delivery_slot().await;
+        if let Ok(client) = core.db().get().await {
+            for accounts in wanted.values_mut() {
+                let ids: Vec<&str> = accounts.ids.iter().map(String::as_str).collect();
+                accounts.found =
+                    crate::records::store::find_by_ids(&client, &accounts.collection, &ids)
+                        .await
+                        .ok();
+            }
+        }
+    }
+    // each target's own token key is compared to its account's (two sessions of an account have
+    // two, and the newer must not vouch for the older); and its credential is looked at again, as
+    // it is now: the read may have waited for a connection, as long as the pool lets a request
+    // wait, while a token expired or a key was deleted
+    let ended_now = credential_ended(core);
     for target in targets.iter_mut() {
-        let credential = &target.auth.credential;
-        let expired = credential.token_expires.is_some_and(|exp| exp <= now)
-            || credential
-                .api_key
-                .as_deref()
-                .is_some_and(|id| !crate::roles::key_is_live(&settings, id));
-        if expired {
-            ended.push(target.client_id.clone());
+        if ended.contains(&target.client_id) {
+            continue;
+        }
+        if ended_now(target) {
+            ended.insert(target.client_id.clone());
             continue;
         }
         let account = target
@@ -1332,38 +1582,29 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         let Some(account) = account else {
             continue;
         };
-        // the collection as it is now: one changed or removed since the stream opened would make
-        // the read below fail (and so vouch for the session), or read columns that are gone
-        let Some(current_collection) = registry.by_id(&account.collection.id).cloned() else {
-            ended.push(target.client_id.clone());
+        let Some(Accounts {
+            collection,
+            found: Some(found),
+            ..
+        }) = wanted.get(&account.collection.id)
+        else {
             continue;
         };
-        let key = (account.collection.id.clone(), account.id().to_string());
-        let current = match accounts.get(&key) {
-            Some(current) => current.clone(),
+        match found.get(account.id()) {
             None => {
-                // (an error: can't tell, don't cut anyone off)
-                let loaded =
-                    crate::records::store::find_by_id(&client, &current_collection, &key.1)
-                        .await
-                        .ok();
-                accounts.insert(key, loaded.clone());
-                loaded
+                ended.insert(target.client_id.clone());
             }
-        };
-        match current {
-            None => {}
-            Some(None) => ended.push(target.client_id.clone()),
-            Some(Some(values)) => {
+            Some(values) => {
                 let same_session = values
                     .get(crate::collections::model::FIELD_TOKEN_KEY)
                     .and_then(Value::as_str)
                     == Some(account.token_key());
                 if same_session {
-                    account.collection = current_collection;
-                    account.values = values;
+                    account.collection = collection.clone();
+                    account.values = values.clone();
+                    target.account_read = true;
                 } else {
-                    ended.push(target.client_id.clone());
+                    ended.insert(target.client_id.clone());
                 }
             }
         }
@@ -1372,6 +1613,20 @@ async fn drop_ended_sessions(core: &Arc<Core>, targets: &mut Vec<Target>) {
         core.realtime.remove(id);
     }
     targets.retain(|t| !ended.contains(&t.client_id));
+}
+
+/// Whether a target's token has expired or its API key is no longer live, as of now.
+fn credential_ended(core: &Core) -> impl Fn(&Target) -> bool {
+    let settings = core.settings();
+    let now = chrono::Utc::now().timestamp();
+    move |target| {
+        let credential = &target.auth.credential;
+        credential.token_expires.is_some_and(|exp| exp <= now)
+            || credential
+                .api_key
+                .as_deref()
+                .is_some_and(|id| !crate::roles::key_is_live(&settings, id))
+    }
 }
 
 /// Sends prepared messages to their clients.
@@ -1478,6 +1733,7 @@ async fn check_access(
         selects.join(", "),
         columns.join(", ")
     );
+    let _slot = core.realtime.delivery_slot().await;
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
     let row = client.query_text_one(&sql, &params).await?;
 
@@ -1514,16 +1770,198 @@ async fn respond_event(
     .await
 }
 
+/// The messages of a change for the subscribers allowed to see it (with whether each may see
+/// the email), in their order.
+///
+/// Subscribers who see the same share one rendering: the same topic (and so the same options and
+/// headers), the same account as it is now (or none) and role, the same visibility of the email,
+/// and the same `expand` budget left. Nothing is shared while record enrich handlers run, which
+/// may give each subscriber something else.
+///
+/// The topics of a client share one `expand` budget for the event, so they're rendered one after
+/// the other, in order: round `n` renders the `n`th topic of every client, several at once.
+async fn render_all(
+    core: &Arc<Core>,
+    c: &Arc<Collection>,
+    action: Action,
+    record: &Values,
+    allowed: Vec<(Target, bool)>,
+) -> Vec<(Target, Message)> {
+    use futures_util::FutureExt;
+    use std::sync::atomic::Ordering::Relaxed;
+    let share = !core.hooks.on_record_enrich.has_any_handlers();
+    let mut rendered: Vec<Option<(Target, Message)>> = Vec::with_capacity(allowed.len());
+    // each client's topics, in order, and what it has had expanded for this event
+    type Queue = (
+        Arc<std::sync::atomic::AtomicUsize>,
+        Vec<(usize, Target, bool)>,
+    );
+    let mut clients: HashMap<String, Queue> = HashMap::new();
+    for (at, (target, email_visible)) in allowed.into_iter().enumerate() {
+        rendered.push(None);
+        let queue = clients.entry(target.client_id.clone()).or_default();
+        queue.1.push((at, target, email_visible));
+    }
+    for (_, topics) in clients.values_mut() {
+        topics.reverse();
+    }
+    loop {
+        // this round's renderings, each for the subscribers who share it
+        let mut groups: Vec<Vec<Member>> = Vec::new();
+        let mut keys: HashMap<RenderKey, usize> = HashMap::new();
+        for (spent, topics) in clients.values_mut() {
+            let Some((at, target, email_visible)) = topics.pop() else {
+                continue;
+            };
+            let expand = expand_key(&target);
+            let spent_before = spent.load(Relaxed);
+            let expand_dropped = expand.as_ref().is_some_and(|key| {
+                spent_before > crate::records::expand::Budget::EVENT.copies
+                    || target
+                        .client
+                        .expand_refused
+                        .lock()
+                        .expect("expand refusals lock")
+                        .contains(key)
+            });
+            let member = Member {
+                at,
+                target,
+                email_visible,
+                expand,
+                expand_dropped,
+                spent: spent.clone(),
+                spent_before,
+            };
+            let key = share.then(|| RenderKey {
+                viewer: viewer(&member.target),
+                topic: member.target.topic.raw.clone(),
+                email_visible,
+                expand_dropped,
+                spent_before,
+            });
+            match key {
+                Some(key) => match keys.get(&key) {
+                    Some(&group) => groups[group].push(member),
+                    None => {
+                        keys.insert(key, groups.len());
+                        groups.push(vec![member]);
+                    }
+                },
+                None => groups.push(vec![member]),
+            }
+        }
+        if groups.is_empty() {
+            break;
+        }
+        let mut renders = Vec::with_capacity(groups.len());
+        for group in groups {
+            renders.push(
+                async move {
+                    let outcome = render(core, c, action, record, &group[0]).await;
+                    (group, outcome)
+                }
+                .boxed(),
+            );
+        }
+        for (group, outcome) in run_several(renders).await {
+            for member in group {
+                member.spent.fetch_add(outcome.spent, Relaxed);
+                if let (true, Some(key)) = (outcome.refused, &member.expand) {
+                    remember_refusal(c, &member.target, key);
+                }
+                rendered[member.at] = Some((member.target, outcome.message.clone()));
+            }
+        }
+    }
+    rendered.into_iter().flatten().collect()
+}
+
+/// A subscriber to render an event for.
+struct Member {
+    /// Where its message goes among the event's.
+    at: usize,
+    target: Target,
+    email_visible: bool,
+    /// The topic, when it asks for an `expand` (see [`expand_key`]).
+    expand: Option<String>,
+    /// Whether its `expand` is left out (the client's budget is spent, or it was refused before).
+    expand_dropped: bool,
+    /// What its client has had expanded for the event, and how much before this topic.
+    spent: Arc<std::sync::atomic::AtomicUsize>,
+    spent_before: usize,
+}
+
+/// What makes two subscribers' messages the same (see [`render_all`]).
+#[derive(PartialEq, Eq, Hash)]
+struct RenderKey {
+    viewer: String,
+    topic: String,
+    email_visible: bool,
+    expand_dropped: bool,
+    spent_before: usize,
+}
+
+/// Who a subscriber sees an event as: superuser or not, its role, and its account as it is now
+/// (as rules and `expand` read it). An account read for this event is the same for every target
+/// signed in with it, so its id stands for its values; one that couldn't be read keeps the values
+/// its stream started with, which are written out.
+fn viewer(target: &Target) -> String {
+    let auth = &target.auth;
+    let role = auth.role.map(|r| format!("{r:?}"));
+    let account = auth.any_record().map(|r| match target.account_read {
+        true => json!([r.collection.id, r.collection.name, r.id()]),
+        false => json!([r.collection.id, r.collection.name, r.id(), r.values]),
+    });
+    json!([auth.is_superuser(), role, target.account_read, account]).to_string()
+}
+
+/// The key a refused `expand` is remembered by on its client: the topic as subscribed (its
+/// record and options), as what an `expand` costs depends on the record it is for. `None` for a
+/// topic without `expand`.
+fn expand_key(target: &Target) -> Option<String> {
+    target
+        .topic
+        .query
+        .get("expand")
+        .filter(|e| !e.trim().is_empty())
+        .map(|_| target.topic.raw.clone())
+}
+
+/// Remembers on the client an `expand` that asked for more than an event may have by itself,
+/// whatever else was spent (for as many as a client may subscribe to), so that it is paid for
+/// once.
+fn remember_refusal(c: &Collection, target: &Target, key: &str) {
+    let mut refused = target
+        .client
+        .expand_refused
+        .lock()
+        .expect("expand refusals lock");
+    if refused.len() < MAX_SUBSCRIPTIONS && refused.insert(key.to_string()) {
+        tracing::warn!(
+            collection = %c.name,
+            "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
+        );
+    }
+}
+
+/// A rendered message, with what it spent of the `expand` budget and whether its `expand` asked
+/// for more than an event may have by itself.
+struct Rendered {
+    message: Message,
+    spent: usize,
+    refused: bool,
+}
+
 /// A subscriber's message for a change it may see.
 async fn render(
     core: &Arc<Core>,
     c: &Arc<Collection>,
     action: Action,
     record: &Values,
-    target: &Target,
-    email_visible: bool,
-    spent: &Arc<std::sync::atomic::AtomicUsize>,
-) -> Message {
+    member: &Member,
+) -> Rendered {
+    let target = &member.target;
     let fields = visible_fields(c, target.auth.is_superuser());
     let mut values = Values::new();
     for f in fields {
@@ -1531,7 +1969,7 @@ async fn render(
             values.insert(f.name.clone(), v.clone());
         }
     }
-    if c.is_auth() && !email_visible {
+    if c.is_auth() && !member.email_visible {
         values.remove(crate::collections::model::FIELD_EMAIL);
     }
     let record = record_json(c, values);
@@ -1543,28 +1981,15 @@ async fn render(
     // that is too much by itself is remembered on the client, so that it is paid for once.
     use std::sync::atomic::Ordering::Relaxed;
     let budget = crate::records::expand::Budget::EVENT;
-    let key = target
-        .topic
-        .query
-        .get("expand")
-        .filter(|e| !e.trim().is_empty())
-        // the topic as subscribed (its record and options), as what an `expand` costs depends
-        // on the record it is for
-        .map(|_| target.topic.raw.clone());
+    let spent = Arc::new(std::sync::atomic::AtomicUsize::new(member.spent_before));
     let mut query = std::borrow::Cow::Borrowed(&target.topic.query);
-    if let Some(key) = &key
-        && (spent.load(Relaxed) > budget.copies
-            || target
-                .client
-                .expand_refused
-                .lock()
-                .expect("expand refusals lock")
-                .contains(key))
-    {
+    if member.expand_dropped {
         query.to_mut().remove("expand");
     }
-    let mut result = respond_event(core, target, &request, c, &record, &query, spent).await;
-    if let (Err(err), Some(key)) = (&result, &key)
+    let _slot = core.realtime.delivery_slot().await;
+    let mut result = respond_event(core, target, &request, c, &record, &query, &spent).await;
+    let mut refused = false;
+    if let (Err(err), Some(_)) = (&result, &member.expand)
         && crate::records::expand::is_budget_error(err)
     {
         // Either refusal ends this client's expands for the event, so that it pays for one
@@ -1572,24 +1997,13 @@ async fn render(
         // not remembered yet, or can't be, is not paid for again by the client's others).
         spent.fetch_add(budget.copies + 1, Relaxed);
         // One that asked for more than an event may have by itself, whatever else was spent, is
-        // remembered (for as many as a client may subscribe to). Only the budget the client's
-        // other topics left is not: a smaller event can fit.
-        if crate::records::expand::is_own_budget_error(err) {
-            let mut refused = target
-                .client
-                .expand_refused
-                .lock()
-                .expect("expand refusals lock");
-            if refused.len() < MAX_SUBSCRIPTIONS && refused.insert(key.clone()) {
-                tracing::warn!(
-                    collection = %c.name,
-                    "a realtime subscription asks for more `expand` than an event may have; its events are sent without it"
-                );
-            }
-        }
+        // remembered. Only the budget the client's other topics left is not: a smaller event
+        // can fit.
+        refused = crate::records::expand::is_own_budget_error(err);
         query.to_mut().remove("expand");
-        result = respond_event(core, target, &request, c, &record, &query, spent).await;
+        result = respond_event(core, target, &request, c, &record, &query, &spent).await;
     }
+    drop(_slot);
     let record = match result {
         Ok(record) => record,
         Err(err) => {
@@ -1605,9 +2019,13 @@ async fn render(
             Err(err) => tracing::debug!(error = %err, "realtime fields can't be parsed"),
         }
     }
-    Message {
-        event: target.topic.raw.clone(),
-        data: json!({ "action": action.as_str(), "record": record }).to_string(),
+    Rendered {
+        message: Message {
+            event: target.topic.raw.clone(),
+            data: json!({ "action": action.as_str(), "record": record }).to_string(),
+        },
+        spent: spent.load(Relaxed) - member.spent_before,
+        refused,
     }
 }
 
@@ -1619,6 +2037,9 @@ const EVENT_BATCH: usize = 500;
 /// Events whose subscribers are checked and rendered at once (each takes a pooled connection
 /// for a moment); they're still sent in order.
 const EVENTS_IN_FLIGHT: usize = 8;
+/// Delivery queries run at once, for all the events in flight together: as many as the events
+/// took before their subscribers were checked and rendered several at a time.
+const DELIVERY_QUERIES: usize = EVENTS_IN_FLIGHT;
 
 /// Starts the task delivering events: it reads them in batches, and checks and renders several
 /// at a time, so one instance keeps up with many writes; each client still gets its events in
@@ -1798,7 +2219,7 @@ fn spawn_announcer(core: Weak<Core>) {
             let Some(core) = core.upgrade() else { return };
             if core.realtime.other_instances() > 0 {
                 if let Ok(client) = core.db().get().await {
-                    if let Err(err) = notify(&client, "changed").await {
+                    if let Err(err) = cluster::send(&client, &ClusterMessage::Changed).await {
                         tracing::debug!(error = %err, "failed to announce a write");
                     }
                 }
@@ -2024,7 +2445,11 @@ pub async fn check_sync(core: &Core) {
     let n = hub.ping_sent.fetch_add(1, Relaxed) + 1;
     let sent = async {
         let client = core.db().get().await.map_err(db::describe_pool_error)?;
-        notify(&client, &format!("ping:{}:{n}", hub.instance)).await?;
+        let ping = ClusterMessage::Ping {
+            instance: hub.instance.clone(),
+            n,
+        };
+        cluster::send(&client, &ping).await?;
         anyhow::Ok(())
     };
     if sent.await.is_err() {
@@ -2099,7 +2524,7 @@ async fn heartbeat(core: &Core) {
             .announced
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            notify(&client, "instance").await?;
+            cluster::send(&client, &ClusterMessage::Instance).await?;
         }
         anyhow::Ok(())
     };
@@ -2108,13 +2533,74 @@ async fn heartbeat(core: &Core) {
     }
 }
 
+/// What this instance does with a message from the cluster bus (from another instance, or from
+/// itself: every listener hears every message).
+async fn handle(core: &Arc<Core>, message: ClusterMessage) {
+    match message {
+        // something was written: read it (the events say which totals are stale)
+        ClusterMessage::Changed => {
+            core.realtime.poll.notify_one();
+            core.realtime.dispatch.notify_one();
+        }
+        // data changed where no event says (a TRUNCATE): every total
+        ClusterMessage::CountsStale => core.counts.changed(),
+        ClusterMessage::CountsStaleIn(collection) => core.counts.changed_in(&collection),
+        ClusterMessage::Collections => reload_collections(core).await,
+        ClusterMessage::Settings => {
+            if !reload_settings(core).await {
+                keep_reloading_settings(core);
+            }
+        }
+        // another instance restored a backup
+        ClusterMessage::Restored => {
+            if let Err(err) = core.reload_and_notify_hooks().await {
+                tracing::error!(error = %format!("{err:#}"), "failed to reload after a restore");
+            }
+        }
+        ClusterMessage::OAuth2(data) => {
+            let state = serde_json::from_str::<Value>(&data)
+                .ok()
+                .and_then(|v| v["state"].as_str().map(str::to_string));
+            if let Some(state) = state {
+                send_to_client(core, &state, OAUTH2_TOPIC, data);
+            }
+        }
+        // the self-test: this instance's own ping coming back
+        ClusterMessage::Ping { instance, n } => {
+            if instance == core.realtime.instance {
+                core.realtime
+                    .ping_seen
+                    .fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // an instance started: count it
+        ClusterMessage::Instance => heartbeat(core).await,
+        ClusterMessage::Forward {
+            id,
+            instance,
+            client,
+        } => handle_forward(core, id, &instance, client),
+        ClusterMessage::Forwarded { id, held } => {
+            let waiting = core
+                .realtime
+                .forwards
+                .lock()
+                .expect("forwards lock")
+                .get(&id)
+                .cloned();
+            if let Some(waiting) = waiting {
+                let _ = waiting.send(held);
+            }
+        }
+    }
+}
+
 /// Runs the listener until the core is dropped: delivers events, reloads collections and
-/// settings changed by other instances, prunes old events, and reconnects with backoff
-/// (catching up on events and changes it may have missed).
+/// settings changed by other instances, runs the [scheduler]'s clocks while connected, and
+/// reconnects with backoff (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
-    // held by the cleanup that runs, so the next one is skipped until it ends
-    let cleaning = Arc::new(tokio::sync::Mutex::new(()));
+    let cleaner = scheduler::Cleaner::default();
     let stop = core.realtime.stop_listening.clone();
     let delivery = spawn_delivery(weak.clone());
     spawn_poller(weak.clone(), delivery);
@@ -2133,8 +2619,8 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
             if weak.strong_count() == 0 {
                 return;
             }
-            let (_client, mut notifications) = match db::listen(&url, &cfg, CHANNEL).await {
-                Ok(connection) => connection,
+            let mut messages = match cluster::subscribe(&url, &cfg).await {
+                Ok(subscription) => subscription,
                 Err(err) => {
                     tracing::warn!(error = %format!("{err:#}"), retry_in = ?delay, "realtime listener failed to connect");
                     tokio::time::sleep(delay).await;
@@ -2163,105 +2649,32 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                 core.realtime.dispatch.notify_one();
             }
 
-            let mut prune = tokio::time::interval(Duration::from_secs(60));
-            // more often than once a minute, so no scheduled minute is skipped
-            let mut schedule = tokio::time::interval(Duration::from_secs(20));
+            let mut clocks = scheduler::Clocks::start();
             loop {
                 tokio::select! {
-                                    _ = stop.notified() => return,
-                                    notification = notifications.recv() => {
-                                        let Some(notification) = notification else { break };
-                                        let Some(core) = weak.upgrade() else { return };
-                                        let payload = notification.payload();
-                                        // something was written (`event:` from instances before 1.7): read it
-                                        // (the events say which totals are stale)
-                                        if payload.starts_with("event:") || payload == "changed" {
-                                            core.realtime.poll.notify_one();
-                core.realtime.dispatch.notify_one();
-                                        }
-                                        // data changed where no event says (a TRUNCATE): every total
-                                        if payload == COUNTS_STALE {
-                                            core.counts.changed();
-                                        } else if let Some(id) = payload.strip_prefix(COUNTS_STALE_IN) {
-                                            core.counts.changed_in(id);
-                                        }
-                                        if payload == "collections" {
-                                            reload_collections(&core).await;
-                                        } else if payload == "settings" {
-                                            if !reload_settings(&core).await {
-                                                keep_reloading_settings(&core);
-                                            }
-                                        } else if payload == "restored" {
-                                            // another instance restored a backup
-                                            if let Err(err) = core.reload_and_notify_hooks().await {
-                                                tracing::error!(error = %format!("{err:#}"), "failed to reload after a restore");
-                                            }
-                                        } else if let Some(data) = payload.strip_prefix("oauth2:") {
-                                            let state = serde_json::from_str::<Value>(data)
-                                                .ok()
-                                                .and_then(|v| v["state"].as_str().map(str::to_string));
-                                            if let Some(state) = state {
-                                                send_to_client(&core, &state, OAUTH2_TOPIC, data.to_string());
-                                            }
-                                        } else if let Some(rest) = payload.strip_prefix("ping:") {
-                                            // the self-test: this instance's own ping coming back
-                                            if let Some((instance, n)) = rest.split_once(':') {
-                                                if instance == core.realtime.instance {
-                                                    if let Ok(n) = n.parse::<u64>() {
-                                                        core.realtime.ping_seen.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
-                                                    }
-                                                }
-                                            }
-                                        } else if payload == "instance" {
-                                            // an instance started: count it
-                                            heartbeat(&core).await;
-                                        } else if let Some(rest) = payload.strip_prefix("forward:") {
-                                            handle_forward(&core, rest);
-                                        } else if let Some(rest) = payload.strip_prefix("forwarded:") {
-                                            if let Some((id, held)) = rest.split_once(':') {
-                                                let waiting = id.parse().ok().and_then(|id: i64| {
-                                                    core.realtime.forwards.lock().expect("forwards lock").get(&id).cloned()
-                                                });
-                                                if let Some(waiting) = waiting {
-                                                    let _ = waiting.send(held == "1");
-                                                }
-                                            }
-                                        }
-                                    }
-                                    _ = schedule.tick() => {
-                                        let Some(core) = weak.upgrade() else { return };
-                                        heartbeat(&core).await;
-                                        // (off the listener's task: the answer comes back through it)
-                                        let tester = weak.clone();
-                                        tokio::spawn(async move {
-                                            if let Some(core) = tester.upgrade() {
-                                                check_sync(&core).await;
-                                            }
-                                        });
-                                        crate::backups::run_scheduled(&core).await;
-                                        crate::hooks::run_scheduled_crons(&core).await;
-                                        crate::matviews::run_scheduled(&core).await;
-                                        crate::collections::time_series::run_scheduled(&core).await;
-                                    }
-                                    _ = prune.tick() => {
-                                        let Some(core) = weak.upgrade() else { return };
-                                        core.rate_limiter.prune();
-                                        // idle connections are let go (many projects, many instances: each pool
-                                        // would otherwise keep what it once needed)
-                                        core.db().release_idle(IDLE_CONNECTION);
-                                        // (off the listener's task: a cleanup has no time limit, and one that
-                                        // waits for a lock must not hold up notifications and the schedule)
-                                        if let Ok(turn) = cleaning.clone().try_lock_owned() {
-                                            let cleaner = weak.clone();
-                                            tokio::spawn(async move {
-                                                let _turn = turn;
-                                                if let Some(core) = cleaner.upgrade() {
-                                                    clean_up(&core).await;
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
+                    _ = stop.notified() => return,
+                    message = messages.recv() => {
+                        let Some(message) = message else { break };
+                        let Some(core) = weak.upgrade() else { return };
+                        handle(&core, message).await;
+                    }
+                    _ = clocks.schedule.tick() => {
+                        let Some(core) = weak.upgrade() else { return };
+                        heartbeat(&core).await;
+                        // (off the listener's task: the answer comes back through it)
+                        let tester = weak.clone();
+                        tokio::spawn(async move {
+                            if let Some(core) = tester.upgrade() {
+                                check_sync(&core).await;
+                            }
+                        });
+                        scheduler::run_due(&core).await;
+                    }
+                    _ = clocks.clean_up.tick() => {
+                        let Some(core) = weak.upgrade() else { return };
+                        cleaner.run(&core);
+                    }
+                }
             }
             disconnected_at = Some(chrono::Utc::now());
             tracing::warn!("realtime listener disconnected, reconnecting");
@@ -2311,54 +2724,21 @@ mod tests {
         assert_eq!(t.query.get("n").map(String::as_str), Some("5"));
         assert_eq!(t.headers.get("x_test").map(String::as_str), Some("y"));
 
+        // names that normalize alike leave the last one, whatever the parse
+        let raw = format!(
+            "posts/*?options={}",
+            form_urlencoded::byte_serialize(br#"{"headers":{"X-Pass":"a","x_pass":"b"}}"#)
+                .collect::<String>()
+        );
+        for _ in 0..50 {
+            let t = Topic::parse(&raw).unwrap();
+            assert_eq!(t.headers.get("x_pass").map(String::as_str), Some("b"));
+        }
+
         for bad in ["", "/x", "posts/", "posts/a/b", "posts?options=notjson"] {
             assert!(Topic::parse(bad).is_none(), "{bad}");
         }
     }
-}
-
-/// The periodic cleanups: old job runs, old logs (with `logs.max_days`) and expired rows.
-async fn clean_up(core: &Core) {
-    crate::jobs::prune_hourly(core).await;
-    let logs = core.settings().logs.clone();
-    if logs.max_days > 0 {
-        if let Err(err) = crate::logs::cleanup(&core.pool, logs.max_days, logs.max_rows).await {
-            tracing::debug!(error = %format!("{err:#}"), "failed to delete old logs");
-        }
-    }
-    if let Err(err) = prune_expired(core).await {
-        tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
-    }
-}
-
-/// Deletes what has expired: the rows of instances that stopped, realtime forwards, rate limits,
-/// sent-mail marks, one-time passwords, MFA sessions and realtime events.
-pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(crate::db::describe_pool_error)?;
-    // (a backlog of a day of events may take a while)
-    let tx = client.transaction().await?;
-    tx.batch_execute(&format!(
-            "{};
-             {}
-             DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
-             DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
-             DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
-             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
-             DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
-             DELETE FROM _slonbase.history h USING _slonbase.collections c
-             WHERE h.collection_id = c.id AND (c.data->'history'->>'retentionDays')::int > 0
-               AND h.created < now() - make_interval(days => (c.data->'history'->>'retentionDays')::int);",
-            crate::db::NO_STATEMENT_TIMEOUT,
-            crate::events::prune_sql(EVENT_RETENTION_SECS)
-        ))
-        .await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2376,6 +2756,59 @@ mod topic_tests {
         let topics = parse_topics(&json!(sent)).unwrap();
         let raw: Vec<&str> = topics.iter().map(|t| t.raw.as_str()).collect();
         assert_eq!(raw, ["posts/*", "users/abc"]);
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    fn subscribe(hub: &Hub, id: &str, topics: &[&str]) {
+        let client = hub.get(id).unwrap();
+        let topics = parse_topics(&json!(topics)).unwrap();
+        hub.update_subscriptions(id, &client, |s| s.topics = topics);
+    }
+
+    fn ids(hub: &Hub, collections: &[&str]) -> Vec<String> {
+        let mut ids: Vec<String> = hub
+            .subscribed_to(collections)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn events_look_only_at_the_clients_of_their_collection() {
+        let hub = Hub::default();
+        let _a = hub.register("a", None).unwrap();
+        let _b = hub.register("b", None).unwrap();
+        let _c = hub.register("c", None).unwrap();
+        subscribe(&hub, "a", &["Posts/*", "users/x"]);
+        subscribe(&hub, "b", &["posts/1", "pbc_123/*"]);
+        subscribe(&hub, "c", &["custom/news"]);
+        // (a name matches in any case, an id as it is: the topics are checked again)
+        assert_eq!(ids(&hub, &["pbc_123", "posts"]), ["a", "b"]);
+        assert_eq!(ids(&hub, &["users"]), ["a"]);
+        assert_eq!(ids(&hub, &["custom"]), ["c"]);
+        assert!(ids(&hub, &["other"]).is_empty());
+
+        // new subscriptions replace the old ones, and a client that goes is forgotten
+        subscribe(&hub, "a", &["users/*"]);
+        assert_eq!(ids(&hub, &["posts"]), ["b"]);
+        hub.remove("b");
+        assert!(ids(&hub, &["posts", "pbc_123"]).is_empty());
+        assert_eq!(ids(&hub, &["users"]), ["a"]);
+
+        // a client removed while it subscribes isn't indexed again
+        let client = hub.get("a").unwrap();
+        hub.remove("a");
+        let topics = parse_topics(&json!(["posts/*"])).unwrap();
+        hub.update_subscriptions("a", &client, |s| s.topics = topics);
+        assert!(ids(&hub, &["posts", "users"]).is_empty());
+        hub.disconnect_all();
+        assert!(hub.clients.lock().unwrap().by_collection.is_empty());
     }
 }
 

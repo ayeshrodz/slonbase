@@ -208,6 +208,19 @@ jobs:
           done
           docker exec extensions pg_isready -h 127.0.0.1 -U postgres || { docker logs extensions; exit 1; }
           echo "SLONBASE_TEST_EXTENSIONS_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5434/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      # a PostgreSQL with TimescaleDB (community edition), which has to be preloaded and so has a
+      # server of its own, for tests/timescaledb.rs
+      - name: Start PostgreSQL with TimescaleDB
+        if: matrix.postgres == '18'
+        run: |
+          docker run -d --name timescaledb -e POSTGRES_PASSWORD=postgres -p 5435:5432 \
+            timescale/timescaledb:2.32.3-pg18 -c timescaledb.telemetry_level=off
+          for _ in $(seq 1 60); do
+            docker exec timescaledb pg_isready -q -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          docker exec timescaledb pg_isready -h 127.0.0.1 -U postgres || { docker logs timescaledb; exit 1; }
+          echo "SLONBASE_TEST_TIMESCALEDB_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5435/postgres?sslmode=disable" >> "$GITHUB_ENV"
       # PostgreSQL 18 on Alpine (OpenSSL 3.5) offering post-quantum key exchange, with the test
       # certificate, for tests/pq_tls.rs
       - name: Start PostgreSQL with post-quantum TLS
@@ -229,6 +242,19 @@ jobs:
           tool: cargo-nextest
       # the tests run in parallel across the test programs too (.config/nextest.toml)
       - run: cargo nextest run --locked
+      # the TimescaleDB tests once more against its Apache-2 edition, which has no compression
+      - name: TimescaleDB tests on the Apache-2 edition
+        if: matrix.postgres == '18'
+        run: |
+          docker run -d --name timescaledb-apache -e POSTGRES_PASSWORD=postgres -p 5436:5432 \
+            timescale/timescaledb:2.32.3-pg18-oss -c timescaledb.telemetry_level=off
+          for _ in $(seq 1 60); do
+            docker exec timescaledb-apache pg_isready -q -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          docker exec timescaledb-apache pg_isready -h 127.0.0.1 -U postgres || { docker logs timescaledb-apache; exit 1; }
+          SLONBASE_TEST_TIMESCALEDB_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5436/postgres?sslmode=disable" \
+            cargo nextest run --locked --test timescaledb
       # (nextest doesn't run documentation examples)
       - run: cargo test --doc --locked
 
