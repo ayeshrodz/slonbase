@@ -177,10 +177,18 @@ changes, listed in its **Upgrading** section.
   steps (#407).** The errors of a refused save or check are kept by a step's place, and removing
   a step above one left them where they were, on another step, until the automation was checked
   again. They now move with their steps, and a removed step's errors go with it.
+- **Each field of a rate-limit rule shows its own error in the dashboard (#408).** Only a
+  rule's label was marked; an error on its audience, its number of requests or its seconds
+  showed only in the notice, without saying which rule. Each field now shows its error under it.
 - **A collection can't be named after an index (#395).** Tables and indexes share one namespace
   in PostgreSQL, but a new or renamed collection was only checked against the other collections
   and exclude constraints, so naming it after another collection's index passed validation and
   failed in the database. It is now refused on `name`, also in an import or a migration.
+- **A restore makes views after the views they read (#394).** It dropped and made view
+  collections in the order they were created, so a view whose query was changed to read a later
+  view, or a view read by a later one, stopped the restore. Each view is now made after the
+  views it reads and dropped before them. A backup with a view that can't be made is refused
+  with that view's error, and nothing is changed.
 - **Nor after an index or sequence PostgreSQL made for another collection (#409).** PostgreSQL
   names a table's primary key index `<table>_pkey` and the sequence of its `_seq` column
   `<table>__seq_seq` (shortened to 63 bytes for a long name), so a collection named
