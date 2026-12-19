@@ -125,7 +125,7 @@ async fn the_cleanups_are_not_bounded() {
     slonbase::logs::cleanup(&core.pool, 1, 10).await.unwrap();
     held.await.unwrap();
     let held = lock_for(&tdb, "_slonbase.otps", Duration::from_millis(2500)).await;
-    slonbase::realtime::prune_expired(&core).await.unwrap();
+    slonbase::scheduler::prune_expired(&core).await.unwrap();
     held.await.unwrap();
     tdb.drop_db().await;
 }

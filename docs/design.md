@@ -786,10 +786,14 @@ JSON, or multipart with the JSON in `@jsonPayload` and files named `requests.{in
 responses are `[{"status", "body"}]`, and a failure answers `400` with
 `data.requests.{index}` holding the failing request's error.
 - The record handlers' work is split into `create_in`/`update_in`/`delete_in`, which run in a
-  caller's transaction; single requests and batches use the same code. File changes are collected
-  (`FileEffects`): new files are removed if the transaction fails, replaced and deleted files once
-  it commits. Realtime events go to the outbox in the same transaction (the tables' trigger
-  writes them), so they're delivered only if the whole batch commits.
+  caller's transaction; single requests and batches use the same code. What a write did is
+  recorded in the transaction's ledger (`src/ledger.rs`): new files are removed if the transaction
+  fails, replaced and deleted files once it commits. The record API, batches, imports,
+  truncates, JavaScript transactions, SQL from hooks, the SQL console and the settings store apply
+  their ledgers the same way once their transactions end; the auth flows (OAuth2, passwords,
+  OTPs), time-series retention and the collections API still act on their writes themselves.
+  Realtime events go to the outbox in the same transaction (the tables' trigger writes them), so
+  they're delivered only if the whole batch commits.
 - `PUT .../records` is an upsert (an update when the body's `id` exists).
 - The batch's `Authorization` is used for every request (theirs are ignored), and rules apply per
   request. The whole batch is limited by `batch.timeout`; dropping the transaction rolls it back.
@@ -881,9 +885,25 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   loaded with the caller's rule first (404 otherwise, so hooks never see records the caller can't
   touch); for updates it's merged with the request body, and only keys that differ from the stored
   record are written. Batch requests run request hooks too (see "Phase 4e").
-- After-success hooks get every change of a transaction (`FileEffects.changes`, including
-  cascades and relations cleared by a delete) once it commits, from `settle`. They're local to the
-  instance that made the change, unlike realtime events, so each change runs them once.
+- After-success hooks get every change of a transaction (recorded in the ledger, including
+  cascades and relations cleared by a delete) once it commits, from `Ledger::apply`, which starts
+  them before it removes any file. They're local to the instance that made the change, unlike
+  realtime events, so each change runs them once. A record-by-record truncate keeps only the
+  changes some after-success hook reads, and once those pass 1 MiB it writes them to an unlinked
+  temporary file next to the backups (one JSON line each, secrets left out), read back for the
+  hooks after the commit, so its memory doesn't grow with the collection; the record ids it walks
+  are still held (about 200 bytes a record). The cascade of a single record's delete does the
+  same, and the file is confirmed on disk before the commit (a disk that can't take it fails the
+  delete with a 500 and deletes nothing). What is bounded is the records the delete removes and
+  those whose reference it clears (the rows of a relation that doesn't cascade are read as the
+  statement that clears them returns them, for the truncate too); the ids of the
+  records walked are still held. The bound is per delete, not per transaction: a batch or
+  JavaScript transaction holds up to 1 MiB, and one open file once it spills, for each such
+  delete until it commits. The ledger keeps each spool with the number of changes
+  noted before it, so the hooks of a batch or a JavaScript transaction still get its changes in
+  order, and a savepoint's rewind, a rollback, or a commit whose outcome is not known drops the
+  spool unread. A delete that an after-error hook for updates or deletes is registered for (it
+  is told what the delete undid) keeps its changes in memory instead.
 - Cron jobs are checked by the listener's 20-second tick; each matching minute is queued once per
   job in the job queue, and a worker of one instance runs it (the function registered under the
   job's id on that instance).
@@ -948,15 +968,19 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   all others, so they run inside the record and collection handlers' `next`, as PocketBase's
   record hooks (priority -99) wrap its model hooks.
 - After-error hooks: `create_in`/`update_in`/`delete_in` record a failed write (not 403/404,
-  which PocketBase rejects before its save) in `FileEffects`, and `settle` reports those, plus
+  which PocketBase rejects before its save) in the ledger, and `Ledger::apply` reports those, plus
   the writes of a transaction that failed, in a background task once it rolled back. Updates and
   deletes report the stored record (read then), with an update's data applied.
 - Collection hooks run in the collections API under the schema lock: the handlers get the full
   serialization (the one updates merge into), and what they return is parsed and goes through
-  `validate::prepare` like the request, with the id kept. Imports run them for each collection they create, update or delete. The after-success
-  hooks get the saved collection (secrets masked) in a background task. The API's changes also
-  run `on_collection_validate`, the execute hooks around `store::apply` (no channel needed:
-  the change runs on its own connection, so the action owns it), and the after-error hooks.
+  `validate::prepare` like the request, with the id kept. Imports run them for each collection they
+  create, update or delete, and `on_collection_validate` for each they create or update. The
+  after-success hooks get the saved collection (secrets masked) in a background task. The API's
+  changes also run the execute hooks around `store::apply` (no channel needed: the change runs on
+  its own connection, so the action owns it), and the after-error hooks. A failed import runs
+  the after-error hooks (with the import's error) for the collections it got to: those whose
+  definitions were read before the failure, or all of them once its hooks ran. Its validate hook
+  runs on the definition as merged over the stored collection, before `tx::import` prepares it.
 - Mail: every email goes through `Core::send_mail_for`/`send_mail_now`, which run `on_mailer_send`
   around the mailer; auth emails pass their kind and record (without the password hash and token
   key). Handlers scoped to collections only see auth emails of those; the per-kind JavaScript hooks
@@ -1215,7 +1239,9 @@ under load (`/proc` ticks per process), instruction profiles of the server (call
   join), so a busy collection doesn't drop the totals of the others. A collection's generation
   moves on every change any instance or program makes to it (the new outbox events the poller
   reads, which `changed` notifications wake it for), and at once on this instance's own
-  commits (`Hooks::committed`, auth updates). The generation of all data moves on changes that
+  commits (`Hooks::committed`, auth updates). Records imported with their events off move it
+  here at once and on the other instances by a `counts:<collection id>` notification. The
+  generation of all data moves on changes that
   don't say where: collection changes, restores and imports, SQL a hook ran in a transaction,
   and SQL the triggers don't see (the SQL console, and `TRUNCATE` from hooks), which the other
   instances hear of by a `counts` notification. They're read before counting, so a write

@@ -439,3 +439,243 @@ where
     }
     assert_eq!(links().await, want);
 }
+
+/// Truncates drop the cached totals of what they deleted before they answer, also when no event
+/// reports the deletes (the realtime trigger of the collections is off here, so a total that
+/// stays is one served from the cache): in one statement, and record by record (a relation
+/// refers to `notes`).
+#[tokio::test]
+async fn a_truncate_drops_the_totals_of_what_it_deleted() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let admin = Some(admin.as_str());
+    let create = |body: Value| call(&app, admin, "POST", "/api/collections", Some(body));
+    for name in ["notes", "others"] {
+        let (status, res) = create(json!({
+            "name": name, "fields": [{ "name": "title", "type": "text" }], "listRule": "",
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let (status, notes) = call(&app, admin, "GET", "/api/collections/notes", None).await;
+    assert_eq!(status, StatusCode::OK, "{notes}");
+    let (status, res) = create(json!({
+        "name": "pins",
+        "fields": [{ "name": "note", "type": "relation", "collectionId": notes["id"], "maxSelect": 1 }],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let list_total = |name: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, res) = call(
+                &app,
+                None,
+                "GET",
+                &format!("/api/collections/{name}/records?perPage=1"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+            res["totalItems"].as_i64().unwrap()
+        }
+    };
+    let client = tdb.pool().get().await.unwrap();
+    for name in ["notes", "others"] {
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE slonbase.{name} DISABLE TRIGGER _slonbase_realtime;
+                 INSERT INTO slonbase.{name} (id, title)
+                 SELECT '{name}' || lpad(g::text, 15 - length('{name}'), '0'), 'x'
+                 FROM generate_series(1, 3) g"
+            ))
+            .await
+            .unwrap();
+    }
+    notices_handled(&app, &client).await;
+
+    for name in ["notes", "others"] {
+        assert_eq!(list_total(name).await, 3, "{name}");
+        let (status, res) = call(
+            &app,
+            admin,
+            "DELETE",
+            &format!("/api/collections/{name}/truncate"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+        assert_eq!(list_total(name).await, 0, "{name}");
+    }
+    tdb.drop_db().await;
+}
+
+/// An import drops the cached total of its collection before it answers (it records no
+/// realtime events, unless asked to).
+#[tokio::test]
+async fn an_import_drops_the_total_of_its_collection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let (status, res) = call(
+        &app,
+        Some(admin.as_str()),
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "notes", "fields": [{ "name": "title", "type": "text" }], "listRule": "",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    notices_handled(&app, &client).await;
+
+    assert_eq!(total_of(&app, "notes").await, 0);
+    let auth = format!("Bearer {admin}");
+    let (status, _, body) = raw_request(
+        &app,
+        "POST",
+        "/api/collections/notes/import?format=ndjson",
+        &[("authorization", auth.as_str())],
+        b"{\"title\":\"a\"}\n{\"title\":\"b\"}\n".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(total_of(&app, "notes").await, 2);
+    tdb.drop_db().await;
+}
+
+/// The total of a collection's list, as anyone sees it.
+async fn total_of(app: &Arc<App>, collection: &str) -> i64 {
+    let (status, res) = call(
+        app,
+        None,
+        "GET",
+        &format!("/api/collections/{collection}/records?perPage=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    res["totalItems"].as_i64().unwrap()
+}
+
+/// A write through the SQL console, which may be one the realtime triggers don't see (a
+/// `TRUNCATE`), is told to the other instances once it commits: their cached totals go.
+#[tokio::test]
+async fn a_write_through_the_sql_console_is_told_to_the_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app_configured(&tdb, Default::default(), |o| {
+        o.sql_console = Some(true);
+        o.sql_console_writes = Some(true);
+    })
+    .await;
+    let (listening, mut connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let (sender, mut said) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            if let tokio_postgres::AsyncMessage::Notification(notice) = message {
+                let _ = sender.send(notice.payload().to_string());
+            }
+        }
+    });
+    listening.batch_execute("LISTEN slonbase").await.unwrap();
+
+    let (status, res) = call(
+        &app,
+        Some(admin.as_str()),
+        "POST",
+        "/api/sql",
+        Some(json!({ "query": "CREATE TABLE public.scratch (n int); TRUNCATE public.scratch" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(payload) = said.recv().await {
+            if payload == "counts" {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(told, "the other instances are told");
+    tdb.drop_db().await;
+}
+
+/// The notices that reach an instance from the others, as instances of any version send them:
+/// `counts` drops every cached total, `changed` (and `event:{id}`, which instances before 1.7
+/// sent) only wakes the reader of new events, and one this instance doesn't know is ignored
+/// without stopping it from handling the next.
+#[tokio::test]
+async fn notices_from_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let (status, res) = call(
+        &app,
+        Some(&admin),
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "notes", "fields": [{ "name": "title", "type": "text" }], "listRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let client = tdb.pool().get().await.unwrap();
+    notices_handled(&app, &client).await;
+    let notify = |payload: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .execute("SELECT pg_notify('slonbase', $1)", &[&payload])
+                .await
+                .unwrap();
+        }
+    };
+
+    assert_eq!(total(&app, None, "").await, 0);
+    // (no event for this record: nothing but a notice says the total is stale)
+    client
+        .batch_execute(
+            "BEGIN; SET LOCAL slonbase.realtime = off;
+             INSERT INTO slonbase.notes (id, title) VALUES ('silent000000001', 'n'); COMMIT",
+        )
+        .await
+        .unwrap();
+    for payload in [
+        "changed",
+        "event:1",
+        "",
+        "unknown",
+        "collections:extra",
+        "settingsx",
+        "forward:x",
+        "forward:not-a-number:instance:client",
+        "forwarded:x:1",
+        "ping:x",
+        "ping:someone:not-a-number",
+        "oauth2:not json",
+        "oauth2:{}",
+    ] {
+        notify(payload).await;
+    }
+    notices_handled(&app, &client).await;
+    assert_eq!(total(&app, None, "").await, 0, "served from the cache");
+
+    notify("counts").await;
+    notices_handled(&app, &client).await;
+    assert_eq!(total(&app, None, "").await, 1, "every total dropped");
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}

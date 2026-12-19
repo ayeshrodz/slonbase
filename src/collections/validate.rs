@@ -6,6 +6,7 @@ use super::constraints::{ConstraintKind, MAX_CONSTRAINTS};
 use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
+use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo, Scope, to_sql};
 use crate::records::decimal;
 use crate::validation::Errors;
@@ -35,6 +36,29 @@ fn valid_name(name: &str) -> bool {
         && name.len() <= MAX_NAME_LENGTH
         && !name.starts_with('_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `c` may be deleted from `registry`: not a system collection, nor one other
+/// collections refer to.
+pub(crate) fn deletable(registry: &Registry, c: &Collection) -> Result<(), ApiError> {
+    if c.system {
+        return Err(ApiError::bad_request(
+            "System collections can't be deleted.",
+        ));
+    }
+    let referencing: Vec<String> = registry
+        .references_to(&c.id)
+        .into_iter()
+        .filter(|(other, _)| other.id != c.id)
+        .map(|(other, field)| format!("{}.{field}", other.name))
+        .collect();
+    if !referencing.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "The collection is referenced by other collections ({}); remove those relation fields first.",
+            referencing.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 /// Normalizes `c` (ids, defaults, canonical indexes) and validates it.
@@ -108,6 +132,43 @@ fn prepare_inner(
     }) {
         // an exclude constraint is an index of that name, in the tables' namespace
         errors.invalid("name", "An exclude constraint has this name.");
+    } else if old.is_none_or(|old| !old.name.eq_ignore_ascii_case(&c.name))
+        && registry
+            .all()
+            .iter()
+            .any(|other| other.id != c.id && index_named(other, &c.name))
+    {
+        // (so is an index; checked for a new name only, so that a collection saved before this
+        // check, beside an index of its name in another case, can still be changed)
+        errors.invalid("name", "An index has this name.");
+    } else if let Some(old) = old
+        && !old.name.eq_ignore_ascii_case(&c.name)
+        && let Some((_, what)) = made_relations(old)
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&c.name))
+    {
+        // (the table keeps them when it is renamed: they still hold their names)
+        errors.invalid(
+            "name",
+            format!("PostgreSQL gives this name to the {what} of this collection's table."),
+        );
+    } else if old.is_none_or(|old| !old.name.eq_ignore_ascii_case(&c.name))
+        && let Some((other, what)) = registry
+            .all()
+            .iter()
+            .filter(|other| other.id != c.id)
+            .find_map(|other| {
+                let (_, what) = made_relations(other)
+                    .into_iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&c.name))?;
+                Some((other.name.clone(), what))
+            })
+    {
+        // (and so are the relations PostgreSQL makes and names itself)
+        errors.invalid(
+            "name",
+            format!("PostgreSQL gives this name to the {what} of {other:?}."),
+        );
     }
 
     if let Some(old) = old {
@@ -925,9 +986,51 @@ fn validate_time_series(
         );
     }
     if let Some(was) = was
-        && (was.field != options.field || was.interval != options.interval)
+        && (was.field != options.field
+            || was.interval != options.interval
+            || was.engine != options.engine)
     {
-        errors.invalid("timeSeries", "The field and the interval can't change.");
+        errors.invalid(
+            "timeSeries",
+            "The field, the interval and the engine can't change.",
+        );
+    }
+    if options.compress_after_days > 0 && options.engine != Engine::Timescaledb {
+        errors.invalid(
+            "timeSeries.compressAfterDays",
+            "Only a time series kept by TimescaleDB (engine \"timescaledb\") is compressed.",
+        );
+    }
+    if options.compress_after_days > MAX_RETENTION_DAYS {
+        errors.invalid(
+            "timeSeries.compressAfterDays",
+            format!("Must be at most {MAX_RETENTION_DAYS}."),
+        );
+    }
+    // TimescaleDB takes neither change while the table is compressed; turning compression off
+    // in the same change decompresses it first
+    let compressed = |o: &TimeSeriesOptions| o.compress_after_days > 0;
+    if let Some(old) = old
+        && was.is_some_and(compressed)
+        && compressed(options)
+    {
+        let changed: Vec<usize> = c
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| match old.field_by_id(&f.id) {
+                Some(o) => o.column_type() != f.column_type() || o.generated != f.generated,
+                None => f.is_generated(),
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for i in changed {
+            errors.invalid(
+                format!("fields.{i}"),
+                "A compressed time series takes no new type for a field, and no new computed \
+                 field: set compressAfterDays to 0 first.",
+            );
+        }
     }
     let time = c.fields.iter().find(|f| f.name == options.field);
     let fixed = time.is_some_and(|f| match &f.kind {
@@ -996,6 +1099,16 @@ fn validate_time_series(
                     "A unique index of a time series includes {}.",
                     options.field
                 ),
+            );
+        }
+        // TimescaleDB writes no column of a unique index in a compressed chunk, and an update
+        // of a record writes all its fields
+        if options.compress_after_days > 0 && Index::parse(raw).is_ok_and(|index| index.unique) {
+            errors.invalid(
+                format!("indexes.{i}"),
+                "A compressed time series takes no unique index: TimescaleDB can't change its \
+                 records' fields in a compressed chunk. Drop the index, or set \
+                 compressAfterDays to 0.",
             );
         }
     }
@@ -1116,9 +1229,7 @@ fn prepare_indexes(
         let lower = index.name.to_ascii_lowercase();
         let taken_elsewhere = registry.all().iter().filter(|o| o.id != c.id).any(|o| {
             o.name.eq_ignore_ascii_case(&index.name)
-                || o.indexes.iter().any(|raw| {
-                    Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(&index.name))
-                })
+                || index_named(o, &index.name)
                 || exclusion_names(o).any(|name| name.eq_ignore_ascii_case(&index.name))
         });
         if !names.insert(lower)
@@ -1247,18 +1358,57 @@ fn prepare_constraints(c: &mut Collection, registry: &Registry, errors: &mut Err
     c.constraints = constraints;
 }
 
+/// Whether one of a collection's indexes is named `name` (case insensitive).
+fn index_named(c: &Collection, name: &str) -> bool {
+    c.indexes
+        .iter()
+        .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
+}
+
+/// The relations PostgreSQL makes for a collection's table and names after it, each with what
+/// it is: the index of its primary key and, unless it is a time series (whose sequence is named
+/// here, after its id), the sequence of its `_seq` column. Its partitions are named after its id
+/// too, and its TOAST table lives in another schema.
+fn made_relations(c: &Collection) -> Vec<(String, &'static str)> {
+    if c.is_view() {
+        return Vec::new();
+    }
+    let mut made = vec![(object_name(&c.name, None, "pkey"), "primary key")];
+    if c.time_series.is_none() {
+        made.push((object_name(&c.name, Some("_seq"), "seq"), "sequence"));
+    }
+    made
+}
+
+/// The name PostgreSQL makes of a table's name, a column's and a label (its `makeObjectName`):
+/// joined with `_`, the longer of the two names shortened, a character at a time, until the
+/// whole fits in 63 bytes.
+fn object_name(table: &str, column: Option<&str>, label: &str) -> String {
+    let overhead = label.len() + 1 + usize::from(column.is_some());
+    let available = MAX_NAME_LENGTH.saturating_sub(overhead);
+    let (mut a, mut b) = (table.len(), column.map_or(0, str::len));
+    while a + b > available {
+        if a > b {
+            a -= 1;
+        } else {
+            b -= 1;
+        }
+    }
+    // (names are ASCII: see `valid_name`)
+    let clip = |s: &str, n: usize| s.get(..n).unwrap_or(s).to_string();
+    match column {
+        Some(column) => format!("{}_{}_{label}", clip(table, a), clip(column, b)),
+        None => format!("{}_{label}", clip(table, a)),
+    }
+}
+
 /// Whether an exclusion constraint's name is a table's or an index's already (or will be one).
 fn exclusion_name_taken(c: &Collection, registry: &Registry, name: &str) -> bool {
-    let index_named = |o: &Collection| {
-        o.indexes
-            .iter()
-            .any(|raw| Index::parse(raw).is_ok_and(|idx| idx.name.eq_ignore_ascii_case(name)))
-    };
     name.eq_ignore_ascii_case(&c.name)
-        || index_named(c)
+        || index_named(c, name)
         || registry.all().iter().filter(|o| o.id != c.id).any(|o| {
             o.name.eq_ignore_ascii_case(name)
-                || index_named(o)
+                || index_named(o, name)
                 || exclusion_names(o).any(|n| n.eq_ignore_ascii_case(name))
         })
 }
@@ -1607,5 +1757,143 @@ mod tests {
         let mut renamed = first.clone();
         renamed.name = "rooms_c".into();
         assert!(prepare(&mut renamed, Some(&first), &registry).is_empty());
+    }
+
+    #[test]
+    fn collection_names_are_not_index_names() {
+        let mut posts = parse(json!({
+            "name": "posts",
+            "fields": [{ "name": "title", "type": "text" }],
+            "indexes": ["CREATE INDEX idx_title ON posts (title)"]
+        }));
+        assert!(prepare(&mut posts, None, &Registry::default()).is_empty());
+        let mut notes = parse(json!({ "name": "notes" }));
+        assert!(prepare(&mut notes, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts.clone(), notes.clone()]);
+
+        // indexes share the tables' namespace in PostgreSQL, case insensitively here
+        let mut new = parse(json!({ "name": "IDX_title" }));
+        assert_eq!(paths(&prepare(&mut new, None, &registry)), ["name"]);
+        let mut renamed = notes.clone();
+        renamed.name = "idx_title".into();
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&notes), &registry)),
+            ["name"]
+        );
+
+        let mut new = parse(json!({ "name": "idx_other" }));
+        assert!(prepare(&mut new, None, &registry).is_empty());
+
+        // a collection that has such a name already (saved before it was checked: PostgreSQL
+        // took it, in another case) can still be changed, as long as its name stays
+        let mut older = parse(json!({ "name": "IDX_TITLE" }));
+        assert!(prepare(&mut older, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts.clone(), older.clone()]);
+        let mut changed = older.clone();
+        changed.list_rule = Some(String::new());
+        assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
+        let mut changed = older.clone();
+        changed.name = "Idx_Title".into();
+        assert!(prepare(&mut changed, Some(&older), &registry).is_empty());
+    }
+
+    #[test]
+    fn object_names_are_made_as_postgresql_makes_them() {
+        assert_eq!(object_name("posts", None, "pkey"), "posts_pkey");
+        assert_eq!(object_name("posts", Some("_seq"), "seq"), "posts__seq_seq");
+        // shortened to 63 bytes: the table's name first, the longer one
+        let long = "a".repeat(63);
+        assert_eq!(
+            object_name(&long, None, "pkey"),
+            format!("{}_pkey", "a".repeat(58))
+        );
+        assert_eq!(
+            object_name(&long, Some("_seq"), "seq"),
+            format!("{}__seq_seq", "a".repeat(54))
+        );
+        assert_eq!(
+            object_name("ab", Some(&long), "seq"),
+            format!("ab_{}_seq", "a".repeat(56))
+        );
+    }
+
+    #[test]
+    fn collection_names_are_not_those_postgresql_gives_others_relations() {
+        let mut posts = parse(json!({ "name": "posts" }));
+        assert!(prepare(&mut posts, None, &Registry::default()).is_empty());
+        let mut readings = parse(json!({
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "day" },
+            "fields": [{ "name": "at", "type": "date", "required": true }],
+        }));
+        assert!(prepare(&mut readings, None, &Registry::default()).is_empty());
+        let mut totals =
+            parse(json!({ "name": "totals", "type": "view", "viewQuery": "SELECT id FROM posts" }));
+        assert!(prepare(&mut totals, None, &Registry::default()).is_empty());
+        let mut notes = parse(json!({ "name": "notes" }));
+        assert!(prepare(&mut notes, None, &Registry::default()).is_empty());
+        let registry = Registry::new(vec![posts, readings, totals, notes.clone()]);
+
+        // a primary key's index and the sequence of `_seq`, case insensitively
+        for taken in [
+            "posts_pkey",
+            "POSTS_PKEY",
+            "posts__seq_seq",
+            "readings_pkey",
+        ] {
+            let mut new = parse(json!({ "name": taken }));
+            let errors = prepare(&mut new, None, &registry);
+            assert_eq!(paths(&errors), ["name"], "{taken}");
+        }
+        let mut renamed = notes.clone();
+        renamed.name = "posts_pkey".into();
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&notes), &registry)),
+            ["name"]
+        );
+        // a time series' sequence is named after its id, and a view has neither; a name that
+        // only contains such a word is no relation's
+        for free in [
+            "readings__seq_seq",
+            "totals_pkey",
+            "pkey",
+            "my_pkey",
+            "posts_pkey_archive",
+            "notes_pkey_seq",
+        ] {
+            let mut new = parse(json!({ "name": free }));
+            assert!(prepare(&mut new, None, &registry).is_empty(), "{free}");
+        }
+        // nor is a collection's own: it keeps its name
+        let mut changed = notes.clone();
+        changed.list_rule = Some(String::new());
+        assert!(prepare(&mut changed, Some(&notes), &registry).is_empty());
+
+        // a collection's own table keeps its relations' names when it is renamed: it can't take
+        // one of them (shortened as PostgreSQL shortens them)
+        for taken in ["notes_pkey", "NOTES__SEQ_SEQ"] {
+            let mut renamed = notes.clone();
+            renamed.name = taken.into();
+            let errors = prepare(&mut renamed, Some(&notes), &registry);
+            assert_eq!(paths(&errors), ["name"], "{taken}");
+        }
+        let mut long = parse(json!({ "name": "a".repeat(63) }));
+        assert!(prepare(&mut long, None, &Registry::default()).is_empty());
+        let mut renamed = long.clone();
+        renamed.name = format!("{}__seq_seq", "a".repeat(54));
+        assert_eq!(
+            paths(&prepare(&mut renamed, Some(&long), &Registry::default())),
+            ["name"]
+        );
+        // a time series' sequence is named after its id
+        let mut readings = parse(json!({
+            "name": "readings",
+            "timeSeries": { "field": "at", "interval": "day" },
+            "fields": [{ "name": "at", "type": "date", "required": true }],
+        }));
+        assert!(prepare(&mut readings, None, &Registry::default()).is_empty());
+        let mut renamed = readings.clone();
+        renamed.name = "readings__seq_seq".into();
+        assert!(prepare(&mut renamed, Some(&readings), &Registry::default()).is_empty());
     }
 }

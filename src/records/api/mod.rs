@@ -24,6 +24,7 @@ use super::access::{
 use super::expand;
 use super::files::{self, RecordBody};
 use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
+use super::unit;
 use super::values::{self, Changes, Values};
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -39,7 +40,8 @@ use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
-use crate::hooks::{Change, Hooks, RecordRequestEvent, RecordsListEvent};
+use crate::hooks::{Change, RecordRequestEvent, RecordsListEvent};
+use crate::ledger::Ledger;
 use crate::realtime::Action;
 use crate::validation::Errors;
 
@@ -221,8 +223,8 @@ async fn expand_records(
     expand::apply(&ctx, c.clone(), records, &tree).await
 }
 
-/// Runs the [`Hooks::on_record_enrich`] handlers on records of `c` about to be sent to a
-/// client, in place.
+/// Runs the [`crate::hooks::Hooks::on_record_enrich`] handlers on records of `c` about to be
+/// sent to a client, in place.
 pub(crate) async fn enrich(
     core: &Arc<Core>,
     request: &RequestInfo,
@@ -414,29 +416,33 @@ pub(crate) async fn create_request(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = FileEffects::default();
-            let outcome = async {
-                let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
-                let _turn = password_turn(ctx.core, turn).await;
-                let mut client = pooled(ctx.core).await?;
-                // (a create that stores files holds its record's file lock until it commits:
-                // see `files::lock_record_files`)
-                if uploads.is_empty()
-                    && creates_without_transaction(ctx.core, &e.collection, &e.auth)
-                {
-                    // one statement (after any reads): BEGIN and COMMIT would only add round
-                    // trips
-                    return create_in(&ctx, &client, &e.collection, body, uploads, &mut effects)
-                        .await;
-                }
-                let tx = transaction(&mut client).await?;
-                let record =
-                    create_in(&ctx, &tx, &e.collection, body, uploads, &mut effects).await?;
-                tx.commit().await.map_err(db_error)?;
-                Ok(record)
-            }
-            .await;
-            let record = effects.settle(&e.core, outcome).await?;
+            let mut uploads = uploads;
+            // (the files are stored before the write takes its connection, and removed if the
+            // request is dropped before its transaction has begun)
+            let staged =
+                stage_uploads(&ctx, &e.collection, &body, &mut uploads, Staging::Create).await;
+            let turn = may_set_password(ctx.core, &e.collection, &body, true, false);
+            let write = unit::RecordWrite::new(ctx.core)
+                .sets_password(turn)
+                .holding(staged);
+            let (ctx, c) = (&ctx, &e.collection);
+            // (a create that stores files holds its record's file lock until it commits: see
+            // `files::lock_record_files`)
+            let record = if uploads.is_empty() && creates_without_transaction(ctx.core, c, &e.auth)
+            {
+                // one statement (after any reads): BEGIN and COMMIT would only add round trips
+                write
+                    .run_autocommit(move |client, effects, _| {
+                        Box::pin(create_in(ctx, client, c, body, uploads, effects))
+                    })
+                    .await?
+            } else {
+                write
+                    .run(move |tx, effects, _| {
+                        Box::pin(create_in(ctx, tx, c, body, uploads, effects))
+                    })
+                    .await?
+            };
             e.record = into_map(record);
             Ok(e)
         })
@@ -537,19 +543,26 @@ pub async fn update(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = FileEffects::default();
-            let outcome = async {
-                let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
-                let _turn = password_turn(ctx.core, turn).await;
-                let mut client = pooled(ctx.core).await?;
-                let tx = transaction(&mut client).await?;
-                let record =
-                    update_in(&ctx, &tx, &e.collection, &id, body, uploads, &mut effects).await?;
-                tx.commit().await.map_err(db_error)?;
-                Ok(record)
-            }
+            let mut uploads = uploads;
+            // (the files are stored before the write takes its connection, and removed if the
+            // request is dropped before its transaction has begun)
+            let staged = stage_uploads(
+                &ctx,
+                &e.collection,
+                &body,
+                &mut uploads,
+                Staging::Update(&id),
+            )
             .await;
-            let record = effects.settle(&e.core, outcome).await?;
+            let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
+            let (ctx, c, id) = (&ctx, &e.collection, &id);
+            let record = unit::RecordWrite::new(ctx.core)
+                .sets_password(turn)
+                .holding(staged)
+                .run(move |tx, effects, _| {
+                    Box::pin(update_in(ctx, tx, c, id, body, uploads, effects))
+                })
+                .await?;
             e.record = into_map(record);
             Ok(e)
         })
@@ -595,16 +608,10 @@ pub async fn delete(
                 auth: &e.auth,
                 request: &e.request,
             };
-            let mut effects = FileEffects::default();
-            let outcome = async {
-                let mut client = pooled(ctx.core).await?;
-                let tx = transaction(&mut client).await?;
-                delete_in(&ctx, &tx, &e.collection, &id, &mut effects).await?;
-                tx.commit().await.map_err(db_error)?;
-                Ok(())
-            }
-            .await;
-            effects.settle(&e.core, outcome).await?;
+            let (ctx, c, id) = (&ctx, &e.collection, &id);
+            unit::RecordWrite::new(ctx.core)
+                .run(move |tx, effects, _| Box::pin(delete_in(ctx, tx, c, id, effects)))
+                .await?;
             Ok(e)
         })
         .await?;
@@ -714,22 +721,6 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
 
 /// `DELETE /api/collections/{collection}/truncate` (superusers): deletes every record,
 /// with the same cascades, realtime events and file cleanup as deleting them one by one.
-/// A truncate that nothing has to see record by record ([`cascade::deleted_in_bulk`]): one
-/// statement, then the deleted records' files (only theirs: a record written meanwhile, to a
-/// file field added on another instance, keeps its own).
-async fn truncate_in_bulk(
-    core: &Arc<Core>,
-    tx: Transaction<'_>,
-    c: &Collection,
-) -> Result<Response, ApiError> {
-    let ids = cascade::delete_in_bulk(&tx, c, "true", &[]).await?;
-    tx.commit().await.map_err(db_error)?;
-    write::deleted_from(core, [c.id.as_str()]);
-    let records: Vec<(String, String)> = ids.into_iter().map(|id| (c.id.clone(), id)).collect();
-    files::remove_deleted(core, &records).await;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
 pub async fn truncate(
     State(app): State<Arc<App>>,
     Path(collection): Path<String>,
@@ -756,21 +747,52 @@ pub async fn truncate(
         return Err(ApiError::bad_request("View collections are read-only."));
     }
 
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
-    let tx = client.transaction().await.map_err(db_error)?;
-    crate::origin::mark(&tx).await.map_err(db_error)?;
-    // every row of the collection is locked and deleted, however many there are
-    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT)
+    let (core, registry, c) = (&core, &registry, &c);
+    // (unlike a failed record delete, a truncate that fails tells the after-error hooks nothing;
+    // and, as before, it doesn't wake the realtime reader. Every row of the collection is
+    // locked and deleted, however many there are: no statement timeout)
+    unit::RecordWrite::without_failure_report(core)
+        .unbounded()
+        .run_then(
+            move |tx, _, _| Box::pin(truncate_in(core, registry, tx, c)),
+            |(records, changes), ledger| {
+                ledger.deleted_records(records);
+                changes.report(ledger);
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The records a truncate deleted (collection id, record id), cascades included, and the changes
+/// made, for the hooks (kept in memory or spooled to a file, already confirmed on disk).
+type Truncated = (Vec<(String, String)>, Kept);
+
+/// Deletes every record of `c` in `tx`.
+async fn truncate_in(
+    core: &Arc<Core>,
+    registry: &Arc<Registry>,
+    tx: &Transaction<'_>,
+    c: &Arc<Collection>,
+) -> Result<Truncated, ApiError> {
+    // (every compressed row is decompressed to be deleted, however many there are, the
+    // collection's own or those a cascade reaches)
+    crate::collections::time_series::lift_decompression_limit(tx, registry.all())
         .await
         .map_err(db_error)?;
-    // nothing to do record by record (no hook, no relation to the collection): one statement
-    if cascade::deleted_in_bulk(&core, &registry, &c) {
-        return truncate_in_bulk(&core, tx, &c).await;
+    // nothing to do record by record (no hook, no relation to the collection): one statement,
+    // then the deleted records' files (only theirs: a record written meanwhile, to a file field
+    // added on another instance, keeps its own)
+    if cascade::deleted_in_bulk(core, registry, c) {
+        let ids = cascade::delete_in_bulk(tx, c, "true", &[]).await?;
+        return Ok((
+            ids.into_iter().map(|id| (c.id.clone(), id)).collect(),
+            Kept::new(core, false),
+        ));
     }
+    crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default())
+        .await
+        .map_err(db_error)?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
@@ -781,16 +803,13 @@ pub async fn truncate(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let mut walk = DeleteWalk::start(&tx, &registry, &c.id, &ids).await?;
+    let mut walk = DeleteWalk::start(tx, registry, &c.id, &ids, Kept::spooled(core)).await?;
     for id in ids {
-        delete_with_references(&core, &tx, &registry, c.clone(), id, 0, &mut walk).await?;
+        delete_with_references(core, tx, registry, c.clone(), id, 0, &mut walk).await?;
     }
-    walk.finish(&tx, &registry).await?;
-    tx.commit().await.map_err(db_error)?;
-    // (the cascades deleted in bulk report no change)
-    write::deleted_from(&core, walk.visited.iter().map(|(c, _)| c.as_str()));
-    Hooks::committed(&core, walk.changes);
-
-    files::remove_deleted(&core, &walk.visited).await;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    walk.finish(tx, registry).await?;
+    // the records kept for the hooks are confirmed on disk before the commit (which `run_then`
+    // makes once this returns), so a disk that can't take them fails the truncate
+    walk.changes.finish().await?;
+    Ok((walk.visited.into_iter().collect(), walk.changes))
 }

@@ -174,6 +174,39 @@ fn storage_for(settings: &Settings, local: &std::path::Path) -> Storage {
 const MAIN_JOB_WORKERS: usize = 2;
 const PROJECT_JOB_WORKERS: usize = 2;
 
+/// Which settings [`Core::publish`] takes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Accept {
+    /// Unless the ones held have a newer revision: settings just committed, or read from the
+    /// database. (A snapshot read before a change committed can arrive after it, and must not
+    /// undo it. A snapshot read before the database was restored can pass this check; the
+    /// periodic read corrects that.)
+    NotOlder,
+    /// Whatever their revision, unless settings were published since this generation (see
+    /// [`Core::settings_generation`]): read from a database that went back to an earlier state.
+    Unreplaced(u64),
+    /// Whatever their revision: a restored database's.
+    Any,
+}
+
+/// What [`Core::publish`] did with settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Published {
+    /// Not taken (see [`Accept`]).
+    Refused,
+    /// Taken, and the same as the ones held.
+    Unchanged,
+    /// Taken, and different from the ones held: what follows a change ran.
+    Changed,
+}
+
+impl Published {
+    /// Whether the settings were taken (the cache holds them now).
+    pub(crate) fn taken(self) -> bool {
+        self != Published::Refused
+    }
+}
+
 impl Core {
     /// Loads the core and starts the listener that delivers realtime events and keeps
     /// collections and settings in sync with other instances.
@@ -426,22 +459,28 @@ impl Core {
 
     /// Reloads everything a restored backup replaced: the auth secret (so tokens issued
     /// before the restore stop working), collections and settings. Realtime clients are
-    /// disconnected, since their auth may no longer exist.
+    /// disconnected, since their auth may no longer exist. (This does not run `onSettingsReload`,
+    /// which needs the `Arc` of the core: the restore itself does.)
     pub async fn reload_after_restore(&self) -> Result<()> {
-        self.load_restored().await.map(|_| ())
-    }
-
-    /// [`Core::reload_after_restore`], running `onSettingsReload` if the restore changed the
-    /// settings. (The restoring instance also hears its own notice: the hooks run once.)
-    pub(crate) async fn reload_and_notify_hooks(self: &Arc<Self>) -> Result<()> {
-        if self.load_restored().await? {
-            crate::settings::reloaded(self);
-        }
+        let settings = self.load_restored().await?;
+        self.swap_settings(settings, Accept::Any);
+        self.restored();
         Ok(())
     }
 
-    /// Returns whether the restored settings differ from the ones held until now.
-    async fn load_restored(&self) -> Result<bool> {
+    /// [`Core::reload_after_restore`], with what follows a change of the settings when the
+    /// restore changed them. (The restoring instance also hears its own notice: what follows
+    /// runs once.)
+    pub(crate) async fn reload_and_notify_hooks(self: &Arc<Self>) -> Result<()> {
+        let settings = self.load_restored().await?;
+        self.publish(settings, Accept::Any);
+        self.restored();
+        Ok(())
+    }
+
+    /// Takes the auth secret and the collections from a restored database, and returns its
+    /// settings, to publish.
+    async fn load_restored(&self) -> Result<Settings> {
         let client = self.db().get().await.map_err(describe_pool_error)?;
         // a backup made without the key comes back unencrypted
         if let Some(key) = self.secrets_key() {
@@ -454,10 +493,13 @@ impl Core {
         drop(client);
         *self.auth_secret.write().expect("secret lock") = Arc::new(secret.into_bytes());
         self.set_registry(registry);
-        let changed = self.set_settings(settings);
+        Ok(settings)
+    }
+
+    /// What follows a restore, once its settings are published.
+    fn restored(&self) {
         self.counts.changed();
         self.realtime.disconnect_all();
-        Ok(changed)
     }
 
     /// Records a change of data that the realtime triggers don't report (a `TRUNCATE`, say),
@@ -467,11 +509,27 @@ impl Core {
         client: &impl deadpool_postgres::GenericClient,
     ) {
         crate::realtime::written(self);
-        for what in ["changed", crate::realtime::COUNTS_STALE] {
-            if let Err(err) = crate::realtime::notify(client, what).await {
+        use crate::cluster::Message;
+        for message in [Message::Changed, Message::CountsStale] {
+            if let Err(err) = crate::cluster::send(client, &message).await {
                 tracing::debug!(error = %err, "failed to tell the other instances about a data change");
                 break;
             }
+        }
+    }
+
+    /// [`Core::data_changed_everywhere`], of one collection's data only (records imported
+    /// with their realtime events off): the cached totals of the others stay, here and on the
+    /// other instances.
+    pub(crate) async fn data_changed_everywhere_in(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+        collection: &str,
+    ) {
+        crate::realtime::written_to(self, [collection]);
+        let message = crate::cluster::Message::CountsStaleIn(collection.to_string());
+        if let Err(err) = crate::cluster::send(client, &message).await {
+            tracing::debug!(error = %err, "failed to tell the other instances about a data change");
         }
     }
 
@@ -495,33 +553,6 @@ impl Core {
         self.settings.read().expect("settings lock").clone()
     }
 
-    /// Replaces the settings (switching the file storage when its settings changed). Returns
-    /// whether they differ from the ones held until now.
-    pub(crate) fn set_settings(&self, settings: Settings) -> bool {
-        let mut generation = self
-            .settings_generation
-            .lock()
-            .expect("settings generation");
-        let changed = *self.settings() != settings;
-        self.replace_settings(settings);
-        *generation += 1;
-        changed
-    }
-
-    /// [`Core::set_settings`], unless the settings were replaced since `generation`.
-    pub(crate) fn set_settings_if(&self, generation: u64, settings: Settings) -> bool {
-        let mut current = self
-            .settings_generation
-            .lock()
-            .expect("settings generation");
-        if *current != generation {
-            return false;
-        }
-        self.replace_settings(settings);
-        *current += 1;
-        true
-    }
-
     /// Keeps list totals for `ttl` (see [`crate::count_cache::TTL`]), for tests that must
     /// tell a total made stale from one that expired.
     #[doc(hidden)]
@@ -535,7 +566,8 @@ impl Core {
         crate::realtime::reload_settings(self).await
     }
 
-    /// The settings' generation: it goes up with every replacement of the settings.
+    /// The settings' generation: it goes up with every publication of settings (for
+    /// `Accept::Unreplaced`).
     #[doc(hidden)]
     pub fn settings_generation(&self) -> u64 {
         *self
@@ -545,43 +577,51 @@ impl Core {
     }
 
     /// Publishes settings that were read from the database or just committed to it, unless
-    /// the cache already holds a newer revision of them (a snapshot read before a change
-    /// committed can reach here after it, and must not undo it). Returns whether they were
-    /// published. (A snapshot read before the database was restored can pass this check; the
-    /// periodic reload corrects that.)
+    /// the cache already holds a newer revision of them (see `Accept::NotOlder`). Returns
+    /// whether they were published. (For tests: this doesn't run `onSettingsReload`.)
     #[doc(hidden)]
     pub fn publish_settings(&self, settings: Settings) -> bool {
-        self.publish_if_not_older(settings).is_some()
+        self.swap_settings(settings, Accept::NotOlder).taken()
     }
 
-    /// [`Core::publish_settings`], running `onSettingsReload` if they differ from the ones held:
-    /// a change reaches this instance more than once (from the request that made it, from its
-    /// own notice, from the periodic read), and the hooks run for the first of these only.
-    pub(crate) fn publish_and_reload(self: &Arc<Self>, settings: Settings) -> bool {
-        let Some(changed) = self.publish_if_not_older(settings) else {
-            return false;
-        };
-        if changed {
+    /// Publishes settings to this instance, the one way they reach it: from the request or the
+    /// transaction that committed them, from a notice of the cluster, from the periodic read, from
+    /// a restore. They are compared with the ones held, taken if `accept` says so, and when they
+    /// differ, what follows a change of the settings runs: the file storage, the rate limits and
+    /// the log size follow them (see `replace_settings`), and `onSettingsReload` runs. A change
+    /// reaches an instance more than once (the instance that made it also hears its notice, and
+    /// reads it again once a minute): only the first publication of it differs from what is
+    /// held, so what follows runs once for each change on every instance.
+    pub(crate) fn publish(self: &Arc<Self>, settings: Settings, accept: Accept) -> Published {
+        let published = self.swap_settings(settings, accept);
+        if published == Published::Changed {
             crate::settings::reloaded(self);
         }
-        true
+        published
     }
 
-    /// `None` when the cache holds a newer revision, otherwise whether the published settings
-    /// differ from the ones held until now.
-    fn publish_if_not_older(&self, settings: Settings) -> Option<bool> {
+    /// [`Core::publish`] without `onSettingsReload` (which needs the `Arc` of the core).
+    fn swap_settings(&self, settings: Settings, accept: Accept) -> Published {
         let mut generation = self
             .settings_generation
             .lock()
             .expect("settings generation");
         let held = self.settings();
-        if settings.revision < held.revision {
-            return None;
+        let taken = match accept {
+            Accept::NotOlder => settings.revision >= held.revision,
+            Accept::Unreplaced(since) => *generation == since,
+            Accept::Any => true,
+        };
+        if !taken {
+            return Published::Refused;
         }
         let changed = *held != settings;
         self.replace_settings(settings);
         *generation += 1;
-        Some(changed)
+        match changed {
+            true => Published::Changed,
+            false => Published::Unchanged,
+        }
     }
 
     fn replace_settings(&self, settings: Settings) {

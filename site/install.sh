@@ -72,6 +72,51 @@ run_as() { # run_as <user> <command...>
 
 pg() { run_as postgres psql -X -qtA -v ON_ERROR_STOP=1 "$@"; }
 
+download_failed() { # download_failed <file with the package manager's errors>
+    if [ "$PM" = apt ]; then
+        grep -Eq '^E: (Failed to fetch|Unable to fetch some archives)' "$1"
+    else
+        grep -Eq 'Error downloading packages|Failed to download|Cannot download|No more mirrors to try' "$1"
+    fi
+}
+
+# Installs packages, downloading them first: a mirror that is out of date or briefly unreachable
+# gets two more tries, with the package lists refreshed in between. Only the download is retried,
+# and only when the package manager says that is what failed.
+install_packages() { # install_packages <apt-get or dnf install arguments...>
+    _errors=$(mktemp)
+    _try=1
+    while :; do
+        _status=0
+        # in English, for download_failed
+        if [ "$PM" = apt ]; then
+            LC_ALL=C apt-get install -y --download-only "$@" 2>"$_errors" || _status=$?
+        else
+            LC_ALL=C dnf install -y --downloadonly "$@" 2>"$_errors" || _status=$?
+        fi
+        cat "$_errors" >&2
+        [ "$_status" -ne 0 ] || break
+        if [ "$_try" -ge 3 ] || ! download_failed "$_errors"; then
+            rm -f "$_errors"
+            die "the packages could not be downloaded or resolved; the package manager's message is above."
+        fi
+        note "The download failed; refreshing the package lists and trying again."
+        sleep $((_try * 5))
+        _try=$((_try + 1))
+        if [ "$PM" = apt ]; then
+            apt-get update -q || true
+        else
+            dnf clean expire-cache || true
+        fi
+    done
+    rm -f "$_errors"
+    if [ "$PM" = apt ]; then
+        apt-get install -y "$@"
+    else
+        dnf install -y "$@"
+    fi
+}
+
 start_service() { # start_service <name>
     if [ "$SYSTEMD" = yes ]; then
         systemctl enable "$1" >/dev/null 2>&1 || true
@@ -147,20 +192,20 @@ WEAK_DEPS=
 [ -n "$DATABASE_URL" ] && WEAK_DEPS=--setopt=install_weak_deps=False
 if [ -n "${SLONBASE_PACKAGE:-}" ]; then
     case $PM in
-        apt) apt-get install -y --no-install-recommends "$SLONBASE_PACKAGE" ;;
-        dnf) dnf install -y ${WEAK_DEPS:+"$WEAK_DEPS"} "$SLONBASE_PACKAGE" ;;
+        apt) install_packages --no-install-recommends "$SLONBASE_PACKAGE" ;;
+        dnf) install_packages ${WEAK_DEPS:+"$WEAK_DEPS"} "$SLONBASE_PACKAGE" ;;
     esac
 elif [ "$PM" = apt ]; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q
-    apt-get install -y --no-install-recommends curl ca-certificates gnupg
+    install_packages --no-install-recommends curl ca-certificates gnupg
     curl -fsSL "$BASE_URL/slonbase.gpg" -o /usr/share/keyrings/slonbase.gpg
     curl -fsSL "$BASE_URL/slonbase.list" -o /etc/apt/sources.list.d/slonbase.list
     apt-get update -q
-    apt-get install -y --no-install-recommends slonbase
+    install_packages --no-install-recommends slonbase
 else
     curl -fsSL "$BASE_URL/slonbase.repo" -o /etc/yum.repos.d/slonbase.repo
-    dnf install -y ${WEAK_DEPS:+"$WEAK_DEPS"} slonbase
+    install_packages ${WEAK_DEPS:+"$WEAK_DEPS"} slonbase
 fi
 command -v slonbase >/dev/null 2>&1 || die "the slonbase package did not install."
 note "$(slonbase --version)"
@@ -180,10 +225,10 @@ else
         if [ "$PM" = apt ]; then
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q
-            apt-get install -y postgresql
+            install_packages postgresql
         else
             # (the module stream was enabled above)
-            dnf install -y postgresql-server
+            install_packages postgresql-server
         fi
     fi
     # also when the server came in as the slonbase package's recommendation: a fresh one has no

@@ -638,16 +638,16 @@ pub async fn import<E: std::fmt::Display>(
         .get()
         .await
         .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
-    let tx = client.transaction().await.map_err(db_error)?;
-    crate::origin::mark(&tx).await.map_err(db_error)?;
     let realtime = if options.realtime {
         ""
     } else {
         "SET LOCAL slonbase.realtime = off; "
     };
-    tx.batch_execute(&format!("{realtime}{}", crate::db::NO_STATEMENT_TIMEOUT))
-        .await
-        .map_err(db_error)?;
+    let tx = super::unit::begin_with(
+        &mut client,
+        &format!("{realtime}{}", crate::db::NO_STATEMENT_TIMEOUT),
+    )
+    .await?;
 
     let mut reader = Reader::new(options.format);
     let mut report = Report::default();
@@ -697,8 +697,13 @@ pub async fn import<E: std::fmt::Display>(
         return Ok(report);
     }
     tx.commit().await.map_err(db_error)?;
-    crate::realtime::written_to(core, [c.id.as_str()]);
-    Ok(report)
+    if !options.realtime {
+        // no event says what changed: the other instances are told
+        core.data_changed_everywhere_in(&client, &c.id).await;
+    }
+    let mut ledger = crate::ledger::Ledger::default();
+    ledger.wrote_to(&c.id);
+    ledger.apply(core, Ok(report)).await
 }
 
 #[cfg(test)]

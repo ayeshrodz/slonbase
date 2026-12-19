@@ -17,6 +17,10 @@ changes, listed in its **Upgrading** section.
   `@nearest()` sort and `hnsw`/`ivfflat` indexes.
 - **Time-series collections (#350).** A collection made with `timeSeries` is partitioned by day,
   week or month, with old partitions dropped after `retentionDays`.
+- **TimescaleDB time series (#350).** Where the database has TimescaleDB, a time series made
+  with `"engine": "timescaledb"` is a hypertable, and `compressAfterDays` compresses its old
+  chunks (with TimescaleDB's community edition). A compressed series takes no unique index.
+  PostgreSQL's partitioning stays the default.
 - **Custom realtime topics (#345).** Clients subscribe to `custom/<name>`; SQL
   (`_slonbase.publish`) and hooks (`$app.realtime().publish`) publish to it, and the
   `realtime.topics` setting says who receives.
@@ -89,6 +93,12 @@ changes, listed in its **Upgrading** section.
   PostgreSQL's detail, which names the dependent object. The deployment guide says what a
   restore does with changes made in SQL.
 
+- **Realtime delivery makes far fewer database round trips (#324).** Each event read every
+  signed-in subscriber's account and rendered every subscriber's `expand`, one after the other,
+  so a thousand signed-in clients cost about a thousand round trips per write. The accounts are
+  now read in one query per auth collection, access checks and renders run several at a time,
+  and subscribers who would get the same message (the same topic, and the same account or none)
+  share one rendering. What each subscriber receives is unchanged.
 - **Membership filters can use an index (#325).** `tags ?= "x"`, `members ?= @request.auth.id`,
   `members.id ?= "x"` and back-relation expands read every row's list. They now ask first whether
   the list contains the value, which a `USING gin` index on the field answers. Add the index to
@@ -153,10 +163,94 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A truncate that hooks see record by record keeps its memory bounded (#354).** The deleted
+  records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
+  reads aren't kept. Still one transaction; the hooks get the same records, once, after the
+  commit.
+- **A delete of one record that cascades to many keeps its memory bounded (#423).** The records
+  the cascade deletes or changes, which the after-success hooks receive, go to a temporary file in
+  the backups directory past 1 MiB, as for a truncate (#354), and are read back for the hooks after
+  the commit, once and in order. A disk that can't take the file now fails the delete with a 500
+  before it commits. The rows whose reference the delete clears are read as the database returns
+  them, not all at once (a truncate gains this too). The ids of the records walked are still
+  held. The bound is per delete, not per transaction: a batch holds up to 1 MiB for each such
+  delete until it commits. With an after-error hook for updates or deletes registered, the changes
+  are still held in memory.
+- **A record write whose commit gets no answer keeps its files (#417).** When the connection
+  failed after the server had received COMMIT, a create, update, delete or truncate through the
+  REST API, or the Rust API's `save_record` and `delete_record`, was treated as failed and removed
+  the files it had stored, although it may have committed, leaving the record pointing at files
+  that were gone. Like batches and JavaScript transactions, such a write now removes nothing, runs
+  no hooks, and answers that whether it was committed is not known. The files an update replaced
+  and those of the records a write deleted stay too, as they do for a batch: if the write did
+  commit, they remain as orphans.
+  A commit that is answered with an error that ends the session (a connection exception, such
+  as the one a pooler sends when it loses its backend, a server shutdown, or any fatal error) now
+  counts as not known too, for batches and JavaScript transactions as well: only a refusal the
+  server answers with (a deferred constraint, say) is a failure that is known.
+- **A collection import runs the validate hook (#334).** `onCollectionValidate` now runs for each
+  collection an import (`PUT /api/collections/import`, `import-pocketbase`,
+  `$app.importCollections`, `$app.save(collection)` in a hook or route) creates or updates, after
+  that collection's `onCollectionCreate`/`onCollectionUpdate`. A handler that throws fails the
+  import, and changes it makes to `e.collection` are ignored. Unlike for a single change, the
+  handler sees the definition as submitted, merged over the stored collection, before the import
+  validates it: a view's fields aren't inferred yet and new fields have no ids.
+- **A failed collection import reaches the after-error hooks (#334).** When an import fails, the
+  `onCollectionAfter{Create,Update,Delete}Error` hooks now run, with the import's error (not one
+  about the collection), for the collections it got to: those whose definitions were read before
+  the failure, and all it was to create, update or delete when it fails after its hooks ran (in
+  the database, say). A failure before the first definition is read reports nothing. This includes
+  the views `import-pocketbase` skips with a warning.
+- **A truncate no longer waits for its own database connection.** It kept its connection while
+  the files of the records it deleted were removed, which takes connections of its own, so on a
+  small pool (one connection, say) it stalled until the pool timeout and left the files behind.
+  It now gives its connection back first.
+- **A write that uploads files no longer holds a database connection while they transfer
+  (#326).** A create or update with files, batches included, opened its transaction and took the
+  record's file lock before it stored the files one by one, so slow uploads to S3 could take the
+  whole pool. The files are now stored first, a few at a time, and the connection is taken only
+  for the write. An update the update rule refuses, or a request with an invalid body, still
+  stores nothing; a write that fails inside its transaction (a relation that isn't there, a hook
+  that refuses it, a batch that is rolled back) now uploads its files and then deletes them,
+  where it uploaded nothing before. A batch's uploads count toward its time limit. If the files
+  can't be stored first, the write stores them inside its transaction, as before, and fails there
+  if they still can't be, so its after-error hooks run.
 - **`HEAD` requests count against rate limits (#391).** A `HEAD` of a list, a record, a file or
   a collection's auth methods now counts against the `list`, `view`, `file` and
   `listAuthMethods` rules, as its `GET` does, and a rule written for `GET /path` applies to its
   `HEAD`. The dashboard's rule tester takes `HEAD` too.
+- **The installer retries package downloads that fail (#392).** A mirror that answered with a 404
+  or was briefly unreachable stopped `install.sh`. It now tries the download twice more, with the
+  package lists refreshed in between; other package manager errors still stop it at once.
+- **Removing a rate-limit rule or a login-screen link in the dashboard keeps the other rows'
+  errors on their rows (#393).** After a save refused for a rule or a link, removing one above
+  it moved the rows up but not their errors, so another row was marked. The removed row's
+  errors now go with it.
+- **Removing or moving an automation's step in the dashboard keeps the steps' errors on their
+  steps (#407).** The errors of a refused save or check are kept by a step's place, and removing
+  a step above one left them where they were, on another step, until the automation was checked
+  again. They now move with their steps, and a removed step's errors go with it.
+- **Each field of a rate-limit rule shows its own error in the dashboard (#408).** Only a
+  rule's label was marked; an error on its audience, its number of requests or its seconds
+  showed only in the notice, without saying which rule. Each field now shows its error under it.
+- **A collection can't be named after an index (#395).** Tables and indexes share one namespace
+  in PostgreSQL, but a new or renamed collection was only checked against the other collections
+  and exclude constraints, so naming it after another collection's index passed validation and
+  failed in the database. It is now refused on `name`, also in an import or a migration.
+- **An import without realtime events no longer leaves other instances' totals stale (#411).**
+  Records imported with `realtime` off record no event, so the other instances kept serving
+  cached list totals of the collection without them until those expired. The importing
+  instance now tells them to drop the collection's totals.
+- **A restore makes views after the views they read (#394).** It dropped and made view
+  collections in the order they were created, so a view whose query was changed to read a later
+  view, or a view read by a later one, stopped the restore. Each view is now made after the
+  views it reads and dropped before them. A backup with a view that can't be made is refused
+  with that view's error, and nothing is changed.
+- **Nor after an index or sequence PostgreSQL made for another collection (#409).** PostgreSQL
+  names a table's primary key index `<table>_pkey` and the sequence of its `_seq` column
+  `<table>__seq_seq` (shortened to 63 bytes for a long name), so a collection named
+  `posts_pkey` beside `posts` passed validation and failed in the database. Such a name is now
+  refused on `name`.
 - **A burst of sign-ups no longer takes every database connection (#327).** A write that sets a
   password held its connection while it waited for a CPU to hash it. Such writes, batches
   included, now hold at most half of the pool; the others wait without a connection. A write

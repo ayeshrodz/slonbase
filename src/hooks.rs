@@ -105,6 +105,11 @@ impl<E: Send + 'static> Hook<E> {
             .collect()
     }
 
+    /// Whether any handler is registered, for any collection.
+    pub fn has_any_handlers(&self) -> bool {
+        !self.handlers.is_empty()
+    }
+
     /// Whether any handler runs for the collection.
     pub fn has_handlers(&self, c: Option<&Collection>) -> bool {
         !self.applicable(c).is_empty()
@@ -652,8 +657,16 @@ impl Hooks {
         }
     }
 
-    /// Fires the after-success hooks of committed changes, in the background.
-    pub(crate) fn committed(core: &Arc<Core>, changes: Vec<Change>) {
+    /// Fires the after-success hooks of committed changes, in the background. `spools` hold
+    /// changes a delete kept in a file rather than in memory, each as it was made after the
+    /// first `at` of `changes` (see [`crate::ledger::Ledger::changed_spooled`]): all are
+    /// delivered one by one, in the order they were made. (The collections the spools' changes
+    /// were made in are reported with the rest of the write.)
+    pub(crate) fn committed(
+        core: &Arc<Core>,
+        changes: Vec<Change>,
+        spools: Vec<(usize, crate::records::spool::ChangeSpool)>,
+    ) {
         if !changes.is_empty() {
             // here at once (the poller delivers the events); the other instances hear of it
             // through the announcer
@@ -669,42 +682,109 @@ impl Hooks {
             );
         }
         let hooks = core.hooks.clone();
-        let changes: Vec<Change> = changes
+        let read = |change: &Change| {
+            hooks
+                .after_hook(change.action)
+                .has_handlers(Some(&change.collection))
+        };
+        // only the changes some hook reads are kept for the delivery, and the spools' places
+        // among them move with them
+        let spools: Vec<_> = spools
             .into_iter()
-            .filter(|change| {
-                hooks
-                    .after_hook(change.action)
-                    .has_handlers(Some(&change.collection))
+            .map(|(at, spool)| {
+                (
+                    changes[..at.min(changes.len())]
+                        .iter()
+                        .filter(|c| read(c))
+                        .count(),
+                    spool,
+                )
             })
             .collect();
-        if changes.is_empty() {
+        let changes: Vec<Change> = changes.into_iter().filter(|c| read(c)).collect();
+        if spools.is_empty() && changes.is_empty() {
             return;
         }
         let core = core.clone();
         tokio::spawn(async move {
-            for mut change in changes {
-                // hidden fields are included, secrets aren't
-                for field in change.collection.fields.iter().filter(|f| f.is_secret()) {
-                    change.values.remove(&field.name);
+            let hooks = core.hooks.clone();
+            let mut changes = changes.into_iter();
+            let mut taken = 0;
+            for (at, spool) in spools {
+                for change in changes.by_ref().take(at.saturating_sub(taken)) {
+                    Self::deliver(&core, &hooks, change).await;
                 }
-                let e = RecordEvent {
-                    core: core.clone(),
-                    collection: change.collection.clone(),
-                    record: change.values,
-                };
-                let hook = hooks.after_hook(change.action);
-                if let Err(err) = hook
-                    .trigger(Some(&change.collection), e, |e| async { Ok(e) })
-                    .await
-                {
-                    tracing::error!(
-                        collection = %change.collection.name,
-                        error = %err.details.as_deref().unwrap_or(&err.message),
-                        "an after-success record hook failed"
-                    );
-                }
+                taken = taken.max(at);
+                Self::deliver_spooled(&core, &hooks, spool).await;
+            }
+            for change in changes {
+                Self::deliver(&core, &hooks, change).await;
             }
         });
+    }
+
+    async fn deliver_if_read(core: &Arc<Core>, hooks: &Hooks, change: Change) {
+        if hooks
+            .after_hook(change.action)
+            .has_handlers(Some(&change.collection))
+        {
+            Self::deliver(core, hooks, change).await;
+        }
+    }
+
+    /// Gives the committed changes a delete kept in `spool` to the after-success hooks, one by
+    /// one in the order they were made. A spool that can't be read is logged, and what is left
+    /// of it isn't delivered.
+    async fn deliver_spooled(
+        core: &Arc<Core>,
+        hooks: &Hooks,
+        spool: crate::records::spool::ChangeSpool,
+    ) {
+        let mut reader = match spool.into_reader().await {
+            Ok(reader) => reader,
+            Err(err) => {
+                tracing::error!(error = %err, "the deleted records kept for the after-success hooks can't be read");
+                return;
+            }
+        };
+        let mut delivered = 0usize;
+        loop {
+            match reader.next().await {
+                Ok(Some(change)) => {
+                    Self::deliver_if_read(core, hooks, change).await;
+                    delivered += 1;
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::error!(error = %err, delivered, "the deleted records kept for the after-success hooks can't be read; the rest is not delivered");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Gives one committed change to its after-success hooks: hidden fields are included,
+    /// secrets aren't. A hook that fails is logged.
+    async fn deliver(core: &Arc<Core>, hooks: &Hooks, mut change: Change) {
+        for field in change.collection.fields.iter().filter(|f| f.is_secret()) {
+            change.values.remove(&field.name);
+        }
+        let e = RecordEvent {
+            core: core.clone(),
+            collection: change.collection.clone(),
+            record: change.values,
+        };
+        let hook = hooks.after_hook(change.action);
+        if let Err(err) = hook
+            .trigger(Some(&change.collection), e, |e| async { Ok(e) })
+            .await
+        {
+            tracing::error!(
+                collection = %change.collection.name,
+                error = %err.details.as_deref().unwrap_or(&err.message),
+                "an after-success record hook failed"
+            );
+        }
     }
 
     /// Fires the after-error hooks of failed changes, in the background. Updates and deletes
@@ -767,7 +847,7 @@ impl Hooks {
             || self.error_hook(Action::Delete).has_handlers(Some(c))
     }
 
-    fn error_hook(&self, action: crate::realtime::Action) -> &Hook<RecordErrorEvent> {
+    pub(crate) fn error_hook(&self, action: crate::realtime::Action) -> &Hook<RecordErrorEvent> {
         use crate::realtime::Action;
         match action {
             Action::Create => &self.on_record_after_create_error,
@@ -776,7 +856,7 @@ impl Hooks {
         }
     }
 
-    fn after_hook(&self, action: crate::realtime::Action) -> &Hook<RecordEvent> {
+    pub(crate) fn after_hook(&self, action: crate::realtime::Action) -> &Hook<RecordEvent> {
         use crate::realtime::Action;
         match action {
             Action::Create => &self.on_record_after_create_success,

@@ -766,3 +766,146 @@ async fn an_omitted_reader_of_views_the_import_changes_is_made_again_last() {
     );
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_collection_cant_take_an_index_name() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let go = |method: &'static str, uri: &'static str, body: Value| {
+        let (app, auth) = (app.clone(), auth.clone());
+        async move {
+            request(
+                &app,
+                method,
+                uri,
+                &[("authorization", auth.as_str())],
+                Some(body),
+            )
+            .await
+        }
+    };
+    let posts = json!({
+        "name": "posts",
+        "fields": [{ "name": "title", "type": "text" }],
+        "indexes": ["CREATE INDEX idx_title ON posts (title)"],
+    });
+    let (status, res) = go("POST", "/api/collections", posts).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, notes) = go("POST", "/api/collections", json!({ "name": "notes" })).await;
+    assert_eq!(status, StatusCode::OK, "{notes}");
+
+    // indexes and tables share a namespace in PostgreSQL: refused before the database is asked
+    let (status, res) = go("POST", "/api/collections", json!({ "name": "IDX_TITLE" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["name"].is_object(), "{res}");
+    let (status, res) = go(
+        "PATCH",
+        "/api/collections/notes",
+        json!({ "name": "idx_title" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["name"].is_object(), "{res}");
+    let import = json!({
+        "collections": [{ "name": "idx_title", "type": "base", "fields": [] }],
+        "deleteMissing": false,
+    });
+    let (status, res) = go("PUT", "/api/collections/import", import).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["collections"]["0"]["name"].is_object(), "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_collection_cant_take_a_name_postgresql_gave_another_collections_relation() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let go = |method: &'static str, uri: &'static str, body: Value| {
+        let (app, auth) = (app.clone(), auth.clone());
+        async move {
+            request(
+                &app,
+                method,
+                uri,
+                &[("authorization", auth.as_str())],
+                Some(body),
+            )
+            .await
+        }
+    };
+    let long = "a".repeat(63);
+    for name in ["posts", "notes", long.as_str()] {
+        let (status, res) = go("POST", "/api/collections", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    // the names PostgreSQL gave them, shortened to 63 bytes for the long one
+    let client = tdb.pool().get().await.unwrap();
+    let mut made: Vec<String> = client
+        .query(
+            "SELECT relname::text FROM pg_class WHERE relnamespace = 'slonbase'::regnamespace \
+             AND relkind IN ('i', 'S') AND relname ~ '^(posts|notes|aaaa)'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    made.sort();
+    let (long_seq, long_pkey) = (
+        format!("{}__seq_seq", "a".repeat(54)),
+        format!("{}_pkey", "a".repeat(58)),
+    );
+    assert_eq!(
+        made,
+        [
+            long_seq.as_str(),
+            long_pkey.as_str(),
+            "notes__seq_seq",
+            "notes_pkey",
+            "posts__seq_seq",
+            "posts_pkey",
+        ]
+    );
+
+    // each is refused before the database is asked: made, renamed to or imported
+    for name in made.iter().map(String::as_str).chain(["POSTS_PKEY"]) {
+        let (status, res) = go("POST", "/api/collections", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {res}");
+        assert!(res["data"]["name"].is_object(), "{res}");
+    }
+    let (status, res) = go(
+        "PATCH",
+        "/api/collections/notes",
+        json!({ "name": "posts_pkey" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["name"].is_object(), "{res}");
+    // nor to one of its own: renamed, a table keeps its relations and their names
+    for name in ["posts_pkey", "posts__seq_seq"] {
+        let (status, res) = go("PATCH", "/api/collections/posts", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {res}");
+        assert!(res["data"]["name"].is_object(), "{name}: {res}");
+    }
+    let import = json!({
+        "collections": [{ "name": "posts__seq_seq", "type": "base", "fields": [] }],
+        "deleteMissing": false,
+    });
+    let (status, res) = go("PUT", "/api/collections/import", import).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["collections"]["0"]["name"].is_object(), "{res}");
+
+    // a name that only contains such a word is made
+    for name in ["posts_pkey_archive", "pkey", "my_pkey"] {
+        let (status, res) = go("POST", "/api/collections", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {res}");
+    }
+    tdb.drop_db().await;
+}

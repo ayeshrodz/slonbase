@@ -500,7 +500,7 @@ pub async fn import(
 
 /// Whether `query` (lower case) names `name` (lower case) as an identifier: not as part of a
 /// longer word.
-pub(super) fn mentions(query: &str, name: &str) -> bool {
+pub(crate) fn mentions(query: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -526,23 +526,7 @@ pub async fn delete(
             format!("Collection {id_or_name:?} not found."),
         )
     })?;
-    if c.system {
-        return Err(ApiError::bad_request(
-            "System collections can't be deleted.",
-        ));
-    }
-    let referencing: Vec<String> = registry
-        .references_to(&c.id)
-        .into_iter()
-        .filter(|(other, _)| other.id != c.id)
-        .map(|(other, field)| format!("{}.{field}", other.name))
-        .collect();
-    if !referencing.is_empty() {
-        return Err(ApiError::bad_request(format!(
-            "The collection is referenced by other collections ({}); remove those relation fields first.",
-            referencing.join(", ")
-        )));
-    }
+    validate::deletable(registry, &c)?;
     let registry = store::apply_in_with(tx, vec![Change::Delete(&c)], key)
         .await
         .map_err(|e| write_error(e, failed))?

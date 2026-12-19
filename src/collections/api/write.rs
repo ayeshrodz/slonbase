@@ -58,66 +58,8 @@ pub(super) async fn create_checked(
     core: &Arc<Core>,
     c: Collection,
 ) -> Result<Arc<Collection>, ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard.scope(create_locked(core, c)).await
-}
-
-/// [`create_checked`] with the lock held.
-pub(super) async fn create_locked(
-    core: &Arc<Core>,
-    c: Collection,
-) -> Result<Arc<Collection>, ApiError> {
-    let failed = "Failed to create collection.";
-    let since = core.schema_lock.writes();
-    let registry = fresh_registry(core).await?;
-
-    let mut c = before_hook(core, &core.hooks.on_collection_create, c).await?;
-    let registry = reread(core, registry, since).await?;
-    infer_view(core, &mut c, None, "", failed).await?;
-    let errors = validate::prepare(&mut c, None, &registry);
-    if !errors.is_empty() {
-        return Err(ApiError::invalid_data(failed, &errors));
-    }
-    // changes are ignored: the collection is validated
-    let since = core.schema_lock.writes();
-    before_hook(core, &core.hooks.on_collection_validate, c.clone()).await?;
-    if core.schema_lock.writes() != since {
-        // inferred and validated again against what the hook changed (a view's fields take
-        // their visibility from the fields they read)
-        let registry = fresh_registry(core).await?;
-        infer_view(core, &mut c, None, "", failed).await?;
-        let errors = validate::prepare(&mut c, None, &registry);
-        if !errors.is_empty() {
-            return Err(ApiError::invalid_data(failed, &errors));
-        }
-    }
-    let since = core.schema_lock.writes();
-    let hook = &core.hooks.on_collection_create_execute;
-    let (pool, new, key) = (core.pool.clone(), c.clone(), core.secrets_key_owned());
-    let lock_core = core.clone();
-    let applied = execute_hook(core, hook, &c, move || async move {
-        let mut new = new;
-        if lock_core.schema_lock.writes() != since {
-            infer_view(&lock_core, &mut new, None, "", failed).await?;
-        }
-        // a free id, and validation as before (the name is free, relations' collections exist)
-        still_holds(&lock_core, since, failed, |r| {
-            r.by_id(&new.id).is_none() && validate::prepare(&mut new.clone(), None, r).is_empty()
-        })
-        .await?;
-        store::apply_with(&pool, Change::Create(&new), key.as_deref())
-            .await
-            .map(|applied| applied.registry)
-            .map_err(|e| write_error(e, failed))
-    })
-    .await?;
-    let registry = after_change(core, applied, since).await?;
-    let saved = registry.by_id(&c.id).cloned().ok_or_else(not_found)?;
-    tracing::info!(collection = %saved.name, "created collection");
-    after_hook(core, |h| &h.on_collection_after_create_success, &saved);
-    #[cfg(feature = "js")]
-    crate::js::migrate::automigrate(core, vec![crate::js::migrate::Change::Created(&saved)]).await;
-    Ok(saved)
+    let plan = |_: &Registry| Ok(Planned::Create(c));
+    pipeline::locked(core, pipeline::run(core, plan, &mut None)).await
 }
 
 /// `PATCH /api/collections/{collection}`. Top-level keys in the body replace the stored ones.
@@ -214,104 +156,19 @@ pub(super) async fn update_checked(
     definition: Map<String, Value>,
     attempted: &mut Option<Collection>,
 ) -> Result<Arc<Collection>, ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard
-        .scope(update_locked(core, id, definition, attempted))
-        .await
-}
-
-/// [`update_checked`] with the lock held.
-pub(super) async fn update_locked(
-    core: &Arc<Core>,
-    id: &str,
-    definition: Map<String, Value>,
-    attempted: &mut Option<Collection>,
-) -> Result<Arc<Collection>, ApiError> {
-    let failed = "Failed to update collection.";
-    let since = core.schema_lock.writes();
-    let registry = fresh_registry(core).await?;
-    let old = registry.by_id(id).cloned().ok_or_else(not_found)?;
-
-    let mut merged = match serde_json::to_value(old.as_ref()).expect("serializes") {
-        Value::Object(map) => map,
-        _ => unreachable!(),
-    };
-    merged.extend(definition);
-    // the identity stays
-    merged.insert("id".into(), Value::String(old.id.clone()));
-    let new = parse(merged)?;
-    *attempted = Some(new.clone());
-    let mut new = before_hook(core, &core.hooks.on_collection_update, new).await?;
-    *attempted = Some(new.clone());
-    let registry = reread(core, registry, since).await?;
-    // a hook that changed this collection itself: what's stored isn't what was merged over
-    if registry.by_id(id) != Some(&old) {
-        return Err(changed_by_hook(failed));
-    }
-
-    infer_view(core, &mut new, Some(&old), "", failed).await?;
-    let errors = validate::prepare(&mut new, Some(&old), &registry);
-    if !errors.is_empty() {
-        return Err(ApiError::invalid_data(failed, &errors));
-    }
-    let since = core.schema_lock.writes();
-    before_hook(core, &core.hooks.on_collection_validate, new.clone()).await?;
-    if core.schema_lock.writes() != since {
-        let registry = fresh_registry(core).await?;
-        if registry.by_id(id) != Some(&old) {
-            return Err(changed_by_hook(failed));
-        }
-        infer_view(core, &mut new, Some(&old), "", failed).await?;
-        let errors = validate::prepare(&mut new, Some(&old), &registry);
-        if !errors.is_empty() {
-            return Err(ApiError::invalid_data(failed, &errors));
-        }
-    }
-    let since = core.schema_lock.writes();
-    let hook = &core.hooks.on_collection_update_execute;
-    let (pool, stored, changed, key) = (
-        core.pool.clone(),
-        old.clone(),
-        new.clone(),
-        core.secrets_key_owned(),
-    );
-    let lock_core = core.clone();
-    let applied = execute_hook(core, hook, &new, move || async move {
-        let mut changed = changed;
-        if lock_core.schema_lock.writes() != since {
-            infer_view(&lock_core, &mut changed, Some(&stored), "", failed).await?;
-        }
-        still_holds(&lock_core, since, failed, |r| {
-            r.by_id(&stored.id) == Some(&stored)
-                && validate::prepare(&mut changed.clone(), Some(&stored), r).is_empty()
-        })
-        .await?;
-        let change = Change::Update {
-            old: &stored,
-            new: &changed,
+    let plan = |registry: &Registry| {
+        let old = registry.by_id(id).cloned().ok_or_else(not_found)?;
+        let mut merged = match serde_json::to_value(old.as_ref()).expect("serializes") {
+            Value::Object(map) => map,
+            _ => unreachable!(),
         };
-        store::apply_with(&pool, change, key.as_deref())
-            .await
-            .map_err(|e| write_error(e, failed))
-    })
-    .await?;
-    let registry = after_change(core, applied.registry, since).await?;
-    let saved = registry.by_id(&new.id).cloned().ok_or_else(not_found)?;
-    tracing::info!(collection = %saved.name, "updated collection");
-    after_hook(core, |h| &h.on_collection_after_update_success, &saved);
-    crate::records::files::remove_field_files(core, &applied.removed_files).await;
-    #[cfg(feature = "js")]
-    if saved.as_ref() != old.as_ref() {
-        crate::js::migrate::automigrate(
-            core,
-            vec![crate::js::migrate::Change::Updated {
-                old: &old,
-                new: &saved,
-            }],
-        )
-        .await;
-    }
-    Ok(saved)
+        merged.extend(definition);
+        // the identity stays
+        merged.insert("id".into(), Value::String(old.id.clone()));
+        let new = parse(merged)?;
+        Ok(Planned::Update { old, new })
+    };
+    pipeline::locked(core, pipeline::run(core, plan, attempted)).await
 }
 
 /// `DELETE /api/collections/{collection}`
@@ -365,76 +222,15 @@ pub(crate) async fn delete_collection(core: &Arc<Core>, id_or_name: &str) -> Res
 }
 
 pub(super) async fn delete_checked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
-    let guard = core.schema_lock.acquire().await;
-    guard.scope(delete_locked(core, id_or_name)).await
-}
-
-/// Whether `c` may be deleted from `registry`: not a system collection, nor one other
-/// collections refer to.
-pub(super) fn deletable(registry: &Registry, c: &Collection) -> Result<(), ApiError> {
-    if c.system {
-        return Err(ApiError::bad_request(
-            "System collections can't be deleted.",
-        ));
-    }
-    let referencing: Vec<String> = registry
-        .references_to(&c.id)
-        .into_iter()
-        .filter(|(other, _)| other.id != c.id)
-        .map(|(other, field)| format!("{}.{field}", other.name))
-        .collect();
-    if !referencing.is_empty() {
-        return Err(ApiError::bad_request(format!(
-            "The collection is referenced by other collections ({}); remove those relation fields first.",
-            referencing.join(", ")
-        )));
-    }
-    Ok(())
-}
-
-/// [`delete_checked`] with the lock held.
-pub(super) async fn delete_locked(core: &Arc<Core>, id_or_name: &str) -> Result<(), ApiError> {
-    let failed = "Failed to delete collection.";
-    let registry = fresh_registry(core).await?;
-    let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
-    deletable(&registry, &c)?;
-
-    // changes are ignored: the collection is deleted
-    let since = core.schema_lock.writes();
-    before_hook(core, &core.hooks.on_collection_delete, c.as_ref().clone()).await?;
-    if core.schema_lock.writes() != since {
-        // checked again against what the hook changed
-        let registry = fresh_registry(core).await?;
-        if registry.by_id(&c.id) != Some(&c) {
-            return Err(changed_by_hook(failed));
-        }
-        deletable(&registry, &c)?;
-    }
-    let since = core.schema_lock.writes();
-    let hook = &core.hooks.on_collection_delete_execute;
-    let (pool, deleted, key) = (core.pool.clone(), c.clone(), core.secrets_key_owned());
-    let lock_core = core.clone();
-    let applied = execute_hook(core, hook, &c, move || async move {
-        still_holds(&lock_core, since, failed, |r| {
-            r.by_id(&deleted.id) == Some(&deleted) && deletable(r, &deleted).is_ok()
-        })
-        .await?;
-        let applied = store::apply_with(&pool, Change::Delete(&deleted), key.as_deref())
-            .await
-            .map(|applied| applied.registry)
-            .map_err(|e| write_error(e, failed))?;
-        // its files go now, before the handler goes on after `e.next()`: a collection it
-        // creates with the same id keeps the files it is given
-        if let Err(err) = lock_core.storage().delete_prefix(&deleted.id).await {
-            tracing::warn!(error = %format!("{err:#}"), "failed to delete the collection's files");
-        }
-        Ok(applied)
-    })
-    .await?;
-    after_change(core, applied, since).await?;
-    after_hook(core, |h| &h.on_collection_after_delete_success, &c);
-    tracing::info!(collection = %c.name, "deleted collection");
-    Ok(())
+    let plan = |registry: &Registry| {
+        let c = registry.get(id_or_name).cloned().ok_or_else(not_found)?;
+        // refused before the delete hooks run (checked again after them)
+        validate::deletable(registry, &c)?;
+        Ok(Planned::Delete(c))
+    };
+    pipeline::locked(core, pipeline::run(core, plan, &mut None))
+        .await
+        .map(|_| ())
 }
 
 /// Creates or updates one collection from its JSON definition (see

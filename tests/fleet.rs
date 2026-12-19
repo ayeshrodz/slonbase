@@ -6,11 +6,15 @@ mod common;
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use common::*;
 use slonbase::realtime::{SyncState, check_sync};
+use slonbase::server;
 
 async fn as_admin(
     app: &std::sync::Arc<slonbase::app::App>,
@@ -413,5 +417,109 @@ async fn health_lists_the_instances_sharing_the_database() {
         "{storage}"
     );
 
+    tdb.drop_db().await;
+}
+
+/// Records imported with their realtime events off record no event, so the other instances
+/// can't learn from the outbox that the collection changed: the instance that imported tells
+/// them, and a total they cached counts the imported records at once, not when it expires.
+#[tokio::test]
+async fn an_import_without_events_drops_the_totals_of_the_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first, admin, _dir) = ready_app(&tdb).await;
+    let (second, _dir2) = second_instance(&tdb).await;
+    let (status, body) = as_admin(
+        &first,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "items", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        wait_for(|| second.core().unwrap().registry().get("items").is_some()).await,
+        "the second instance has the collection"
+    );
+    let total = async |app: &std::sync::Arc<slonbase::app::App>| {
+        let uri = "/api/collections/items/records?perPage=1";
+        let (status, body) = as_admin(app, &admin, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["totalItems"].as_i64().unwrap()
+    };
+
+    // only the notice may drop a cached total, not its age
+    second
+        .core()
+        .unwrap()
+        .set_count_cache_ttl_for_tests(Duration::from_secs(600));
+
+    // a write with an event, read by the second instance: its reader drops the totals of the
+    // collections an event is of before it delivers the event, so once a subscriber there has
+    // it, no event is left to drop the total cached below
+    let open = Request::get("/api/realtime").body(Body::empty()).unwrap();
+    let response = server::router(second.clone()).oneshot(open).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body();
+    let mut received = String::new();
+    let next = async |stream: &mut Body, received: &mut String| {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.frame())
+            .await
+            .expect("an event in time")
+            .expect("an open stream")
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            received.push_str(&String::from_utf8_lossy(&data));
+        }
+    };
+    while !received.contains("\n\n") {
+        next(&mut stream, &mut received).await;
+    }
+    let data = received.lines().find_map(|l| l.strip_prefix("data:"));
+    let connected: Value = serde_json::from_str(data.unwrap()).unwrap();
+    let body = json!({ "clientId": connected["clientId"], "subscriptions": ["items/*"] });
+    let (status, res) = as_admin(&second, &admin, "POST", "/api/realtime", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, body) = as_admin(
+        &first,
+        &admin,
+        "POST",
+        "/api/collections/items/records",
+        Some(json!({ "title": "one" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    received.clear();
+    while !received.contains("\"one\"") {
+        next(&mut stream, &mut received).await;
+    }
+
+    // cached there now; the import records no event
+    assert_eq!(total(&second).await, 1);
+    let auth = format!("Bearer {admin}");
+    let (status, _, body) = raw_request(
+        &first,
+        "POST",
+        "/api/collections/items/import?format=ndjson",
+        &[("authorization", auth.as_str())],
+        b"{\"title\":\"two\"}\n{\"title\":\"three\"}\n".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(total(&first).await, 3);
+    // (a total still at 1 is one the import left stale)
+    let started = std::time::Instant::now();
+    while total(&second).await != 3 && started.elapsed() < Duration::from_secs(2) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        total(&second).await,
+        3,
+        "the second instance counts the imported records"
+    );
+
+    drop((stream, first, second));
     tdb.drop_db().await;
 }

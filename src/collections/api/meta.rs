@@ -1,5 +1,5 @@
-//! The collections' helper endpoints: trying a view query, the scaffolds, record counts and
-//! the OAuth2 providers.
+//! The collections' helper endpoints: trying a view query, the scaffolds, record counts, the
+//! OAuth2 providers and the time-series engines.
 
 use super::*;
 
@@ -221,4 +221,32 @@ pub async fn oauth2_providers(
             .expect("valid providers file")
     });
     Ok(Json(PROVIDERS.clone()))
+}
+
+/// `GET /api/collections/meta/time-series`: what the database offers time series besides
+/// PostgreSQL's partitioning: `{ "timescaledb": null }`, or TimescaleDB's version, whether it is
+/// recent enough to be used and whether it compresses
+/// (`{ "timescaledb": { "version": "2.17.2", "supported": true, "compression": true } }`).
+pub async fn time_series(
+    State(app): State<Arc<App>>,
+    auth: RequestAuth,
+) -> Result<Json<Value>, ApiError> {
+    let core = app.core()?;
+    auth.require_superuser()?;
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let timescaledb = crate::collections::time_series::timescaledb(&client)
+        .await
+        .map_err(|e| ApiError::internal(e.into()))?
+        .map(|(version, compression)| {
+            json!({
+                "version": version,
+                "supported": crate::collections::time_series::timescaledb_supported(&version),
+                "compression": compression,
+            })
+        });
+    Ok(Json(json!({ "timescaledb": timescaledb })))
 }

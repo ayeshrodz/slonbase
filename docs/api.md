@@ -48,12 +48,13 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `GET /api/realtime`, `POST /api/realtime` | Realtime: an SSE stream, and setting its subscriptions (`posts/*`, `posts/{id}`) |
 | PB | `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/{idOrName}` | Manage collections (superusers) |
 | PB | `PUT /api/collections/import` | Create, update (and with `deleteMissing`, delete) collections in one transaction; each definition needs the role that changing its collection directly does |
-| PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role) |
+| PB | `DELETE /api/collections/{collection}/truncate` | Delete every record of a collection (not a system collection, whatever the role). When a delete hook is registered or a relation refers to the collection, it runs record by record: it needs the backups directory (made if missing) and free disk in it about the size of the records the after-success hooks receive |
 | SB | `GET /api/collections/{collection}/aggregate` | Counts, sums, averages and extremes of the records the caller can list, grouped by fields and time spans (see [aggregates](#aggregates)) |
 | SB | `POST /api/collections/{collection}/import` | Load many records from CSV or NDJSON with `COPY` (superusers; see [bulk import](#bulk-import)) |
 | SB | `POST /api/collections/{collection}/refresh` | Run a materialized view's query again (superusers; see [materialized views](#materialized-views)) |
 | PB | `GET /api/collections/meta/scaffolds` | The defaults of each collection type, for the dashboard |
 | SB | `GET /api/collections/meta/oauth2-providers` | The OAuth2 providers the dashboard offers |
+| SB | `GET /api/collections/meta/time-series` | Whether the database has TimescaleDB for time series, and whether it compresses (see [time series](#with-timescaledb)) |
 | SB | `POST /api/collections/meta/dry-run-view` | A view query's fields and first rows, without saving it (`{"query"}`, needs the SQL console) |
 | SB | `GET /api/sql` | Whether the SQL console is on, whether it may write, and its limits |
 | SB | `POST /api/sql` | The SQL console (when enabled): `{"query", "maxRows"?}` |
@@ -80,7 +81,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `POST /api/batch` | Several record creates, updates, upserts (`PUT`) and deletes in one transaction; off until you enable `batch` in the settings (see [batch requests](#batch-requests)) |
 | PB | `GET/POST /api/collections/{collection}/records` | List (`page`, `perPage`, `sort`, `filter`, `expand`, `fields`, `skipTotal`) and create records |
 | SB | `PUT /api/collections/{collection}/records` | [Upsert](#upsert) by `id` or by a unique index |
-| PB | `GET/PATCH/DELETE /api/collections/{collection}/records/{id}` | View, update and delete a record |
+| PB | `GET/PATCH/DELETE /api/collections/{collection}/records/{id}` | View, update and delete a record. A delete that cascades while an after-success hook reads the records it removes keeps them in a temporary file in the backups directory (made if missing) once they pass 1 MiB: that needs free disk about their size, and a delete that can't write it answers 500 and deletes nothing. With an after-error hook for updates or deletes registered, the changes stay in memory and need no disk. The bound is per delete, not per transaction, and the ids of the records walked are still held (see design.md) |
 | PB | `GET /api/health` | Health check |
 | SB | `GET /api/system/status` | The installation's status and checks, for the dashboard's Health page (superusers); `logs` has the requests, errors and warnings of the last 24 hours (`requests24h`, and `requestsPerHour`: 24 counts, oldest first), and `logging` says what the figures leave out: `enabled`, `partial` (why they count less than every request, in words) and `dropped` (log entries this instance could not write); see [what the dashboard's figures count](configuration.md#what-the-dashboards-figures-count). `instances` lists every instance seen in the last ten minutes with `id`, `host`, `version`, `uptimeSeconds`, `memoryBytes`, `pool` (`inUse`, `max`), `realtimeClients`, `sync` (`ok`, `broken` or `unknown`: whether changes from the other instances reach it), `ageSeconds`, `live` (reported in the last minute) and `current` (the one that answered); `checks` are the Health page's checks |
 | SB | `GET /api/collections/meta/counts` | How many records each collection has, in one answer (`counts` by collection id, and `estimated` for the ids of tables counted from PostgreSQL's estimate), for the dashboard's overview (superusers) |
@@ -228,6 +229,59 @@ What partitioning asks in return:
   constraints hold in every partition.
 - No file fields, and no relation fields pointing at it: records dropped for their age go with
   no file cleanup, cascades, realtime events or history entries.
+
+### With TimescaleDB
+
+Where the database has the [TimescaleDB](https://github.com/timescale/timescaledb) extension,
+2.16 or later (`shared_preload_libraries = 'timescaledb'` in the server's configuration, then
+`CREATE EXTENSION timescaledb` in the database, in a schema on the search path such as
+`public`), a time series can be kept in a TimescaleDB hypertable instead, and its old records
+compressed:
+
+```json
+"timeSeries": { "field": "created", "interval": "day", "retentionDays": 365,
+                "engine": "timescaledb", "compressAfterDays": 7 }
+```
+
+- `engine` is `native` (the default: PostgreSQL's own partitioning, as above) or `timescaledb`.
+  It is chosen when the collection is made, and can't change. Everything above holds for both.
+- TimescaleDB makes a chunk for each `day`, `7 days` or `month` (which it takes as 30 days) as
+  records come, aligned as it aligns them rather than on Mondays or the first of the month.
+  `retentionDays` drops whole chunks with `drop_chunks`, from slonbase's hourly job.
+- `compressAfterDays` (`0`: never) has the hourly job compress the chunks whose records are all
+  older than that, up to 10 chunks a run, each in a transaction of its own: a table with months
+  of old chunks is compressed over the next hours. While a chunk is being compressed, reads of
+  its records wait for it. Compressed records are read, changed and deleted as any others (a
+  changed one is kept uncompressed until the next run compresses its chunk again). To change
+  or delete one, slonbase first takes it out of its compressed batch with an update that
+  changes nothing, which triggers of your own on the table see as one more `UPDATE`. A
+  compressed time series takes no unique index: TimescaleDB can't change a field of one in a
+  compressed chunk. Emptying the collection decompresses every compressed record, past
+  TimescaleDB's limit of 100,000 a transaction
+  (`timescaledb.max_tuples_decompressed_per_dml_transaction`). Fields
+  can be added, renamed and removed; but TimescaleDB can't change the type of a field of a
+  compressed table, or add a computed field to it. Set `compressAfterDays` to `0` in the same
+  change, which decompresses the table first (and may take a while on a large one), and set it
+  again after.
+- A backup restores into a database with TimescaleDB; one without it refuses the backup and is
+  left as it was. Restored chunks are compressed again at the next hourly run.
+- `GET /api/collections/meta/time-series` tells superusers whether the database has
+  TimescaleDB, its version, whether that version is supported and whether it compresses
+  (`{ "timescaledb": null }` without it). The dashboard offers the engine only where it can be
+  used. With an older TimescaleDB, the engine is refused, saying so.
+
+TimescaleDB comes in two editions with different licenses. slonbase uses hypertables,
+`show_chunks` and `drop_chunks`, which the Apache-2.0 edition has, so the `timescaledb` engine
+and `retentionDays` work with either. Compression is only in the community edition, under the
+[Timescale License](https://github.com/timescale/timescaledb/blob/main/tsl/LICENSE-TIMESCALE)
+(TSL): `SHOW timescaledb.license` says `timescale` there and `apache` in the Apache-2.0 one
+(which some hosted PostgreSQL services ship). Where it is `apache`, `compressAfterDays` is
+refused. The TSL sets conditions on how the community edition may be used, among them on
+offering it as a service and on who may define the database schema; slonbase's superusers
+define tables. Read [the license](https://github.com/timescale/timescaledb/blob/main/tsl/LICENSE-TIMESCALE)
+for its exact terms before using compression, in particular before giving
+superuser access to people outside your organization, or use the Apache-2.0 edition. slonbase
+itself doesn't ship TimescaleDB, and its own license is unchanged.
 
 ## Custom realtime topics
 

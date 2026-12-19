@@ -31,6 +31,14 @@ onCollectionDeleteExecute((e) => {
   }
 });
 
+// an update whose hook saves another collection
+onCollectionUpdate((e) => {
+  if (e.collection.name === "nested_src") {
+    $app.save(new Collection({ name: "nested_made" }));
+  }
+  e.next();
+});
+
 // a change whose own hook creates a nested change; the nested change's hook is slow
 onCollectionCreate((e) => {
   if (e.collection.name === "outer") {
@@ -111,6 +119,127 @@ async fn app_with_hooks(tdb: &TestDb) -> (Arc<App>, String, tempfile::TempDir) {
     .await
     .unwrap();
     ready_app_with(tdb, ext).await
+}
+
+/// The fields of a collection without `doc`.
+fn without_doc(collection: &Value) -> Value {
+    let fields: Vec<Value> = collection["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["name"] != "doc")
+        .cloned()
+        .collect();
+    Value::Array(fields)
+}
+
+/// Stores a file in `field` of a new record of `collection`.
+async fn upload(app: &Arc<App>, token: &str, collection: &str, field: &str, name: &str) {
+    let (content_type, body) = multipart(&[], &[(field, name, b"stored file")]);
+    let bearer = format!("Bearer {token}");
+    let (status, _, bytes) = raw_request(
+        app,
+        "POST",
+        &format!("/api/collections/{collection}/records"),
+        &[
+            ("content-type", content_type.as_str()),
+            ("authorization", bearer.as_str()),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+/// An update removes a file field: its files go, also when a hook of the update saved another
+/// collection meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_after_a_nested_change_removes_the_files_of_the_fields_it_drops() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = app_with_hooks(&tdb).await;
+    let (status, created) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "nested_src",
+            "fields": [{ "name": "doc", "type": "file" }, { "name": "note", "type": "text" }],
+            "createRule": "",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    upload(&app, &token, "nested_src", "doc", "gone.txt").await;
+    assert_eq!(stored_files(&dir).len(), 1);
+
+    let (status, updated) = call(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/nested_src",
+        Some(json!({ "fields": without_doc(&created) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, made) = call(&app, &token, "GET", "/api/collections/nested_made", None).await;
+    assert_eq!(status, StatusCode::OK, "the hook's change was made: {made}");
+    assert_eq!(stored_files(&dir), Vec::<String>::new());
+    tdb.drop_db().await;
+}
+
+/// An import that deletes collections removes their files, and the files of a field it drops
+/// from one it keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_removes_the_files_of_what_it_deletes_and_drops() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = app_with_hooks(&tdb).await;
+    let mut kept = Value::Null;
+    for name in ["import_gone", "import_kept"] {
+        let (status, created) = call(
+            &app,
+            &token,
+            "POST",
+            "/api/collections",
+            Some(json!({
+                "name": name,
+                "fields": [{ "name": "doc", "type": "file" }, { "name": "note", "type": "text" }],
+                "createRule": "",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        upload(&app, &token, name, "doc", &format!("{name}.txt")).await;
+        if name == "import_kept" {
+            kept = created;
+        }
+    }
+    assert_eq!(stored_files(&dir).len(), 2);
+
+    // keeps `import_kept` without its file field, so `import_gone` is deleted
+    kept["fields"] = without_doc(&kept);
+    let (status, res) = call(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [kept], "deleteMissing": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let (status, _) = call(&app, &token, "GET", "/api/collections/import_gone", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(stored_files(&dir), Vec::<String>::new());
+    tdb.drop_db().await;
 }
 
 /// The files of a deleted collection are removed as soon as the delete commits, inside

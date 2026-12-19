@@ -631,6 +631,31 @@ routerAdd("POST", "/api/js/truncate", (e) => {
   e.json(200, { ok: true });
 });
 
+routerAdd("POST", "/api/js/drop-collection", (e) => {
+  $app.runInTransaction((txApp) => {
+    txApp.delete(txApp.findCollectionByNameOrId("dropped"));
+  });
+  e.json(200, { ok: true });
+});
+
+routerAdd("POST", "/api/js/truncate-outside", (e) => {
+  $app.db().newQuery("TRUNCATE notes").execute();
+  e.json(200, { ok: true });
+});
+
+// rows written by SQL, in a transaction and outside one
+routerAdd("POST", "/api/js/insert-in-transaction", (e) => {
+  $app.runInTransaction((txApp) => {
+    txApp.db().newQuery("INSERT INTO notes (id, title) VALUES ('bysql0000000001', 'a')").execute();
+  });
+  e.json(200, { ok: true });
+});
+
+routerAdd("POST", "/api/js/insert-outside", (e) => {
+  $app.db().newQuery("INSERT INTO notes (id, title) VALUES ('bysql0000000002', 'b')").execute();
+  e.json(200, { ok: true });
+});
+
 // a record saved in the transaction: its password and tokens are read there
 routerAdd("POST", "/api/js/new-user", (e) => {
   let result = {};
@@ -1378,6 +1403,121 @@ async fn a_truncate_in_a_transaction_drops_the_cached_totals() {
     assert_eq!(total().await, 0);
 }
 
+/// Rows SQL in a hook writes, in a transaction or outside one, drop the cached totals before the
+/// hook answers, also when no event reports them (the realtime trigger of `notes` is off here,
+/// so a total that stays is one served from the cache).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_written_by_sql_in_a_hook_drop_the_cached_totals() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("ALTER TABLE slonbase.notes DISABLE TRIGGER _slonbase_realtime")
+        .await
+        .unwrap();
+    let bearer = format!("Bearer {token}");
+    let total = || async {
+        let (status, res) = request(
+            &app,
+            "GET",
+            "/api/collections/notes/records?perPage=1",
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["totalItems"].as_i64().unwrap()
+    };
+    assert_eq!(total().await, 0);
+    for (route, expected) in [("insert-in-transaction", 1), ("insert-outside", 2)] {
+        let uri = format!("/api/js/{route}");
+        let (status, res) = request(&app, "POST", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {res}");
+        assert_eq!(total().await, expected, "{route}");
+    }
+}
+
+/// The files of a collection deleted in a transaction go once it commits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_files_of_a_collection_deleted_in_a_transaction_go() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir, _hooks) = round2_app(&tdb, 0).await;
+    collection(
+        &app,
+        &token,
+        json!({
+            "id": "droppedcoll001",
+            "name": "dropped",
+            "fields": [{ "name": "doc", "type": "file", "maxSelect": 1 }],
+        }),
+    )
+    .await;
+    let folder = dir.path().join("storage/droppedcoll001/record00000001");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"x").unwrap();
+    let (status, res) = request(&app, "POST", "/api/js/drop-collection", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!folder.exists(), "the collection's files go with it");
+}
+
+/// Listens on the channel the instances tell each other on, and passes on what is said there.
+async fn listen(
+    url: &str,
+) -> (
+    tokio_postgres::Client,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    let (client, mut connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            if let tokio_postgres::AsyncMessage::Notification(notice) = message {
+                let _ = sender.send(notice.payload().to_string());
+            }
+        }
+    });
+    client.batch_execute("LISTEN slonbase").await.unwrap();
+    (client, receiver)
+}
+
+/// Whether `what` is said on the channel within a few seconds.
+async fn told(said: &mut tokio::sync::mpsc::UnboundedReceiver<String>, what: &str) -> bool {
+    let wait = async {
+        while let Some(payload) = said.recv().await {
+            if payload == what {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .unwrap_or(false)
+}
+
+/// A TRUNCATE run by SQL in a hook, which the realtime triggers don't see, is told to the other
+/// instances once it commits (their cached totals go), in a transaction and outside one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_truncate_by_sql_in_a_hook_is_told_to_the_other_instances() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir, _hooks) = round2_app(&tdb, 0).await;
+    let (_listening, mut said) = listen(&tdb.url).await;
+    for route in ["truncate", "truncate-outside"] {
+        let uri = format!("/api/js/{route}");
+        let (status, res) = request(&app, "POST", &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {res}");
+        assert!(told(&mut said, "counts").await, "{route}");
+    }
+}
+
 /// A password and tokens are read from the record as the transaction has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_password_and_tokens_of_a_record_saved_in_the_transaction_are_read_there() {
@@ -1983,32 +2123,6 @@ async fn an_async_function_in_run_in_transaction_is_refused_and_rolled_back() {
     assert!(!kept.contains(&"promise-1".to_string()), "{kept:?}");
 }
 
-/// Waits until PostgreSQL shows `count` statements with `text` active (a bound of a few seconds).
-async fn until_active(url: &str, text: &str, count: i64) {
-    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    let mut seen = 0i64;
-    for _ in 0..400 {
-        seen = client
-            .query_one(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND state = 'active'
-                   AND query LIKE $1 AND pid <> pg_backend_pid()",
-                &[&format!("%{text}%")],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if seen == count {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    panic!("{seen} of {count} statements with {text} became active");
-}
-
 /// The connection of a transaction that timed out is out of the pool when the callback catches
 /// the error, even while the server is slow to end its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2250,17 +2364,6 @@ async fn a_commit_waiting_for_a_lock_ends_with_the_time_limit() {
     assert_eq!(waiting, 1, "{message}");
 }
 
-/// `url` with the host and port of its authority (after any credentials, before the path and
-/// the options) replaced by `address`; nothing else in it is touched. A port left out is the
-/// default one.
-fn url_through(url: &str, address: std::net::SocketAddr) -> String {
-    let (scheme, rest) = url.split_once("://").expect("a url with a scheme");
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    let credentials = authority.rfind('@').map_or("", |at| &authority[..=at]);
-    format!("{scheme}://{credentials}{address}{tail}")
-}
-
 #[test]
 fn the_relay_url_replaces_only_the_host_and_port() {
     let address: std::net::SocketAddr = "127.0.0.1:6000".parse().unwrap();
@@ -2274,44 +2377,16 @@ fn the_relay_url_replaces_only_the_host_and_port() {
             "postgres://u:p@127.0.0.1:6000/db?host=localhost:5432&sslmode=disable",
         ),
         ("postgres://localhost", "postgres://127.0.0.1:6000"),
+        (
+            "postgres://u:p@localhost:5432/db?hostaddr=10.0.0.5&sslmode=disable",
+            "postgres://u:p@127.0.0.1:6000/db?sslmode=disable",
+        ),
+        (
+            "postgres://u:p@localhost/db?HostAddr=10.0.0.5",
+            "postgres://u:p@127.0.0.1:6000/db",
+        ),
     ] {
         assert_eq!(url_through(url, address), expected);
-    }
-}
-
-/// A TCP relay to the database that can drop every connection it holds, as a network failure
-/// would: no answer reaches the server's client, which doesn't know what the server did.
-struct CutRelay {
-    address: std::net::SocketAddr,
-    cut: std::sync::Arc<tokio::sync::Notify>,
-}
-
-impl CutRelay {
-    async fn start(to: std::net::SocketAddr) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let cut = std::sync::Arc::new(tokio::sync::Notify::new());
-        let signal = cut.clone();
-        tokio::spawn(async move {
-            while let Ok((mut from, _)) = listener.accept().await {
-                let cut = signal.clone();
-                tokio::spawn(async move {
-                    let Ok(mut onward) = tokio::net::TcpStream::connect(to).await else {
-                        return;
-                    };
-                    let cut = cut.notified();
-                    tokio::select! {
-                        _ = cut => {}
-                        _ = tokio::io::copy_bidirectional(&mut from, &mut onward) => {}
-                    }
-                });
-            }
-        });
-        CutRelay { address, cut }
-    }
-
-    fn cut(&self) {
-        self.cut.notify_waiters();
     }
 }
 
@@ -2322,29 +2397,7 @@ async fn a_commit_whose_answer_is_lost_keeps_the_files() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let config: tokio_postgres::Config = tdb.url.parse().unwrap();
-    let port = config.get_ports()[0];
-    // (the host as the url names it: an address, or a name such as localhost)
-    let host = match &config.get_hosts()[0] {
-        tokio_postgres::config::Host::Tcp(host) => host.clone(),
-        other => panic!("a TCP host is needed: {other:?}"),
-    };
-    // (the first address the server answers on: a name may resolve to several, such as ::1 and
-    // 127.0.0.1, and the server listen on one of them only)
-    let mut target = None;
-    for address in tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .unwrap()
-    {
-        if tokio::net::TcpStream::connect(address).await.is_ok() {
-            target = Some(address);
-            break;
-        }
-    }
-    let target = target.expect("no address of the database host answers");
-    let relay = CutRelay::start(target).await;
-    let through = tdb.through(url_through(&tdb.url, relay.address));
-    assert_ne!(through.url, tdb.url);
+    let (relay, through) = relay_to(&tdb).await;
     let (app, _token, dir, _hooks) = round2_app(&through, 0).await;
     let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
         .await

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value};
 
-use super::api::{FileEffects, WriteContext, create_in, delete_in, update_in};
+use super::api::{WriteContext, create_in, delete_in, update_in};
 use super::files::Upload;
 use super::store::{self, ALIAS, record_json, row_values, select_list, visible_fields};
 use crate::auth::RequestAuth;
@@ -23,6 +23,8 @@ use crate::db::TextQuery;
 use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql_with_params};
+use crate::ledger::Ledger;
+use crate::records::unit::RecordWrite;
 
 pub type Record = Map<String, Value>;
 
@@ -170,7 +172,7 @@ pub(crate) async fn save_in(
     c: &Collection,
     mut data: Map<String, Value>,
     uploads: Vec<Upload>,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<Record, ApiError> {
     for key in NON_FIELD_KEYS {
         data.remove(key);
@@ -214,7 +216,7 @@ pub(crate) async fn delete_in_tx(
     tx: &Transaction<'_>,
     c: &Arc<Collection>,
     id: &str,
-    effects: &mut FileEffects,
+    effects: &mut Ledger,
 ) -> Result<(), ApiError> {
     let auth = RequestAuth::system(core);
     let request = system_request("DELETE", registry.clone());
@@ -346,17 +348,12 @@ impl Core {
     ) -> Result<Record, ApiError> {
         let c = self.collection(collection)?;
         let registry = self.registry();
-        let mut effects = FileEffects::default();
-        let outcome = async {
-            let mut client = self.client().await?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            crate::origin::mark(&tx).await.map_err(db_error)?;
-            let record = save_in(self, &registry, &tx, &c, data, uploads, &mut effects).await?;
-            tx.commit().await.map_err(db_error)?;
-            Ok(record)
-        }
-        .await;
-        effects.settle(self, outcome).await
+        let (registry, c) = (&registry, &c);
+        RecordWrite::new(self)
+            .run(move |tx, effects, _| {
+                Box::pin(save_in(self, registry, tx, c, data, uploads, effects))
+            })
+            .await
     }
 
     /// Deletes a record (with its cascades and files).
@@ -367,16 +364,9 @@ impl Core {
     ) -> Result<(), ApiError> {
         let c = self.collection(collection)?;
         let registry = self.registry();
-        let mut effects = FileEffects::default();
-        let outcome = async {
-            let mut client = self.client().await?;
-            let tx = client.transaction().await.map_err(db_error)?;
-            crate::origin::mark(&tx).await.map_err(db_error)?;
-            delete_in_tx(self, &registry, &tx, &c, id, &mut effects).await?;
-            tx.commit().await.map_err(db_error)?;
-            Ok(())
-        }
-        .await;
-        effects.settle(self, outcome).await
+        let (registry, c) = (&registry, &c);
+        RecordWrite::new(self)
+            .run(move |tx, effects, _| Box::pin(delete_in_tx(self, registry, tx, c, id, effects)))
+            .await
     }
 }

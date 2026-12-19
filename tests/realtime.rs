@@ -483,7 +483,7 @@ async fn listener_catches_up_after_reconnecting() {
         .query_one(
             "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
              WHERE datname = current_database() AND query = $1",
-            &[&format!("LISTEN {}", slonbase::realtime::CHANNEL)],
+            &[&format!("LISTEN {}", slonbase::cluster::CHANNEL)],
         )
         .await
         .unwrap()
@@ -858,6 +858,57 @@ async fn subscriptions_reach_the_streams_instance() {
         .unwrap()
         .get(0);
     assert_eq!(left, 0, "forwarded requests are removed");
+
+    drop((stream, first, second, client, pool));
+    tdb.drop_db().await;
+}
+
+/// An OAuth2 redirect that reaches another instance than the popup's realtime client is passed
+/// on to the client's instance.
+#[tokio::test]
+async fn oauth2_redirects_reach_the_streams_instance() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first, _admin, _dir1) = ready_app(&tdb).await;
+    let (_dir2, config2) = temp_config();
+    let second = new_app(&config2, Some(tdb.url.clone()));
+    second.bootstrap().await.unwrap();
+    // (each instance reports in once its listener listens)
+    let pool = tdb.pool();
+    let client = pool.get().await.unwrap();
+    for _ in 0..200 {
+        let live: i64 = client
+            .query_one("SELECT count(*) FROM _slonbase.instances", &[])
+            .await
+            .unwrap()
+            .get(0);
+        if live == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let mut stream = Stream::open(&second).await;
+    subscribe(&second, None, &stream.client_id, &["@oauth2"]).await;
+    let (status, _) = request(
+        &first,
+        "GET",
+        &format!(
+            "/api/oauth2-redirect?state={}&code=the-code",
+            stream.client_id
+        ),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (event, data) = stream.expect().await;
+    assert_eq!(event, "@oauth2");
+    assert_eq!(
+        data,
+        json!({ "state": stream.client_id, "code": "the-code", "error": "" })
+    );
 
     drop((stream, first, second, client, pool));
     tdb.drop_db().await;
@@ -2393,5 +2444,702 @@ async fn a_collection_called_custom_keeps_its_record_topics() {
     assert_eq!(data["action"], "update", "{data}");
     assert_eq!(data["record"]["title"], "b", "{data}");
     drop(client);
+    tdb.drop_db().await;
+}
+
+/// A TCP relay to the database that notes the statements its clients run: each is executed and
+/// ends with a `Sync` (or is one simple `Query`), and the client waits for its answer. (Preparing
+/// a statement, on its first use on a connection, isn't counted: how often that happens depends
+/// on which pooled connections a task gets.)
+struct CountingRelay {
+    address: std::net::SocketAddr,
+    /// The statements run.
+    round_trips: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl CountingRelay {
+    async fn start(url: &str) -> Self {
+        let config: tokio_postgres::Config = url.parse().unwrap();
+        let port = config.get_ports()[0];
+        let host = match &config.get_hosts()[0] {
+            tokio_postgres::config::Host::Tcp(host) => host.clone(),
+            other => panic!("a TCP host is needed: {other:?}"),
+        };
+        let mut target = None;
+        for address in tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .unwrap()
+        {
+            if tokio::net::TcpStream::connect(address).await.is_ok() {
+                target = Some(address);
+                break;
+            }
+        }
+        let target = target.expect("no address of the database host answers");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let round_trips = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = round_trips.clone();
+        tokio::spawn(async move {
+            while let Ok((from, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let Ok(onward) = tokio::net::TcpStream::connect(target).await else {
+                        return;
+                    };
+                    let (mut from_read, mut from_write) = from.into_split();
+                    let (mut onward_read, mut onward_write) = onward.into_split();
+                    tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut onward_read, &mut from_write).await;
+                    });
+                    let mut messages = FrontendMessages::default();
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let n = match from_read.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        if onward_write.write_all(&chunk[..n]).await.is_err() {
+                            return;
+                        }
+                        let done = messages.feed(&chunk[..n]);
+                        log.lock().unwrap().extend(done);
+                    }
+                });
+            }
+        });
+        Self {
+            address,
+            round_trips,
+        }
+    }
+
+    /// The statements run since the last call.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.round_trips.lock().unwrap())
+    }
+}
+
+/// Reads what a client sends PostgreSQL, for the statements it waits on.
+#[derive(Default)]
+struct FrontendMessages {
+    pending: Vec<u8>,
+    started: bool,
+    /// The prepared statements, by name.
+    prepared: std::collections::HashMap<String, String>,
+    /// The statement of the round trip in progress.
+    current: Option<String>,
+    /// Whether the round trip in progress executes it (rather than only preparing it).
+    executed: bool,
+}
+
+impl FrontendMessages {
+    /// Takes in what was sent; returns the statements it ran.
+    fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+        fn text(bytes: &[u8]) -> (String, &[u8]) {
+            let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+            let rest = bytes.get(end + 1..).unwrap_or_default();
+            (String::from_utf8_lossy(&bytes[..end]).into_owned(), rest)
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut done = Vec::new();
+        loop {
+            // before the startup message: untyped messages (an SSL request, then the startup)
+            let at = usize::from(self.started);
+            if self.pending.len() < at + 4 {
+                break;
+            }
+            let length = u32::from_be_bytes(self.pending[at..at + 4].try_into().unwrap()) as usize;
+            if self.pending.len() < at + length {
+                break;
+            }
+            let message: Vec<u8> = self.pending.drain(..at + length).collect();
+            if !self.started {
+                let code = u32::from_be_bytes(message[4..8].try_into().unwrap());
+                self.started = !matches!(code, 80_877_103 | 80_877_104);
+                continue;
+            }
+            let body = &message[5..];
+            match message[0] {
+                b'P' => {
+                    let (name, rest) = text(body);
+                    let (query, _) = text(rest);
+                    self.prepared.insert(name, query.clone());
+                    self.current = Some(query);
+                }
+                b'B' => {
+                    let (_portal, rest) = text(body);
+                    let (name, _) = text(rest);
+                    let query = self.prepared.get(&name).cloned().unwrap_or(name);
+                    self.current = Some(query);
+                }
+                b'E' => self.executed = true,
+                b'Q' => done.push(text(body).0),
+                b'S' => {
+                    let current = self.current.take().unwrap_or_default();
+                    if std::mem::take(&mut self.executed) {
+                        done.push(current);
+                    }
+                }
+                _ => {}
+            }
+        }
+        done
+    }
+}
+
+/// `url` with its host and port replaced by `address`, unencrypted (so that it can be read).
+fn url_through(url: &str, address: std::net::SocketAddr) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a url with a scheme");
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let credentials = authority.rfind('@').map_or("", |at| &authority[..=at]);
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    let mut query: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("sslmode="))
+        .collect();
+    query.push("sslmode=disable");
+    format!(
+        "{scheme}://{credentials}{address}{path}?{}",
+        query.join("&")
+    )
+}
+
+/// What delivering an event costs the database doesn't grow with its subscribers: their
+/// accounts are read together, and the guests' `expand` is rendered once for all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delivery_round_trips_dont_grow_with_subscribers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let relay = CountingRelay::start(&tdb.url).await;
+    let through = tdb.through(url_through(&tdb.url, relay.address));
+    let (app, admin, _dir) = ready_app(&through).await;
+    let users = json!({ "name": "users", "type": "auth", "listRule": "", "viewRule": "" });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let messages = json!({
+        "name": "messages", "listRule": "", "viewRule": "",
+        "fields": [
+            { "name": "text", "type": "text" },
+            { "name": "author", "type": "relation", "collectionId": users["id"] },
+        ],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(messages)).await;
+
+    const SIGNED_IN: usize = 30;
+    const GUESTS: usize = 20;
+    const EVENTS: usize = 4;
+    let mut author = String::new();
+    let mut streams = Vec::new();
+    for n in 0..SIGNED_IN {
+        let body = json!({
+            "email": format!("u{n}@example.com"),
+            "password": "secret1234", "passwordConfirm": "secret1234",
+        });
+        let user = as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/users/records",
+            Some(body),
+        )
+        .await;
+        let id = user["id"].as_str().unwrap();
+        let uri = format!("/api/collections/users/impersonate/{id}");
+        let token = as_admin(&app, &admin, "POST", &uri, Some(json!({}))).await;
+        let token = token["token"].as_str().unwrap();
+        let stream = Stream::open(&app).await;
+        let status = subscribe(&app, Some(token), &stream.client_id, &["messages/*"]).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        streams.push((stream, false));
+        author = id.to_string();
+    }
+    let expanded = topic_with_options("messages/*", json!({ "query": { "expand": "author" } }));
+    for _ in 0..GUESTS {
+        let stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &[&expanded]).await;
+        streams.push((stream, true));
+    }
+
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_delivery().await;
+    for n in 0..EVENTS {
+        let body = json!({ "text": format!("m{n}"), "author": author });
+        as_admin(
+            &app,
+            &admin,
+            "POST",
+            "/api/collections/messages/records",
+            Some(body),
+        )
+        .await;
+    }
+    // (the poller has read them, and they wait for the delivery)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    relay.take();
+    drop(held);
+    for (stream, guest) in &mut streams {
+        for n in 0..EVENTS {
+            let (_, data) = stream.expect().await;
+            assert_eq!(data["record"]["text"], format!("m{n}"), "in order");
+            if *guest {
+                assert_eq!(data["record"]["expand"]["author"]["id"], author, "{data}");
+            }
+        }
+    }
+    // what delivery ran (the background tasks, which read the events, write logs and look for
+    // automations, use the same connections): the subscribers' accounts and the guests' `expand`
+    // read `users`, and the access checks select from the event's record
+    let delivery: Vec<String> = relay
+        .take()
+        .into_iter()
+        .filter(|s| s.contains("slonbase.\"users\"") || s.contains(" FROM (SELECT "))
+        .collect();
+    // each kind was seen (a relay that missed the statements would count none)
+    let count = |what: &str| delivery.iter().filter(|s| s.contains(what)).count();
+    let accounts = count("= ANY($1::text[])");
+    let checks = count(" FROM (SELECT ");
+    let expands = delivery.len() - accounts - checks;
+    assert!(
+        accounts >= EVENTS && checks >= EVENTS && expands >= EVENTS,
+        "{accounts} account reads, {checks} access checks, {expands} expands: {delivery:#?}"
+    );
+    // per event: the accounts (one auth collection), the access checks (one chunk) and the
+    // guests' shared `expand` (it was one per subscriber)
+    let bound = EVENTS * 3 + 4;
+    assert!(
+        delivery.len() <= bound,
+        "{} statements to deliver {EVENTS} events to {} subscribers (at most {bound}): {delivery:#?}",
+        delivery.len(),
+        SIGNED_IN + GUESTS
+    );
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
+/// Subscribers checked in several queries each get what their own check says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_subscribers_each_get_what_their_own_check_lets_in() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let items = json!({
+        "name": "items", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "n", "type": "number" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(items)).await;
+    const CLIENTS: usize = 130;
+    let mut streams = Vec::new();
+    for n in 0..CLIENTS {
+        let filter = format!("n = {n} || n = -1");
+        let topic = topic_with_options("items/*", json!({ "query": { "filter": filter } }));
+        let stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &[&topic]).await;
+        streams.push(stream);
+    }
+    let picked = [0, 49, 50, 77, 101, 129];
+    let uri = "/api/collections/items/records";
+    for n in picked {
+        as_admin(&app, &admin, "POST", uri, Some(json!({ "n": n }))).await;
+    }
+    as_admin(&app, &admin, "POST", uri, Some(json!({ "n": -1 }))).await;
+    for (n, stream) in streams.iter_mut().enumerate() {
+        if picked.contains(&n) {
+            assert_eq!(stream.expect().await.1["record"]["n"], n, "client {n}");
+        }
+        assert_eq!(stream.expect().await.1["record"]["n"], -1, "client {n}");
+    }
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
+/// Subscribers of one topic see an event each as their own rules, rights and request allow: a
+/// rendered event is shared only between the subscribers who see the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn subscribers_of_one_topic_each_see_what_they_may() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = json!({
+        "name": "users", "type": "auth", "listRule": "", "viewRule": "id = @request.auth.id",
+        "fields": [{ "name": "note", "type": "text", "hidden": true }],
+    });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [
+            { "name": "title", "type": "text" },
+            { "name": "secret", "type": "text", "hidden": true },
+            { "name": "author", "type": "relation", "collectionId": users["id"] },
+        ],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let gated = json!({
+        "name": "gated", "listRule": "@request.headers.x_pass = 'yes'",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(gated)).await;
+    let (ann, ann_token) = signed_up(&app, &admin, "ann@example.com").await;
+    let (_bob, bob_token) = signed_up(&app, &admin, "bob@example.com").await;
+
+    let posts_topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    let passed = topic_with_options("gated/*", json!({ "headers": { "X-Pass": "yes" } }));
+    let open = async |token: Option<&str>, topics: &[&str]| {
+        let stream = Stream::open(&app).await;
+        let status = subscribe(&app, token, &stream.client_id, topics).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        stream
+    };
+    let mut guest = open(None, &[&posts_topic, &passed]).await;
+    let mut other_guest = open(None, &[&posts_topic, "gated/*"]).await;
+    let mut ann_one = open(Some(&ann_token), &[&posts_topic, "users/*"]).await;
+    let mut ann_two = open(Some(&ann_token), &[&posts_topic, "users/*"]).await;
+    let mut bob = open(Some(&bob_token), &[&posts_topic, "users/*"]).await;
+    let mut boss = open(Some(&admin), &[&posts_topic, "users/*"]).await;
+
+    let body = json!({ "title": "hello", "secret": "s", "author": ann });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    for stream in [&mut guest, &mut other_guest, &mut bob] {
+        let (event, data) = stream.expect().await;
+        assert_eq!(event, posts_topic);
+        assert_eq!(data["record"]["title"], "hello");
+        assert!(data["record"].get("secret").is_none(), "{data}");
+        assert!(data["record"]["expand"]["author"].is_null(), "{data}");
+    }
+    for stream in [&mut ann_one, &mut ann_two] {
+        let (_, data) = stream.expect().await;
+        assert!(data["record"].get("secret").is_none(), "{data}");
+        let author = &data["record"]["expand"]["author"];
+        assert_eq!(author["email"], "ann@example.com", "{data}");
+        assert!(author.get("note").is_none(), "{data}");
+    }
+    let (_, data) = boss.expect().await;
+    assert_eq!(data["record"]["secret"], "s", "{data}");
+    assert_eq!(data["record"]["expand"]["author"]["id"], ann, "{data}");
+
+    // the email of an account goes to itself and to superusers only, a hidden field to
+    // superusers only
+    let uri = format!("/api/collections/users/records/{ann}");
+    as_admin(&app, &admin, "PATCH", &uri, Some(json!({ "note": "n" }))).await;
+    for stream in [&mut ann_one, &mut ann_two] {
+        let (_, data) = stream.expect().await;
+        assert_eq!(data["record"]["email"], "ann@example.com", "{data}");
+        assert!(data["record"].get("note").is_none(), "{data}");
+    }
+    let (_, data) = bob.expect().await;
+    assert_eq!(data["record"]["id"], ann);
+    assert!(data["record"].get("email").is_none(), "{data}");
+    let (_, data) = boss.expect().await;
+    assert_eq!(data["record"]["email"], "ann@example.com", "{data}");
+    assert_eq!(data["record"]["note"], "n", "{data}");
+
+    // a rule reading the request is checked with each subscription's own
+    let body = json!({ "title": "members only" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/gated/records",
+        Some(body),
+    )
+    .await;
+    let (event, data) = guest.expect().await;
+    assert_eq!(
+        (event, &data["record"]["title"]),
+        (passed.clone(), &json!("members only"))
+    );
+    for stream in [
+        &mut guest,
+        &mut other_guest,
+        &mut ann_one,
+        &mut ann_two,
+        &mut bob,
+        &mut boss,
+    ] {
+        stream.expect_none().await;
+    }
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// Accounts of two auth collections with the same id are two viewers: what one may see isn't
+/// sent to the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_id_in_two_auth_collections_is_two_viewers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = json!({
+        "name": "users", "type": "auth", "listRule": "",
+        "viewRule": "@request.auth.collectionName = 'users'",
+    });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let staff = json!({ "name": "staff", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(staff)).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "author", "type": "relation", "collectionId": users["id"] }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let id = "sameid000000001";
+    let mut tokens = Vec::new();
+    for collection in ["users", "staff"] {
+        let body = json!({
+            "id": id, "email": format!("{collection}@example.com"),
+            "password": "secret1234", "passwordConfirm": "secret1234",
+        });
+        let uri = format!("/api/collections/{collection}/records");
+        as_admin(&app, &admin, "POST", &uri, Some(body)).await;
+        let uri = format!("/api/collections/{collection}/impersonate/{id}");
+        let token = as_admin(&app, &admin, "POST", &uri, Some(json!({}))).await;
+        tokens.push(token["token"].as_str().unwrap().to_string());
+    }
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    let mut streams = Vec::new();
+    for token in &tokens {
+        let stream = Stream::open(&app).await;
+        let status = subscribe(&app, Some(token), &stream.client_id, &[&topic]).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        streams.push(stream);
+    }
+    let body = json!({ "author": id });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    let (_, data) = streams[0].expect().await;
+    assert_eq!(data["record"]["expand"]["author"]["id"], id, "{data}");
+    let (_, data) = streams[1].expect().await;
+    assert_eq!(data["record"]["author"], id, "{data}");
+    assert!(data["record"]["expand"]["author"].is_null(), "{data}");
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
+/// While record enrich handlers run, each subscriber's event is enriched for it: the handlers may
+/// give each something else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrich_handlers_run_for_each_subscriber() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    ext.hooks
+        .on_record_enrich
+        .add(&["posts"], move |mut e, next| {
+            let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            e.record.insert("call".into(), json!(n));
+            next.run(e)
+        });
+    let (app, admin, _dir) = ready_app_with(&tdb, ext).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let mut streams = Vec::new();
+    for _ in 0..2 {
+        let stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+        streams.push(stream);
+    }
+    let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+    let body = json!({ "title": "a" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    let (_, first) = streams[0].expect().await;
+    let (_, second) = streams[1].expect().await;
+    assert_ne!(
+        first["record"]["call"], second["record"]["call"],
+        "{first} {second}"
+    );
+    // (the write's own answer, and one for each subscriber)
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst) - before, 3);
+    drop((streams, app));
+    tdb.drop_db().await;
+}
+
+/// An event committed while a client changes its subscriptions, after the change took its
+/// snapshot, reaches the new topics.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_committed_while_a_subscription_is_set_reaches_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let core = app.core().unwrap();
+    let mut stream = Stream::open(&app).await;
+    let held = core.realtime.hold_subscribing().await;
+    let subscribing = {
+        let (app, id) = (app.clone(), stream.client_id.clone());
+        tokio::spawn(async move { subscribe(&app, None, &id, &["posts/*"]).await })
+    };
+    // (the snapshot is taken; the topics wait to be set)
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let body = json!({ "title": "meanwhile" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    // (its delivery looks for the subscribers now)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    drop(held);
+    assert_eq!(subscribing.await.unwrap(), StatusCode::NO_CONTENT);
+    let (event, data) = stream.expect().await;
+    assert_eq!(event, "posts/*");
+    assert_eq!(data["record"]["title"], "meanwhile", "{data}");
+    drop((stream, app));
+    tdb.drop_db().await;
+}
+
+/// A token that expires while delivery waits for the database ends the stream: the event isn't
+/// sent with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_that_expires_while_delivery_waits_gets_nothing() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let users = json!({ "name": "users", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let signed = json!({
+        "name": "signed", "listRule": "@request.auth.id != ''",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(signed)).await;
+    let body = json!({
+        "email": "short@example.com", "password": "secret1234", "passwordConfirm": "secret1234",
+    });
+    let user = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/users/records",
+        Some(body),
+    )
+    .await;
+    let uri = format!(
+        "/api/collections/users/impersonate/{}",
+        user["id"].as_str().unwrap()
+    );
+    let token = as_admin(&app, &admin, "POST", &uri, Some(json!({ "duration": 3 }))).await;
+    let token = token["token"].as_str().unwrap().to_string();
+    let mut stream = Stream::open(&app).await;
+    let status = subscribe(&app, Some(&token), &stream.client_id, &["signed/*"]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_delivery_queries().await;
+    let body = json!({ "title": "late" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/signed/records",
+        Some(body),
+    )
+    .await;
+    // (delivery checked the token, still valid, and waits to read the account; it expires)
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    drop(held);
+    stream.expect_none().await;
+    drop((stream, app));
+    tdb.drop_db().await;
+}
+
+/// The related records of an `expand` give their connection back before the enrich hooks run,
+/// which may need one: with a pool of one, a realtime event is still expanded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrich_hooks_of_expanded_records_can_take_a_connection() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_enrich
+        .add(&["users"], |e, next| async move {
+            let client = e.core.db().get().await.map_err(|err| {
+                slonbase::error::ApiError::internal(anyhow::anyhow!("no connection: {err}"))
+            })?;
+            drop(client);
+            next.run(e).await
+        });
+    let (app, admin, _dir) = ready_app_configured(&tdb, ext, |o| {
+        // (one connection, and no reserve for background jobs)
+        o.max_connections = Some(1);
+    })
+    .await;
+    let users = json!({ "name": "users", "type": "auth", "listRule": "", "viewRule": "" });
+    let users = as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "author", "type": "relation", "collectionId": users["id"] }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let body = json!({
+        "email": "author@example.com", "password": "secret1234", "passwordConfirm": "secret1234",
+    });
+    let author = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/users/records",
+        Some(body),
+    )
+    .await;
+    let topic = topic_with_options("posts/*", json!({ "query": { "expand": "author" } }));
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &[&topic]).await;
+    let body = json!({ "author": author["id"] });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+    let (_, data) = stream
+        .next(Duration::from_secs(20))
+        .await
+        .expect("an event");
+    assert_eq!(
+        data["record"]["expand"]["author"]["id"], author["id"],
+        "{data}"
+    );
+    drop((stream, app));
     tdb.drop_db().await;
 }
