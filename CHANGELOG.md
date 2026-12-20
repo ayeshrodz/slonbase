@@ -15,6 +15,12 @@ changes, listed in its **Upgrading** section.
   was taken, so a change another instance made in between was overwritten. The change is now
   checked again against what is stored once the lock is held, and refused with a `409` (send it
   again) when the collection was changed or deleted meanwhile.
+- **A pooler that drops slonbase's startup options is reported for the notify option too (#443).**
+  Behind PgBouncer with `ignore_startup_parameters = options`, `slonbase.notify = off` never
+  reached the database, so every write sent a notification from the trigger as well as being
+  announced by slonbase, and writes queued on PostgreSQL's notify lock, with no warning (the
+  statement timeout already had one). Startup now checks it and logs what to set: `ALTER ROLE
+  <role> SET slonbase.notify = 'off'`.
 - **Deadlocks and serialization failures answer 409 (#436).** When PostgreSQL ended a
   transaction because of a concurrent one, the API answered 500. It now answers 409 with a
   message saying the request can be sent again, and logs a warning. A request that finds no

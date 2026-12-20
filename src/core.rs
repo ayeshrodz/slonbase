@@ -373,6 +373,19 @@ impl Core {
                  or set hooks.db_wait_seconds."
             );
         }
+        // the API's pool stands for the others: the jobs' and the direct one are made alike
+        match crate::db::notify_option_dropped(&core.pool).await {
+            Ok(true) => tracing::warn!(
+                "the database connections lack slonbase.notify = off: a pooler in between drops \
+                 it (PgBouncer with ignore_startup_parameters = options). Every write then \
+                 sends a notification of its own, and writes queue on PostgreSQL's notify lock. Set it for \
+                 slonbase's role instead: ALTER ROLE <role> SET slonbase.notify = 'off'."
+            ),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::debug!(error = %format!("{err:#}"), "could not read slonbase.notify")
+            }
+        }
         if config.database.statement_timeout > 0 {
             match crate::db::statement_timeout_dropped(
                 &core.pool,
