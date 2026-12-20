@@ -462,8 +462,9 @@ written by an
 `AFTER INSERT OR UPDATE OR DELETE ... FOR EACH ROW` trigger on every collection table
 (`_slonbase.record_change`, system migration 10), not by the API, so SQL from hooks,
 migrations and the SQL console, and other programs produce events too. The trigger's arguments
-are the collection id, its secret columns (dropped from the event) and its date columns (formatted with the API's `to_char`, so events carry exactly what
-the API returns; a test compares them). The collection DDL recreates the trigger when those
+are the collection id, its secret columns (dropped from the event) and its date columns
+(formatted with the API's `to_char`, so events carry exactly what the API returns; a test
+compares them). The collection DDL recreates the trigger when those
 columns change; migration 10 adds it to existing tables from the stored definitions. Restores
 and PocketBase imports set `slonbase.realtime = off` for their transaction.
 
