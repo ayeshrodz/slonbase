@@ -1933,6 +1933,11 @@ pub async fn token(
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
+    // a file token acts with its record's role, not the key's: the guard refuses keys by the
+    // path, and this keeps the refusal whatever path reaches the handler
+    if auth.credential.api_key.is_some() {
+        return Err(ApiError::forbidden("API keys can't make file tokens."));
+    }
     let Some(record) = auth.any_record().cloned() else {
         return Err(ApiError::unauthorized("Missing auth context."));
     };

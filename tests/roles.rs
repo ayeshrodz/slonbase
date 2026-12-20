@@ -337,6 +337,48 @@ async fn a_collection_named_token_leaves_file_tokens_refused_to_keys() {
     tdb.drop_db().await;
 }
 
+/// The file-token handler refuses an API key itself, whatever path reaches it: here it's mounted
+/// without the guard, with a key's auth set as the guard would, so the refusal can only come from
+/// the handler.
+#[tokio::test]
+async fn the_file_token_handler_refuses_api_keys_without_the_guard() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    let signed_in = slonbase::auth::authenticate(&core, &owner).await;
+    assert!(signed_in.superuser.is_some());
+    let mut by_key = signed_in.clone();
+    by_key.credential.api_key = Some("key-id".into());
+    let send = |auth: slonbase::auth::RequestAuth| {
+        let router = axum::Router::new()
+            .route(
+                "/api/files/token",
+                axum::routing::post(slonbase::records::files::token),
+            )
+            .with_state(app.clone());
+        async move {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/files/token")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut()
+                .insert(slonbase::guard::ResolvedAuth(auth));
+            router.oneshot(req).await.unwrap().status()
+        }
+    };
+    assert_eq!(send(by_key).await, StatusCode::FORBIDDEN);
+    // the same handler gives the signed-in superuser a token
+    assert_eq!(send(signed_in).await, StatusCode::OK);
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn api_keys() {
     let Some(tdb) = TestDb::create().await else {
