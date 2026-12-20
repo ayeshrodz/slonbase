@@ -432,7 +432,9 @@ pub async fn import(
         let mut omitted: Vec<Arc<Collection>> = unbuilt
             .iter()
             .filter(|id| !pairs.iter().any(|(_, c)| &c.id == *id))
-            .filter_map(|id| registry.by_id(id).cloned())
+            // (as the transaction has them, under the lock: another instance may have changed
+            // one since the request read the collections)
+            .filter_map(|id| current.by_id(id).cloned())
             .collect();
         while !omitted.is_empty() {
             let before = omitted.len();

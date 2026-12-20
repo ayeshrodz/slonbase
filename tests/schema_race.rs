@@ -214,9 +214,12 @@ onCollectionDelete((e) => { if (e.collection.name.startsWith("slow")) sleep(1500
         )
         .await
         .unwrap();
-        let (slow, token, dir) = ready_app_with(tdb, ext).await;
+        let (slow, token, dir) =
+            ready_app_configured(tdb, ext, |o| o.sql_console = Some(true)).await;
         let (dir2, config) = temp_config();
-        let fast = new_app(&config, Some(tdb.url.clone()));
+        let fast = new_app_configured(&config, Some(tdb.url.clone()), Default::default(), |o| {
+            o.sql_console = Some(true)
+        });
         fast.bootstrap().await.unwrap();
         (slow, fast, token, vec![hooks_dir, dir, dir2])
     }
@@ -348,5 +351,87 @@ onCollectionDelete((e) => { if (e.collection.name.startsWith("slow")) sleep(1500
         let (status, _) =
             as_admin(&fast, &token, "GET", "/api/collections/slow/records", None).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A view the import leaves out, which can't be made again before the import's own views, is
+    /// made again from what is stored, not from what the request read: a rename by another
+    /// instance in between stays.
+    #[tokio::test]
+    async fn a_view_the_import_leaves_out_keeps_a_change_made_meanwhile() {
+        let Some(tdb) = TestDb::create().await else {
+            return;
+        };
+        let (slow, fast, token, _dirs) = instances(&tdb).await;
+        create(&slow, &token, "slow_table").await;
+        for (name, query) in [
+            ("w", "SELECT id, title FROM slow_table"),
+            ("v", "SELECT id, title FROM w"),
+        ] {
+            let (status, body) = as_admin(
+                &slow,
+                &token,
+                "POST",
+                "/api/collections",
+                Some(json!({ "name": name, "type": "view", "viewQuery": query })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (_, mut table) =
+            as_admin(&slow, &token, "GET", "/api/collections/slow_table", None).await;
+        for field in table["fields"].as_array_mut().unwrap() {
+            if field["name"] == "title" {
+                field["name"] = json!("name");
+            }
+        }
+        let v = names_ids(&slow, &token, "v").await;
+        let import = json!({ "collections": [
+            table,
+            { "name": "w", "type": "view", "viewQuery": "SELECT id, name AS title FROM slow_table" },
+        ] });
+        let (late, renamed) = tokio::join!(
+            as_admin(
+                &slow,
+                &token,
+                "PUT",
+                "/api/collections/import",
+                Some(import)
+            ),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                as_admin(
+                    &fast,
+                    &token,
+                    "PATCH",
+                    &format!("/api/collections/{v}"),
+                    Some(json!({ "name": "v_renamed" })),
+                )
+                .await
+            }
+        );
+        assert_eq!(renamed.0, StatusCode::OK, "{:?}", renamed.1);
+        assert_eq!(late.0, StatusCode::NO_CONTENT, "{:?}", late.1);
+        let names = names(&fast, &token).await;
+        assert!(names.contains(&"v_renamed".to_string()), "{names:?}");
+        assert!(!names.contains(&"v".to_string()), "{names:?}");
+        let (status, body) = as_admin(
+            &fast,
+            &token,
+            "GET",
+            "/api/collections/v_renamed/records",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    async fn names_ids(
+        app: &std::sync::Arc<slonbase::app::App>,
+        token: &str,
+        name: &str,
+    ) -> String {
+        let (_, body) =
+            as_admin(app, token, "GET", &format!("/api/collections/{name}"), None).await;
+        body["id"].as_str().unwrap().to_string()
     }
 }
