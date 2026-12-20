@@ -285,7 +285,9 @@ pub async fn heal_views_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<()
 }
 
 /// The collections whose realtime trigger isn't what the collection calls for (missing, with
-/// other arguments or events, on another function, or disabled), among those with a table.
+/// other arguments or events, a condition or columns it fires for, on another function, or
+/// disabled), among those with a table. (What is checked is the trigger on each collection's own
+/// table; the copies PostgreSQL makes of it on the partitions of a time series are its own.)
 async fn drifted_triggers(
     client: &impl GenericClient,
     registry: &Registry,
@@ -294,7 +296,8 @@ async fn drifted_triggers(
     let rows = client
         .query(
             "SELECT c.relname::text, t.tgargs, t.tgtype::int4, f.proname::text, fn.nspname::text,
-                    t.tgenabled::text
+                    t.tgenabled::text,
+                    (t.tgqual IS NULL AND cardinality(t.tgattr::int2[]) = 0)
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = $1
              LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname = $2 AND NOT t.tgisinternal
@@ -323,9 +326,11 @@ async fn drifted_triggers(
             );
             // (enabled as it is for a session of any role: 'O')
             let enabled = row.get::<_, Option<String>>(5).as_deref() == Some("O");
+            // (for every row: no WHEN condition, no `UPDATE OF` columns)
+            let every_row = row.get::<_, Option<bool>>(6) == Some(true);
             (
                 args,
-                row.get::<_, Option<i32>>(2) == Some(EVENTS) && enabled,
+                row.get::<_, Option<i32>>(2) == Some(EVENTS) && enabled && every_row,
                 function,
             )
         });

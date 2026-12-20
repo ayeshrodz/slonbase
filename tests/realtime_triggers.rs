@@ -113,15 +113,18 @@ async fn triggers_that_differ_from_their_collections_are_made_again() {
     );
     assert_eq!(arguments(&pool, "accounts").await.unwrap(), whole);
 
-    // one that fires before, or not for deletes: not what the function is made for
-    for definition in [
-        "BEFORE INSERT OR UPDATE OR DELETE",
-        "AFTER INSERT OR UPDATE",
+    // one that fires before, not for deletes, for some columns or under a condition: not what
+    // the function is made for
+    for (definition, when) in [
+        ("BEFORE INSERT OR UPDATE OR DELETE", ""),
+        ("AFTER INSERT OR UPDATE", ""),
+        ("AFTER INSERT OR UPDATE OF balance OR DELETE", ""),
+        ("AFTER INSERT OR UPDATE OR DELETE", "WHEN (false)"),
     ] {
         client
             .batch_execute(&format!(
                 "CREATE OR REPLACE TRIGGER _slonbase_realtime {definition} \
-                 ON slonbase.accounts FOR EACH ROW EXECUTE FUNCTION \
+                 ON slonbase.accounts FOR EACH ROW {when} EXECUTE FUNCTION \
                  _slonbase.record_change('{id}', '{{}}', '{{\"opened\"}}', '{{\"balance\"}}')"
             ))
             .await
@@ -129,7 +132,7 @@ async fn triggers_that_differ_from_their_collections_are_made_again() {
         assert_eq!(
             reconcile_realtime_triggers_with(&pool, None).await.unwrap(),
             1,
-            "{definition}"
+            "{definition} {when}"
         );
         assert_eq!(arguments(&pool, "accounts").await.unwrap(), whole);
     }

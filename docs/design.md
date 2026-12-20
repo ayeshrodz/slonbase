@@ -471,8 +471,8 @@ them: to change it, give the new argument in `trigger_arguments` (src/collection
 and read it in the function with `coalesce`, in a new migration that defines the function
 again, so that a trigger made before the change keeps working. The start of the server
 compares each collection's trigger with what `realtime_trigger` gives now and makes again
-those that differ (in their arguments, their events, their function, or by being disabled) or are missing (`reconcile_realtime_triggers_with`, under the schema lock,
-one catalog query when none differs; a failure is logged and the start goes on), so existing collections follow without being saved. A
+those that differ (in their arguments, their events, a `WHEN` condition or `UPDATE OF` columns, their function, or by being disabled) or are missing (`reconcile_realtime_triggers_with`, under the schema lock,
+one catalog query when none differs; it covers the trigger on each collection's own table, not the copies PostgreSQL makes on the partitions of a time series; a failure is logged and the start goes on), so existing collections follow without being saved. A
 test reads the newest migration that defines the function and fails when it reads more or
 fewer arguments than `trigger_arguments` gives. Restores
 and PocketBase imports set `slonbase.realtime = off` for their transaction.
