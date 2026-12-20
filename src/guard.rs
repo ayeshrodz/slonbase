@@ -647,11 +647,7 @@ pub async fn check_lockout(
     if lockout.attempts == 0 && !by_account {
         return Ok(());
     }
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let keys = [
         (lockout.attempts > 0).then(|| lockout_key(collection, identity, ip)),
         by_account.then(|| account_lockout_key(collection, identity)),

@@ -118,29 +118,19 @@ pub async fn list(
     let stamp = core.counts.stamp(&read);
     let cached = count_key.as_deref().and_then(|key| core.counts.get(key));
 
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let count = (!skip_total && cached.is_none()).then_some((count_sql.as_str(), &count_params));
     let (rows, counted) = if crate::filter::sort::sorts_by_nearest(
         query.get("sort").map(String::as_str).unwrap_or_default(),
     ) {
         // the scan's settings last for the transaction
-        let tx = client.transaction().await.map_err(db_error)?;
-        tx.batch_execute(crate::filter::sort::NEAREST_SCAN)
-            .await
-            .map_err(db_error)?;
-        let found = rows_and_count(&tx, &items_sql, &params, count)
-            .await
-            .map_err(db_error)?;
-        tx.commit().await.map_err(db_error)?;
+        let tx = client.transaction().await?;
+        tx.batch_execute(crate::filter::sort::NEAREST_SCAN).await?;
+        let found = rows_and_count(&tx, &items_sql, &params, count).await?;
+        tx.commit().await?;
         found
     } else {
-        rows_and_count(&client, &items_sql, &params, count)
-            .await
-            .map_err(db_error)?
+        rows_and_count(&client, &items_sql, &params, count).await?
     };
     let total = match counted {
         Some(total) => {
@@ -159,12 +149,7 @@ pub async fn list(
         if wanted > 0 {
             let limit = tail_params.push(wanted.to_string());
             let sql = items_query(&format!("{where_sql} AND {nulls}"), &limit);
-            rows.extend(
-                client
-                    .query_text(&sql, &tail_params)
-                    .await
-                    .map_err(db_error)?,
-            );
+            rows.extend(client.query_text(&sql, &tail_params).await?);
         }
     }
     drop(client);
@@ -326,15 +311,10 @@ pub async fn view(
         output_select(&fields, &email_visible),
         table_ref(&c.name)
     );
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let row = client
         .query_text_opt(&sql, &params)
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(ApiError::not_found)?;
 
     drop(client);

@@ -26,11 +26,7 @@ pub async fn history(
         return Err(ApiError::not_found());
     };
     let superuser = auth.is_superuser();
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     // the rule and the entries are read from one snapshot: a change committed between them
     // can't show what the rule no longer allows
     let client = client
@@ -38,8 +34,7 @@ pub async fn history(
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
-        .await
-        .map_err(db_error)?;
+        .await?;
 
     // whether the account's email is shown, decided on the record as it is now, as a read does
     let mut email_shown = superuser || !c.is_auth();
@@ -76,8 +71,7 @@ pub async fn history(
         );
         let row = client
             .query_text_opt(&sql, &params)
-            .await
-            .map_err(db_error)?
+            .await?
             .ok_or_else(ApiError::not_found)?;
         email_shown = email_shown || row.get::<_, Option<bool>>(0).unwrap_or(false);
     }
@@ -108,8 +102,7 @@ pub async fn history(
             ),
             &[&c.id, &id],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .get(0);
     let rows = client
         .query(
@@ -120,9 +113,8 @@ pub async fn history(
             ),
             &[&c.id, &id, &per_page, &offset],
         )
-        .await
-        .map_err(db_error)?;
-    client.commit().await.map_err(db_error)?;
+        .await?;
+    client.commit().await?;
 
     let shown = visible_fields(&c, superuser);
     let seen = |snapshot: Option<Value>| -> Value {

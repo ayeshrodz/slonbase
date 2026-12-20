@@ -37,7 +37,6 @@ use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::db::TextQuery;
-use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 use crate::hooks::{Change, RecordRequestEvent, RecordsListEvent};
@@ -129,10 +128,6 @@ pub(crate) fn ensure_allowed(
         return Err(ApiError::superusers_only());
     }
     Ok(())
-}
-
-fn db_error(err: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(err.into())
 }
 
 fn bad_filter(e: impl std::fmt::Display) -> ApiError {
@@ -647,7 +642,7 @@ pub(crate) fn refuse_chosen_id(c: &Collection, data: &Map<String, Value>) -> Res
 pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
     use tokio_postgres::error::SqlState;
     let Some(db) = err.as_db_error() else {
-        return db_error(err);
+        return ApiError::from(err);
     };
     // a generated expression that can't take these values (written values are checked before)
     if [
@@ -669,7 +664,7 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
     if *db.code() != SqlState::UNIQUE_VIOLATION
         && db.constraint() != Some(crate::collections::time_series::FIXED_TIME)
     {
-        return db_error(err);
+        return ApiError::from(err);
     }
     let constraint = db.constraint().unwrap_or_default();
     let mut errors = Errors::new();
@@ -777,9 +772,7 @@ async fn truncate_in(
 ) -> Result<Truncated, ApiError> {
     // (every compressed row is decompressed to be deleted, however many there are, the
     // collection's own or those a cascade reaches)
-    crate::collections::time_series::lift_decompression_limit(tx, registry.all())
-        .await
-        .map_err(db_error)?;
+    crate::collections::time_series::lift_decompression_limit(tx, registry.all()).await?;
     // nothing to do record by record (no hook, no relation to the collection): one statement,
     // then the deleted records' files (only theirs: a record written meanwhile, to a file field
     // added on another instance, keeps its own)
@@ -790,16 +783,13 @@ async fn truncate_in(
             Kept::new(core, false),
         ));
     }
-    crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default())
-        .await
-        .map_err(db_error)?;
+    crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default()).await?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
             &[],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .iter()
         .map(|row| row.get(0))
         .collect();
