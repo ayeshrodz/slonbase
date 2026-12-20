@@ -5,6 +5,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
+use tokio_postgres::error::SqlState;
 
 use crate::superusers::FieldErrors;
 use crate::validation::Errors;
@@ -87,13 +88,32 @@ impl ApiError {
         let canceled = err.chain().any(|e| {
             e.downcast_ref::<tokio_postgres::Error>()
                 .and_then(tokio_postgres::Error::code)
-                == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+                == Some(&SqlState::QUERY_CANCELED)
         });
         if canceled {
             tracing::warn!(error = %details, "statement timed out");
             let mut error = Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The database took too long to answer this request.",
+            );
+            error.details = Some(Box::new(details));
+            return error;
+        }
+        // a deadlock or a serialization failure: PostgreSQL ended the transaction because of a
+        // concurrent one, and the same request may well succeed when it is sent again
+        let conflict = err.chain().any(|e| {
+            matches!(
+                e.downcast_ref::<tokio_postgres::Error>()
+                    .and_then(tokio_postgres::Error::code),
+                Some(code) if *code == SqlState::T_R_DEADLOCK_DETECTED
+                    || *code == SqlState::T_R_SERIALIZATION_FAILURE
+            )
+        });
+        if conflict {
+            tracing::warn!(error = %details, "concurrent change");
+            let mut error = Self::new(
+                StatusCode::CONFLICT,
+                "The database could not complete this request because of a concurrent change; try again.",
             );
             error.details = Some(Box::new(details));
             return error;
@@ -118,6 +138,26 @@ impl ApiError {
         );
         error.details = Some(Box::new(details));
         error
+    }
+}
+
+impl From<tokio_postgres::Error> for ApiError {
+    fn from(err: tokio_postgres::Error) -> Self {
+        Self::internal(err.into())
+    }
+}
+
+impl From<deadpool_postgres::PoolError> for ApiError {
+    fn from(err: deadpool_postgres::PoolError) -> Self {
+        // no connection came free in time: the server is busy, not broken
+        if matches!(err, deadpool_postgres::PoolError::Timeout(_)) {
+            let details = format!("{:#}", crate::db::describe_pool_error(err));
+            tracing::warn!(error = %details, "no database connection came free");
+            let mut error = Self::unavailable("The database is busy; try again.");
+            error.details = Some(Box::new(details));
+            return error;
+        }
+        Self::internal(crate::db::describe_pool_error(err))
     }
 }
 
