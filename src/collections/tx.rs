@@ -12,7 +12,8 @@ use super::store::{self, Change, Registry, WriteError};
 use super::validate;
 use crate::error::ApiError;
 
-fn write_error(err: WriteError, message: &str) -> ApiError {
+/// The answer to a change the store refused.
+pub(super) fn write_error(err: WriteError, message: &str) -> ApiError {
     match err {
         WriteError::Conflict(detail) => ApiError::bad_request(format!("{message} {detail}.")),
         WriteError::Changed(detail) => ApiError::new(

@@ -652,28 +652,39 @@ async fn check_unchanged(
     tx: &deadpool_postgres::Transaction<'_>,
     changes: &[Change<'_>],
 ) -> Result<(), WriteError> {
-    for change in changes {
-        let (Change::Update { old, .. } | Change::Delete(old)) = change else {
-            continue;
-        };
-        if old.updated.is_empty() {
-            continue;
-        }
-        let stored: Option<String> = tx
-            .query_opt(
-                &format!(
-                    "SELECT {} FROM _slonbase.collections WHERE id = $1",
-                    datetime::sql_format("updated")
-                ),
-                &[&old.id],
-            )
-            .await?
-            .map(|row| row.get(0));
-        if stored.as_deref() != Some(old.updated.as_str()) {
-            return Err(WriteError::Changed(
-                "the collection was changed by another request; try again".to_string(),
-            ));
-        }
+    // (the stamp is milliseconds, and the time a change's transaction began: two changes that
+    // began in the same millisecond can't be told apart, which a stale reader would also need)
+    let read: Vec<&Collection> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Update { old, .. } | Change::Delete(old) => Some(*old),
+            Change::Create(_) => None,
+        })
+        // (a collection that was never stored has no stamp: none of the callers builds one)
+        .filter(|old| !old.updated.is_empty())
+        .collect();
+    if read.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = read.iter().map(|old| old.id.as_str()).collect();
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT id, {} FROM _slonbase.collections WHERE id = ANY($1)",
+                datetime::sql_format("updated")
+            ),
+            &[&ids],
+        )
+        .await?;
+    let stored: std::collections::HashMap<String, String> =
+        rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+    if read
+        .iter()
+        .any(|old| stored.get(&old.id) != Some(&old.updated))
+    {
+        return Err(WriteError::Changed(
+            "the collection was changed by another request; try again".to_string(),
+        ));
     }
     Ok(())
 }

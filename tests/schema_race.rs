@@ -135,3 +135,175 @@ async fn a_concurrent_create_of_the_same_name_is_refused_cleanly() {
         "{a:?} {b:?}"
     );
 }
+
+/// Hooks on the instance that changes a collection slowly, so that another instance changes it
+/// meanwhile: what the slow change was checked against is out of date when it is applied.
+#[cfg(feature = "js")]
+mod through_the_api {
+    use super::*;
+    use slonbase::config::HooksConfig;
+
+    const HOOKS: &str = r#"
+onCollectionUpdate((e) => { if (e.collection.name.startsWith("slow") || e.collection.name === "taken") sleep(1500); e.next(); });
+onCollectionDelete((e) => { if (e.collection.name.startsWith("slow")) sleep(1500); e.next(); });
+"#;
+
+    /// The instance with the hooks, and one without, on one database.
+    async fn instances(
+        tdb: &TestDb,
+    ) -> (
+        std::sync::Arc<slonbase::app::App>,
+        std::sync::Arc<slonbase::app::App>,
+        String,
+        Vec<tempfile::TempDir>,
+    ) {
+        let hooks_dir = tempfile::tempdir().unwrap();
+        std::fs::write(hooks_dir.path().join("main.pb.js"), HOOKS).unwrap();
+        let mut ext = slonbase::Extensions::default();
+        slonbase::js::load(
+            &HooksConfig {
+                dir: hooks_dir.path().to_path_buf(),
+                pool_size: 2,
+                watch: false,
+                ..Default::default()
+            },
+            &mut ext,
+        )
+        .await
+        .unwrap();
+        let (slow, token, dir) = ready_app_with(tdb, ext).await;
+        let (dir2, config) = temp_config();
+        let fast = new_app(&config, Some(tdb.url.clone()));
+        fast.bootstrap().await.unwrap();
+        (slow, fast, token, vec![hooks_dir, dir, dir2])
+    }
+
+    async fn create(app: &std::sync::Arc<slonbase::app::App>, token: &str, name: &str) -> String {
+        let (status, body) = as_admin(
+            app,
+            token,
+            "POST",
+            "/api/collections",
+            Some(json!({ "name": name, "type": "base", "fields": [{ "name": "title", "type": "text" }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_str().unwrap().to_string()
+    }
+
+    async fn names(app: &std::sync::Arc<slonbase::app::App>, token: &str) -> Vec<String> {
+        let (_, body) = as_admin(app, token, "GET", "/api/collections?perPage=100", None).await;
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_stale_update_answers_409_and_leaves_the_other_change() {
+        let Some(tdb) = TestDb::create().await else {
+            return;
+        };
+        let (slow, fast, token, _dirs) = instances(&tdb).await;
+        let id = create(&slow, &token, "slow").await;
+        let uri = format!("/api/collections/{id}");
+        let (late, (status, body)) = tokio::join!(
+            as_admin(
+                &slow,
+                &token,
+                "PATCH",
+                &uri,
+                Some(json!({ "name": "slow_late" }))
+            ),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                as_admin(
+                    &fast,
+                    &token,
+                    "PATCH",
+                    &uri,
+                    Some(json!({ "name": "slow_first" })),
+                )
+                .await
+            }
+        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(late.0, StatusCode::CONFLICT, "{:?}", late.1);
+        let message = late.1["message"].as_str().unwrap();
+        assert!(message.contains("try again"), "{message}");
+        // the other change stands, in the metadata and in the table
+        let names = names(&fast, &token).await;
+        assert!(names.contains(&"slow_first".to_string()), "{names:?}");
+        assert!(!names.contains(&"slow_late".to_string()), "{names:?}");
+        let (status, body) = as_admin(
+            &fast,
+            &token,
+            "GET",
+            "/api/collections/slow_first/records",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_stale_delete_answers_409_and_keeps_the_collection() {
+        let Some(tdb) = TestDb::create().await else {
+            return;
+        };
+        let (slow, fast, token, _dirs) = instances(&tdb).await;
+        let id = create(&slow, &token, "slow").await;
+        let uri = format!("/api/collections/{id}");
+        let (late, (status, body)) =
+            tokio::join!(as_admin(&slow, &token, "DELETE", &uri, None), async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                as_admin(
+                    &fast,
+                    &token,
+                    "PATCH",
+                    &uri,
+                    Some(json!({ "name": "slow_first" })),
+                )
+                .await
+            });
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(late.0, StatusCode::CONFLICT, "{:?}", late.1);
+        assert!(
+            names(&fast, &token)
+                .await
+                .contains(&"slow_first".to_string())
+        );
+    }
+
+    /// A rename onto a name another instance has just taken is refused as a conflict.
+    #[tokio::test]
+    async fn a_rename_onto_a_name_just_created_is_refused() {
+        let Some(tdb) = TestDb::create().await else {
+            return;
+        };
+        let (slow, fast, token, _dirs) = instances(&tdb).await;
+        let id = create(&slow, &token, "slow").await;
+        let uri = format!("/api/collections/{id}");
+        let (late, _) = tokio::join!(
+            as_admin(
+                &slow,
+                &token,
+                "PATCH",
+                &uri,
+                Some(json!({ "name": "taken" }))
+            ),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                create(&fast, &token, "taken").await
+            }
+        );
+        assert!(late.0.is_client_error(), "{:?}", late.1);
+        let names = names(&fast, &token).await;
+        assert!(names.contains(&"slow".to_string()) && names.contains(&"taken".to_string()));
+        let (status, _) =
+            as_admin(&fast, &token, "GET", "/api/collections/slow/records", None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
