@@ -2582,8 +2582,8 @@ async fn within<T>(chain: &str, request: impl std::future::Future<Output = T>) -
     slonbase::origin::scope(chain.to_string(), request).await
 }
 
-/// A change an automation's request makes through the account flows is marked with its chain,
-/// as any other write of records is, so that it ends there and what it changed is known.
+/// A store with accounts that can sign in, recover a password and change an email, and the
+/// provider that signs them in.
 async fn marked_users() -> Option<(Env, Provider)> {
     let env = Env::new().await?;
     let provider = recoverable_users(&env).await;
