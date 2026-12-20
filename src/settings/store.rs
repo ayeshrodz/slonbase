@@ -101,11 +101,7 @@ where
 {
     // (before a connection is taken, and until the new settings are published)
     let _publishing_in_order = core.settings_changes.lock().await;
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let tx = client
         .transaction()
         .await

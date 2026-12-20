@@ -303,15 +303,8 @@ pub(crate) async fn console_client(
     core: &crate::core::Core,
 ) -> Result<deadpool_postgres::Object, ApiError> {
     match &core.sql_console_pool {
-        Some(pool) => pool
-            .get()
-            .await
-            .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e))),
-        None => core
-            .db()
-            .get()
-            .await
-            .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e))),
+        Some(pool) => pool.get().await.map_err(ApiError::from),
+        None => core.db().get().await.map_err(ApiError::from),
     }
 }
 
@@ -470,11 +463,7 @@ pub async fn crons(
     let core = app.core()?;
     auth.require_superuser()?;
     let role = crate::services::access::role(&core, &auth)?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let mut last = crate::jobs::last_runs(&client, crate::jobs::CRON)
         .await
         .map_err(ApiError::internal)?;

@@ -108,11 +108,7 @@ async fn infer_view(
     if changed {
         check_view_reads(core, &query, errors_prefix, failed).await?;
     }
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     // inspected in a transaction that's rolled back, with collections on the search path
     let tx = client
         .transaction()
@@ -359,11 +355,7 @@ async fn filtered(
         columns.join(", "),
         order.join(", ")
     );
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let ids = client.query_text(&sql, &params).await.map_err(|e| {
         let detail = e
             .as_db_error()

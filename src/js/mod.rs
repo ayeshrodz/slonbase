@@ -1367,12 +1367,7 @@ async fn apply_enrich_state(e: &mut RecordEnrichEvent, state: &Value) -> Result<
     if unhide.is_empty() || id.is_empty() {
         return Ok(());
     }
-    let client = e
-        .core
-        .db()
-        .get()
-        .await
-        .map_err(|err| ApiError::internal(crate::db::describe_pool_error(err)))?;
+    let client = e.core.db().get().await?;
     if let Some(values) = crate::records::store::find_by_id(&client, &e.collection, id)
         .await
         .map_err(|err| ApiError::internal(err.into()))?
@@ -1536,12 +1531,7 @@ async fn apply_auth_state(e: &mut AuthRequestEvent, state: &Value) -> Result<(),
         }
         return Ok(());
     }
-    let client = e
-        .core
-        .db()
-        .get()
-        .await
-        .map_err(|err| ApiError::internal(crate::db::describe_pool_error(err)))?;
+    let client = e.core.db().get().await?;
     let values = crate::records::store::find_by_id(&client, &e.collection, id)
         .await
         .map_err(|err| ApiError::internal(err.into()))?

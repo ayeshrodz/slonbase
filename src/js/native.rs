@@ -807,11 +807,7 @@ async fn stored_values(
     id: &str,
 ) -> Result<Map<String, Value>, ApiError> {
     let c = core.collection(collection)?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     crate::records::store::find_by_id(&client, &c, id)
         .await
         .map_err(internal)?
@@ -1031,11 +1027,7 @@ async fn db_query(
     mode: &str,
     records: Option<&Collection>,
 ) -> Result<Value, ApiError> {
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let lower = sql.to_ascii_lowercase();
     // statements that can't run in a transaction block keep a session search path, reset
     // before the connection goes back

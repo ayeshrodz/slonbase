@@ -15,6 +15,11 @@ changes, listed in its **Upgrading** section.
   was taken, so a change another instance made in between was overwritten. The change is now
   checked again against what is stored once the lock is held, and refused with a `409` (send it
   again) when the collection was changed or deleted meanwhile.
+- **Deadlocks and serialization failures answer 409 (#436).** When PostgreSQL ended a
+  transaction because of a concurrent one, the API answered 500. It now answers 409 with a
+  message saying the request can be sent again, and logs a warning. A request that finds no
+  free database connection in time answers 503 instead of 500. An automation's step that fails
+  this way is tried again, as it is for a server error.
 - **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
   rolling deploy, an instance that doesn't have a job registered by code (the previous version)
   could take its run and mark it done without running it. From this version on, an instance that

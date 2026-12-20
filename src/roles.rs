@@ -366,11 +366,7 @@ pub async fn me(State(app): State<Arc<App>>, auth: RequestAuth) -> Result<Json<V
 pub async fn list(State(app): State<Arc<App>>, auth: RequestAuth) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     require_role(&core, &auth, Role::Viewer)?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let rows = client
         .query(
             "SELECT id, email, verified, created FROM slonbase._superusers ORDER BY created",
@@ -471,13 +467,11 @@ fn owners_busy() -> ApiError {
 /// waits for another change to the owners at most [`OWNERS_LOCK_WAIT`], then the change is
 /// refused with a conflict.
 pub async fn lock_owners_in(tx: &impl deadpool_postgres::GenericClient) -> Result<(), ApiError> {
-    let db_error = |e: tokio_postgres::Error| ApiError::internal(e.into());
     let wait = async {
         loop {
             let locked: bool = tx
                 .query_one("SELECT pg_try_advisory_xact_lock($1)", &[&OWNERS_LOCK_KEY])
-                .await
-                .map_err(db_error)?
+                .await?
                 .get(0);
             if locked {
                 return Ok(());

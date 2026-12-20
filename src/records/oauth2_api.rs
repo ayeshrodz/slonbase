@@ -21,8 +21,8 @@ use serde_json::{Map, Value, json};
 use super::access::drop_hidden_input;
 use super::api;
 use super::auth_api::{
-    METHOD_OAUTH2, auth_collection, auth_rule_allows, body_str, db_error, find_by_email,
-    new_token_key, pool_error, with_response,
+    METHOD_OAUTH2, auth_collection, auth_rule_allows, body_str, find_by_email, new_token_key,
+    with_response,
 };
 use super::auth_hooks::{self, Ctx};
 use super::files::{RecordBody, Upload};
@@ -132,7 +132,7 @@ pub async fn auth_with_oauth2(
     }
 
     // the linked record, else the signed-in one, else the one with the same email
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let mut found = None;
     let mut linked_to = None;
     if let Some(row) = client
@@ -143,13 +143,10 @@ pub async fn auth_with_oauth2(
             ),
             &[&c.id, &provider.name, &user.id],
         )
-        .await
-        .map_err(db_error)?
+        .await?
     {
         let record_id: String = row.get(0);
-        found = store::find_by_id(&client, &c, &record_id)
-            .await
-            .map_err(db_error)?;
+        found = store::find_by_id(&client, &c, &record_id).await?;
         if found.is_some() {
             linked_to = Some(record_id);
         }
@@ -296,11 +293,7 @@ pub(super) async fn before_verifying(
     keep: Option<(&str, &str)>,
 ) -> Result<Option<String>, ApiError> {
     let unverified = lock_unverified(tx, c, record_id).await?;
-    if !unverified
-        || !remove_links(tx, c, record_id, keep)
-            .await
-            .map_err(db_error)?
-    {
+    if !unverified || !remove_links(tx, c, record_id, keep).await? {
         return Ok(None);
     }
     Ok(Some(rotate_token_key(tx, c, record_id).await?))
@@ -321,8 +314,7 @@ pub(super) async fn rotate_token_key(
         ),
         &[&record_id, &token_key],
     )
-    .await
-    .map_err(db_error)?;
+    .await?;
     Ok(token_key)
 }
 
@@ -341,8 +333,7 @@ pub(super) async fn lock_unverified(
             ),
             &[&record_id],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     Ok(row.is_some())
 }
 
@@ -364,8 +355,7 @@ async fn require_session(
             ),
             &[&record_id],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     if row.map(|r| r.get::<_, String>(0)).as_deref() != Some(session) {
         return Err(ApiError::unauthorized(
             "The request requires valid record authorization token.",
@@ -411,8 +401,7 @@ async fn link(
                         &user.id,
                     ],
                 )
-                .await
-                .map_err(db_error)?;
+                .await?;
                 let owner: Option<String> = tx
                     .query_opt(
                         &format!(
@@ -421,8 +410,7 @@ async fn link(
                         ),
                         &[&c.id, &provider.name, &user.id],
                     )
-                    .await
-                    .map_err(db_error)?
+                    .await?
                     .map(|row| row.get(0));
                 if owner.as_deref() != Some(record_id) {
                     return Err(ApiError::bad_request(format!(
@@ -526,7 +514,7 @@ async fn update_existing(
                                 "The provider's email is already used by another record.",
                             )
                         } else {
-                            db_error(e)
+                            ApiError::from(e)
                         }
                     })?;
                     Ok(unlinked)
@@ -540,8 +528,7 @@ async fn update_existing(
         .await?;
     let client = unit::pooled(core).await?;
     let values = store::find_by_id(&client, c, id)
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(ApiError::not_found)?;
     // the session stands, under the new key if this sign-in made one
     session = session.map(|current| unlinked.unwrap_or(current));
@@ -639,8 +626,7 @@ async fn create(
                             ),
                             &[id],
                         )
-                        .await
-                        .map_err(db_error)?;
+                        .await?;
                         Ok(())
                     })
                 },
@@ -650,8 +636,7 @@ async fn create(
     }
     let client = unit::pooled(core).await?;
     store::find_by_id(&client, c, &id)
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(ApiError::not_found)
 }
 
@@ -811,7 +796,7 @@ pub async fn list_external_auths(
     let core = app.core()?;
     let c = auth_collection(&core, &collection)?;
     owner_or_superuser(&auth, &c, &id)?;
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let rows = client
         .query(
             &format!(
@@ -822,8 +807,7 @@ pub async fn list_external_auths(
             ),
             &[&c.id, &id],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     let items: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -862,7 +846,7 @@ pub async fn unlink_external_auth(
             "Only owners can unlink another superuser's account.",
         ));
     }
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let deleted = client
         .execute(
             &format!(
@@ -871,8 +855,7 @@ pub async fn unlink_external_auth(
             ),
             &[&c.id, &id, &provider],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     if deleted == 0 {
         return Err(ApiError::not_found());
     }
