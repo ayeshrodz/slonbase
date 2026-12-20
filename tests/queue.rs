@@ -525,14 +525,19 @@ async fn a_run_of_a_cron_job_this_instance_lacks_waits_for_one_that_has_it() {
     let client = db(&tdb).await;
     queue_cron_run(&old.core().unwrap(), "newer", 0).await;
     assert!(
-        eventually(async || states(&client).await.iter().any(|s| s.2 >= 1)).await,
-        "the old instance never picked the run up"
+        eventually(async || {
+            states(&client)
+                .await
+                .iter()
+                .any(|s| s.0 == "queued" && s.1.contains("newer") && s.2 >= 1)
+        })
+        .await,
+        "the old instance never left the run for another: {:?}",
+        states(&client).await
     );
     let all = states(&client).await;
     assert_eq!(all.len(), 1);
     assert_ne!(all[0].0, "done", "the run was marked done unrun: {all:?}");
-    assert_ne!(all[0].0, "failed", "{all:?}");
-    assert!(all[0].1.contains("newer"), "{all:?}");
 
     // the new version comes up with the job; the run is given to it, once
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));

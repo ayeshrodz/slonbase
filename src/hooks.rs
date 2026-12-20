@@ -929,7 +929,8 @@ const CRON_MISSING_RETRY: std::time::Duration = std::time::Duration::from_secs(1
 
 /// How many times a run may be tried. A run is tried again while no instance has its function
 /// (during a rolling deploy), until it goes stale and is dropped: 60 tries, 15 seconds apart,
-/// outlast the ten minutes a scheduled run is waited for (see `cron_jobs::stale`). A run that
+/// more than cover the ten minutes a scheduled run is waited for (see `cron_jobs::stale`). A
+/// manual run is never stale, so one of a job nobody has ends failed after the last try. A run that
 /// does fail is not tried again, whatever this says.
 const CRON_MAX_ATTEMPTS: i32 = 60;
 
@@ -955,7 +956,11 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
         else {
             // not marked done: an instance that has the job (a newer version, during a rolling
             // deploy) may take the run. If none does, it goes stale and is dropped above.
-            tracing::info!(job = %job.reference, "this instance has no cron job of this id: left for another");
+            if job.attempt >= job.max_attempts {
+                tracing::warn!(job = %job.reference, tries = job.attempt, "no instance had this cron job's function: the run is given up");
+            } else {
+                tracing::info!(job = %job.reference, "this instance has no cron job of this id: left for another");
+            }
             return Err(crate::services::Failure::transient(format!(
                 "This instance has no cron job {}.",
                 job.reference
