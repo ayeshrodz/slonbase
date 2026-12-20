@@ -165,6 +165,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **History records what made a verification, a password reset, an email change, a provider
+  sign-in or a one-time password sign-in.** These changes to an account were made outside the
+  path every other record write takes, so a change an automation's request made through them
+  carried neither its chain nor who asked for it. They now begin their transaction as other
+  writes do; what they changed, the cached totals and the realtime readers are told as before.
 - **A truncate that hooks see record by record keeps its memory bounded (#354).** The deleted
   records the after-success hooks receive go to a temporary file past 1 MiB, and records no hook
   reads aren't kept. Still one transaction; the hooks get the same records, once, after the

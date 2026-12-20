@@ -2563,3 +2563,201 @@ async fn oauth2_fills_a_mapped_field_configured_in_another_case() {
     assert_eq!(res["record"]["name"], "Bob", "{res}");
     env.finish().await;
 }
+
+/// The origin the last change of a record (an update, or its creation) was marked with.
+async fn origin_of_last_change(env: &Env, id: &str) -> Option<String> {
+    let client = env.tdb.pool().get().await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT origin FROM _slonbase.events WHERE record->>'id' = $1 ORDER BY id DESC LIMIT 1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    row.get(0)
+}
+
+/// Runs `request` as part of the chain of an automation.
+async fn within<T>(chain: &str, request: impl std::future::Future<Output = T>) -> T {
+    slonbase::origin::scope(chain.to_string(), request).await
+}
+
+/// A store with accounts that can sign in, recover a password and change an email, and the
+/// provider that signs them in.
+async fn marked_users() -> Option<(Env, Provider)> {
+    let env = Env::new().await?;
+    let provider = recoverable_users(&env).await;
+    Some((env, provider))
+}
+
+async fn signed_up(env: &Env, email: &str) -> String {
+    env.signup(email, "password-123").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn assert_marked(env: &Env, id: &str, chain: &str) {
+    assert_eq!(origin_of_last_change(env, id).await.as_deref(), Some(chain));
+}
+
+#[tokio::test]
+async fn a_verification_marks_the_chain_it_runs_in() {
+    let Some((env, _)) = marked_users().await else {
+        return;
+    };
+    let id = signed_up(&env, "verify@example.com").await;
+    let email = json!({ "email": "verify@example.com" });
+    let token = mailed_token(&env, None, "verification", email, "verify@example.com").await;
+    let confirmed = confirm(&env, "verification", json!({ "token": token }));
+    within("user:verification", confirmed).await;
+    assert_marked(&env, &id, "user:verification").await;
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_password_reset_marks_the_chain_it_runs_in() {
+    let Some((env, _)) = marked_users().await else {
+        return;
+    };
+    let id = signed_up(&env, "reset@example.com").await;
+    let email = json!({ "email": "reset@example.com" });
+    let token = mailed_token(&env, None, "password-reset", email, "reset@example.com").await;
+    let body =
+        json!({ "token": token, "password": "another-123", "passwordConfirm": "another-123" });
+    within("user:reset", confirm(&env, "password-reset", body)).await;
+    assert_marked(&env, &id, "user:reset").await;
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn an_email_change_marks_the_chain_it_runs_in() {
+    let Some((env, _)) = marked_users().await else {
+        return;
+    };
+    let id = signed_up(&env, "change@example.com").await;
+    let login = json!({ "identity": "change@example.com", "password": "password-123" });
+    let (_, res) = env.login(login).await;
+    let session = res["token"].as_str().unwrap().to_string();
+    let new_email = json!({ "newEmail": "changed@example.com" });
+    let token = mailed_token(
+        &env,
+        Some(&session),
+        "email-change",
+        new_email,
+        "changed@example.com",
+    )
+    .await;
+    let body = json!({ "token": token, "password": "password-123" });
+    within("user:email", confirm(&env, "email-change", body)).await;
+    assert_marked(&env, &id, "user:email").await;
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_one_time_password_sign_in_marks_the_chain_it_runs_in() {
+    let Some((env, _)) = marked_users().await else {
+        return;
+    };
+    let id = signed_up(&env, "otp@example.com").await;
+    let (otp_id, code) = request_otp(&env, "otp@example.com").await;
+    let body = json!({ "otpId": otp_id, "password": code });
+    let uri = "/api/collections/users/auth-with-otp";
+    let (status, res) = within("user:otp", env.call(None, "POST", uri, Some(body))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_marked(&env, &id, "user:otp").await;
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_provider_sign_in_marks_the_chain_it_runs_in() {
+    let Some((env, provider)) = marked_users().await else {
+        return;
+    };
+    // (it verifies a record that was made unverified...)
+    let id = signed_up(&env, "oauth@example.com").await;
+    provider.set_user(
+        "oauth",
+        json!({ "sub": "p-oauth", "email": "oauth@example.com", "email_verified": true }),
+    );
+    let (status, res) = within("user:oauth", oauth2(&env, None, "oauth", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["id"], id.as_str(), "{res}");
+    assert_marked(&env, &id, "user:oauth").await;
+
+    // ...and one that makes the record, whose verification follows its creation
+    provider.set_user(
+        "fresh",
+        json!({ "sub": "p-fresh", "email": "fresh@example.com", "email_verified": true }),
+    );
+    let (status, res) = within("user:fresh", oauth2(&env, None, "fresh", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let id = res["record"]["id"].as_str().unwrap().to_string();
+    assert_marked(&env, &id, "user:fresh").await;
+    env.finish().await;
+}
+
+/// Outside a chain these flows leave their changes unmarked, as they were.
+#[tokio::test]
+async fn account_flows_outside_a_chain_leave_no_mark() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    recoverable_users(&env).await;
+    let id = env.signup("plain@example.com", "password-123").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let token = mailed_token(
+        &env,
+        None,
+        "verification",
+        json!({ "email": "plain@example.com" }),
+        "plain@example.com",
+    )
+    .await;
+    confirm(&env, "verification", json!({ "token": token })).await;
+    assert_eq!(origin_of_last_change(&env, &id).await, None);
+    env.finish().await;
+}
+
+/// The history of the collection keeps who asked for what a provider sign-in changed.
+#[tokio::test]
+async fn a_provider_sign_in_keeps_who_asked_in_the_history() {
+    let Some((env, provider)) = marked_users().await else {
+        return;
+    };
+    let admin = env.admin.clone();
+    env.ok(
+        Some(&admin),
+        "PATCH",
+        "/api/collections/users",
+        Some(json!({ "history": {} })),
+    )
+    .await;
+    let id = signed_up(&env, "actor@example.com").await;
+    let login = json!({ "identity": "actor@example.com", "password": "password-123" });
+    let (_, res) = env.login(login).await;
+    let session = res["token"].as_str().unwrap().to_string();
+    provider.set_user(
+        "actor",
+        json!({ "sub": "p-actor", "email": "actor@example.com", "email_verified": true }),
+    );
+    let (status, res) = oauth2(&env, Some(&session), "actor", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let client = env.tdb.pool().get().await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT actor::text FROM _slonbase.history WHERE record_id = $1 AND action = 'update' \
+             ORDER BY id DESC LIMIT 1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let actor: Value = serde_json::from_str(&row.get::<_, String>(0)).unwrap();
+    assert_eq!(actor["type"], "record", "{actor}");
+    assert_eq!(actor["id"], id.as_str(), "{actor}");
+    drop(client);
+    env.finish().await;
+}

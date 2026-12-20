@@ -15,8 +15,9 @@ use super::auth_api::{
     find_by_email, pool_error, replace_password, unknown_password, with_response,
 };
 use super::auth_hooks::{self, Ctx};
-use super::oauth2_api::{before_verifying, links_removed, lock_unverified, rotate_token_key};
+use super::oauth2_api::{account_written, before_verifying, lock_unverified, rotate_token_key};
 use super::store;
+use super::unit::RecordWrite;
 use super::values;
 use crate::app::App;
 use crate::auth::AuthRecord;
@@ -326,13 +327,13 @@ async fn passed_password(
 /// Uses up the event's OTP, and marks the record verified when the password was sent to
 /// its email (receiving it proves the address). Returns the record.
 async fn use_otp(
-    core: &Core,
+    core: &Arc<Core>,
     mut record: AuthRecord,
     otp: Value,
     mfa_id: &str,
 ) -> Result<AuthRecord, ApiError> {
     let invalid = || ApiError::bad_request("Invalid or expired OTP.");
-    let mut client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await.map_err(pool_error)?;
     // single use, also when two requests race
     if client
         .execute(
@@ -364,45 +365,59 @@ async fn use_otp(
         } else {
             Some(unknown_password(&record.collection).await?)
         };
-        let tx = client.transaction().await.map_err(db_error)?;
-        // (verified meanwhile: whoever did that has set the account straight)
-        if !lock_unverified(&tx, &record.collection, record.id()).await? {
+        // (the connection goes back before the write takes its own)
+        drop(client);
+        let c = &record.collection;
+        let id = record.id();
+        let written = RecordWrite::without_failure_report(core)
+            .run_then(
+                move |tx, _, _| {
+                    Box::pin(async move {
+                        // (verified meanwhile: whoever did that has set the account straight)
+                        if !lock_unverified(tx, c, id).await? {
+                            return Ok(None);
+                        }
+                        let unlinked = before_verifying(tx, c, id, None).await?;
+                        let replaced = match &unknown {
+                            None => None,
+                            Some(hash) => replace_password(tx, c, id, hash).await?,
+                        };
+                        // neither may a session from before, password replaced or not
+                        let token_key = match replaced {
+                            None if !c.is_superusers() => Some(rotate_token_key(tx, c, id).await?),
+                            replaced => replaced.or(unlinked.clone()),
+                        };
+                        tx.execute(
+                            &format!(
+                                "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
+                                table_ref(&c.name),
+                                quote_ident(FIELD_VERIFIED),
+                                super::auth_api::touch(c, &[(FIELD_VERIFIED, "TRUE")])
+                            ),
+                            &[&id],
+                        )
+                        .await
+                        .map_err(db_error)?;
+                        Ok(Some((unlinked, token_key)))
+                    })
+                },
+                |written, ledger| {
+                    if let Some((unlinked, _)) = &written {
+                        account_written(ledger, c, unlinked.is_some());
+                    }
+                    written
+                },
+            )
+            .await?;
+        let Some((_, token_key)) = written else {
             return Ok(record);
-        }
-        let unlinked = before_verifying(&tx, &record.collection, record.id(), None).await?;
-        let replaced = match &unknown {
-            None => None,
-            Some(hash) => replace_password(&tx, &record.collection, record.id(), hash).await?,
         };
-        // neither may a session from before, password replaced or not
-        let token_key = match replaced {
-            None if !record.collection.is_superusers() => {
-                Some(rotate_token_key(&tx, &record.collection, record.id()).await?)
-            }
-            replaced => replaced.or(unlinked.clone()),
-        };
-        tx.execute(
-            &format!(
-                "UPDATE {} SET {} = TRUE{} WHERE id = $1::text",
-                table_ref(&record.collection.name),
-                quote_ident(FIELD_VERIFIED),
-                super::auth_api::touch(&record.collection, &[(FIELD_VERIFIED, "TRUE")])
-            ),
-            &[&record.id()],
-        )
-        .await
-        .map_err(db_error)?;
-        tx.commit().await.map_err(db_error)?;
-        if unlinked.is_some() {
-            links_removed(core);
-        }
         if let Some(token_key) = token_key {
             // the token this sign-in answers with is made with the new key
             record
                 .values
                 .insert(FIELD_TOKEN_KEY.into(), Value::String(token_key));
         }
-        crate::realtime::written_to(core, [record.collection.id.as_str()]);
         record
             .values
             .insert(FIELD_VERIFIED.into(), Value::Bool(true));
