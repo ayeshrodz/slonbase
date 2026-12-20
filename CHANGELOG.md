@@ -10,9 +10,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- A scheduled run of a cron job registered by code, picked up by an instance that doesn't have
-  the job yet (during a rolling deploy), is no longer marked done without running: it goes back
-  to the queue for an instance that has it, and is dropped once it is too old. (#434)
+- **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
+  rolling deploy, an instance still on the old version could take the run of a job registered by
+  code that only the new version has, and mark it done without running it. The run now goes back
+  to the queue for an instance that has the job, and is dropped, with a warning, once it is too
+  old.
 
 ## [2.8.0] - 2026-12-20
 
