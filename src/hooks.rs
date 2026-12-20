@@ -917,25 +917,27 @@ pub(crate) async fn enqueue_cron(
             reference: id,
             payload: serde_json::json!({ "trigger": trigger, "minute": minute }),
             dedupe,
-            max_attempts: 1,
+            max_attempts: CRON_MAX_ATTEMPTS,
         },
     )
     .await
 }
 
+/// How long a run waits before it is offered again when this instance has no function for its
+/// job: another instance, one that is already on the newer version, may have it.
+const CRON_MISSING_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How many times a run may be tried. A run is tried again while no instance has its function
+/// (during a rolling deploy), until it goes stale and is dropped: 60 tries, 15 seconds apart,
+/// more than cover the ten minutes a scheduled run is waited for (see `cron_jobs::stale`). A
+/// manual run is never stale, so one of a job nobody has ends failed after the last try. A run that
+/// does fail is not tried again, whatever this says.
+const CRON_MAX_ATTEMPTS: i32 = 60;
+
 /// Tells the queue what runs a cron job registered by code: the function registered under the
 /// job's id on the instance whose worker picks it up.
 pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
     handlers.register(CRON_QUEUE_KIND, |core, job| async move {
-        let Some(run) = core
-            .hooks
-            .crons
-            .iter()
-            .find(|j| j.id == job.reference)
-            .map(|j| j.run.clone())
-        else {
-            return Ok(());
-        };
         let trigger = match job.payload["trigger"] == "manual" {
             true => "manual",
             false => "schedule",
@@ -945,6 +947,26 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
             tracing::warn!(job = %job.reference, scheduled_for, "a cron job's run waited too long: dropped");
             return Ok(());
         }
+        let Some(run) = core
+            .hooks
+            .crons
+            .iter()
+            .find(|j| j.id == job.reference)
+            .map(|j| j.run.clone())
+        else {
+            // not marked done: an instance that has the job (a newer version, during a rolling
+            // deploy) may take the run. If none does, it goes stale and is dropped above.
+            if job.attempt >= job.max_attempts {
+                tracing::warn!(job = %job.reference, tries = job.attempt, "no instance had this cron job's function: the run is given up");
+            } else {
+                tracing::info!(job = %job.reference, "this instance has no cron job of this id: left for another");
+            }
+            return Err(crate::services::Failure::transient(format!(
+                "This instance has no cron job {}.",
+                job.reference
+            ))
+            .after(CRON_MISSING_RETRY));
+        };
         run_cron_recorded(core, job.reference, job.id, run, trigger)
             .await
             .map_err(crate::services::Failure::permanent)
