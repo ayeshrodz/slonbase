@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -127,6 +127,10 @@ pub struct Queue {
     /// The jobs this instance is running now: their leases are renewed, and they are never
     /// taken a second time here, whatever their lease says.
     running: Mutex<HashMap<i64, Held>>,
+    /// Set when the instance stops: the workers take no further job.
+    stopping: AtomicBool,
+    /// How many workers are between asking for a job and holding it.
+    claiming: AtomicUsize,
 }
 
 impl Queue {
@@ -135,6 +139,8 @@ impl Queue {
             handlers,
             wake: Default::default(),
             running: Default::default(),
+            stopping: AtomicBool::new(false),
+            claiming: AtomicUsize::new(0),
         }
     }
 
@@ -221,9 +227,21 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
         tokio::pin!(woken);
         woken.as_mut().enable();
         let Some(strong) = core.upgrade() else { return };
+        if strong.queue.stopping.load(Ordering::SeqCst) {
+            return;
+        }
         // the reserved connections are the workers' from now until this worker sleeps
         let working = strong.db().working();
-        let wait = match claim(&strong, &instance).await {
+        // (counted from before the claim to after the job is held, so a stop that looks
+        // between the two doesn't miss it)
+        strong.queue.claiming.fetch_add(1, Ordering::SeqCst);
+        let claimed = if strong.queue.stopping.load(Ordering::SeqCst) {
+            Ok(None)
+        } else {
+            claim(&strong, &instance).await
+        };
+        strong.queue.claiming.fetch_sub(1, Ordering::SeqCst);
+        let wait = match claimed {
             Ok(Some(job)) => {
                 run(&strong, job, &instance).await;
                 continue;
@@ -240,6 +258,43 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
             _ = &mut woken => {}
             _ = tokio::time::sleep(wait) => {}
         }
+    }
+}
+
+/// Stops the queue of `core`: its workers take no further job, and the jobs running now are
+/// waited for, for at most `grace`. Returns whether they all ended. A job still running at the
+/// limit is left as it is: its lease runs out once this instance is gone, and an instance
+/// that is left takes the job over (as many times as it has attempts left).
+pub async fn drain(core: &Core, grace: Duration) -> bool {
+    let queue = &core.queue;
+    queue.stopping.store(true, Ordering::SeqCst);
+    let started = tokio::time::Instant::now();
+    let mut told = None;
+    loop {
+        let jobs = queue.running();
+        // (a backup or a restore runs in the request that made it, not as a job)
+        let backup = core.backup_lock.try_lock().is_err();
+        if jobs.is_empty() && !backup && queue.claiming.load(Ordering::SeqCst) == 0 {
+            return true;
+        }
+        if started.elapsed() >= grace {
+            tracing::warn!(
+                jobs = ?jobs,
+                backup,
+                "stopping with work still running: a job left running is taken over by another instance when its lease runs out"
+            );
+            return false;
+        }
+        if told != Some((jobs.len(), backup)) {
+            told = Some((jobs.len(), backup));
+            tracing::info!(
+                jobs = jobs.len(),
+                backup,
+                grace = ?grace,
+                "stopping: waiting for running jobs to finish"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 

@@ -1356,6 +1356,9 @@ async fn serve(
     }
 
     let restarting = restart.load(std::sync::atomic::Ordering::SeqCst);
+    // what the jobs and a restore are in the middle of is finished first, here and in the
+    // projects: ending the process in the middle of them leaves half of the work done
+    drain_jobs(&terminating).await;
     if let Ok(core) = terminating.core() {
         crate::hooks::terminate(&core, restarting).await;
     }
@@ -1366,6 +1369,34 @@ async fn serve(
         return restart_process();
     }
     Ok(())
+}
+
+/// How long a stop or restart waits for the running jobs, and a backup or restore, to finish
+/// (after the requests, which have [`SHUTDOWN_GRACE`]). It is longer than what `docker stop`
+/// allows by default (10 seconds), because a restore is cut off mid-way otherwise: raise the
+/// orchestrator's own limit (`stop_grace_period`, `terminationGracePeriodSeconds`) to match.
+/// Work that outlasts it is left to the instances that remain, see [`crate::queue::drain`].
+const JOBS_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Stops the job queues of the main installation and of its projects, and waits for the work
+/// that runs, for at most [`JOBS_GRACE`] in all.
+async fn drain_jobs(app: &std::sync::Arc<crate::app::App>) {
+    let mut cores = Vec::new();
+    if let Ok(core) = app.core() {
+        cores.push(core);
+    }
+    cores.extend(
+        app.projects()
+            .list()
+            .iter()
+            .filter_map(|project| project.app.core().ok()),
+    );
+    futures_util::future::join_all(
+        cores
+            .iter()
+            .map(|core| crate::queue::drain(core, JOBS_GRACE)),
+    )
+    .await;
 }
 
 /// How long a stop or restart waits for open requests.
