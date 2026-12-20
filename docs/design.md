@@ -562,6 +562,11 @@ between text formats, so a text file named `x.png` is rejected by an `image/png`
 - New files are written before the database transaction, and removed again if it fails.
 - Files replaced or removed by an update are deleted only after commit, with their thumbnails.
 - Deleting a record deletes the files of every deleted record, cascades included.
+- The files a write is to remove after its commit are recorded in the write's own transaction
+  (`_slonbase.file_removals`) and its rows deleted once they are removed. A write that is stopped
+  in between (the client left, a timeout, the process died) leaves its rows, and the cleanup that
+  runs every minute removes the files of those a minute old (keeping the files of a record that
+  exists again with the id), so nothing is left unreferenced in storage.
 - Deleting a collection deletes its files.
 
 **Serving** (`/api/files/...`):

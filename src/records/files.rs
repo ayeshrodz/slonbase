@@ -788,8 +788,15 @@ pub async fn discard(core: &Core, files: &[NewFile]) {
     }
 }
 
-/// Deletes the files removed from a record, after it's saved.
-pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, names: &[String]) {
+/// Deletes the files removed from a record, after it's saved. False when one could not be
+/// deleted (the ones that are already gone are).
+pub async fn remove_replaced(
+    core: &Core,
+    collection_id: &str,
+    record_id: &str,
+    names: &[String],
+) -> bool {
+    let mut done = true;
     for name in names {
         let results = [
             core.storage()
@@ -802,9 +809,148 @@ pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, 
         for result in results {
             if let Err(err) = result {
                 tracing::warn!(error = %format!("{err:#}"), "failed to delete a replaced file");
+                done = false;
             }
         }
     }
+    done
+}
+
+/// How many rows a statement of [`note_removals`] takes.
+const REMOVALS_PER_STATEMENT: usize = 10_000;
+/// How long a recorded removal is left to the write that recorded it before the cleanup takes
+/// it up.
+const REMOVAL_GRACE: &str = "1 minute";
+/// How many recorded removals the cleanup reads at a time, and how many it runs at once.
+const REMOVALS_PER_READ: i64 = 500;
+const REMOVALS_AT_ONCE: usize = 4;
+
+/// Records in `tx`, the transaction of the write, the files to remove once it commits: for each
+/// `(collection id, record id, name)` the file, or with no name the folder of the record.
+/// `batch` names the write (see [`forget_removals`]).
+pub(crate) async fn note_removals(
+    tx: &impl deadpool_postgres::GenericClient,
+    batch: &str,
+    removals: &[(&str, &str, Option<&str>)],
+) -> Result<(), tokio_postgres::Error> {
+    for chunk in removals.chunks(REMOVALS_PER_STATEMENT) {
+        let collections: Vec<&str> = chunk.iter().map(|r| r.0).collect();
+        let records: Vec<&str> = chunk.iter().map(|r| r.1).collect();
+        let names: Vec<Option<&str>> = chunk.iter().map(|r| r.2).collect();
+        tx.execute(
+            "INSERT INTO _slonbase.file_removals (batch, collection_id, record_id, name)
+             SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[])",
+            &[&batch, &collections, &records, &names],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Deletes the rows of the writes `batches`, whose files are removed (a row left is taken up
+/// by [`remove_pending`]).
+pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
+    if batches.is_empty() {
+        return;
+    }
+    let result = async {
+        let client = core.db().get().await.map_err(describe_pool_error)?;
+        client
+            .execute(
+                "DELETE FROM _slonbase.file_removals WHERE batch = ANY($1)",
+                &[&batches],
+            )
+            .await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+    }
+}
+
+/// Removes the files recorded by writes that did not get to remove them themselves (they were
+/// stopped after their commit, or the storage failed): the rows a minute old, so that a write
+/// that is removing its files is not raced. A row goes once its files are removed; one that
+/// fails stays for the next run. The files of a deleted record that exists again are kept, as
+/// when the write removes them. No connection is held while the storage is waited for, but by
+/// the removal of a record's folder, which reads the record under its lock.
+pub async fn remove_pending(core: &Core) {
+    let mut after = 0_i64;
+    loop {
+        let rows = match pending_removals(core, after).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::debug!(error = %format!("{err:#}"), "failed to read the recorded file removals");
+                return;
+            }
+        };
+        let Some(last) = rows.last() else { return };
+        after = last.0;
+        let more = rows.len() as i64 == REMOVALS_PER_READ;
+        let done: Vec<i64> = futures_util::stream::iter(rows)
+            .map(|(id, collection_id, record_id, name)| async move {
+                let removed = match name {
+                    Some(name) => {
+                        remove_replaced(core, &collection_id, &record_id, &[name]).await
+                    }
+                    None => remove_deleted_one(core, &collection_id, &record_id)
+                        .await
+                        .map_err(|err| {
+                            tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+                        })
+                        .is_ok(),
+                };
+                removed.then_some(id)
+            })
+            .buffer_unordered(REMOVALS_AT_ONCE)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        if !done.is_empty() {
+            let result = async {
+                let client = core.db().get().await.map_err(describe_pool_error)?;
+                client
+                    .execute(
+                        "DELETE FROM _slonbase.file_removals WHERE id = ANY($1)",
+                        &[&done],
+                    )
+                    .await?;
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(err) = result {
+                tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+                return;
+            }
+        }
+        if !more {
+            return;
+        }
+    }
+}
+
+/// The recorded removals after row `after` that have waited out their write: (row, collection
+/// id, record id, file name or none for the record's folder).
+async fn pending_removals(
+    core: &Core,
+    after: i64,
+) -> anyhow::Result<Vec<(i64, String, String, Option<String>)>> {
+    let client = core.db().get().await.map_err(describe_pool_error)?;
+    let rows = client
+        .query(
+            &format!(
+                "SELECT id, collection_id, record_id, name FROM _slonbase.file_removals
+                 WHERE id > $1 AND created < now() - interval '{REMOVAL_GRACE}'
+                 ORDER BY id LIMIT $2"
+            ),
+            &[&after, &REMOVALS_PER_READ],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect())
 }
 
 /// Takes, until `tx` ends, the lock of a record's files: a write takes it before it stores
@@ -829,11 +975,13 @@ pub(crate) async fn lock_record_files(
 /// that is there now names (made again with the same id, or put back by SQL). What can't be
 /// told is left: a collection the installed ones don't have yet, or a read that failed, removes
 /// nothing. Each record is read and cleared under its lock (see [`lock_record_files`]): a write
-/// that stores a file for it meanwhile is waited for, and its file kept.
+/// that stores a file for it meanwhile is waited for, and its file kept. False when the files of
+/// a record could not be removed.
 pub(crate) async fn remove_deleted<'a>(
     core: &Core,
     records: impl IntoIterator<Item = &'a (String, String)>,
-) {
+) -> bool {
+    let mut done = true;
     let mut seen = HashSet::new();
     for (collection_id, record_id) in records {
         if !seen.insert((collection_id, record_id)) {
@@ -841,8 +989,10 @@ pub(crate) async fn remove_deleted<'a>(
         }
         if let Err(err) = remove_deleted_one(core, collection_id, record_id).await {
             tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+            done = false;
         }
     }
+    done
 }
 
 async fn remove_deleted_one(

@@ -754,11 +754,19 @@ pub async fn truncate(
     unit::RecordWrite::without_failure_report(core)
         .unbounded()
         .run_then(
-            move |tx, _, _| Box::pin(truncate_in(core, registry, tx, c)),
-            |(records, changes), ledger| {
-                ledger.deleted_records(records);
-                changes.report(ledger);
+            move |tx, ledger, _| {
+                Box::pin(async move {
+                    let (records, changes) = truncate_in(core, registry, tx, c).await?;
+                    // (recorded in the transaction, for the files to be removed even if the
+                    // request is stopped after the commit)
+                    ledger
+                        .deleted_records(tx, records)
+                        .await
+                        .map_err(db_error)?;
+                    Ok(changes)
+                })
             },
+            |changes, ledger| changes.report(ledger),
         )
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())

@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Files of a stopped write are no longer left in storage (#432).** The files a delete, an update
+  or a truncate removes are recorded in the write's own transaction, and removed by the cleanup
+  if the request was cut short after its commit (the client left, a timeout, a shutdown).
+
 ## [2.8.0] - 2026-12-20
 
 **Places, vectors, time series and record history.** New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.
