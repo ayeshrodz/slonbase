@@ -386,6 +386,7 @@ declare const $http: {
 };
 
 declare const $os: {
+  /** Any environment variable of the server process, including the database URL: hook code is as trusted as the process. */
   getenv(name: string): string;
   /** The bytes of a file inside `hooks.files_dir` (read only; off unless that is set). */
   readFile(path: string): number[];
