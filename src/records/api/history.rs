@@ -76,8 +76,9 @@ pub async fn history(
         email_shown = email_shown || row.get::<_, Option<bool>>(0).unwrap_or(false);
     }
 
-    let (page, per_page) = paging(&query);
-    let offset = (page - 1).saturating_mul(per_page);
+    let paging = Paging::from_query(&query, DEFAULT_PER_PAGE, MAX_PER_PAGE);
+    let Paging { page, per_page } = paging;
+    let offset = paging.offset();
     // an id can be reused: what it was before its latest delete, or before history was last
     // turned on (a delete while it was off left no entry), is for superusers, and so is what
     // came before its latest create (a removal in SQL that left no entry, such as a TRUNCATE).

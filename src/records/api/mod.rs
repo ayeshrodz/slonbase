@@ -41,6 +41,7 @@ use crate::error::ApiError;
 use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 use crate::hooks::{Change, RecordRequestEvent, RecordsListEvent};
 use crate::ledger::Ledger;
+use crate::paging::Paging;
 use crate::realtime::Action;
 use crate::validation::Errors;
 
@@ -58,23 +59,11 @@ use hooks::*;
 pub use read::*;
 pub(crate) use write::*;
 
+/// Records lists, history and aggregates share these (the logs and collections lists have
+/// their own, from before they were shared).
 const DEFAULT_PER_PAGE: i64 = 30;
 const MAX_PER_PAGE: i64 = 1000;
 const MAX_CASCADE_DEPTH: usize = 32;
-
-/// A list's `page` and `perPage` (from 1, at most [`MAX_PER_PAGE`]).
-fn paging(query: &HashMap<String, String>) -> (i64, i64) {
-    let number = |name: &str| {
-        query
-            .get(name)
-            .and_then(|p| p.parse::<i64>().ok())
-            .filter(|p| *p >= 1)
-    };
-    let per_page = number("perPage")
-        .unwrap_or(DEFAULT_PER_PAGE)
-        .min(MAX_PER_PAGE);
-    (number("page").unwrap_or(1), per_page)
-}
 
 pub(crate) fn find_collection(
     registry: &Registry,
@@ -136,8 +125,7 @@ fn bad_filter(e: impl std::fmt::Display) -> ApiError {
 
 /// The rows of a collection a caller may list, and the page of them asked for.
 struct Listing {
-    page: i64,
-    per_page: i64,
+    paging: Paging,
     params: Params,
     /// The list rule and the `filter`, over the collection's rows as [`ALIAS`].
     where_sql: String,
@@ -153,7 +141,7 @@ fn listing(
     auth: &RequestAuth,
     request: &RequestInfo,
 ) -> Result<Listing, ApiError> {
-    let (page, per_page) = paging(query);
+    let paging = Paging::from_query(query, DEFAULT_PER_PAGE, MAX_PER_PAGE);
     let mut params = Params::default();
     let mut conditions = Vec::new();
     if let Some(rule) = rule_sql(c, RuleAction::List, auth, request, &mut params)? {
@@ -180,8 +168,7 @@ fn listing(
         conditions.join(" AND ")
     };
     Ok(Listing {
-        page,
-        per_page,
+        paging,
         params,
         where_sql,
         filter,

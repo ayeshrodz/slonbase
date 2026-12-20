@@ -65,6 +65,7 @@ pub mod migrations;
 pub mod nest;
 pub mod oauth2;
 pub mod origin;
+pub(crate) mod paging;
 pub mod passwords;
 pub mod picker;
 pub mod policy;
