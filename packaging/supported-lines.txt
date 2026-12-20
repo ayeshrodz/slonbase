@@ -6,4 +6,4 @@
 #
 # Keep it in step with the table in SECURITY.md (CI checks that every line listed here is
 # marked supported there). The newest release is always kept, even before its line is added.
-2.7  -
+2.8  -

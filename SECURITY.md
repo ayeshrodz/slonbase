@@ -12,8 +12,8 @@ releases. Upgrade to the newest release before reporting, if you can.
 
 | Version | Supported |
 |---|---|
-| 2.7.x | ✅ |
-| 2.6.x and older | ❌ |
+| 2.8.x | ✅ |
+| 2.7.x and older | ❌ |
 
 2.6 ended on December 15, 2026, when this policy replaced the one that supported each minor for
 three months after the next; 2.5 and 2.4 had ended on December 12, 2026. The fixes of
