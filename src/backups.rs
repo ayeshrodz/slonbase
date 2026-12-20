@@ -290,6 +290,8 @@ async fn abandoned(folder: &Path) -> bool {
 /// Removes the [`leftovers`]. Only with the backup lock held: it keeps off the folders a
 /// backup or restore is using, here or on another instance that shares the directory.
 async fn remove_leftovers(core: &Core) {
+    // (before the staged files of a restore that committed are taken for leftovers)
+    recover_swap(core).await;
     for path in leftovers(core).await {
         match tokio::fs::remove_dir_all(&path).await {
             Ok(()) => tracing::info!(
@@ -308,7 +310,10 @@ async fn remove_leftovers(core: &Core) {
 /// [`remove_leftovers`] when the server starts. The lock is only taken when there is something
 /// to remove; while a backup or restore holds it, that one removes them.
 pub(crate) async fn remove_leftovers_at_start(core: &Core) {
-    if leftovers(core).await.is_empty() {
+    let interrupted = tokio::fs::try_exists(pending_marker(core.local_storage_path()))
+        .await
+        .unwrap_or(false);
+    if !interrupted && leftovers(core).await.is_empty() {
         return;
     }
     match lock(core).await {
@@ -917,9 +922,20 @@ async fn restore_locked(
     } else {
         None
     };
-    if let Err(err) = restore_database(core, &manifest, &tmp.0).await {
+    // written before the database is restored, and claimed by it in its transaction: the next
+    // start finishes the swap if the process stops after the commit (see [`recover_swap`])
+    let pending = match &staged {
+        Some(staged) => Some(
+            write_pending(core, staged)
+                .await
+                .map_err(BackupError::Other)?,
+        ),
+        None => None,
+    };
+    if let Err(err) = restore_database(core, &manifest, &tmp.0, pending.as_deref()).await {
         if let Some(staged) = &staged {
             let _ = tokio::fs::remove_dir_all(staged).await;
+            let _ = tokio::fs::remove_file(pending_marker(core.local_storage_path())).await;
         }
         return Err(match err.downcast::<Unreadable>() {
             Ok(Unreadable(message)) => BackupError::Invalid(message),
@@ -929,10 +945,21 @@ async fn restore_locked(
             },
         });
     }
+    if core
+        .restore_stops_before_swap
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(BackupError::Other(anyhow::anyhow!(
+            "the restore was stopped before its files were swapped in"
+        )));
+    }
     if let Some(staged) = staged {
+        // (a failure leaves the staged files and the marker: the swap is tried again by the
+        // next backup or restore, or at the next start)
         swap_in_local_files(core, &staged)
             .await
             .map_err(BackupError::Other)?;
+        finish_pending(core).await;
     }
     // collections created after the backup's version (e.g. new system collections)
     crate::collections::system::ensure_with(&core.pool, core.secrets_key()).await?;
@@ -967,7 +994,12 @@ fn dependent_object(err: &anyhow::Error) -> Option<String> {
 #[error("{0}")]
 struct Unreadable(String);
 
-async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Result<()> {
+async fn restore_database(
+    core: &Core,
+    manifest: &Manifest,
+    dir: &Path,
+    pending: Option<&str>,
+) -> Result<()> {
     let _guard = core
         .schema_lock
         .exclusive()
@@ -1139,6 +1171,15 @@ async fn restore_database(core: &Core, manifest: &Manifest, dir: &Path) -> Resul
     }
     // views once the rows are back: a materialized view runs its query when it is made
     create_views(&tx, views).await?;
+    // what makes the restore's files due: committed with the rest, or not at all
+    if let Some(id) = pending {
+        tx.execute(
+            "INSERT INTO _slonbase.params (key, value) VALUES ($1, to_jsonb($2::text))
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            &[&PENDING_PARAM, &id],
+        )
+        .await?;
+    }
     // other instances reload when this commits
     crate::cluster::send(&tx, &crate::cluster::Message::Restored).await?;
     tx.commit().await?;
@@ -1344,6 +1385,118 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The `_slonbase.params` key a restore's transaction sets to its id, when it has files to swap in.
+const PENDING_PARAM: &str = "restore_files_pending";
+
+/// What a restore leaves beside the storage directory before its database part, to be read
+/// when the files still have to be swapped in.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Pending {
+    /// Told to the restore's transaction, which stores it with the restored data.
+    id: String,
+    /// The folder with the restored files, beside the storage directory.
+    staged: String,
+}
+
+/// The file that tells of files to swap in (beside the storage directory, so on the same
+/// file system as what it names).
+fn pending_marker(target: &Path) -> PathBuf {
+    let name = target.file_name().and_then(|n| n.to_str());
+    target.with_file_name(format!(".{}-restore-pending", name.unwrap_or("storage")))
+}
+
+/// Writes the marker for the files `staged` and returns the id it holds.
+async fn write_pending(core: &Core, staged: &Path) -> Result<String> {
+    let marker = pending_marker(core.local_storage_path());
+    let pending = Pending {
+        id: crate::ids::random_id(16),
+        staged: staged
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("the staged files have no name")?
+            .to_string(),
+    };
+    let written = marker.with_extension("tmp");
+    tokio::fs::write(&written, serde_json::to_vec(&pending)?).await?;
+    tokio::fs::rename(&written, &marker)
+        .await
+        .context("failed to write the restore's marker")?;
+    Ok(pending.id)
+}
+
+/// A restore's files are in place: its marker and its mark in the database go.
+async fn finish_pending(core: &Core) {
+    let _ = tokio::fs::remove_file(pending_marker(core.local_storage_path())).await;
+    match core.db().get().await {
+        Ok(client) => {
+            let _ = client
+                .execute(
+                    "DELETE FROM _slonbase.params WHERE key = $1",
+                    &[&PENDING_PARAM],
+                )
+                .await;
+        }
+        Err(err) => tracing::debug!(error = %err, "failed to clear the restore's mark"),
+    }
+}
+
+/// Finishes a restore that stopped between the commit of its database part and the swap of its
+/// files (the process ended, or the swap failed): the database holds the restored data and the
+/// storage directory the old files. Only with the backup lock held, so no restore is under way.
+/// A marker the database doesn't know (the restore never committed) is removed with its files.
+async fn recover_swap(core: &Core) {
+    let target = core.local_storage_path();
+    let marker = pending_marker(target);
+    let Ok(bytes) = tokio::fs::read(&marker).await else {
+        return;
+    };
+    let Ok(pending) = serde_json::from_slice::<Pending>(&bytes) else {
+        tracing::warn!(path = %marker.display(), "removed an unreadable restore marker");
+        let _ = tokio::fs::remove_file(&marker).await;
+        return;
+    };
+    let committed = async {
+        let client = core
+            .db()
+            .get()
+            .await
+            .map_err(crate::db::describe_pool_error)?;
+        let row = client
+            .query_opt(
+                "SELECT value #>> '{}' FROM _slonbase.params WHERE key = $1",
+                &[&PENDING_PARAM],
+            )
+            .await?;
+        anyhow::Ok(row.and_then(|r| r.get::<_, Option<String>>(0)) == Some(pending.id.clone()))
+    }
+    .await;
+    let staged = target.with_file_name(&pending.staged);
+    match committed {
+        // (the database can't be asked: the marker and the files wait)
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "failed to check an interrupted restore")
+        }
+        Ok(true) => {
+            if tokio::fs::try_exists(&staged).await.unwrap_or(false) {
+                match swap_dirs(target, &staged).await {
+                    Ok(()) => tracing::warn!(
+                        "finished a restore that was interrupted before its files were swapped in"
+                    ),
+                    Err(err) => {
+                        tracing::error!(error = %format!("{err:#}"), staged = %staged.display(), "failed to finish an interrupted restore: the database is restored, its files are in the staged folder");
+                        return;
+                    }
+                }
+            }
+            finish_pending(core).await;
+        }
+        Ok(false) => {
+            let _ = tokio::fs::remove_dir_all(&staged).await;
+            let _ = tokio::fs::remove_file(&marker).await;
+        }
+    }
 }
 
 async fn swap_in_local_files(core: &Core, restored: &Path) -> Result<()> {

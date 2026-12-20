@@ -8,6 +8,16 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stop waits for the running jobs and for a restore (#435).** On a stop or restart the job
+  queue takes no further job and the jobs that run, and a backup or restore under way, are
+  waited for, for up to 30 seconds (with `docker stop` or Kubernetes, raise the stop grace period
+  to match). A job still running then is taken over by another instance once its lease runs out.
+  A restore that stopped after its database part committed and before its files were swapped in
+  is finished by the next start (or the next backup or restore), so the files no longer stay
+  those from before the restore.
+
 ## [2.8.0] - 2026-12-20
 
 **Places, vectors, time series and record history.** New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.
