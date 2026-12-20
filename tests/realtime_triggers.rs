@@ -113,6 +113,51 @@ async fn triggers_that_differ_from_their_collections_are_made_again() {
     );
     assert_eq!(arguments(&pool, "accounts").await.unwrap(), whole);
 
+    // one that fires before, or not for deletes: not what the function is made for
+    for definition in [
+        "BEFORE INSERT OR UPDATE OR DELETE",
+        "AFTER INSERT OR UPDATE",
+    ] {
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE TRIGGER _slonbase_realtime {definition} \
+                 ON slonbase.accounts FOR EACH ROW EXECUTE FUNCTION \
+                 _slonbase.record_change('{id}', '{{}}', '{{\"opened\"}}', '{{\"balance\"}}')"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            reconcile_realtime_triggers_with(&pool, None).await.unwrap(),
+            1,
+            "{definition}"
+        );
+        assert_eq!(arguments(&pool, "accounts").await.unwrap(), whole);
+    }
+    let enabled = || async {
+        let client = pool.get().await.unwrap();
+        let row = client
+            .query_one(
+                "SELECT tgenabled::text FROM pg_trigger
+                 WHERE tgrelid = 'slonbase.accounts'::regclass AND tgname = '_slonbase_realtime'",
+                &[],
+            )
+            .await
+            .unwrap();
+        row.get::<_, String>(0)
+    };
+
+    // one that was switched off
+    client
+        .batch_execute("ALTER TABLE slonbase.accounts DISABLE TRIGGER _slonbase_realtime")
+        .await
+        .unwrap();
+    assert_eq!(enabled().await, "D");
+    assert_eq!(
+        reconcile_realtime_triggers_with(&pool, None).await.unwrap(),
+        1
+    );
+    assert_eq!(enabled().await, "O");
+
     // and a second run changes nothing
     let before = version(&pool, "accounts").await;
     assert_eq!(

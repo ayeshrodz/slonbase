@@ -285,7 +285,7 @@ pub async fn heal_views_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<()
 }
 
 /// The collections whose realtime trigger isn't what the collection calls for (missing, with
-/// other arguments, or on another function), among those with a table.
+/// other arguments or events, on another function, or disabled), among those with a table.
 async fn drifted_triggers(
     client: &impl GenericClient,
     registry: &Registry,
@@ -293,7 +293,8 @@ async fn drifted_triggers(
     // (one query for every table: its trigger's arguments, if it has one)
     let rows = client
         .query(
-            "SELECT c.relname::text, t.tgargs, t.tgtype::int4, f.proname::text, fn.nspname::text
+            "SELECT c.relname::text, t.tgargs, t.tgtype::int4, f.proname::text, fn.nspname::text,
+                    t.tgenabled::text
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = $1
              LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname = $2 AND NOT t.tgisinternal
@@ -309,16 +310,24 @@ async fn drifted_triggers(
     for row in rows {
         let name: String = row.get(0);
         let trigger = row.get::<_, Option<Vec<u8>>>(1).map(|args| {
-            let args: Vec<String> = args
-                .split(|b| *b == 0)
-                .filter(|part| !part.is_empty())
+            // (each argument ends with a NUL: the last piece is the empty one after it)
+            let mut parts: Vec<&[u8]> = args.split(|b| *b == 0).collect();
+            parts.pop();
+            let args: Vec<String> = parts
+                .into_iter()
                 .map(|part| String::from_utf8_lossy(part).into_owned())
                 .collect();
             let function = (
                 row.get::<_, Option<String>>(3),
                 row.get::<_, Option<String>>(4),
             );
-            (args, row.get::<_, Option<i32>>(2) == Some(EVENTS), function)
+            // (enabled as it is for a session of any role: 'O')
+            let enabled = row.get::<_, Option<String>>(5).as_deref() == Some("O");
+            (
+                args,
+                row.get::<_, Option<i32>>(2) == Some(EVENTS) && enabled,
+                function,
+            )
         });
         installed.insert(name, trigger);
     }
@@ -353,11 +362,16 @@ pub async fn reconcile_realtime_triggers_with(
 ) -> Result<usize> {
     let mut client = pool.get().await.map_err(describe_pool_error)?;
     let registry = load_with(&client, key).await?;
-    if drifted_triggers(&client, &registry).await?.is_empty() {
+    let found = drifted_triggers(&client, &registry).await?.len();
+    if found == 0 {
         return Ok(0);
     }
+    tracing::info!(found, "making the realtime triggers of collections again");
     let tx = client.transaction().await?;
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
+    // (a long transaction on a table, or a schema change, must not hold the start for ever:
+    // this fails after the time, and the next start tries again)
+    tx.batch_execute("SET LOCAL lock_timeout = '30s'").await?;
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;
     // (again under the lock: a change of a collection, or another instance, may have been first)
