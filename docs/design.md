@@ -1363,87 +1363,35 @@ project's, in one transaction each.
 
 ## Testing
 
-- Unit tests for config, ids, validation and migrations.
-- Integration tests against real PostgreSQL (`SLONBASE_TEST_DATABASE_URL`). Each test creates and
-  drops its own database. They cover the full wizard flow, reconnecting to an existing install,
-  env-configured databases, concurrent migrations, and refusing foreign or newer schemas.
-- CI runs them against every supported PostgreSQL version, 15 (the oldest) to 18, for a release,
-  every night, a run started by hand, and a change to CI itself, the dependencies or the
-  migrations. Any other pull request that changes code runs them on the oldest and the newest,
-  and one that changes only documentation, the project page or benchmarks runs none.
-- S3 tests run against an S3-compatible server when `SLONBASE_TEST_S3_ENDPOINT` is set (MinIO in
-  CI): the client (pagination, batch deletes, bad credentials), and files through the API with S3
-  enabled in the settings (serving from a second instance, thumbnails, replacement and delete
-  cleanup, the test endpoint, failed uploads that save nothing, switching back to local).
-- File tests cover multipart uploads with form and JSON values, serving headers, thumbnails,
-  traversal attempts, size/type/count validation with nothing left behind, append/remove/replace
-  with cleanup, and protected files with file tokens.
-- Realtime tests read real SSE streams. They cover rules and filters, hidden fields, rolled-back
-  writes, single-record topics, auth subscriptions, delivery across two instances (events,
-  collections and settings), writes made outside the API (psql) and outside slonbase's
-  pool, and catching up after the listener connection is killed.
-- Batch tests cover creates, updates, upserts and deletes in one batch (with expand), all-or-nothing
-  failures with the failing request's error, rules with the batch's auth, multipart files (and their
-  cleanup on failure), and limits.
-- Backup tests cover creating (names, duplicates), restoring in place (order, JSON, special
-  characters, files, settings, dropped collections) and into another installation (its auth
-  secret replaced), downloads with file tokens, uploads (only valid backups), deletes, automatic
-  backups with `cronMaxKeep`, and backups in S3.
-- Guard tests cover rate limit labels and audiences, per-client windows, excluded IPs,
-  superusers, resets, and the superuser IP allowlist (requests, sign-in, file tokens).
-- Log tests cover request entries (errors, auth, user agent, referer, proxy IPs, auth ids),
-  what isn't logged, filters, sort, stats, settings (minimum level, IPs, off), cleanup and
-  truncation.
-- Dashboard tests cover serving the UI (compression, caching, CSP), scaffolds, providers, the
-  settings model (recursive merge, kept secrets, validation), the test email, the SQL console
-  (off by default; read-only reads, committed writes), import (cross-references, deleteMissing,
-  atomic failure) and truncate.
-- Auth method tests run a mock OAuth2 provider (code exchange, user info, avatar) and cover
-  sign-up with mapped fields and avatars, linking by provider id, signed-in record and verified
-  email, the unverified-record takeover protection, the create rule, linked accounts, masked
-  client secrets, OTP limits and single use, MFA rules and sessions, and the `@oauth2` redirect
-  over realtime.
-- Auth tests cover auth collection definitions, sign-up/sign-in, rules with `@request.auth`,
-  email visibility, password and email changes with managers, the verification, password reset
-  and email change flows (with a capturing mailer), impersonation and settings.
-- API tests cover superuser auth, collection CRUD with real schema changes, records with
-  filtering/sorting/pagination/modifiers, API rules, relations (validation, cascades, required
-  references), and the filter type matrix.
-- Compatibility (`compat/`): Node's test runner with the official `pocketbase` SDK (pinned)
-  against a server started on a fresh store by `compat/run.sh`: records (CRUD, filters,
-  pagination, expand, modifiers, validation codes), auth (sign-up, sign-in, refresh, rules, email
-  visibility, password changes, impersonation), collections, settings, files (uploads,
-  thumbnails, protected files), batch requests and realtime. CI runs it against slonbase and
-  against the PocketBase release (checksum-verified), so an expectation only stays if PocketBase
-  meets it too. Known, deliberate differences are left out of the shared assertions: emails are
-  unique regardless of case in slonbase (PocketBase compares them as written).
-- Differential runs (`compat/diff/run.sh`, 1.7): PocketBase and slonbase started side by side
-  on fresh stores, seeded the same way, then sent the same requests (records, lists, filters,
-  expand, `fields` and excerpts, auth, errors, view dry runs); the answers are compared as JSON
-  after hiding what can't match (ids, dates, tokens), and any other difference fails CI. Each
-  run also sends 1,000 randomly generated HTML documents through both servers' `:excerpt`.
-  Where slonbase answers differently on purpose (a dry-run view's field ids, inferred from
-  PostgreSQL's types instead of cloned from the source fields), a case compares the answers'
-  shape instead.
-- PocketBase import (`compat/import/run.sh`): seeds a real PocketBase through the SDK (most field
-  types, relations, an auth collection, files, an OAuth2 link, two views), snapshots it through
-  its API, imports its backup zip into a fresh slonbase and checks the snapshot through
-  slonbase's API, including sign-ins with the old passwords.
-- Upgrades (`compat/upgrade/run.sh <version|previous>`): downloads a release (checksum-verified),
-  sets it up and seeds it through the SDK with what every release has (every field type, an
-  auth collection with files, a view, relations, settings), snapshots its API, then starts this
-  build on the same database, storage and config. The checks: everything in the snapshot comes
-  back unchanged (newer keys are allowed), files byte for byte, old tokens and passwords work,
-  writes, rules, the unique index, expands, the view, cascades, realtime and backups work, and
-  nothing is logged as an error once it's up. CI runs it from 0.1.0 (every system migration)
-  and from the newest older release.
-- Benchmarks (`bench/`): the same seeded data and HTTP workloads on slonbase, PocketBase and PostgREST,
-  with the server and the load generator on separate CPUs; results and how to read them are in
-  [bench/README.md](../bench/README.md).
-- Soak tests (`soak/`): sustained mixed traffic (reads, writes, uploads, token refreshes and
-  realtime) on two instances sharing a database, failing on request errors, missed or late
-  realtime events, memory growth, latency drift or connections left in use. CI runs them weekly
-  for 20 minutes; see [soak/README.md](../soak/README.md).
+Behaviour is checked against real software, not mocks: PostgreSQL for everything that touches the
+database, and PocketBase for everything that claims to match it. What each test covers is in the
+test files; how and when they run is in [the CI workflow](../.github/workflows/ci.yml).
+
+- **Unit tests** sit beside the code in `src/`.
+- **Integration tests** (`tests/`) run against a real PostgreSQL
+  (`SLONBASE_TEST_DATABASE_URL`), and each test creates and drops its own database. Tests that
+  need more (an S3-compatible server, the pgvector, PostGIS and TimescaleDB extensions) run when
+  the matching environment variable is set, which CI does.
+- **Compatibility suite** (`compat/`): the official `pocketbase` SDK against a slonbase server and
+  against a PocketBase release. Both have to pass the same assertions, so an expectation only
+  stays if PocketBase meets it too, and the deliberate differences are left out of the shared
+  ones. It also holds differential runs (the same requests sent to both servers, answers
+  compared), the import of a PocketBase backup and upgrades from earlier slonbase releases. See
+  [compat/README.md](../compat/README.md).
+- **PostgreSQL versions**: every supported major version, 15 (the oldest) to 18, runs the whole
+  suite for a release, every night, a run started by hand, and a change to CI itself, the
+  dependencies or the migrations. Other code changes run it on the oldest and the newest
+  (`scripts/ci-plan.sh` decides).
+- **Benchmarks** (`bench/`) compare slonbase, PocketBase and PostgREST on the same data and
+  workloads: [bench/README.md](../bench/README.md).
+- **Soak tests** (`soak/`) run sustained mixed traffic on two instances sharing a database:
+  [soak/README.md](../soak/README.md).
+- **Smoke test** (`scripts/e2e-smoke.mjs`): a built binary is set up and used the way a person
+  would, on each platform it is released for.
+- **Installer tests** (`scripts/installer-test/`) install the `.deb` and `.rpm` packages in
+  containers and upgrade them.
+- **Fleet tests** (`scripts/fleet-test/`) run several instances on one database behind a
+  balancer: [scripts/fleet-test/README.md](../scripts/fleet-test/README.md).
 
 ## Roadmap
 
