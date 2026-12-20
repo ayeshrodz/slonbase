@@ -332,6 +332,33 @@ functions.
   re-executed with the same arguments, after up to 5 seconds for open requests. Turn this off
   with `hooks.watch = false`.
 
+### Limits and what a hook can read
+
+Hook files run with the server's privileges and are written by the people who deploy the
+instance. They are as trusted as the slonbase process itself.
+
+- **No limit by default.** With `hooks.timeout_seconds` and `hooks.memory_limit_mb` at `0`, a
+  handler that loops or allocates without end is not stopped. A new installation's configuration
+  file sets 60 seconds and 128 MB; an installation configured only by flags or environment
+  variables keeps `0` until you set them. slonbase never changes them, and lists the missing
+  limits as a warning on the Health page and in the log at start.
+
+  ```toml
+  [hooks]
+  timeout_seconds = 60
+  memory_limit_mb = 128
+  ```
+
+  The same settings are `--hooks-timeout` / `SLONBASE_HOOKS_TIMEOUT` and `--hooks-memory` /
+  `SLONBASE_HOOKS_MEMORY`. Raise them if a handler legitimately needs more.
+- **`$os.getenv(name)` reads any environment variable of the process**, including the database
+  URL (`SLONBASE_DATABASE_URL`, with its password) and any other secret the process was started
+  with. It is not limited to variables you set for hooks. Don't run hook files you haven't read,
+  and don't log what `$os.getenv` returns. To keep a secret out of reach, don't put it in the
+  environment of the slonbase process.
+
+See [security](security.md) for what slonbase trusts.
+
 ### Beyond handlers
 
 A hook file can also give the dashboard things to use:
