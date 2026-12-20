@@ -867,8 +867,16 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         return next.run(request).await;
     }
     let via_key = token.as_deref().is_some_and(crate::roles::is_api_key);
+    // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and
+    // upload caps are written for collection names, and a collection's id or a percent-encoded
+    // name means the same thing to the handler
+    let sent = request.uri().path().to_string();
+    let Some(path) = canonical_path_of(&mut request, &core.registry()) else {
+        return ApiError::bad_request("Invalid collection in the request path.").into_response();
+    };
     // file tokens would act for the key's superuser with their role, not the key's
-    if via_key && request.uri().path() == "/api/files/token" {
+    let makes_file_token = |p: &str| policy::is_file_token(p.strip_suffix('/').unwrap_or(p));
+    if via_key && (makes_file_token(&sent) || makes_file_token(&path)) {
         return ApiError::forbidden("API keys can't make file tokens.").into_response();
     }
     let early = request.extensions_mut().remove::<EarlyAuth>();
@@ -876,13 +884,6 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         (Some(EarlyAuth(auth)), _) => auth,
         (None, Some(token)) => resolve_credentials(&core, &token, ip).await,
         (None, None) => RequestAuth::default(),
-    };
-    // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and
-    // upload caps are written for collection names, and a collection's id or a percent-encoded
-    // name means the same thing to the handler
-    let sent = request.uri().path().to_string();
-    let Some(path) = canonical_path_of(&mut request, &core.registry()) else {
-        return ApiError::bad_request("Invalid collection in the request path.").into_response();
     };
     // held until the response is ready when a superuser is deleted (see below)
     // a delete of a superuser that has committed is settled (its files, its hooks) even when the

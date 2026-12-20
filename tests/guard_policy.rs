@@ -33,12 +33,17 @@ const METHODS: [&str; 7] = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "D
 /// shows here when it reaches past the routes it was written for.
 const ODD_PATHS: &[&str] = &[
     "/api/collectionsx",
+    "/api/collectionsx/records",
     "/api/collections/_superusersx",
     "/api/collections/_superusersx/records",
     "/api/collections/_superusers//truncate",
     "/api/collections/_superusers//import",
     "/api/collections/_superusers/refresh",
     "/api/collections/_superusers/anything",
+    "/api/collections/_superusers/x/revoke-tokens",
+    "/api/collections/_superusers/records/revoke-tokens",
+    "/api/collections/_superusers//records/x/revoke-tokens",
+    "/api/collections/_superusers/records/{me}/external-auths/revoke-tokens",
     "/api/collections/_superusers/records/{me}/revoke-tokens/x",
     "/api/collections/_superusers/records/{me}/external-auths/google/x",
     "/api/collections/_superusers/records/{me}/external-auths/",
