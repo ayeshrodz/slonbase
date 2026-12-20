@@ -466,11 +466,13 @@ async fn the_connection_of_a_write_is_released_before_its_files_are_removed() {
         waiting > 0
     })
     .await;
-    let status = core.pool.status();
-    assert!(
-        status.size - status.available <= 1,
-        "the write kept its connection: {status:?}"
-    );
+    // (what is in use is the removal waiting for the lock; a connection another task has for a
+    // moment does not count, one the write kept would stay)
+    env.until("the write to have given its connection back", async |_| {
+        let status = core.pool.status();
+        status.size - status.available <= 1
+    })
+    .await;
     lock.release().await;
     let (status, _) = deleting.await.unwrap();
     assert_eq!(status, StatusCode::NO_CONTENT);
