@@ -26,6 +26,7 @@ use crate::auth::RequestAuth;
 use crate::collections::model::Collection;
 use crate::error::{ApiError, ErrorInfo};
 use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql};
+use crate::paging::Paging;
 
 pub const LEVEL_DEBUG: i32 = -4;
 pub const LEVEL_INFO: i32 = 0;
@@ -587,10 +588,6 @@ fn bad_filter(e: impl std::fmt::Display) -> ApiError {
     ApiError::bad_request(format!("Invalid filter parameters: {e}."))
 }
 
-fn db_error(e: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(e.into())
-}
-
 const COLUMNS: &str = "id, to_char(created AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS\"Z\"'), level, message, data";
 
 fn row_json(row: &tokio_postgres::Row) -> Value {
@@ -626,17 +623,9 @@ pub async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let page = query
-        .get("page")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(1);
-    let per_page = query
-        .get("perPage")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(30)
-        .min(500);
+    // a page of logs is capped at 500, lower than a records list's 1000 (kept as it was)
+    let paging = Paging::from_query(&query, 30, 500);
+    let Paging { page, per_page } = paging;
     let skip_total = query
         .get("skipTotal")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
@@ -656,22 +645,17 @@ pub async fn list(
     };
     let (order, sort_params) = compile_sort(&sort, &scope, &params, None).map_err(bad_filter)?;
 
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let rows = client
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM _slonbase.logs {ALIAS} WHERE {condition} ORDER BY {} LIMIT {per_page} OFFSET {}",
                 order.join(", "),
-                (page - 1).saturating_mul(per_page)
+                paging.offset()
             ),
             &sort_params.as_refs(),
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     let items: Vec<Value> = rows.iter().map(row_json).collect();
 
     let (total_items, total_pages) = if skip_total {
@@ -682,8 +666,7 @@ pub async fn list(
                 &format!("SELECT count(*) FROM _slonbase.logs {ALIAS} WHERE {condition}"),
                 &params.as_refs(),
             )
-            .await
-            .map_err(db_error)?
+            .await?
             .get(0);
         (total, (total + per_page - 1) / per_page)
     };
@@ -704,18 +687,13 @@ pub async fn view(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let row = client
         .query_opt(
             &format!("SELECT {COLUMNS} FROM _slonbase.logs WHERE id = $1"),
             &[&id],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(row_json(&row)))
 }
@@ -730,11 +708,7 @@ pub async fn stats(
     auth.require_superuser()?;
     let mut params = Params::default();
     let condition = filter_sql(&query, &mut params)?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let rows = client
         .query(
             &format!(
@@ -746,8 +720,7 @@ pub async fn stats(
             ),
             &params.as_refs(),
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     Ok(Json(Value::Array(
         rows.iter()
             .map(|row| json!({ "date": row.get::<_, String>(0), "total": row.get::<_, i64>(1) }))
@@ -762,15 +735,8 @@ pub async fn truncate(
 ) -> Result<Response, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
-    client
-        .batch_execute("TRUNCATE _slonbase.logs")
-        .await
-        .map_err(db_error)?;
+    let client = core.db().get().await?;
+    client.batch_execute("TRUNCATE _slonbase.logs").await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

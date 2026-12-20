@@ -30,7 +30,6 @@ use crate::collections::model::{Collection, Field, FieldKind, RuleAction};
 use crate::collections::schema::table_ref;
 use crate::core::Core;
 use crate::db::TextQuery;
-use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestContext, RequestInfo};
 use crate::hooks::DataEvent;
@@ -1398,11 +1397,7 @@ async fn serve_file(
     if !valid_name(&filename) {
         return Err(ApiError::not_found());
     }
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let record = store::find_by_id(&client, &c, &record_id)
         .await
         .map_err(|e| ApiError::internal(e.into()))?

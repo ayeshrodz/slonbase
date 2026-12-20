@@ -240,3 +240,44 @@ async fn a_schema_change_in_a_hook_transaction_is_not_bounded() {
     assert_eq!(status, StatusCode::OK, "{made}");
     tdb.drop_db().await;
 }
+
+/// A pool whose connections carry no startup options, as behind a pooler that drops them.
+fn pool_without_options(url: &str) -> deadpool_postgres::Pool {
+    let pg: tokio_postgres::Config = url.parse().unwrap();
+    let manager = deadpool_postgres::Manager::from_config(
+        pg,
+        tokio_postgres::NoTls,
+        deadpool_postgres::ManagerConfig {
+            recycling_method: deadpool_postgres::RecyclingMethod::Fast,
+        },
+    );
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(2)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_notify_option_dropped_on_the_way_is_found() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    assert!(
+        !slonbase::db::notify_option_dropped(&core.pool)
+            .await
+            .unwrap()
+    );
+    let pooled = pool_without_options(&tdb.url);
+    assert!(slonbase::db::notify_option_dropped(&pooled).await.unwrap());
+    // the setting made for the database reaches the connections whatever the pooler drops
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {} SET slonbase.notify = 'off'", tdb.name),
+    )
+    .await;
+    let pooled = pool_without_options(&tdb.url);
+    assert!(!slonbase::db::notify_option_dropped(&pooled).await.unwrap());
+    tdb.drop_db().await;
+}

@@ -338,8 +338,7 @@ pub async fn aggregate(
     let superuser = auth.is_superuser();
 
     let Listing {
-        page,
-        per_page,
+        paging,
         mut params,
         where_sql,
         ..
@@ -389,8 +388,9 @@ pub async fn aggregate(
     } else {
         format!(" ORDER BY {}", order.join(", "))
     };
+    let Paging { page, per_page } = paging;
     let limit = params.push(per_page.to_string());
-    let skip = params.push((page - 1).saturating_mul(per_page).to_string());
+    let skip = params.push(paging.offset().to_string());
     let sql = format!(
         "SELECT {} FROM (SELECT {} FROM {} {ALIAS} WHERE {where_sql}{group_by}) __a{order} \
          LIMIT {limit}::bigint OFFSET {skip}::bigint",
@@ -399,18 +399,14 @@ pub async fn aggregate(
         table_ref(&c.name)
     );
 
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let rows = client.query_text(&sql, &params).await.map_err(|e| {
         match e.as_db_error() {
             // a total too large for its type
             Some(db) if *db.code() == SqlState::NUMERIC_VALUE_OUT_OF_RANGE => {
                 ApiError::bad_request(format!("Can't be computed: {}.", db.message()))
             }
-            _ => db_error(e),
+            _ => ApiError::from(e),
         }
     })?;
     let items: Vec<Value> = rows

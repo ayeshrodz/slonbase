@@ -40,11 +40,7 @@ pub async fn dry_run_view(
              SQL console: start slonbase with --sql-console.",
         ));
     }
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     // The query may leave session state behind that a rollback doesn't undo (an advisory lock
     // taken by `pg_advisory_lock()`, say), and previews run as the query is typed: the
     // connection is closed afterwards instead of going back to the pool.
@@ -188,11 +184,7 @@ pub async fn counts(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let tables = crate::fleet::table_counts(&client, true)
         .await
         .map_err(ApiError::internal)?;
@@ -233,11 +225,7 @@ pub async fn time_series(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let timescaledb = crate::collections::time_series::timescaledb(&client)
         .await
         .map_err(|e| ApiError::internal(e.into()))?

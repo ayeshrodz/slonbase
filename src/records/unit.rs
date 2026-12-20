@@ -7,23 +7,16 @@ use deadpool_postgres::{Client, Transaction};
 use futures_util::future::BoxFuture;
 
 use crate::core::Core;
-use crate::db::{NO_STATEMENT_TIMEOUT, describe_pool_error};
+use crate::db::NO_STATEMENT_TIMEOUT;
 use crate::error::ApiError;
 use crate::ledger::Ledger;
 use crate::records::api::password_turn;
 use crate::records::files::HeldFiles;
 use crate::records::txtask::commit_error;
 
-fn db_error(err: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(err.into())
-}
-
 /// A connection from the pool.
 pub(crate) async fn pooled(core: &Core) -> Result<Client, ApiError> {
-    core.db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))
+    core.db().get().await.map_err(ApiError::from)
 }
 
 /// Begins the transaction of a write and marks it with the origin of the change (see
@@ -42,10 +35,10 @@ pub(crate) async fn begin_with<'c>(
     client: &'c mut Client,
     setup: &str,
 ) -> Result<Transaction<'c>, ApiError> {
-    let tx = client.transaction().await.map_err(db_error)?;
-    crate::origin::mark(&tx).await.map_err(db_error)?;
+    let tx = client.transaction().await?;
+    crate::origin::mark(&tx).await?;
     if !setup.is_empty() {
-        tx.batch_execute(setup).await.map_err(db_error)?;
+        tx.batch_execute(setup).await?;
     }
     Ok(tx)
 }

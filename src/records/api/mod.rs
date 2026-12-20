@@ -37,11 +37,11 @@ use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::db::TextQuery;
-use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Expr, Params, RequestContext, RequestInfo, Scope, compile, quote_ident};
 use crate::hooks::{Change, RecordRequestEvent, RecordsListEvent};
 use crate::ledger::Ledger;
+use crate::paging::Paging;
 use crate::realtime::Action;
 use crate::validation::Errors;
 
@@ -59,23 +59,11 @@ use hooks::*;
 pub use read::*;
 pub(crate) use write::*;
 
+/// Records lists, history and aggregates share these (the logs and collections lists have
+/// their own, from before they were shared).
 const DEFAULT_PER_PAGE: i64 = 30;
 const MAX_PER_PAGE: i64 = 1000;
 const MAX_CASCADE_DEPTH: usize = 32;
-
-/// A list's `page` and `perPage` (from 1, at most [`MAX_PER_PAGE`]).
-fn paging(query: &HashMap<String, String>) -> (i64, i64) {
-    let number = |name: &str| {
-        query
-            .get(name)
-            .and_then(|p| p.parse::<i64>().ok())
-            .filter(|p| *p >= 1)
-    };
-    let per_page = number("perPage")
-        .unwrap_or(DEFAULT_PER_PAGE)
-        .min(MAX_PER_PAGE);
-    (number("page").unwrap_or(1), per_page)
-}
 
 pub(crate) fn find_collection(
     registry: &Registry,
@@ -131,18 +119,13 @@ pub(crate) fn ensure_allowed(
     Ok(())
 }
 
-fn db_error(err: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(err.into())
-}
-
 fn bad_filter(e: impl std::fmt::Display) -> ApiError {
     ApiError::bad_request(format!("Invalid filter parameters: {e}."))
 }
 
 /// The rows of a collection a caller may list, and the page of them asked for.
 struct Listing {
-    page: i64,
-    per_page: i64,
+    paging: Paging,
     params: Params,
     /// The list rule and the `filter`, over the collection's rows as [`ALIAS`].
     where_sql: String,
@@ -158,7 +141,7 @@ fn listing(
     auth: &RequestAuth,
     request: &RequestInfo,
 ) -> Result<Listing, ApiError> {
-    let (page, per_page) = paging(query);
+    let paging = Paging::from_query(query, DEFAULT_PER_PAGE, MAX_PER_PAGE);
     let mut params = Params::default();
     let mut conditions = Vec::new();
     if let Some(rule) = rule_sql(c, RuleAction::List, auth, request, &mut params)? {
@@ -185,8 +168,7 @@ fn listing(
         conditions.join(" AND ")
     };
     Ok(Listing {
-        page,
-        per_page,
+        paging,
         params,
         where_sql,
         filter,
@@ -647,7 +629,7 @@ pub(crate) fn refuse_chosen_id(c: &Collection, data: &Map<String, Value>) -> Res
 pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &str) -> ApiError {
     use tokio_postgres::error::SqlState;
     let Some(db) = err.as_db_error() else {
-        return db_error(err);
+        return ApiError::from(err);
     };
     // a generated expression that can't take these values (written values are checked before)
     if [
@@ -669,7 +651,7 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
     if *db.code() != SqlState::UNIQUE_VIOLATION
         && db.constraint() != Some(crate::collections::time_series::FIXED_TIME)
     {
-        return db_error(err);
+        return ApiError::from(err);
     }
     let constraint = db.constraint().unwrap_or_default();
     let mut errors = Errors::new();
@@ -785,9 +767,7 @@ async fn truncate_in(
 ) -> Result<Truncated, ApiError> {
     // (every compressed row is decompressed to be deleted, however many there are, the
     // collection's own or those a cascade reaches)
-    crate::collections::time_series::lift_decompression_limit(tx, registry.all())
-        .await
-        .map_err(db_error)?;
+    crate::collections::time_series::lift_decompression_limit(tx, registry.all()).await?;
     // nothing to do record by record (no hook, no relation to the collection): one statement,
     // then the deleted records' files (only theirs: a record written meanwhile, to a file field
     // added on another instance, keeps its own)
@@ -798,16 +778,13 @@ async fn truncate_in(
             Kept::new(core, false),
         ));
     }
-    crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default())
-        .await
-        .map_err(db_error)?;
+    crate::collections::time_series::unpack(tx, c, "t", "TRUE", &Params::default()).await?;
     let ids: Vec<String> = tx
         .query(
             &format!("SELECT id FROM {} FOR UPDATE", table_ref(&c.name)),
             &[],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .iter()
         .map(|row| row.get(0))
         .collect();

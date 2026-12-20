@@ -19,6 +19,7 @@ use crate::db::TextQuery;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
 use crate::hooks::{self, DataEvent};
+use crate::paging::Paging;
 
 mod change_hooks;
 mod import;
@@ -113,11 +114,7 @@ async fn infer_view(
     if changed {
         check_view_reads(core, &query, errors_prefix, failed).await?;
     }
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     // inspected in a transaction that's rolled back, with collections on the search path
     let tx = client
         .transaction()
@@ -189,20 +186,12 @@ pub async fn list(
 
     let registry = core.registry();
     let all = filtered(&core, registry.all(), &query, &auth).await?;
-    let page = query
-        .get("page")
-        .and_then(|p| p.parse::<usize>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(1);
-    let per_page = query
-        .get("perPage")
-        .and_then(|p| p.parse::<usize>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(30)
-        .min(1000);
+    // the same limits as a records list (30, at most 1000)
+    let paging = Paging::from_query(&query, 30, 1000);
+    let (page, per_page) = (paging.page, paging.per_page as usize);
     let items: Vec<Value> = all
         .iter()
-        .skip((page - 1).saturating_mul(per_page))
+        .skip(paging.offset() as usize)
         .take(per_page)
         .map(|c| to_json(c))
         .collect();
@@ -372,11 +361,7 @@ async fn filtered(
         columns.join(", "),
         order.join(", ")
     );
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     let ids = client.query_text(&sql, &params).await.map_err(|e| {
         let detail = e
             .as_db_error()
