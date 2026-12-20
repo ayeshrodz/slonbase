@@ -683,7 +683,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 <div class="hero">
   <div class="wrap">
     <div class="hero-copy">
-      <a class="pill" id="release-pill" data-region="pill" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.0" style="--n:0"><!-- @site:pill --><b>v2.8.0</b><span class="pill-title">Security fixes, and PostgreSQL 14 deprecated</span><span class="arrow" aria-hidden="true">→</span><!-- @site:end --></a>
+      <a class="pill" id="release-pill" data-region="pill" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.0" style="--n:0"><!-- @site:pill --><b>v2.8.0</b><span class="pill-title">Places, vectors, time series and record history</span><span class="arrow" aria-hidden="true">→</span><!-- @site:end --></a>
       <h1 style="--n:1">Your whole backend,<br>built on <span class="pg">PostgreSQL.</span></h1>
       <p class="lede" style="--n:2">slonbase is an open-source backend platform on PostgreSQL: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real table, and every server you add shares it.</p>
       <div class="ctas" style="--n:3">
@@ -1033,11 +1033,11 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
       <div class="rel-head">
         <div class="kind">Latest release</div>
         <div class="ver">v2.8.0</div>
-        <div class="date">November 25, 2026</div>
-        <p>The dashboard's request and record figures now count what the server answered, Data opens on a grouped page of the collections, a photo's thumbnail is upright and says why when the original is served instead, and Health shows each instance that shares the database and how it is doing.</p>
+        <div class="date">December 20, 2026</div>
+        <p>New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.</p>
         <a class="btn" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.0">Release notes →</a>
       </div>
-      <ul class="rel-list"><li><code>X-Thumb-Error</code>: why a thumbnail wasn't served</li><li>Health says when the request figures are partial</li><li>Health tells the instances sharing a database apart, and how each is doing</li></ul>
+      <ul class="rel-list"><li>Places (#342)</li><li>Vector fields (#340)</li><li>Time-series collections (#350)</li><li>TimescaleDB time series (#350)</li><li>Custom realtime topics (#345)</li><li>Record history (#346)</li></ul>
     </div><!-- @site:end --></div>
   </div>
 </section>
