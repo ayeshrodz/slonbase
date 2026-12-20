@@ -990,7 +990,8 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   are `on_mailer_send` handlers that skip other kinds without entering JavaScript.
 - Watching: the server polls a fingerprint of the hooks directory (paths, sizes and mtimes; hidden
   entries and `node_modules` skipped) every second; after a change settles it shuts down
-  gracefully (at most 5 s, as realtime streams never end on their own) and `exec`s itself with the
+  gracefully (at most 5 s, as realtime streams never end on their own), waits up to 30 s for the
+  running jobs and a backup or restore, and `exec`s itself with the
   same arguments, keeping its PID for systemd and Docker.
 - Files: a route's multipart uploads and `$filesystem` files (`fileFromBytes`, `fileFromPath`,
   `fileFromURL`) live in the running

@@ -24,6 +24,13 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A stop waits for running jobs and for a restore (#435).** A stop or restart now waits up to
+  30 seconds for the jobs that are running and for a backup or restore, and takes no new job
+  meanwhile; a second signal ends the wait. Give the service at least 35 seconds before it is
+  killed (`stop_grace_period`, `terminationGracePeriodSeconds`). A job that is still running then
+  is run again by another instance if it has attempts left (up to 90 seconds later), and is
+  marked failed otherwise. A restore that stopped before its files were put in place is finished
+  at the next start; before, the database was restored and the files were not.
 - **A pooler that drops slonbase's startup options is reported for the notify option too (#443).**
   Behind PgBouncer with `ignore_startup_parameters = options`, `slonbase.notify = off` never
   reached the database, so every write sent a notification from the trigger as well as being

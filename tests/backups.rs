@@ -1524,3 +1524,320 @@ async fn leftover_scratch_folders_are_removed() {
     }
     tdb.drop_db().await;
 }
+
+/// Files of the backup at `storage/kept.txt`, files made after it at `storage/after.txt`.
+async fn restore_cut_before_the_swap() -> Option<(
+    TestDb,
+    std::path::PathBuf,
+    tempfile::TempDir,
+    Arc<App>,
+    String,
+)> {
+    let tdb = TestDb::create().await?;
+    let (app, token, dir) = ready_app(&tdb).await;
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(storage.join("kept.txt"), "in the backup").unwrap();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "cut.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    std::fs::remove_file(storage.join("kept.txt")).unwrap();
+    std::fs::write(storage.join("after.txt"), "made after the backup").unwrap();
+
+    // the process ends after the database is restored and before the files are swapped in
+    app.core().unwrap().stop_restores_before_swap(true);
+    let (status, _) = admin(&app, &token, "POST", "/api/backups/cut.zip/restore", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        storage.join("after.txt").exists(),
+        "the files weren't swapped"
+    );
+    assert!(!storage.join("kept.txt").exists());
+    Some((tdb, storage, dir, app, token))
+}
+
+#[tokio::test]
+async fn a_restore_cut_before_the_files_are_swapped_in_finishes_at_the_next_start() {
+    let Some((tdb, storage, dir, app, _)) = restore_cut_before_the_swap().await else {
+        return;
+    };
+    drop(app);
+
+    let restarted = new_app(&dir.path().join("config.toml"), Some(tdb.url.clone()));
+    restarted.bootstrap().await.unwrap();
+    for _ in 0..200 {
+        if storage.join("kept.txt").exists()
+            && !dir.path().join(".storage-restore-pending").exists()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        std::fs::read_to_string(storage.join("kept.txt")).unwrap(),
+        "in the backup"
+    );
+    assert!(!storage.join("after.txt").exists());
+    // nothing is left of it beside the storage directory
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".storage"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(pending_rows(&tdb).await, 0, "the restore's mark is cleared");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_restore_cut_before_the_swap_is_finished_before_the_next_backup_cleans_up() {
+    let Some((tdb, storage, _dir, app, token)) = restore_cut_before_the_swap().await else {
+        return;
+    };
+    // (the same instance goes on, not restarted: a backup tidies up first, and must not take
+    // the staged files for leftovers)
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "next.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        std::fs::read_to_string(storage.join("kept.txt")).unwrap(),
+        "in the backup"
+    );
+    assert!(!storage.join("after.txt").exists());
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_restore_that_did_not_commit_leaves_the_files_and_its_marker_goes() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir) = ready_app(&tdb).await;
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(storage.join("now.txt"), "current").unwrap();
+    // the files of a restore that was cut before its database part committed
+    let staged = dir.path().join(".storage-restoring-cut");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("never.txt"), "never restored").unwrap();
+    std::fs::write(
+        dir.path().join(".storage-restore-pending"),
+        r#"{"id":"not-in-the-database","staged":".storage-restoring-cut"}"#,
+    )
+    .unwrap();
+    drop(app);
+
+    let restarted = new_app(&dir.path().join("config.toml"), Some(tdb.url.clone()));
+    restarted.bootstrap().await.unwrap();
+    for _ in 0..200 {
+        if !staged.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!staged.exists());
+    assert!(!dir.path().join(".storage-restore-pending").exists());
+    assert_eq!(
+        std::fs::read_to_string(storage.join("now.txt")).unwrap(),
+        "current"
+    );
+    assert!(!storage.join("never.txt").exists());
+    tdb.drop_db().await;
+}
+
+/// How many restores the database still counts as waiting for their files.
+async fn pending_rows(tdb: &TestDb) -> i64 {
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .query_one(
+            "SELECT count(*) FROM _slonbase.params WHERE key = 'restore_files_pending'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+fn staged_of(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(".storage-restoring-")
+        })
+        .collect()
+}
+
+async fn start_again(tdb: &TestDb, dir: &std::path::Path) -> Arc<App> {
+    let restarted = new_app(&dir.join("config.toml"), Some(tdb.url.clone()));
+    restarted.bootstrap().await.unwrap();
+    restarted
+}
+
+/// Makes a directory read-only for the test, and writable again when dropped.
+struct ReadOnly(std::path::PathBuf);
+
+impl ReadOnly {
+    fn new(path: &std::path::Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Self(path.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[tokio::test]
+async fn files_that_cannot_be_swapped_in_yet_are_kept_until_they_can() {
+    let Some((tdb, storage, dir, app, token)) = restore_cut_before_the_swap().await else {
+        return;
+    };
+    let marker = dir.path().join(".storage-restore-pending");
+    let staged = staged_of(dir.path());
+    assert_eq!(staged.len(), 1);
+    {
+        // the swap fails (the storage directory can't be renamed), at the start and in the
+        // cleanup of a backup: the restored files and the marker stay
+        let _read_only = ReadOnly::new(dir.path());
+        if std::fs::write(dir.path().join("probe"), "").is_ok() {
+            // (permissions don't hold, as for root: the swap can't be made to fail)
+            drop(_read_only);
+            let _ = std::fs::remove_file(dir.path().join("probe"));
+            tdb.drop_db().await;
+            return;
+        }
+        let _restarted = start_again(&tdb, dir.path()).await;
+        // (the start's own try holds the backup lock while it runs: on a slow machine it can
+        // still be going, and the backup is answered as busy until it is done)
+        let mut tries = 0;
+        let (status, res) = loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let (status, res) = admin(
+                &app,
+                &token,
+                "POST",
+                "/api/backups",
+                Some(json!({ "name": "blocked.zip" })),
+            )
+            .await;
+            tries += 1;
+            if status != StatusCode::BAD_REQUEST || tries >= 40 {
+                break (status, res);
+            }
+        };
+        assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+        assert!(
+            staged[0].join("kept.txt").exists(),
+            "the restored files are kept"
+        );
+        assert!(marker.exists());
+        assert!(storage.join("after.txt").exists());
+    }
+    // the next run finishes it
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "free.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        std::fs::read_to_string(storage.join("kept.txt")).unwrap(),
+        "in the backup"
+    );
+    assert!(!storage.join("after.txt").exists());
+    assert!(!marker.exists());
+    assert!(staged_of(dir.path()).is_empty());
+    assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn files_missing_for_a_restore_that_committed_are_said_and_the_marker_goes() {
+    let Some((tdb, storage, dir, app, _)) = restore_cut_before_the_swap().await else {
+        return;
+    };
+    drop(app);
+    for staged in staged_of(dir.path()) {
+        std::fs::remove_dir_all(staged).unwrap();
+    }
+    let _restarted = start_again(&tdb, dir.path()).await;
+    // (before the app serves: the start has dealt with it)
+    assert!(!dir.path().join(".storage-restore-pending").exists());
+    assert_eq!(pending_rows(&tdb).await, 0);
+    assert!(storage.join("after.txt").exists());
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_swap_cut_between_its_two_renames_is_finished_and_the_old_files_are_kept() {
+    let Some((tdb, storage, dir, app, _)) = restore_cut_before_the_swap().await else {
+        return;
+    };
+    drop(app);
+    let old = dir.path().join(".storage-before-restore-cut");
+    std::fs::rename(&storage, &old).unwrap();
+    let _restarted = start_again(&tdb, dir.path()).await;
+    assert_eq!(
+        std::fs::read_to_string(storage.join("kept.txt")).unwrap(),
+        "in the backup"
+    );
+    assert!(
+        old.join("after.txt").exists(),
+        "the old files are not removed"
+    );
+    assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_marker_that_cannot_be_read_keeps_every_staged_folder() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let staged = dir.path().join(".storage-restoring-whose");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("kept.txt"), "maybe restored").unwrap();
+    let marker = dir.path().join(".storage-restore-pending");
+    std::fs::write(&marker, "{ torn").unwrap();
+
+    // a backup's cleanup, then a start
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "torn.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let _restarted = start_again(&tdb, dir.path()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(staged.join("kept.txt").exists());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "{ torn");
+    tdb.drop_db().await;
+}
