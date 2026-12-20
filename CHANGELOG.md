@@ -8,6 +8,16 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
+  rolling deploy, an instance that doesn't have a job registered by code (the previous version)
+  could take its run and mark it done without running it. From this version on, an instance that
+  lacks the job leaves the run in the queue for one that has it, trying again every 15 seconds.
+  A scheduled run that no instance takes within ten minutes is dropped, with a warning; a manual
+  run is given up after fifteen minutes. The instances being replaced have to be on this
+  version for it to apply, so it protects the deploys after the one that installs it.
+
 ## [2.8.0] - 2026-12-20
 
 **Places, vectors, time series and record history.** New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.
