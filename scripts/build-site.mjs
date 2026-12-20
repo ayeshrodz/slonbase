@@ -102,6 +102,8 @@ function test() {
   check(n.lead === "A lead" && n.summary === "A summary." && n.items.join() === "One,Two,Three", "notes are read");
   check(notes("### Added\n\n- **Places (#342).** x\n- **Two (#1, #2).** y\n- **Three.** z\n").items.join() === "Places,Two,Three", "issue numbers are left out of the headlines");
   const hl = "**A lead.** A summary.\n\n<!-- site-highlights\nPlaces: Store locations and find what is near.\nVectors: Search by meaning: nearest first.\n-->\n\n### Added\n\n- **One.** x\n- **Two.** y\n- **Three.** z\n";
+  check(notes("### Security\n\n- **A (Refs #250).** a\n- **B (see #12).** b\n- **C (#12, GHSA-abcd-efgh-ijkl).** c\n- **D (not a ref).** d\n").items.join() === "A,B,C,D (not a ref)", "references of every spelling are left out of headlines, other parentheses stay");
+  check(notes("**Lead.** Summary.\n<!-- site-highlights\nPlaces: Find nearby.\n-->\n").summary === "Summary." && notes("**Lead.** Summary.\n<!-- site-highlights\nPlaces: Find nearby.\n-->\n").highlights.length === 1, "the highlights comment is not part of the summary");
   check(notes(hl).highlights.map((h) => h.title).join() === "Places,Vectors", "a release can say its highlights in plain words");
   const card = regions(pick([rel("v2.7.1", { body: hl })])).release;
   check(card.includes("<li><b>Places</b> Store locations and find what is near.</li>") && !card.includes("<li>One</li>") && !card.includes("site-highlights"), "the card lists the highlights, with what each is");

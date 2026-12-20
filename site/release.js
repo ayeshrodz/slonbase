@@ -49,6 +49,8 @@ export function pick(releases) {
  */
 export function notes(body) {
   body = String(body || "");
+  const hl = highlights(body);
+  body = body.replace(/<!--\s*site-highlights[\s\S]*?-->\s*/, "");
   const first = body.split(/\n\s*\n/)[0] || "";
   const lead = ((first.match(/^\*\*([^*]+?)\*\*/) || [])[1] || "").replace(/[:.]$/, "");
   const summary = first.replace(/^\*\*[^*]+\*\*\s*/, "").replace(/\s+/g, " ").trim();
@@ -58,7 +60,7 @@ export function notes(body) {
     if (items.length >= 3) break;
   }
   if (items.length < 3) items = headlines(body, "Added");
-  return { lead, summary, items, highlights: highlights(body) };
+  return { lead, summary, items, highlights: hl };
 }
 
 /**
@@ -76,13 +78,17 @@ function highlights(body) {
   return found;
 }
 
+/** A parenthesis of nothing but references: `(#12)`, `(#12, #13)`, `(Refs #12)`, `(GHSA-xxxx-xxxx-xxxx)`, `(#12, GHSA-xxxx-xxxx-xxxx)`. */
+const REFERENCE = "(?:#\\d+|GHSA-[\\w-]+)";
+const REFERENCES = new RegExp(`\\s*\\((?:(?:refs?|see|fixes|closes)\\s+)?${REFERENCE}(?:\\s*[,;]\\s*${REFERENCE})*\\)`, "gi");
+
 /** The bold headlines of the entries under a changelog heading (`### Added`, say). */
 function headlines(body, section) {
   const text = (body.split(new RegExp(`^### ${section}\\s*$`, "m"))[1] || "").split(/^### /m)[0];
   const found = [];
   for (const chunk of text.split(/^- /m)) {
     const m = chunk.match(/^\*\*([^*]+?)\*\*/);
-    if (m) found.push(m[1].replace(/[:.]$/, "").replace(/\s*\((?:#\d+(?:,\s*)?)+\)/g, "").replace(/\s*\(GHSA-[\w-]+\)/g, ""));
+    if (m) found.push(m[1].replace(/[:.]$/, "").replace(REFERENCES, ""));
   }
   return found;
 }
