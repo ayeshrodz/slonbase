@@ -460,10 +460,9 @@ rules for the related records (the same expansion as the records API).
 **Changes outside the records API.** The outbox row (and, for connections other than slonbase's own, a `changed` notification) is
 written by an
 `AFTER INSERT OR UPDATE OR DELETE ... FOR EACH ROW` trigger on every collection table
-(`_slonbase.record_change`, system migration 10), not by the API, so auth flows that write
-columns directly, SQL from hooks, migrations and the SQL console, and other programs produce
-events too. The trigger's arguments are the collection id, its secret columns (dropped from the
-event) and its date columns (formatted with the API's `to_char`, so events carry exactly what
+(`_slonbase.record_change`, system migration 10), not by the API, so SQL from hooks,
+migrations and the SQL console, and other programs produce events too. The trigger's arguments
+are the collection id, its secret columns (dropped from the event) and its date columns (formatted with the API's `to_char`, so events carry exactly what
 the API returns; a test compares them). The collection DDL recreates the trigger when those
 columns change; migration 10 adds it to existing tables from the stored definitions. Restores
 and PocketBase imports set `slonbase.realtime = off` for their transaction.
@@ -658,8 +657,9 @@ registry as it will be, applied in one transaction), truncate, and crons (the jo
 **The SQL console** is off by default: on SQLite PocketBase's console can only touch its own
 database file, but on PostgreSQL it runs with the role's privileges, which for a superuser role
 include reading server files and running programs. When enabled (`--sql-console`), read queries
-run in read-only transactions, and every query has a 30 second statement timeout and returns at
-most 1,000 rows unless it asks for more (5,000 at most).
+run in read-only transactions (`--sql-console-writes` lets it change data too), and every query
+has a 30 second statement timeout and returns at most 1,000 rows unless it asks for more (5,000 at
+most).
 
 **The Apple client secret generator** (`POST /api/settings/apple/generate-client-secret`,
 superusers, as in PocketBase) signs the ES256 JWT Apple takes as a client secret, from the
@@ -791,8 +791,9 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   fails, replaced and deleted files once it commits. The record API, batches, imports,
   truncates, the account flows (verification, password reset, email change, OAuth2 and OTP
   sign-in), JavaScript transactions, SQL from hooks, the SQL console and the settings store apply
-  their ledgers the same way once their transactions end; revoking tokens, time-series retention
-  and the collections API still act on their writes themselves.
+  their ledgers the same way once their transactions end; time-series retention and the
+  collections API apply their own effects, and revoking tokens is one plain statement with nothing
+  to apply.
   Realtime events go to the outbox in the same transaction (the tables' trigger writes them), so
   they're delivered only if the whole batch commits.
 - `PUT .../records` is an upsert (an update when the body's `id` exists).
