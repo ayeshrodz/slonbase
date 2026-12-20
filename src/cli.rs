@@ -1358,7 +1358,13 @@ async fn serve(
     let restarting = restart.load(std::sync::atomic::Ordering::SeqCst);
     // what the jobs and a restore are in the middle of is finished first, here and in the
     // projects: ending the process in the middle of them leaves half of the work done
-    drain_jobs(&terminating).await;
+    // (a second signal ends the wait)
+    tokio::select! {
+        _ = drain_jobs(&terminating) => {}
+        _ = server::shutdown_signal() => {
+            tracing::warn!("stopping now: the running jobs were not waited for");
+        }
+    }
     if let Ok(core) = terminating.core() {
         crate::hooks::terminate(&core, restarting).await;
     }
@@ -1375,7 +1381,7 @@ async fn serve(
 /// (after the requests, which have [`SHUTDOWN_GRACE`]). It is longer than what `docker stop`
 /// allows by default (10 seconds), because a restore is cut off mid-way otherwise: raise the
 /// orchestrator's own limit (`stop_grace_period`, `terminationGracePeriodSeconds`) to match.
-/// Work that outlasts it is left to the instances that remain, see [`crate::queue::drain`].
+/// A job that outlasts it is handled as [`crate::queue::drain`] says; a second signal ends the wait.
 const JOBS_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Stops the job queues of the main installation and of its projects, and waits for the work

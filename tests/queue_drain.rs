@@ -128,5 +128,10 @@ async fn stopping_leaves_a_job_that_outlasts_the_limit() {
     // left running in the queue: its lease runs out, and another instance takes it over
     assert_eq!(state(&tdb, "stuck").await.as_deref(), Some("running"));
     release.notify_waiters();
+    // (finished before the database goes)
+    assert!(
+        eventually(async || state(&tdb, "stuck").await.as_deref() == Some("done")).await,
+        "the job ends once released"
+    );
     tdb.drop_db().await;
 }

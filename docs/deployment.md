@@ -92,8 +92,11 @@ Any `SLONBASE_*` variable from [configuration](configuration.md) can go in
 `/etc/default/slonbase`. To change the flags in `ExecStart`, use a drop-in
 (`sudo systemctl edit slonbase`) rather than editing the unit, which upgrades replace.
 
-On a stop or restart, slonbase finishes requests in flight for up to 5 seconds. Realtime clients
-are disconnected; the SDKs reconnect and resubscribe on their own.
+On a stop or restart, slonbase finishes requests in flight for up to 5 seconds, then waits up to
+30 seconds for running jobs and for a backup or restore to finish, and takes no new job meanwhile.
+A second `SIGINT` or `SIGTERM` ends the wait. Realtime clients are disconnected; the SDKs
+reconnect and resubscribe on their own. Give the service at least 35 seconds before it is killed
+(systemd's `TimeoutStopSec` is 90 seconds by default).
 
 ## Docker
 
@@ -103,7 +106,9 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 `chown 65532:65532` the directory, or run the container as root, as the
 [platform setups](platforms.md) do. Its health check
 (`slonbase health`) fails while the server starts or can't reach the database. Pin a version tag
-(`ghcr.io/ayeshrodz/slonbase:2.8.0`) rather than `latest` in production.
+(`ghcr.io/ayeshrodz/slonbase:2.8.0`) rather than `latest` in production. A stop takes up to
+35 seconds when jobs or a restore are running, and `docker stop` kills after 10 by default: set
+`stop_grace_period: 35s` (Compose) or `terminationGracePeriodSeconds: 35` (Kubernetes) or more.
 
 ## PostgreSQL
 

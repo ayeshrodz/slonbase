@@ -234,13 +234,13 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
         let working = strong.db().working();
         // (counted from before the claim to after the job is held, so a stop that looks
         // between the two doesn't miss it)
-        strong.queue.claiming.fetch_add(1, Ordering::SeqCst);
+        let claiming = Claiming::new(&strong.queue.claiming);
         let claimed = if strong.queue.stopping.load(Ordering::SeqCst) {
             Ok(None)
         } else {
             claim(&strong, &instance).await
         };
-        strong.queue.claiming.fetch_sub(1, Ordering::SeqCst);
+        drop(claiming);
         let wait = match claimed {
             Ok(Some(job)) => {
                 run(&strong, job, &instance).await;
@@ -261,10 +261,27 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
     }
 }
 
+/// Counts a worker as claiming while it lives, also when the claim panics or is dropped.
+struct Claiming<'a>(&'a AtomicUsize);
+
+impl<'a> Claiming<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Claiming<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Stops the queue of `core`: its workers take no further job, and the jobs running now are
 /// waited for, for at most `grace`. Returns whether they all ended. A job still running at the
-/// limit is left as it is: its lease runs out once this instance is gone, and an instance
-/// that is left takes the job over (as many times as it has attempts left).
+/// limit is left as it is. This instance renews its lease until the process ends, so the job
+/// can be taken over by another instance after up to [`LEASE_SECONDS`] more; if it has no
+/// attempt left it is marked failed instead. (A restore is not a job: it runs in its request.)
 pub async fn drain(core: &Core, grace: Duration) -> bool {
     let queue = &core.queue;
     queue.stopping.store(true, Ordering::SeqCst);
@@ -281,7 +298,7 @@ pub async fn drain(core: &Core, grace: Duration) -> bool {
             tracing::warn!(
                 jobs = ?jobs,
                 backup,
-                "stopping with work still running: a job left running is taken over by another instance when its lease runs out"
+                "stopping with work still running: a job that has attempts left is run again by an instance that is still up once its lease runs out (up to 90 seconds), otherwise it is marked failed"
             );
             return false;
         }
@@ -605,6 +622,19 @@ pub(crate) async fn prune(core: &Core) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::short;
+
+    #[test]
+    fn a_claim_that_panics_is_no_longer_counted() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = AtomicUsize::new(0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _claiming = super::Claiming::new(&count);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            panic!("the claim failed");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn a_stored_message_has_no_nul_and_is_at_most_4000_characters() {
