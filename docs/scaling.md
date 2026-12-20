@@ -378,12 +378,12 @@ ignore_startup_parameters = extra_float_digits,options
 ```
 
 `ignore_startup_parameters` includes `options` because slonbase sends startup options
-(`slonbase.notify=off`, used to skip a per-write notification, and `statement_timeout`).
-PgBouncer drops them, which means writes behind a pooler also issue that per-write notification
-(realtime events can arrive twice, and writes queue on PostgreSQL's notify lock), and the
-statement timeout is not applied. slonbase checks both at startup and logs a warning when a
-setting did not arrive. Set them for slonbase's role instead, which reaches the connection
-whatever the pooler drops:
+(`slonbase.notify=off`, used to skip a per-write notification, and `statement_timeout`). PgBouncer
+drops them, which means writes behind a pooler also issue that per-write notification (a
+notification for each write, and writes queue on PostgreSQL's notify lock; the events themselves
+are delivered from the outbox either way), and the statement timeout is not applied. slonbase
+checks both at startup and logs a warning when a setting did not arrive. Set them for slonbase's
+role instead, which reaches the connection whatever the pooler drops:
 
 ```sql
 ALTER ROLE slonbase SET slonbase.notify = 'off';

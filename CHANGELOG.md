@@ -10,11 +10,12 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- **A pooler that drops slonbase's startup options is reported for the notify option too
-  (#443).** Behind PgBouncer with `ignore_startup_parameters = options`, `slonbase.notify = off`
-  never reached the database, so every write notified from the trigger as well as being
-  announced by slonbase, with no warning (the statement timeout already had one). Startup now
-  checks it and logs what to set: `ALTER ROLE <role> SET slonbase.notify = 'off'`.
+- **A pooler that drops slonbase's startup options is reported for the notify option too (#443).**
+  Behind PgBouncer with `ignore_startup_parameters = options`, `slonbase.notify = off` never
+  reached the database, so every write sent a notification from the trigger as well as being
+  announced by slonbase, and writes queued on PostgreSQL's notify lock, with no warning (the
+  statement timeout already had one). Startup now checks it and logs what to set: `ALTER ROLE
+  <role> SET slonbase.notify = 'off'`.
 - **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
   rolling deploy, an instance that doesn't have a job registered by code (the previous version)
   could take its run and mark it done without running it. From this version on, an instance that
