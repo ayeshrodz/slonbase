@@ -203,17 +203,25 @@ friends) keeps everything.
     `slonbase_backup_last_run_success` (1 when the last backup that ended succeeded);
   - `slonbase_info{version}` and `process_start_time_seconds`.
 
-  The queue and backup series are read from the database on each scrape, with a two-second
-  limit: when it is slow, they are left out of that scrape. Alerts on them:
+  The queue and backup series are read from the database, with a two-second limit each, and
+  the queue's are kept for ten seconds, so scraping often costs the database no more. When the
+  database can't answer in time, the backup series (and the queue's gauges) are left out of
+  that scrape: an alert must treat absent data as it sees fit. The oldest-age gauge counts the
+  queued jobs that are due; a running job whose lease ran out isn't counted. Alerts on them:
 
   ```yaml
   # jobs waiting more than 10 minutes: the workers are stuck or can't keep up
   - alert: SlonbaseQueueStuck
     expr: max by (kind) (slonbase_queue_oldest_job_age_seconds) > 600
     for: 5m
-  # no successful backup for over a day
+  # the last successful backup is over a day old; an installation that never made one
+  # (the timestamp is 0) is left out with `> 0`, and a scrape with no answer is not an alert
   - alert: SlonbaseBackupStale
-    expr: time() - max(slonbase_backup_last_success_timestamp_seconds) > 86400
+    expr: |
+      (time() - max(slonbase_backup_last_success_timestamp_seconds) > 86400)
+      and max(slonbase_backup_last_success_timestamp_seconds) > 0
+  # to alert when the series are gone too, add `or absent(slonbase_backup_last_run_success)`
+  # (with `for: 15m`)
   ```
 
   ```yaml

@@ -76,7 +76,24 @@ async fn counts_requests_by_route() {
     tdb.drop_db().await;
 }
 
+async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if check().await {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// A scrape that reads the queue afresh (it keeps what it read for a few seconds).
 async fn scrape(app: &std::sync::Arc<slonbase::app::App>) -> String {
+    slonbase::queue::forget_stats(&app.core().unwrap()).await;
+    scrape_cached(app).await
+}
+
+/// A scrape that may answer for the queue from what an earlier one read.
+async fn scrape_cached(app: &std::sync::Arc<slonbase::app::App>) -> String {
     let res = slonbase::metrics::router(app.clone())
         .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
         .await
@@ -162,16 +179,16 @@ async fn the_queue_and_the_backups_are_measured() {
     )
     .await
     .unwrap();
-    let mut text = String::new();
-    for _ in 0..100 {
-        text = scrape(&app).await;
-        if text.contains(r#"outcome="failed"}"#)
-            && text.contains(r#"kind="cron.user",outcome="ok"}"#)
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    assert!(
+        eventually(async || {
+            let text = scrape(&app).await;
+            text.contains(r#"outcome="failed"}"#)
+                && text.contains(r#"kind="cron.user",outcome="ok"}"#)
+        })
+        .await,
+        "the runs weren't counted"
+    );
+    let text = scrape(&app).await;
     // (kinds nothing registers share a label)
     assert!(
         sample(
@@ -255,6 +272,30 @@ async fn the_queue_and_the_backups_are_measured() {
             r#"slonbase_queue_oldest_job_age_seconds{kind="backup.auto"}"#
         ),
         0.0
+    );
+
+    // the queue is read once in a few seconds, however often it is scraped
+    db.execute(
+        "INSERT INTO _slonbase.jobs (kind) VALUES ('cron.user')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let text = scrape_cached(&app).await;
+    assert_eq!(
+        sample(
+            &text,
+            r#"slonbase_queue_jobs{kind="cron.user",state="queued"}"#
+        ),
+        2.0
+    );
+    let text = scrape(&app).await;
+    assert_eq!(
+        sample(
+            &text,
+            r#"slonbase_queue_jobs{kind="cron.user",state="queued"}"#
+        ),
+        3.0
     );
 
     drop(app);

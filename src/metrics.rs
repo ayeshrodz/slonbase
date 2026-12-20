@@ -131,7 +131,7 @@ const DATABASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The queue's series: the jobs by kind and state, the age of the oldest due job by kind, and
 /// the runs that ended on this instance. `jobs` is `None` when the database didn't answer.
-fn render_queue(out: &mut String, kinds: &[&str], jobs: Option<Vec<(String, String, i64, f64)>>) {
+fn render_queue(out: &mut String, kinds: &[&str], jobs: Option<Vec<crate::queue::JobStats>>) {
     if let Some(jobs) = jobs {
         // every known kind has a series in each state, so a gauge falls back to 0 and the
         // series doesn't vanish
@@ -143,12 +143,10 @@ fn render_queue(out: &mut String, kinds: &[&str], jobs: Option<Vec<(String, Stri
                 counts.insert((kind.to_string(), state.to_string()), 0);
             }
         }
-        for (kind, state, n, age) in jobs {
-            if state == "queued" || state == "running" || state == "failed" {
-                *counts.entry((kind.clone(), state)).or_default() += n;
-            }
-            let oldest = ages.entry(kind).or_default();
-            *oldest = oldest.max(age);
+        for job in jobs {
+            let oldest = ages.entry(job.kind.clone()).or_default();
+            *oldest = oldest.max(job.oldest_due_seconds);
+            *counts.entry((job.kind, job.state)).or_default() += job.count;
         }
         let _ = writeln!(
             out,
@@ -350,7 +348,7 @@ pub async fn render(State(app): State<Arc<App>>) -> Response {
             waiting.ok().and_then(Result::ok),
         );
         let backups = tokio::time::timeout(DATABASE_WAIT, crate::jobs::backup_stats(&core)).await;
-        if let Ok(Ok((last_success, last_ok))) = backups {
+        if let Ok(Ok(backups)) = backups {
             let _ = writeln!(
                 out,
                 "# HELP slonbase_backup_last_success_timestamp_seconds When the last backup succeeded (0 when none did)."
@@ -362,13 +360,13 @@ pub async fn render(State(app): State<Arc<App>>) -> Response {
             let _ = writeln!(
                 out,
                 "slonbase_backup_last_success_timestamp_seconds {}",
-                last_success.unwrap_or(0.0)
+                backups.last_success.unwrap_or(0.0)
             );
             gauge(
                 &mut out,
                 "slonbase_backup_last_run_success",
                 "Whether the last backup that ended succeeded (1), or failed (0, also when there is none).",
-                u8::from(last_ok == Some(true)).to_string(),
+                u8::from(backups.last_run_ok == Some(true)).to_string(),
             );
         }
     }

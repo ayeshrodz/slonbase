@@ -30,7 +30,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -127,7 +127,22 @@ pub struct Queue {
     /// The jobs this instance is running now: their leases are renewed, and they are never
     /// taken a second time here, whatever their lease says.
     running: Mutex<HashMap<i64, Held>>,
+    /// What [`stats`] read last, and when: scrapes share it.
+    stats: tokio::sync::Mutex<Option<(Instant, Vec<JobStats>)>>,
 }
+
+/// The jobs of one kind in one state, as the metrics report them.
+#[derive(Debug, Clone)]
+pub(crate) struct JobStats {
+    pub kind: String,
+    pub state: String,
+    pub count: i64,
+    /// How long the oldest of them that is due has waited (queued jobs only).
+    pub oldest_due_seconds: f64,
+}
+
+/// How long [`stats`] answers from what it read.
+const STATS_CACHE: Duration = Duration::from_secs(10);
 
 impl Queue {
     pub(crate) fn new(handlers: Handlers) -> Self {
@@ -135,6 +150,7 @@ impl Queue {
             handlers,
             wake: Default::default(),
             running: Default::default(),
+            stats: Default::default(),
         }
     }
 
@@ -389,11 +405,18 @@ async fn run(core: &Arc<Core>, job: Job, instance: &str) {
     // (with a wait that grows to half a minute, for as long as it takes: this instance can't
     // claim anything either while the database is out of reach)
     let mut wait = Duration::from_secs(1);
-    while !finish(core, &job, instance, &result).await {
+    let recorded = loop {
+        if let Some(recorded) = finish(core, &job, instance, &result).await {
+            break recorded;
+        }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(30));
+    };
+    // (a run whose lease was taken over didn't end the job: the attempt that has it counts)
+    if recorded {
+        crate::metrics::METRICS
+            .queue_run(&core.queue.kind_label(&job.kind), outcome(&job, &result));
     }
-    crate::metrics::METRICS.queue_run(&core.queue.kind_label(&job.kind), outcome(&job, &result));
     core.queue
         .running
         .lock()
@@ -406,15 +429,31 @@ async fn run(core: &Arc<Core>, job: Job, instance: &str) {
 fn outcome(job: &Job, result: &Result<(), Failure>) -> &'static str {
     match result {
         Ok(()) => "ok",
-        Err(failure) if failure.retry && job.attempt < job.max_attempts => "retried",
+        Err(failure) if retries(job, failure) => "retried",
         Err(_) => "failed",
     }
 }
 
+/// Whether a failed run is tried again: the failure allows it and the job has an attempt left.
+fn retries(job: &Job, failure: &Failure) -> bool {
+    failure.retry && job.attempt < job.max_attempts
+}
+
 /// What the metrics say of the queue: per kind (the kinds with a handler, and `other`) and
-/// state, how many jobs there are, and the age of the oldest queued job that is due. One
-/// statement over the rows kept (a week of finished jobs).
-pub(crate) async fn stats(core: &Core) -> Result<Vec<(String, String, i64, f64)>> {
+/// state, how many jobs there are, and the age of the oldest queued job that is due.
+///
+/// Only the states the metrics report are read: the queued and running jobs (the partial index
+/// `jobs_pending` covers them) and the failed ones, which have no index and are kept a week,
+/// but are few next to the finished ones, which are not read. The answer is kept for
+/// [`STATS_CACHE`] and shared by concurrent calls, so an instance reads at most once in that
+/// time whatever the scrape rate.
+pub(crate) async fn stats(core: &Core) -> Result<Vec<JobStats>> {
+    let mut cached = core.queue.stats.lock().await;
+    if let Some((at, jobs)) = cached.as_ref()
+        && at.elapsed() < STATS_CACHE
+    {
+        return Ok(jobs.clone());
+    }
     let client = core
         .db()
         .get()
@@ -425,17 +464,29 @@ pub(crate) async fn stats(core: &Core) -> Result<Vec<(String, String, i64, f64)>
             "SELECT kind, state, count(*)::bigint,
                     COALESCE(max(extract(epoch FROM now() - run_after)::float8)
                              FILTER (WHERE state = 'queued' AND run_after <= now()), 0)
-             FROM _slonbase.jobs GROUP BY kind, state",
+             FROM _slonbase.jobs WHERE state IN ('queued', 'running', 'failed')
+             GROUP BY kind, state",
             &[],
         )
         .await?;
-    Ok(rows
+    let jobs: Vec<JobStats> = rows
         .iter()
-        .map(|r| {
-            let kind: String = r.get(0);
-            (core.queue.kind_label(&kind), r.get(1), r.get(2), r.get(3))
+        .map(|r| JobStats {
+            kind: core.queue.kind_label(&r.get::<_, String>(0)),
+            state: r.get(1),
+            count: r.get(2),
+            oldest_due_seconds: r.get(3),
         })
-        .collect())
+        .collect();
+    *cached = Some((Instant::now(), jobs.clone()));
+    Ok(jobs)
+}
+
+/// Drops what [`stats`] kept, so the next call reads again (for tests that change the queue
+/// between scrapes).
+#[doc(hidden)]
+pub async fn forget_stats(core: &Core) {
+    *core.queue.stats.lock().await = None;
 }
 
 /// Renews the leases of the jobs this instance is running, all in one statement. It takes a
@@ -502,7 +553,14 @@ async fn renew_leases(core: Weak<Core>, instance: String) {
     }
 }
 
-async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Failure>) -> bool {
+/// Records how a run ended. `None` when it couldn't be recorded (to be tried again), otherwise
+/// whether the job was updated: `false` when its lease was taken over by another attempt.
+async fn finish(
+    core: &Core,
+    job: &Job,
+    instance: &str,
+    result: &Result<(), Failure>,
+) -> Option<bool> {
     let done = async {
         let client = core
             .db()
@@ -522,7 +580,7 @@ async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Fail
                         .await?
                 }
                 // tried again later, waiting longer each time
-                Err(failure) if failure.retry && job.attempt < job.max_attempts => {
+                Err(failure) if retries(job, failure) => {
                     let wait = match failure.retry_in {
                         Some(wait) => wait.as_secs().clamp(1, 3600) as i64,
                         None => 30i64
@@ -558,13 +616,13 @@ async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Fail
                 "a job's end was not recorded: its lease was taken over"
             );
         }
-        anyhow::Ok(())
+        anyhow::Ok(rows == 1)
     };
     match done.await {
-        Ok(()) => true,
+        Ok(updated) => Some(updated),
         Err(err) => {
             tracing::warn!(job = job.id, error = %format!("{err:#}"), "failed to record a job's end");
-            false
+            None
         }
     }
 }

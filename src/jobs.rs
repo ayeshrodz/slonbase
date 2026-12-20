@@ -312,9 +312,15 @@ impl Run {
     }
 }
 
-/// What the metrics say of the backups (automatic and manual): when the last one succeeded
-/// (seconds since the epoch, `None` when none did) and whether the last one that ended did.
-pub(crate) async fn backup_stats(core: &Core) -> anyhow::Result<(Option<f64>, Option<bool>)> {
+/// What the metrics say of the backups (automatic and manual).
+pub(crate) struct BackupStats {
+    /// When the last one succeeded (seconds since the epoch), `None` when none did.
+    pub last_success: Option<f64>,
+    /// Whether the last one that ended succeeded, `None` when none ended.
+    pub last_run_ok: Option<bool>,
+}
+
+pub(crate) async fn backup_stats(core: &Core) -> anyhow::Result<BackupStats> {
     let client = core
         .db()
         .get()
@@ -330,7 +336,10 @@ pub(crate) async fn backup_stats(core: &Core) -> anyhow::Result<(Option<f64>, Op
             &[&BACKUP],
         )
         .await?;
-    Ok((row.get(0), row.get(1)))
+    Ok(BackupStats {
+        last_success: row.get(0),
+        last_run_ok: row.get(1),
+    })
 }
 
 /// A run's recorded result as the API shows it. Runs recorded before the history stopped keeping
