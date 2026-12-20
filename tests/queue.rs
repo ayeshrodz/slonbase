@@ -494,3 +494,101 @@ async fn a_run_that_lost_its_lease_leaves_the_job_to_the_attempt_that_has_it() {
     assert_eq!(status, "running", "the stale run ended the history's run");
     tdb.drop_db().await;
 }
+
+/// Queues a run of the code-registered cron job `id`, scheduled for `minutes_ago` minutes ago.
+async fn queue_cron_run(core: &slonbase::core::Core, id: &str, minutes_ago: i64) {
+    let minute = (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    let queued = slonbase::queue::enqueue(
+        core,
+        slonbase::queue::NewJob {
+            kind: slonbase::hooks::CRON_QUEUE_KIND,
+            reference: id,
+            payload: json!({ "trigger": "schedule", "minute": minute }),
+            dedupe: None,
+            max_attempts: 60,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(queued);
+}
+
+#[tokio::test]
+async fn a_run_of_a_cron_job_this_instance_lacks_waits_for_one_that_has_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // the first instance is the old version of a rolling deploy: it has no "newer" job
+    let (old, _token, _old_dir) = ready_app(&tdb).await;
+    let client = db(&tdb).await;
+    queue_cron_run(&old.core().unwrap(), "newer", 0).await;
+    assert!(
+        eventually(async || states(&client).await.iter().any(|s| s.2 >= 1)).await,
+        "the old instance never picked the run up"
+    );
+    let all = states(&client).await;
+    assert_eq!(all.len(), 1);
+    assert_ne!(all[0].0, "done", "the run was marked done unrun: {all:?}");
+    assert_ne!(all[0].0, "failed", "{all:?}");
+    assert!(all[0].1.contains("newer"), "{all:?}");
+
+    // the new version comes up with the job; the run is given to it, once
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut extensions = slonbase::Extensions::default();
+    {
+        let runs = runs.clone();
+        extensions
+            .hooks
+            .cron("newer", "15 4 1 1 *", move |_| {
+                let runs = runs.clone();
+                async move {
+                    runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }
+            })
+            .unwrap();
+    }
+    let (dir, config) = temp_config();
+    let new = new_app_with(&config, Some(tdb.url.clone()), extensions);
+    new.bootstrap().await.unwrap();
+    // the old instance may take the run back for its turn: bring the wait to an end until the
+    // new one has it
+    assert!(
+        eventually(async || {
+            client
+                .execute(
+                    "UPDATE _slonbase.jobs SET run_after = now() WHERE state = 'queued'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            states(&client).await.iter().all(|s| s.0 == "done")
+        })
+        .await,
+        "{:?}",
+        states(&client).await
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop(dir);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_stale_run_of_a_cron_job_nobody_has_is_dropped() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app(&tdb).await;
+    let client = db(&tdb).await;
+    queue_cron_run(&app.core().unwrap(), "removed", 30).await;
+    assert!(
+        eventually(async || states(&client).await.iter().all(|s| s.0 == "done")).await,
+        "{:?}",
+        states(&client).await
+    );
+    assert_eq!(states(&client).await.len(), 1);
+    tdb.drop_db().await;
+}
