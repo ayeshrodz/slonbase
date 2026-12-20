@@ -1032,12 +1032,12 @@ pb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
     <div class="releases reveal" data-region="release"><!-- @site:release --><div class="release">
       <div class="rel-head">
         <div class="kind">Latest release</div>
-        <div class="ver">v2.8.0</div>
+        <div class="ver">v2.8.0<span class="rel-type" data-type="full">Full release</span></div>
         <div class="date">December 20, 2026</div>
         <p>New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.</p>
         <a class="btn" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.0">Release notes →</a>
       </div>
-      <ul class="rel-list"><li>Places</li><li>Vector fields</li><li>Time-series collections</li><li>TimescaleDB time series</li><li>Custom realtime topics</li><li>Record history</li></ul>
+      <ul class="rel-list"><li><b>Places</b> Keep locations and areas on a record, sort by what is nearest, and find records inside or close to a shape (areas and lines need PostGIS).</li><li><b>Vector fields</b> Store embeddings and find the most similar records, for search by meaning (needs pgvector).</li><li><b>Time series</b> Collections for readings and events that are split by day, week or month and drop old data by themselves, on TimescaleDB too.</li><li><b>Record history</b> Keep every change of a record, before and after, and who made it, for as long as you choose.</li><li><b>Live topics</b> Send your own messages to subscribed clients from SQL or a hook.</li><li><b>Materialized views</b> Keep a view's rows stored and refreshed on a schedule or on demand, so heavy reports stay fast.</li></ul>
     </div><!-- @site:end --></div>
   </div>
 </section>
