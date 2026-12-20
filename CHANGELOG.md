@@ -8,6 +8,14 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Added
+
+- **Metrics for the job queue and the backups (#442).** `/metrics` now has
+  `slonbase_queue_jobs{kind,state}`, `slonbase_queue_oldest_job_age_seconds{kind}`,
+  `slonbase_queue_runs_total{kind,outcome}`, `slonbase_backup_last_success_timestamp_seconds`
+  and `slonbase_backup_last_run_success`, so a stuck queue or a backup that is more than a day
+  old can be alerted on. See [deployment](docs/deployment.md) for example alert rules.
+
 ### Fixed
 
 - **A pooler that drops slonbase's startup options is reported for the notify option too (#443).**

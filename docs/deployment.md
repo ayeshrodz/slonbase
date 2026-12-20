@@ -195,7 +195,26 @@ friends) keeps everything.
   - `slonbase_db_connections{state="idle|in_use|max"}` and `slonbase_db_waiting` (requests
     waiting for a pooled connection: a sign the pool is too small);
   - `slonbase_realtime_clients`, `slonbase_realtime_events_total`, `slonbase_instances`;
+  - `slonbase_queue_jobs{kind,state="queued|running|failed"}` (failed jobs are kept a week),
+    `slonbase_queue_oldest_job_age_seconds{kind}` (how long the oldest queued job that is due
+    has waited) and `slonbase_queue_runs_total{kind,outcome="ok|retried|failed"}` (runs that
+    ended on this instance, since it started). Kinds nothing runs share the label `other`;
+  - `slonbase_backup_last_success_timestamp_seconds` (0 until a backup succeeds) and
+    `slonbase_backup_last_run_success` (1 when the last backup that ended succeeded);
   - `slonbase_info{version}` and `process_start_time_seconds`.
+
+  The queue and backup series are read from the database on each scrape, with a two-second
+  limit: when it is slow, they are left out of that scrape. Alerts on them:
+
+  ```yaml
+  # jobs waiting more than 10 minutes: the workers are stuck or can't keep up
+  - alert: SlonbaseQueueStuck
+    expr: max by (kind) (slonbase_queue_oldest_job_age_seconds) > 600
+    for: 5m
+  # no successful backup for over a day
+  - alert: SlonbaseBackupStale
+    expr: time() - max(slonbase_backup_last_success_timestamp_seconds) > 86400
+  ```
 
   ```yaml
   # prometheus.yml

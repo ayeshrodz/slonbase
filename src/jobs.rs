@@ -312,6 +312,27 @@ impl Run {
     }
 }
 
+/// What the metrics say of the backups (automatic and manual): when the last one succeeded
+/// (seconds since the epoch, `None` when none did) and whether the last one that ended did.
+pub(crate) async fn backup_stats(core: &Core) -> anyhow::Result<(Option<f64>, Option<bool>)> {
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let row = client
+        .query_one(
+            "SELECT (SELECT extract(epoch FROM max(finished))::float8 FROM _slonbase.job_runs
+                     WHERE kind = $1 AND status = 'ok'),
+                    (SELECT status = 'ok' FROM _slonbase.job_runs
+                     WHERE kind = $1 AND status <> 'running'
+                     ORDER BY finished DESC, id DESC LIMIT 1)",
+            &[&BACKUP],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
 /// A run's recorded result as the API shows it. Runs recorded before the history stopped keeping
 /// the content of a called URL's answer have it under `response`; it is not shown.
 fn run_meta(mut meta: Value) -> Value {

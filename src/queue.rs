@@ -145,6 +145,15 @@ impl Queue {
         kinds
     }
 
+    /// A job's kind as a metrics label: the kind when something runs it, `other` otherwise (the
+    /// kind of a row is whatever was queued, and a label for each would be unbounded).
+    fn kind_label(&self, kind: &str) -> String {
+        match self.handlers.0.contains_key(kind) {
+            true => kind.to_string(),
+            false => "other".to_string(),
+        }
+    }
+
     /// Tells the workers a job was queued by other means than [`enqueue`] (in a transaction
     /// of the caller's).
     pub(crate) fn wake(&self) {
@@ -384,11 +393,49 @@ async fn run(core: &Arc<Core>, job: Job, instance: &str) {
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(30));
     }
+    crate::metrics::METRICS.queue_run(&core.queue.kind_label(&job.kind), outcome(&job, &result));
     core.queue
         .running
         .lock()
         .expect("running jobs lock")
         .remove(&job.id);
+}
+
+/// How a run ended, for the metrics: `ok`, `retried` (the job waits for another attempt) or
+/// `failed` (it won't be tried again).
+fn outcome(job: &Job, result: &Result<(), Failure>) -> &'static str {
+    match result {
+        Ok(()) => "ok",
+        Err(failure) if failure.retry && job.attempt < job.max_attempts => "retried",
+        Err(_) => "failed",
+    }
+}
+
+/// What the metrics say of the queue: per kind (the kinds with a handler, and `other`) and
+/// state, how many jobs there are, and the age of the oldest queued job that is due. One
+/// statement over the rows kept (a week of finished jobs).
+pub(crate) async fn stats(core: &Core) -> Result<Vec<(String, String, i64, f64)>> {
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let rows = client
+        .query(
+            "SELECT kind, state, count(*)::bigint,
+                    COALESCE(max(extract(epoch FROM now() - run_after)::float8)
+                             FILTER (WHERE state = 'queued' AND run_after <= now()), 0)
+             FROM _slonbase.jobs GROUP BY kind, state",
+            &[],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let kind: String = r.get(0);
+            (core.queue.kind_label(&kind), r.get(1), r.get(2), r.get(3))
+        })
+        .collect())
 }
 
 /// Renews the leases of the jobs this instance is running, all in one statement. It takes a
@@ -549,7 +596,34 @@ pub(crate) async fn prune(core: &Core) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use super::{Job, outcome, short};
+    use crate::services::Failure;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    fn job(attempt: i32, max_attempts: i32) -> Job {
+        Job {
+            id: 1,
+            kind: "x".into(),
+            reference: String::new(),
+            payload: serde_json::json!({}),
+            attempt,
+            max_attempts,
+            lease_lost: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn a_run_ends_ok_retried_or_failed() {
+        assert_eq!(outcome(&job(1, 3), &Ok(())), "ok");
+        let retry = Err(Failure::transient("later"));
+        assert_eq!(outcome(&job(1, 3), &retry), "retried");
+        assert_eq!(outcome(&job(3, 3), &retry), "failed", "no attempt left");
+        assert_eq!(
+            outcome(&job(1, 3), &Err(Failure::permanent("no"))),
+            "failed"
+        );
+    }
 
     #[test]
     fn a_stored_message_has_no_nul_and_is_at_most_4000_characters() {

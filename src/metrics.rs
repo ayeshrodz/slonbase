@@ -37,6 +37,9 @@ pub struct Metrics {
     durations: Mutex<HashMap<Route, Histogram>>,
     /// Realtime events read from the outbox and delivered to this instance's clients.
     pub realtime_events: AtomicU64,
+    /// (kind, outcome) -> queue runs that ended on this instance. The kinds are the ones with a
+    /// handler and `other`, so the set is small.
+    queue_runs: Mutex<HashMap<(String, &'static str), u64>>,
 }
 
 /// The process's metrics.
@@ -49,6 +52,16 @@ pub static STARTED: LazyLock<std::time::SystemTime> = LazyLock::new(std::time::S
 const MAX_SERIES: usize = 20_000;
 
 impl Metrics {
+    /// Counts a queue run that ended (`ok`, `retried` or `failed`).
+    pub(crate) fn queue_run(&self, kind: &str, outcome: &'static str) {
+        *self
+            .queue_runs
+            .lock()
+            .expect("metrics lock")
+            .entry((kind.to_string(), outcome))
+            .or_default() += 1;
+    }
+
     fn record(&self, route: Route, status: u16, seconds: f64) {
         {
             let mut requests = self.requests.lock().expect("metrics lock");
@@ -111,6 +124,78 @@ fn label(v: &str) -> String {
     v.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+}
+
+/// How long a scrape waits for what it reads from the database.
+const DATABASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The queue's series: the jobs by kind and state, the age of the oldest due job by kind, and
+/// the runs that ended on this instance. `jobs` is `None` when the database didn't answer.
+fn render_queue(out: &mut String, kinds: &[&str], jobs: Option<Vec<(String, String, i64, f64)>>) {
+    if let Some(jobs) = jobs {
+        // every known kind has a series in each state, so a gauge falls back to 0 and the
+        // series doesn't vanish
+        let mut counts: std::collections::BTreeMap<(String, String), i64> = Default::default();
+        let mut ages: std::collections::BTreeMap<String, f64> = Default::default();
+        for kind in kinds.iter().copied().chain(["other"]) {
+            ages.insert(kind.to_string(), 0.0);
+            for state in ["queued", "running", "failed"] {
+                counts.insert((kind.to_string(), state.to_string()), 0);
+            }
+        }
+        for (kind, state, n, age) in jobs {
+            if state == "queued" || state == "running" || state == "failed" {
+                *counts.entry((kind.clone(), state)).or_default() += n;
+            }
+            let oldest = ages.entry(kind).or_default();
+            *oldest = oldest.max(age);
+        }
+        let _ = writeln!(
+            out,
+            "# HELP slonbase_queue_jobs Jobs in the queue, by kind and state (failed ones are kept a week)."
+        );
+        let _ = writeln!(out, "# TYPE slonbase_queue_jobs gauge");
+        for ((kind, state), n) in counts {
+            let _ = writeln!(
+                out,
+                "slonbase_queue_jobs{{kind=\"{}\",state=\"{state}\"}} {n}",
+                label(&kind)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "# HELP slonbase_queue_oldest_job_age_seconds How long the oldest queued job that is due has waited."
+        );
+        let _ = writeln!(out, "# TYPE slonbase_queue_oldest_job_age_seconds gauge");
+        for (kind, age) in ages {
+            let _ = writeln!(
+                out,
+                "slonbase_queue_oldest_job_age_seconds{{kind=\"{}\"}} {}",
+                label(&kind),
+                age.max(0.0)
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "# HELP slonbase_queue_runs_total Queue runs that ended on this instance, by kind and outcome (ok, retried, failed)."
+    );
+    let _ = writeln!(out, "# TYPE slonbase_queue_runs_total counter");
+    let mut runs: Vec<_> = METRICS
+        .queue_runs
+        .lock()
+        .expect("metrics lock")
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    runs.sort();
+    for ((kind, outcome), n) in runs {
+        let _ = writeln!(
+            out,
+            "slonbase_queue_runs_total{{kind=\"{}\",outcome=\"{outcome}\"}} {n}",
+            label(&kind)
+        );
+    }
 }
 
 /// `GET /metrics`, in Prometheus's text format.
@@ -255,6 +340,37 @@ pub async fn render(State(app): State<Arc<App>>) -> Response {
             "Requests waiting for a pooled database connection.",
             status.waiting.to_string(),
         );
+
+        // what is in the database is read with a bound: a slow database leaves these out of
+        // this scrape and doesn't hold it up
+        let waiting = tokio::time::timeout(DATABASE_WAIT, crate::queue::stats(&core)).await;
+        render_queue(
+            &mut out,
+            &core.queue.kinds(),
+            waiting.ok().and_then(Result::ok),
+        );
+        let backups = tokio::time::timeout(DATABASE_WAIT, crate::jobs::backup_stats(&core)).await;
+        if let Ok(Ok((last_success, last_ok))) = backups {
+            let _ = writeln!(
+                out,
+                "# HELP slonbase_backup_last_success_timestamp_seconds When the last backup succeeded (0 when none did)."
+            );
+            let _ = writeln!(
+                out,
+                "# TYPE slonbase_backup_last_success_timestamp_seconds gauge"
+            );
+            let _ = writeln!(
+                out,
+                "slonbase_backup_last_success_timestamp_seconds {}",
+                last_success.unwrap_or(0.0)
+            );
+            gauge(
+                &mut out,
+                "slonbase_backup_last_run_success",
+                "Whether the last backup that ended succeeded (1), or failed (0, also when there is none).",
+                u8::from(last_ok == Some(true)).to_string(),
+            );
+        }
     }
 
     (
