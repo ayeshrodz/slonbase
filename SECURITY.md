@@ -16,8 +16,9 @@ releases. Upgrade to the newest release before reporting, if you can.
 | 2.7.x and older | ❌ |
 
 2.6 ended on December 15, 2026, when this policy replaced the one that supported each minor for
-three months after the next; 2.5 and 2.4 had ended on December 12, 2026. The fixes of
-GHSA-r642-rwxx-37wj are in 2.7.5 and 2.6.3.
+three months after the next; 2.5 and 2.4 had ended on December 12, 2026. 2.7 ended with the
+release of 2.8.0, on December 20, 2026. The fixes of GHSA-r642-rwxx-37wj are in 2.8.0, 2.7.5 and
+2.6.3.
 
 When a release starts a new line, the table above is updated in the same release, and so is
 `packaging/supported-lines.txt`, which decides the versions the apt and dnf repositories keep
@@ -42,8 +43,8 @@ rather not be named). Please give us a reasonable time to fix the problem before
 ## Published advisories
 
 - [GHSA-r642-rwxx-37wj](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-r642-rwxx-37wj): users could get past access rules, write hidden fields and keep access to a recovered account
-  (Critical). Affects 2.6.2 and earlier, 2.7.0 to 2.7.4 and 2.8.0-rc.1; fixed in 2.6.3, 2.7.5 and
-  2.8.0-rc.2.
+  (Critical). Affects 2.6.2 and earlier, 2.7.0 to 2.7.4 and 2.8.0-rc.1; fixed in 2.6.3, 2.7.5,
+  2.8.0-rc.2 and 2.8.0.
 - [GHSA-8g53-r6rc-fm83](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-8g53-r6rc-fm83): a restricted dashboard role or API key could escalate to owner or read secrets
   (CVSS 8.1, High). Affects 2.3.1 and earlier; fixed in 2.4.0.
 

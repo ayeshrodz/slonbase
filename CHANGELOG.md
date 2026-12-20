@@ -87,14 +87,15 @@ changes, listed in its **Upgrading** section.
   filter or rule such as `geoDistance(venue.location.lon, venue.location.lat, 23.32, 42.69) > 10`
   matched records with no venue. `<`, `<=`, `>` and `>=` no longer match them, as in
   PocketBase; `= null` finds them.
-- **Security fixes go to the newest 2.x release; 2.6 is no longer supported.** Each minor
+- **Security fixes go to the newest 2.x release; 2.7 and older are no longer supported.** Each minor
   release used to get security fixes until three months after the next one. Now the newest
   release of the current major gets them, and upgrading within a major, which never breaks what
   works, is how to receive them. When 3.0.0 comes out, the newest 2.x keeps getting security
   fixes for three months. A minor or patch release no longer stops supporting a PostgreSQL
   version or platform unless its own project already has, after a release that warns about it
-  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026:
-  upgrade to 2.7.5 or later. See [stability](docs/stability.md#security-fixes).
+  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026, and
+  2.7 ends with this release: upgrade to 2.8.0 or later. See
+  [stability](docs/stability.md#security-fixes).
 - **A restore that a view or foreign key of yours stops now says which one (#329).** A
   restore drops the collection tables, so an object outside slonbase that depends on one makes
   it fail, with nothing changed. The answer was a generic server error; it is now a 400 with
@@ -3259,7 +3260,7 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
-[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.3...v2.7.0
+[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
 [2.6.3]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/ayeshrodz/slonbase/compare/v2.6.0...v2.6.1
