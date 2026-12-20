@@ -20,8 +20,7 @@ pub async fn list(
     let superuser = auth.is_superuser();
 
     let Listing {
-        page,
-        per_page,
+        paging,
         params,
         where_sql,
         filter,
@@ -29,7 +28,8 @@ pub async fn list(
     let skip_total = query
         .get("skipTotal")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
-    let offset = (page - 1).saturating_mul(per_page);
+    let Paging { page, per_page } = paging;
+    let offset = paging.offset();
 
     // the count only uses the WHERE parameters (unused ones would fail to prepare)
     let count_params = params;
