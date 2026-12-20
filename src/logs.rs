@@ -26,6 +26,7 @@ use crate::auth::RequestAuth;
 use crate::collections::model::Collection;
 use crate::error::{ApiError, ErrorInfo};
 use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql};
+use crate::paging::Paging;
 
 pub const LEVEL_DEBUG: i32 = -4;
 pub const LEVEL_INFO: i32 = 0;
@@ -626,17 +627,9 @@ pub async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let page = query
-        .get("page")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(1);
-    let per_page = query
-        .get("perPage")
-        .and_then(|p| p.parse::<i64>().ok())
-        .filter(|p| *p >= 1)
-        .unwrap_or(30)
-        .min(500);
+    // a page of logs is capped at 500, lower than a records list's 1000 (kept as it was)
+    let paging = Paging::from_query(&query, 30, 500);
+    let Paging { page, per_page } = paging;
     let skip_total = query
         .get("skipTotal")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
@@ -666,7 +659,7 @@ pub async fn list(
             &format!(
                 "SELECT {COLUMNS} FROM _slonbase.logs {ALIAS} WHERE {condition} ORDER BY {} LIMIT {per_page} OFFSET {}",
                 order.join(", "),
-                (page - 1).saturating_mul(per_page)
+                paging.offset()
             ),
             &sort_params.as_refs(),
         )
