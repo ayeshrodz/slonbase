@@ -1720,6 +1720,13 @@ async fn files_that_cannot_be_swapped_in_yet_are_kept_until_they_can() {
         // the swap fails (the storage directory can't be renamed), at the start and in the
         // cleanup of a backup: the restored files and the marker stay
         let _read_only = ReadOnly::new(dir.path());
+        if std::fs::write(dir.path().join("probe"), "").is_ok() {
+            // (permissions don't hold, as for root: the swap can't be made to fail)
+            drop(_read_only);
+            let _ = std::fs::remove_file(dir.path().join("probe"));
+            tdb.drop_db().await;
+            return;
+        }
         let _restarted = start_again(&tdb, dir.path()).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let (status, res) = admin(
@@ -1731,7 +1738,10 @@ async fn files_that_cannot_be_swapped_in_yet_are_kept_until_they_can() {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
-        assert!(staged[0].exists(), "the restored files are kept");
+        assert!(
+            staged[0].join("kept.txt").exists(),
+            "the restored files are kept"
+        );
         assert!(marker.exists());
         assert!(storage.join("after.txt").exists());
     }
@@ -1791,5 +1801,34 @@ async fn a_swap_cut_between_its_two_renames_is_finished_and_the_old_files_are_ke
         "the old files are not removed"
     );
     assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_marker_that_cannot_be_read_keeps_every_staged_folder() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let staged = dir.path().join(".storage-restoring-whose");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("kept.txt"), "maybe restored").unwrap();
+    let marker = dir.path().join(".storage-restore-pending");
+    std::fs::write(&marker, "{ torn").unwrap();
+
+    // a backup's cleanup, then a start
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "torn.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let _restarted = start_again(&tdb, dir.path()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(staged.join("kept.txt").exists());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "{ torn");
     tdb.drop_db().await;
 }

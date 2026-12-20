@@ -241,10 +241,18 @@ async fn leftovers(core: &Core) -> Vec<PathBuf> {
         let staged = folders(parent).await.into_iter();
         // (not the folder of a restore that committed and whose swap is still to be done: its
         // marker is there until the files are in place)
-        let wanted = staged_by_marker(storage);
+        let marked = staged_by_marker(storage);
         found.extend(
             staged
-                .filter(|(_, name)| name.starts_with(&prefix) && Some(name) != wanted.as_ref())
+                .filter(|(_, name)| {
+                    name.starts_with(&prefix)
+                        && match &marked {
+                            Marked::No => true,
+                            Marked::Folder(wanted) => name != wanted,
+                            // (whose files they are can't be told: none are removed)
+                            Marked::Unreadable => false,
+                        }
+                })
                 .map(|(path, _)| path),
         );
     }
@@ -1417,12 +1425,30 @@ fn pending_tmp(marker: &Path) -> PathBuf {
     marker.with_file_name(name)
 }
 
+/// What the marker beside the storage directory says about the staged folders.
+#[derive(Debug, PartialEq)]
+enum Marked {
+    /// There is no marker.
+    No,
+    /// The folder with the files of a restore that is to be swapped in.
+    Folder(String),
+    /// There is a marker that can't be read: no staged folder can be attributed, so none is
+    /// a leftover.
+    Unreadable,
+}
+
 /// The staged folder a marker beside `target` names: it holds files that are not leftovers.
 /// (Read without the database: whether the restore committed is decided by [`recover_swap`],
 /// which removes the marker when it didn't.)
-fn staged_by_marker(target: &Path) -> Option<String> {
-    let bytes = std::fs::read(pending_marker(target)).ok()?;
-    Some(serde_json::from_slice::<Pending>(&bytes).ok()?.staged)
+fn staged_by_marker(target: &Path) -> Marked {
+    match std::fs::read(pending_marker(target)) {
+        Ok(bytes) => match serde_json::from_slice::<Pending>(&bytes) {
+            Ok(pending) => Marked::Folder(pending.staged),
+            Err(_) => Marked::Unreadable,
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Marked::No,
+        Err(_) => Marked::Unreadable,
+    }
 }
 
 /// Writes the marker for the files `staged` and returns the id it holds.
@@ -1437,10 +1463,24 @@ async fn write_pending(core: &Core, staged: &Path) -> Result<String> {
             .to_string(),
     };
     let written = pending_tmp(&marker);
-    tokio::fs::write(&written, serde_json::to_vec(&pending)?).await?;
+    let bytes = serde_json::to_vec(&pending)?;
+    // on disk before the restore commits: after a power loss the marker must not be empty or
+    // missing while the database holds the restore
+    {
+        let mut file = tokio::fs::File::create(&written).await?;
+        file.write_all(&bytes).await?;
+        file.sync_all().await?;
+    }
     tokio::fs::rename(&written, &marker)
         .await
         .context("failed to write the restore's marker")?;
+    #[cfg(unix)]
+    if let Some(parent) = marker.parent() {
+        // (best effort: the name is only durable once its directory is)
+        if let Ok(dir) = tokio::fs::File::open(parent).await {
+            let _ = dir.sync_all().await;
+        }
+    }
     Ok(pending.id)
 }
 
@@ -1468,13 +1508,13 @@ async fn recover_swap(core: &Core) {
     let target = core.local_storage_path();
     let marker = pending_marker(target);
     let _ = tokio::fs::remove_file(pending_tmp(&marker)).await;
-    let Ok(bytes) = tokio::fs::read(&marker).await else {
-        return;
+    let bytes = match tokio::fs::read(&marker).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => return unreadable_marker(&marker, &err.to_string()),
     };
     let Ok(pending) = serde_json::from_slice::<Pending>(&bytes) else {
-        tracing::warn!(path = %marker.display(), "removed an unreadable restore marker");
-        let _ = tokio::fs::remove_file(&marker).await;
-        return;
+        return unreadable_marker(&marker, "its content is not a restore marker");
     };
     let committed = async {
         let client = core
@@ -1499,7 +1539,14 @@ async fn recover_swap(core: &Core) {
             "failed to check whether a restore was interrupted; its files are kept"
         ),
         Ok(true) => {
-            if tokio::fs::try_exists(&staged).await.unwrap_or(false) {
+            let there = match tokio::fs::try_exists(&staged).await {
+                Ok(there) => there,
+                Err(err) => {
+                    tracing::error!(error = %err, staged = %staged.display(), "failed to look for the files of an interrupted restore; they are kept");
+                    return;
+                }
+            };
+            if there {
                 match swap_dirs(target, &staged).await {
                     Ok(()) => {
                         tracing::warn!(
@@ -1527,6 +1574,7 @@ async fn recover_swap(core: &Core) {
                     staged = %staged.display(),
                     "the files of an interrupted restore are not there: if the swap had not been done, the storage holds the files from before the restore"
                 );
+                note_old_files(target).await;
             }
             finish_pending(core).await;
         }
@@ -1534,6 +1582,19 @@ async fn recover_swap(core: &Core) {
             let _ = tokio::fs::remove_dir_all(&staged).await;
             let _ = tokio::fs::remove_file(&marker).await;
         }
+    }
+}
+
+/// A marker that can't be read is left as it is, with the staged folders: nothing says whose
+/// they are. Said once for each start, not at every backup.
+fn unreadable_marker(marker: &Path, why: &str) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::error!(
+            path = %marker.display(),
+            why,
+            "the marker of an interrupted restore can't be read, so its files are kept as they are: inspect the marker and the .storage-restoring-* folders beside the storage directory, and remove the marker when they are not needed"
+        );
     }
 }
 
@@ -2056,16 +2117,18 @@ mod tests {
     fn the_folder_a_marker_names_is_not_a_leftover() {
         let dir = tempfile::tempdir().unwrap();
         let storage = dir.path().join("storage");
-        assert_eq!(staged_by_marker(&storage), None);
+        assert_eq!(staged_by_marker(&storage), Marked::No);
         std::fs::write(
             pending_marker(&storage),
             r#"{"id":"x","staged":".storage-restoring-abc"}"#,
         )
         .unwrap();
         assert_eq!(
-            staged_by_marker(&storage).as_deref(),
-            Some(".storage-restoring-abc")
+            staged_by_marker(&storage),
+            Marked::Folder(".storage-restoring-abc".into())
         );
+        std::fs::write(pending_marker(&storage), "{ torn").unwrap();
+        assert_eq!(staged_by_marker(&storage), Marked::Unreadable);
         assert_eq!(
             pending_tmp(&pending_marker(&dir.path().join("my.data"))),
             dir.path().join(".my.data-restore-pending.tmp")
