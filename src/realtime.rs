@@ -896,8 +896,6 @@ async fn forward(
     if client_id.is_empty() {
         return Ok(None);
     }
-    let pool_error = |e| ApiError::internal(anyhow::anyhow!(db::describe_pool_error(e)));
-    let db_error = |e: tokio_postgres::Error| ApiError::internal(e.into());
     let hub = &core.realtime;
     // (without the cookies: nothing here reads them, and the row would hold a credential that
     // isn't the one the request is authenticated by. The rest stays, as topic rules can read any
@@ -914,14 +912,13 @@ async fn forward(
         .collect();
     let request = json!({ "headers": headers, "body": body });
     let (id, others) = {
-        let client = core.db().get().await.map_err(pool_error)?;
+        let client = core.db().get().await?;
         let others: i64 = client
             .query_one(
                 "SELECT count(*) FROM _slonbase.instances WHERE id <> $1 AND seen > now() - interval '60 seconds'",
                 &[&hub.instance],
             )
-            .await
-            .map_err(db_error)?
+            .await?
             .get(0);
         if others == 0 {
             return Ok(None);
@@ -931,8 +928,7 @@ async fn forward(
                 "INSERT INTO _slonbase.realtime_forwards (client_id, request) VALUES ($1, $2) RETURNING id",
                 &[&client_id, &request],
             )
-            .await
-            .map_err(db_error)?
+            .await?
             .get(0);
         (id, others)
     };
@@ -984,14 +980,13 @@ async fn forward(
         .unwrap_or(false),
         Err(_) => false,
     };
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let response: Option<Value> = client
         .query_opt(
             "DELETE FROM _slonbase.realtime_forwards WHERE id = $1 RETURNING response",
             &[&id],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .and_then(|row| row.get(0));
     Ok(match (held, response) {
         (true, Some(response)) => Some(stored_response(&response)),

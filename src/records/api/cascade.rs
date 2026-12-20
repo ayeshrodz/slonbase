@@ -159,9 +159,7 @@ pub(super) async fn delete_in_bulk(
     condition: &str,
     params: &[&(dyn ToSql + Sync)],
 ) -> Result<Vec<String>, ApiError> {
-    let bound = crate::db::lift_statement_timeout(tx)
-        .await
-        .map_err(db_error)?;
+    let bound = crate::db::lift_statement_timeout(tx).await?;
     let deleted: Vec<String> = tx
         .query(
             &format!(
@@ -170,17 +168,14 @@ pub(super) async fn delete_in_bulk(
             ),
             params,
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .iter()
         .map(|row| row.get(0))
         .collect();
     if c.is_auth() {
         delete_sign_in_data(tx, &c.id, &deleted).await?;
     }
-    crate::db::restore_statement_timeout(tx, &bound)
-        .await
-        .map_err(db_error)?;
+    crate::db::restore_statement_timeout(tx, &bound).await?;
     Ok(deleted)
 }
 
@@ -201,8 +196,7 @@ pub(super) async fn delete_sign_in_data(
         ),
         &[&collection_id, &ids],
     )
-    .await
-    .map_err(db_error)?;
+    .await?;
     for table in ["otps", "mfas", "auth_origins"] {
         tx.execute(
             &format!(
@@ -210,8 +204,7 @@ pub(super) async fn delete_sign_in_data(
             ),
             &[&collection_id, &ids],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     }
     Ok(())
 }
@@ -304,12 +297,9 @@ async fn clear_references(
     let mut short = false;
     // (read as they arrive, so that the rows of a record many others refer to aren't held
     // together: each goes to the spool, or is dropped when no hook reads it)
-    let rows = tx
-        .query_raw(&update, params.iter().copied())
-        .await
-        .map_err(db_error)?;
+    let rows = tx.query_raw(&update, params.iter().copied()).await?;
     futures_util::pin_mut!(rows);
-    while let Some(row) = rows.try_next().await.map_err(db_error)? {
+    while let Some(row) = rows.try_next().await? {
         short |= row.get::<_, bool>(other_fields.len());
         changes
             .record(other, Action::Update, || row_values(&other_fields, &row))
@@ -417,8 +407,7 @@ impl DeleteWalk {
                             &format!("SELECT id FROM {} WHERE {matches}", table_ref(&other.name)),
                             &[from_ids],
                         )
-                        .await
-                        .map_err(db_error)?;
+                        .await?;
                     let known = seen.entry(other.id.clone()).or_default();
                     for row in rows {
                         let found: String = row.get(0);
@@ -495,8 +484,7 @@ pub(super) fn delete_with_references<'b>(
             if options.cascade_delete {
                 let rows = tx
                     .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
-                    .await
-                    .map_err(db_error)?;
+                    .await?;
                 for row in rows {
                     let ref_id: String = row.get(0);
                     // a cascaded delete runs the model hooks too (an error cancels it all)
@@ -514,8 +502,7 @@ pub(super) fn delete_with_references<'b>(
                                 ),
                                 &[&ref_id],
                             )
-                            .await
-                            .map_err(db_error)?;
+                            .await?;
                         if let Some(found) = found {
                             let mut record = row_values(&stored, &found);
                             record.remove(FIELD_PASSWORD);
@@ -564,8 +551,7 @@ pub(super) fn delete_with_references<'b>(
             if other.id == c.id || walk.removes_any(&other.id) {
                 for row in tx
                     .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
-                    .await
-                    .map_err(db_error)?
+                    .await?
                 {
                     let ref_id: String = row.get(0);
                     if (other.id == c.id && ref_id == id) || walk.removes(&other.id, &ref_id) {
@@ -595,8 +581,7 @@ pub(super) fn delete_with_references<'b>(
                 ),
                 &[&id],
             )
-            .await
-            .map_err(db_error)?;
+            .await?;
         if let Some(row) = deleted {
             walk.changes
                 .record(&c, Action::Delete, || row_values(&fields, &row))
