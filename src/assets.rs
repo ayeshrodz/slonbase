@@ -236,11 +236,7 @@ async fn client(
     app: &App,
 ) -> Result<(Arc<crate::core::Core>, deadpool_postgres::Object), ApiError> {
     let core = app.core()?;
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     Ok((core, client))
 }
 

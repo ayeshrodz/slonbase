@@ -478,11 +478,7 @@ pub async fn runs(
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
     auth.require_superuser()?;
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let empty = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
     let (kind, job, status) = (empty(&q.kind), empty(&q.job), empty(&q.status));

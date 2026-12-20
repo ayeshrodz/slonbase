@@ -498,11 +498,7 @@ pub async fn send_api(
     let asked = hex::encode(sha2::Sha256::digest(request.to_string().as_bytes()));
     // all of the send or none of it: a failure midway leaves nothing queued, so asking again
     // can't send to the first addresses twice
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let tx = client
         .transaction()
         .await

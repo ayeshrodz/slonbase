@@ -11,8 +11,8 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::auth_api::{
-    METHOD_OTP, METHOD_PASSWORD, auth_collection, auth_rule_allows, body_str, db_error,
-    find_by_email, pool_error, replace_password, unknown_password, with_response,
+    METHOD_OTP, METHOD_PASSWORD, auth_collection, auth_rule_allows, body_str, find_by_email,
+    replace_password, unknown_password, with_response,
 };
 use super::auth_hooks::{self, Ctx};
 use super::oauth2_api::{account_written, before_verifying, lock_unverified, rotate_token_key};
@@ -130,7 +130,7 @@ async fn create_otp(
     };
     let options = c.auth_options().expect("auth collection").otp.clone();
 
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let active = client
         .query(
             "SELECT id FROM _slonbase.otps
@@ -138,8 +138,7 @@ async fn create_otp(
                AND created > now() - $3::bigint * interval '1 second'",
             &[&c.id, &record.id(), &options.duration, &MAX_ATTEMPTS],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     drop(client);
 
     // asked again within the interval: the code already sent stands, and nothing is sent. This
@@ -241,7 +240,7 @@ pub async fn auth_with_otp(
         ));
     }
 
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     // each guess takes an attempt before it's checked, in the statement that checks the
     // limit, so guesses sent at the same time can't get past it
     let row = client
@@ -252,8 +251,7 @@ pub async fn auth_with_otp(
              RETURNING record_id, password_hash, sent_to",
             &[&otp_id, &c.id, &MAX_ATTEMPTS, &options.duration],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(invalid)?;
     let (record_id, hash, sent_to): (String, String, String) = (row.get(0), row.get(1), row.get(2));
 
@@ -261,8 +259,7 @@ pub async fn auth_with_otp(
         return Err(invalid());
     }
     let values = store::find_by_id(&client, &c, &record_id)
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(invalid)?;
     drop(client);
 
@@ -319,8 +316,7 @@ async fn passed_password(
                 &duration,
             ],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     Ok(row.is_some())
 }
 
@@ -333,15 +329,14 @@ async fn use_otp(
     mfa_id: &str,
 ) -> Result<AuthRecord, ApiError> {
     let invalid = || ApiError::bad_request("Invalid or expired OTP.");
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     // single use, also when two requests race
     if client
         .execute(
             "DELETE FROM _slonbase.otps WHERE id = $1",
             &[&otp["id"].as_str().unwrap_or_default()],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         == 0
     {
         return Err(invalid());
@@ -396,8 +391,7 @@ async fn use_otp(
                             ),
                             &[&id],
                         )
-                        .await
-                        .map_err(db_error)?;
+                        .await?;
                         Ok(Some((unlinked, token_key)))
                     })
                 },

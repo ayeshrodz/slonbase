@@ -29,7 +29,6 @@ use crate::collections::model::{
 use crate::collections::schema::table_ref;
 use crate::core::Core;
 use crate::db::TextQuery;
-use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
 use crate::filter::{Params, RequestContext, RequestInfo, Scope, quote_ident, to_sql};
@@ -109,14 +108,6 @@ pub(super) fn auth_collection(core: &Core, name: &str) -> Result<Arc<Collection>
         })
 }
 
-pub(super) fn pool_error(e: deadpool_postgres::PoolError) -> ApiError {
-    ApiError::internal(describe_pool_error(e))
-}
-
-pub(super) fn db_error(e: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(e.into())
-}
-
 pub(super) fn body_str<'a>(body: &'a Map<String, Value>, key: &str) -> &'a str {
     body.get(key).and_then(Value::as_str).unwrap_or_default()
 }
@@ -177,7 +168,7 @@ async fn record_matches(
     let id_param = params.push(record.id());
     let condition = to_sql(rule, &scope, &mut params)
         .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}")))?;
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let row = client
         .query_text_opt(
             &format!(
@@ -186,8 +177,7 @@ async fn record_matches(
             ),
             &params,
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     Ok(row.is_some())
 }
 
@@ -231,8 +221,7 @@ pub(super) async fn replace_password(
         ),
         &[&record_id, &hash, &token_key],
     )
-    .await
-    .map_err(db_error)?;
+    .await?;
     Ok(Some(token_key))
 }
 
@@ -251,7 +240,7 @@ pub(super) async fn check_mfa(
     if !mfa.enabled || !record_matches(core, record, Some(&mfa.rule), ctx).await? {
         return Ok(None);
     }
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     if mfa_id.is_empty() {
         let id = crate::ids::random_id(crate::ids::DEFAULT_ID_LENGTH);
         client
@@ -259,8 +248,7 @@ pub(super) async fn check_mfa(
                 "INSERT INTO _slonbase.mfas (id, collection_id, record_id, method) VALUES ($1, $2, $3, $4)",
                 &[&id, &c.id, &record.id(), &method],
             )
-            .await
-            .map_err(db_error)?;
+            .await?;
         return Ok(Some(
             (StatusCode::UNAUTHORIZED, Json(json!({ "mfaId": id }))).into_response(),
         ));
@@ -272,8 +260,7 @@ pub(super) async fn check_mfa(
              WHERE id = $1 AND created > now() - $2::bigint * interval '1 second'",
             &[&mfa_id, &mfa.duration],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(|| ApiError::bad_request("Invalid or expired MFA session."))?;
     let (collection_id, record_id, first): (String, String, String) =
         (row.get(0), row.get(1), row.get(2));
@@ -288,8 +275,7 @@ pub(super) async fn check_mfa(
     // single use, also when two requests race
     if client
         .execute("DELETE FROM _slonbase.mfas WHERE id = $1", &[&mfa_id])
-        .await
-        .map_err(db_error)?
+        .await?
         == 0
     {
         return Err(ApiError::bad_request("Invalid or expired MFA session."));
@@ -393,14 +379,12 @@ pub(super) async fn find_by_email(
     c: &Collection,
     email: &str,
 ) -> Result<Option<AuthRecord>, ApiError> {
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let condition = format!(
         "lower({ALIAS}.{}) = lower($1::text)",
         quote_ident(FIELD_EMAIL)
     );
-    let values = store::find_by(&client, c, &condition, email.trim())
-        .await
-        .map_err(db_error)?;
+    let values = store::find_by(&client, c, &condition, email.trim()).await?;
     Ok(values.map(|values| AuthRecord {
         collection: Arc::new(c.clone()),
         values,
@@ -620,7 +604,7 @@ pub async fn auth_with_password(
         }
     };
 
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let mut found = None;
     for name in fields {
         let Some(field) = c.field(name) else { continue };
@@ -641,10 +625,7 @@ pub async fn auth_with_password(
         } else {
             format!("{column} = $1::text")
         };
-        if let Some(values) = store::find_by(&client, &c, &condition, &identity)
-            .await
-            .map_err(db_error)?
-        {
+        if let Some(values) = store::find_by(&client, &c, &condition, &identity).await? {
             found = Some(values);
             break;
         }
@@ -839,10 +820,9 @@ pub async fn impersonate(
         Some(d) if (1..=365 * 86_400).contains(&d) => Some(d),
         Some(_) => return Err(ApiError::bad_request("Invalid duration.")),
     };
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let values = store::find_by_id(&client, &c, &id)
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(ApiError::not_found)?;
     let record = AuthRecord {
         collection: c,
@@ -995,8 +975,7 @@ pub async fn confirm_verification(
                                 ),
                                 &[&id],
                             )
-                            .await
-                            .map_err(db_error)?;
+                            .await?;
                             Ok(unlinked)
                         })
                     },
@@ -1128,8 +1107,7 @@ pub async fn confirm_password_reset(
                                 ),
                                 &[&id, hash, &new_token_key()],
                             )
-                            .await
-                            .map_err(db_error)?;
+                            .await?;
                             Ok(unlinked)
                         })
                     },
@@ -1170,7 +1148,7 @@ pub async fn revoke_tokens(
             ));
         }
     }
-    let client = core.db().get().await.map_err(pool_error)?;
+    let client = core.db().get().await?;
     let updated = client
         .execute(
             &format!(
@@ -1180,8 +1158,7 @@ pub async fn revoke_tokens(
             ),
             &[&id, &new_token_key()],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     if updated == 0 {
         return Err(ApiError::not_found());
     }
@@ -1349,7 +1326,7 @@ pub async fn confirm_email_change(
                                         &errors,
                                     ));
                                 }
-                                return Err(db_error(err));
+                                return Err(ApiError::from(err));
                             }
                             Ok(unlinked)
                         })

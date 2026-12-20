@@ -357,9 +357,7 @@ async fn allowed_record<'a>(
     let id_param = params.push(id.to_string());
     let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
     let lock = if lock {
-        time_series::unpack(client, c, ALIAS, &where_sql, &params)
-            .await
-            .map_err(db_error)?;
+        time_series::unpack(client, c, ALIAS, &where_sql, &params).await?;
         format!(" FOR UPDATE OF {ALIAS}")
     } else {
         String::new()
@@ -385,8 +383,7 @@ async fn allowed_record<'a>(
     if by_record {
         let row = client
             .query_text_opt(&select(&where_sql), &params)
-            .await
-            .map_err(db_error)?
+            .await?
             .ok_or_else(ApiError::not_found)?;
         let current = row_values(fields, &row);
         let seen = rule_request(c, &current, request, uploads, false);
@@ -397,8 +394,7 @@ async fn allowed_record<'a>(
             );
             client
                 .query_text_opt(&check, &params)
-                .await
-                .map_err(db_error)?
+                .await?
                 .ok_or_else(ApiError::not_found)?;
         }
         return Ok((current, seen));
@@ -414,8 +410,7 @@ async fn allowed_record<'a>(
     }
     let row = client
         .query_text_opt(&select(&where_sql), &params)
-        .await
-        .map_err(db_error)?
+        .await?
         .ok_or_else(ApiError::not_found)?;
     Ok((row_values(fields, &row), seen))
 }
@@ -593,9 +588,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     apply_secrets(c, &mut values, &changes, false).await?;
     if !file_plan.new.is_empty() {
         let id = values.get("id").and_then(Value::as_str).unwrap_or_default();
-        files::lock_record_files(tx, &c.id, id)
-            .await
-            .map_err(db_error)?;
+        files::lock_record_files(tx, &c.id, id).await?;
     }
     let storage = core.storage();
     effects.claim_staged(&mut file_plan, &storage);
@@ -681,8 +674,7 @@ pub(super) async fn insert_record<C: TextQuery>(
                     ),
                     &manage_params,
                 )
-                .await
-                .map_err(db_error)?
+                .await?
                 .is_some(),
             None => false,
         };
@@ -697,8 +689,7 @@ pub(super) async fn insert_record<C: TextQuery>(
                 ),
                 &unverify,
             )
-            .await
-            .map_err(db_error)?;
+            .await?;
             values.insert(FIELD_VERIFIED.into(), Value::Bool(false));
             if let Some(verified) = record.get_mut(FIELD_VERIFIED) {
                 *verified = Value::Bool(false);
@@ -714,12 +705,7 @@ pub(super) async fn insert_record<C: TextQuery>(
             "SELECT 1 FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = {id_param} AND {rule}",
             table_ref(&c.name)
         );
-        if tx
-            .query_text_opt(&check, &rule_params)
-            .await
-            .map_err(db_error)?
-            .is_none()
-        {
+        if tx.query_text_opt(&check, &rule_params).await?.is_none() {
             // the caller's transaction is rolled back
             return Err(ApiError::bad_request(failed));
         }
@@ -791,8 +777,7 @@ pub(super) async fn update_checked(
                             "SELECT 1 FROM {} {ALIAS} WHERE {ALIAS}.\"id\" = {id_param} AND {rule}",
                             table_ref(&c.name)
                         ), &manage_params)
-                    .await
-                    .map_err(db_error)?
+                    .await?
                     .is_some(),
             }
             };
@@ -872,9 +857,7 @@ pub(super) async fn update_checked(
     validate_hook(ctx, c, &values).await?;
     apply_secrets(c, &mut values, &changes, email_changed).await?;
     if !file_plan.new.is_empty() {
-        files::lock_record_files(tx, &c.id, id)
-            .await
-            .map_err(db_error)?;
+        files::lock_record_files(tx, &c.id, id).await?;
     }
     let storage = core.storage();
     effects.claim_staged(&mut file_plan, &storage);
@@ -890,7 +873,7 @@ pub(super) async fn update_checked(
         if c.is_auth()
             && !verified(&original)
             && verified(&values)
-            && remove_links(tx, c, id, None).await.map_err(db_error)?
+            && remove_links(tx, c, id, None).await?
             && values.get(FIELD_TOKEN_KEY) == original.get(FIELD_TOKEN_KEY)
         {
             apply_secrets(c, &mut values, &Changes::default(), true).await?;
@@ -976,7 +959,7 @@ async fn read_stored(
         table_ref(&c.name),
         params.push(id.to_string())
     );
-    let row = tx.query_text_one(&sql, &params).await.map_err(db_error)?;
+    let row = tx.query_text_one(&sql, &params).await?;
     values.extend(row_values(&fields, &row));
     Ok(())
 }
@@ -1029,8 +1012,7 @@ pub(super) async fn delete_checked(
                 ),
                 &params,
             )
-            .await
-            .map_err(db_error)?
+            .await?
             .ok_or_else(ApiError::not_found)?;
         let mut record = row_values(&stored, &row);
         record.remove(FIELD_PASSWORD);
@@ -1038,9 +1020,7 @@ pub(super) async fn delete_checked(
         // changes are ignored: the record is deleted
         model_hook(ctx, &hooks.on_record_delete, c, record, &mut Map::new()).await?;
     }
-    time_series::unpack(tx, c, ALIAS, &where_sql, &params)
-        .await
-        .map_err(db_error)?;
+    time_series::unpack(tx, c, ALIAS, &where_sql, &params).await?;
     tx.query_text_opt(
         &format!(
             "SELECT 1 FROM {} {ALIAS} WHERE {where_sql} FOR UPDATE OF {ALIAS}",
@@ -1048,8 +1028,7 @@ pub(super) async fn delete_checked(
         ),
         &params,
     )
-    .await
-    .map_err(db_error)?
+    .await?
     .ok_or_else(ApiError::not_found)?;
 
     if c.is_superusers() {
@@ -1058,12 +1037,10 @@ pub(super) async fn delete_checked(
             "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE",
             table_ref(&c.name)
         ))
-        .await
-        .map_err(db_error)?;
+        .await?;
         let count: i64 = tx
             .query_one(&format!("SELECT count(*) FROM {}", table_ref(&c.name)), &[])
-            .await
-            .map_err(db_error)?
+            .await?
             .get(0);
         if count <= 1 {
             return Err(ApiError::bad_request(
@@ -1193,8 +1170,7 @@ pub(super) async fn check_relations(
                 ),
                 &[&json_ids],
             )
-            .await
-            .map_err(db_error)?
+            .await?
             .get(0);
         if found != ids.len() as i64 {
             errors.add(

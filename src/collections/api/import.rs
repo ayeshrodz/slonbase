@@ -324,11 +324,7 @@ pub(super) async fn import_locked(
         )));
     }
 
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let tx = client
         .transaction()
         .await
