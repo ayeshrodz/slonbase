@@ -440,6 +440,7 @@ async fn a_run_that_lost_its_lease_leaves_the_job_to_the_attempt_that_has_it() {
     let (app, token, _dir, id) = with_cleanup_job(&tdb).await;
     let client = db(&tdb).await;
     let blocker = db(&tdb).await;
+    let counted = runs_counted(&app).await;
     // the job's delete waits for this lock, so its run stays going
     blocker
         .batch_execute("BEGIN; LOCK TABLE slonbase.events IN ACCESS EXCLUSIVE MODE")
@@ -492,7 +493,36 @@ async fn a_run_that_lost_its_lease_leaves_the_job_to_the_attempt_that_has_it() {
         .unwrap()
         .get(0);
     assert_eq!(status, "running", "the stale run ended the history's run");
+    // and the run isn't counted: the attempt that has the job counts its end
+    assert_eq!(
+        runs_counted(&app).await,
+        counted,
+        "the stale run was counted"
+    );
     tdb.drop_db().await;
+}
+
+/// The cron runs the metrics count as ended on this process (shared by the tests of this binary
+/// when it isn't run one test to a process, as nextest does).
+async fn runs_counted(app: &Arc<App>) -> u64 {
+    use tower::ServiceExt;
+    let res = slonbase::metrics::router(app.clone())
+        .oneshot(
+            axum::http::Request::get("/metrics")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = http_body_util::BodyExt::collect(res.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter(|l| l.starts_with("slonbase_queue_runs_total{kind=\"cron.user\""))
+        .map(|l| l.rsplit(' ').next().unwrap().parse::<u64>().unwrap())
+        .sum()
 }
 
 /// Queues a run of the code-registered cron job `id`, scheduled for `minutes_ago` minutes ago.
