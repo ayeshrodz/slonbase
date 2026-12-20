@@ -1728,15 +1728,24 @@ async fn files_that_cannot_be_swapped_in_yet_are_kept_until_they_can() {
             return;
         }
         let _restarted = start_again(&tdb, dir.path()).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let (status, res) = admin(
-            &app,
-            &token,
-            "POST",
-            "/api/backups",
-            Some(json!({ "name": "blocked.zip" })),
-        )
-        .await;
+        // (the start's own try holds the backup lock while it runs: on a slow machine it can
+        // still be going, and the backup is answered as busy until it is done)
+        let mut tries = 0;
+        let (status, res) = loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let (status, res) = admin(
+                &app,
+                &token,
+                "POST",
+                "/api/backups",
+                Some(json!({ "name": "blocked.zip" })),
+            )
+            .await;
+            tries += 1;
+            if status != StatusCode::BAD_REQUEST || tries >= 40 {
+                break (status, res);
+            }
+        };
         assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
         assert!(
             staged[0].join("kept.txt").exists(),
