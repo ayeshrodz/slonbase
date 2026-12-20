@@ -8,6 +8,10 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-20
+
+**Places, vectors, time series and record history.** New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.
+
 ### Added
 
 - **Places (#342).** `geoPoint` fields sort with `@nearest()` and take a GiST index that narrows
@@ -83,14 +87,15 @@ changes, listed in its **Upgrading** section.
   filter or rule such as `geoDistance(venue.location.lon, venue.location.lat, 23.32, 42.69) > 10`
   matched records with no venue. `<`, `<=`, `>` and `>=` no longer match them, as in
   PocketBase; `= null` finds them.
-- **Security fixes go to the newest 2.x release; 2.6 is no longer supported.** Each minor
+- **Security fixes go to the newest 2.x release; 2.7 and older are no longer supported.** Each minor
   release used to get security fixes until three months after the next one. Now the newest
   release of the current major gets them, and upgrading within a major, which never breaks what
   works, is how to receive them. When 3.0.0 comes out, the newest 2.x keeps getting security
   fixes for three months. A minor or patch release no longer stops supporting a PostgreSQL
   version or platform unless its own project already has, after a release that warns about it
-  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026:
-  upgrade to 2.7.5 or later. See [stability](docs/stability.md#security-fixes).
+  (as with PostgreSQL 14); anything else waits for a major. 2.6 ended on December 15, 2026, and
+  2.7 ends with this release: upgrade to 2.8.0 or later. See
+  [stability](docs/stability.md#security-fixes).
 - **A restore that a view or foreign key of yours stops now says which one (#329).** A
   restore drops the collection tables, so an object outside slonbase that depends on one makes
   it fail, with nothing changed. The answer was a generic server error; it is now a 400 with
@@ -431,284 +436,6 @@ changes, listed in its **Upgrading** section.
 - **2.5 and 2.4 are no longer supported.** Their end of support is brought forward to December 12,
   2026: they don't get the fixes above, and the apt and dnf repositories stop carrying their
   packages. Upgrade to 2.6.3 or later.
-
-## [2.8.0-rc.2] - 2026-12-12
-
-**Security fixes for access rules and account recovery.** The second candidate of 2.8.0 fixes
-GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read the Security section before
-upgrading.
-
-### Changed
-
-- **Truncates and cascades that need nothing done record by record are one statement
-  (#237).** Truncating a collection deleted its records one by one, each with its own
-  statements and its full record kept in memory until the commit, and so did the cascade to
-  the records of a deleted parent. When no hook sees the deletes of a collection's records and
-  no relation refers to it, its records now go by one `DELETE` (an auth collection's sign-in
-  data by one statement per table), only their ids are kept, and a truncated collection with
-  no file field has its files' folder removed at once rather than per record. Each deleted
-  record still sends its realtime event. Collections with delete hooks or relations to them
-  are deleted record by record, as before.
-
-- **An update converts the row as it was once, in the realtime trigger (#310).** The trigger that
-  writes realtime events converted the old row to JSON twice to tell a secret-only update, and
-  once per column when it listed the changed columns for `record.updated` automations. It does it
-  once (migration 28).
-- **The command center reads the logs once per installation (#236).** `GET
-  /api/projects/overview` scanned the last 24 hours of logs three times per project (the totals
-  and latency, the requests per minute, the requests per hour). One pass now gives the same
-  figures, so a busy fleet is less likely to pass the overview's 4 s limit and show a healthy
-  project as degraded.
-- **A write keeps the cached list totals of the other collections (#236).** A list's total
-  was counted again after any write to any collection, so a busy collection (sessions, events)
-  had every other list count all its rows on each request. Each collection now has its own
-  generation, and a total is dropped by the writes to the collections it reads: its own, and
-  those its rule and filter join. Changes that don't say where (SQL run by a hook or the SQL
-  console, truncates, imports, restores, collection changes) still drop them all. Instances
-  before this one keep dropping every total on any write.
-
-- **A warning when the SQL console's role can be switched back (#217).** With
-  `server.sql_console_role` set, `server.sql_console_writes` on and no `server.sql_console_url`,
-  a script run in the console can undo the role with `RESET ROLE` or `set_config('role', ...)`.
-  That was documented as a guard against mistakes; slonbase now also says so at startup and in
-  the dashboard's configuration warnings, and points to `--sql-console-url` (a login of its own),
-  which a statement can't leave. The docs also say that, with only a login set, a collections
-  import's new view queries are not checked against a role.
-
-- **PostgreSQL 15 or newer is required.** PostgreSQL 14, deprecated in 2.7.4, is now refused at
-  start: slonbase does not start against a 14 server. It keeps answering "Starting", logs
-  "PostgreSQL 14.x is not supported (15 or newer is required)" at every try, says what to do in an
-  error line, and starts by itself once the server is upgraded. CI no longer tests on it. Upgrade
-  the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
-  versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
-  15+ now.
-- **A statement ends after 30 seconds by default (#220).** `database.statement_timeout` was `0`
-  (no limit), so a client's heavy filter (two `@collection` lookups without conditions of their
-  own, on large tables) could hold a pooled connection, and the database's CPU, until it ended.
-  It is now `30`. Migrations (JavaScript ones too), schema changes (index builds, also those a
-  hook makes in `$app.runInTransaction`, whose other statements stay bounded), imports of a
-  schema or of PocketBase data, backups, restores, emptying a collection and the hourly cleanups
-  are exempt. A request whose statement is ended is answered `503` ("The database took too long
-  to answer this request.") and logged as a warning, not as an internal error. A wait for a lock
-  counts toward the limit. Set it to `0` to keep no limit, or higher if a view of yours reads for
-  longer. Behind PgBouncer, which drops the startup option that carries it, set it on the role;
-  slonbase warns at startup when the database doesn't apply it. The startup warning about a
-  timeout of `0` named milliseconds; it is in seconds (#305).
-- **The installer installs a local package file without its recommended packages on Debian and
-  Ubuntu.** A `.deb` given with `SLONBASE_PACKAGE` brought in the packages it recommends, so on
-  Ubuntu 22.04 PostgreSQL 14; the installer installs PostgreSQL itself, when it is wanted.
-
-### Fixed
-
-- **A non-ASCII space in an index definition no longer drops the request (#321).** A collection
-  index with a multi-byte whitespace character such as U+00A0 (common in text copied from web
-  pages) before its `WHERE` panicked while the condition was located, and the client saw a reset
-  connection. The index is now parsed, with the space read as whitespace.
-- **A hook transaction that times out in a nested save answers the timeout (#303).** When a
-  model hook's own `$app.save` inside `$app.runInTransaction` ran out of `hooks.db_wait_seconds`
-  before the outer save did, the outer save failed on the transaction the timeout had just ended,
-  and the call answered a generic 500 instead of the error that names `hooks.db_wait_seconds`.
-  A call that fails after a timeout ended its transaction now answers that timeout.
-
-- **`onSettingsReload` runs once for each change (#320).** The instance that saved the
-  settings ran the hooks twice, the second time on hearing its own notice, and every instance
-  ran them again each minute when it read the settings anew. They now run when the settings
-  differ from the ones held, and after a save through the instance. After a restore, the other
-  instances run them too.
-- **A hook transaction that timed out behind PgBouncer is ended through the direct connection
-  (#301).** When a `$app.runInTransaction` passed `hooks.db_wait_seconds`, its session was ended
-  from a new connection to `database.url`. Behind a full pooler, often the reason the transaction
-  waited, that connection waited too, so the call reported the rollback as not confirmed and the
-  session kept its locks. With `database.listen_url` set (as the PgBouncer setup advises), the
-  session is ended through it, or through `database.url` when its role may not end it. A
-  `listen_url` that isn't a usable URL now stops the start with an error, where the listener
-  only logged it and retried.
-- **A file token sent under a percent-encoded key is kept out of the request log (#323).**
-  `?%74oken=...` was served like `?token=...`, and logged with the token in clear.
-- **A project restart that takes longer than 30 seconds goes on starting (#304).** The restart
-  waited for the new app's start for 30 seconds and then dropped it, so a project whose start was
-  slow (a long migration, a database that answered late) stayed "starting" (503) until the next
-  restart. The start now runs in a task of its own and goes on after the wait (the project
-  answers 503 until it is ready), and is stopped if the project is restarted again or deleted
-  first. The old app's idle connections are also closed once the new one takes over.
-- **A realtime subscription gets no event from before it was made (#355).** Events are
-  delivered shortly after the commit, so a topic added in between received the earlier write.
-  A new topic now gets what commits after it was subscribed, as in PocketBase; topics the
-  client already had are unaffected.
-- **What a backup or restore cut short by a crash left behind is removed (#322).** A killed
-  process left its scratch folder, with a full copy of the data, in the backups directory for
-  good. Such folders, and the files a restore staged beside the storage directory, are now
-  removed at startup and before the next backup or restore.
-- **A record made again with the id of one just deleted keeps its files (#300).** The files of a
-  deleted record are removed after the delete commits, except the ones a record there by then
-  names. A create with the same id that stored its upload before that read and committed after it
-  lost the upload. A write that stores files now holds a lock on the record until it commits (a
-  create with uploads always runs in a transaction for it), and the removal takes it before it
-  reads what to keep.
-
-- **The installer no longer leaves PostgreSQL 14 installed.** On a system whose PostgreSQL package
-  is older than 15 (Ubuntu 22.04 gives 14), `install.sh` installed it and then stopped at its
-  version check. It now looks up the version first, and stops before installing anything, with
-  the same advice (PostgreSQL's own repository, or `SLONBASE_DATABASE_URL`). The `.deb` and
-  `.rpm` now recommend PostgreSQL 15 or newer, so `apt install slonbase` on Ubuntu 22.04 no longer
-  pulls in 14.
-- **`$app.runInTransaction` in a hook runs `fn` in one transaction.** It only called `fn`, so
-  each save committed on its own and an error after the first left it saved. Now the writes
-  commit together, or roll back when `fn` throws. The model hooks of a save in it run their
-  database calls in the same transaction, so a hook that saves a row the transaction holds no
-  longer waits for it forever. Only half of the API's database connections run such
-  transactions at once, `hooks.db_wait_seconds` bounds each call in one (the transaction is
-  rolled back past it), and a save that fails and is caught leaves no row, file, collection or
-  settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
-  cached list totals at commit, and a password or token is read from the record as the
-  transaction has it. An `async` function is refused with a `TypeError` before it runs (a plain function that
-  returns a promise is rolled back after it ran, in the call that owns the transaction; in a
-  nested call it throws, and the outer function may catch it). The commit is bound by
-  `hooks.db_wait_seconds` too (the point where ending starts, not the longest the call can take),
-  and ended with the call when it waits for a lock; a commit that was cut short once sent,
-  or whose connection failed, is reported as not known, and no file is removed then (nor when the
-  outcome of a rollback is unconfirmed after COMMIT was sent). A file is
-  only removed when no committed row may refer to it: a record deleted and made again in the
-  call, or a collection made again with the same id, keeps the files of its last version.
-  Saving a collection in it runs no collection hooks, and fails if the collections were changed
-  elsewhere since it started (checked under the lock that serializes collection changes).
-  Settings saved in a migration or in such a transaction are checked as the settings API checks
-  them: the logo, favicon and background must name assets that exist.
-  **Upgrading:** a migration that sets one of them to a missing asset id now fails, where it was
-  stored before; correct the id (or upload the asset first) before the migration runs.
-  `$app.db()` in a migration or in `runInTransaction` now refuses `BEGIN`, `COMMIT`, `ROLLBACK`,
-  `SAVEPOINT`, `RELEASE` and `PREPARE TRANSACTION` (it would end the migration's own transaction).
-  It is documented in the extending guide, with what it guarantees.
-- **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
-  answered "Something went wrong" (a server error); it now answers that the URL's server, with
-  its version, is not supported (15 or newer is required), before anything is started for it.
-- **Dashboard dialogs (#309).** Closing a confirmation opened over another dialog no longer lets
-  the page behind it scroll, and Escape closes only the dialog on top (it closed both); confirming
-  plays the dialog's exit animation instead of removing it at once; a copy button whose clipboard access the browser refuses (plain `http`, or permission
-  denied) says so instead of showing "Copied"; each open dialog is labelled by its own title for
-  screen readers (two open ones shared one id); and a menu or popover closed by an outside click
-  runs its latest handler, not the one of an earlier render.
-- **Request limits and maintenance mode (#307).** A record update with uploads (`PATCH`, multipart)
-  now waits its turn among the heavy writes, as a create always did. A batch is held to its own
-  limit, `batch.maxBodySize`, and no longer cut off at `security.maxUploadMb` when that is smaller.
-  During maintenance, a superuser's API key gets through as a sign-in does, the superusers
-  collection is recognised by a percent-encoded name too, and a superuser's credentials are checked
-  once per request instead of twice. A `413` for a request that is too large and the maintenance
-  `503` are now logged with their error message, like other refusals.
-- **Projects and the fleet overview answer `401` without credentials (#308).** They answered `403`,
-  unlike every other endpoint that needs a superuser. A viewer is also recognised by the stored
-  role when a request's role wasn't resolved on the way in, so what a viewer isn't shown stays
-  hidden.
-- **Deleting a record no longer fails on a minimum that the same delete resolves (#253).** A relation with
-  a minimum (`required` or `minSelect`) blocked the delete when it would be left short, even if
-  another cascade of that delete removed the referring record anyway, so the result depended on
-  the order of the collections (sibling cascades, a record two levels down that an ancestor
-  requires, and two records that need each other). The minimums are now judged against what
-  remains once the cascades have removed their records, so such deletes go through. A record that
-  the delete does not remove still keeps its minimum, and the delete is refused; one that another
-  request moves out of the cascade during the delete is judged by what it refers to by then. The
-  records that go are not touched before their delete hooks run, so a hook may still save its
-  record: such a record keeps its references until it goes (its hook sees them unchanged), and
-  realtime sends its delete without an update first. Hooks run in the same order as before.
-
-### Security
-
-- **Access rules and account recovery (GHSA-r642-rwxx-37wj).** The fixes below, up to the
-  dependency update, belong to one advisory. Read them before upgrading: several change behavior.
-- **Another spelling of a field name no longer writes the field.** A body key such as `Role` or
-  `Verified` set the field while rules and the other checks looked for `role` and `verified`, so
-  a user could mark themselves verified, change their email or password outside those flows, or
-  write a hidden field. Keys now name fields exactly, as in PocketBase. A client, hook or
-  automation that relied on the case not mattering has to spell field names as they are.
-- **`@request.body` in create and update rules covers modifier keys and uploads.**
-  A rule saw the body as the client sent it, so `@request.body.role:isset = false` did not stop
-  `role:autogenerate`, `credits+`, `roles+` or a file sent for the field, and
-  `@request.body.price <= 100` let the string `" 1000"` through. Rules now see every field the
-  body or an upload sets in the form it will be stored in, also in batch requests, and request
-  hooks see `field:autogenerate` already resolved. A rule that relied on the old behavior now
-  refuses such a write.
-- **App users can't write hidden fields.** A create or update stored what
-  a caller other than a superuser sent for a hidden field, although they can't read it. It is now
-  ignored, in single and batch requests, uploads and OAuth2 `createData` included. An auth record's
-  `password` stays writable, and hooks still set hidden fields. A client that relied on writing one
-  has to go through a hook or a superuser.
-- **`@request.context` says what a rule is checked for.** It was always
-  `"default"`, so a rule such as `@request.context != "realtime"` or `!= "oauth2"` never refused
-  anything. It is now `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp` or
-  `password` where those apply, as in PocketBase, and hooks find it in `requestInfo().context` (in
-  Rust, `RequestInfo::context`, a new public field: build the struct with `RequestInfo::new`).
-  Review rules that use it: they now take effect.
-- **Linked OAuth2 accounts don't survive an account's recovery.** Someone who
-  signed up with another person's email could link their own provider account to the record, and
-  still sign in with it after the owner took the account over. As in PocketBase, marking a record
-  verified (by password reset, email verification, one-time password, email change, an OAuth2
-  sign-in with the same email, or a superuser or manager) now removes the accounts linked while it
-  was unverified and, if there were any, signs the record out everywhere. An OAuth2 sign-in keeps
-  its own link. Users link other providers again after verifying.
-- **A password or session from before an account was verified no longer survives a
-  one-time-password sign-in.** Someone who signed up with another person's email kept a working
-  password after the owner signed in with a one-time password. Such a sign-in now signs the record
-  out everywhere, and replaces the password unless MFA applies to every record (enabled, with no
-  rule) or the password was that sign-in's first factor. Verifying by email link replaces it when password sign-in is off. Superusers are
-  unaffected. Users who signed up with a password and first signed in with a one-time password set
-  a new one through a password reset.
-- **A sign-in request opened before a recovery can't link an account afterwards.** An OAuth2
-  sign-in made with a session checks it again, with the record locked, before linking the provider.
-- **`lettre` updated to 0.11.26**, which fixes RUSTSEC-2026-0665 to -0669. The ones that reach
-  slonbase's email (the message builder and the SMTP transport): line breaks in SMTP command
-  arguments could inject SMTP commands, CR and LF in custom header names could inject headers, and
-  converting line endings took quadratic time. The other two (`FileTransport::read`, and MIME
-  boundaries on wasm32) are in parts slonbase doesn't build. The dependency audit in CI flags them.
-- **2.5 and 2.4 are no longer supported.** Their end of support is brought forward to December 12,
-  2026: they don't get the fixes above, and the apt and dnf repositories stop carrying their
-  packages. Upgrade to 2.6.3 or later.
-
-## [2.8.0-rc.1] - 2026-12-09
-
-**PostgreSQL 15 or newer, and `runInTransaction` that keeps its promise.** The first candidate of 2.8.0: slonbase no longer starts against PostgreSQL 14, `$app.runInTransaction` in a hook commits its writes together or rolls them all back, and a project on a PostgreSQL 14 database is refused with the reason.
-
-### Changed
-
-- **PostgreSQL 15 or newer is required.** PostgreSQL 14, deprecated in 2.7.4, is now refused at
-  start: slonbase does not start against a 14 server. It keeps answering "Starting", logs
-  "PostgreSQL 14.x is not supported (15 or newer is required)" at every try, says what to do in an
-  error line, and starts by itself once the server is upgraded. CI no longer tests on it. Upgrade
-  the server before upgrading slonbase (`pg_upgrade`, or a dump and restore into a new server);
-  versions 2.7.x keep working with 14. The installer, the dashboard, the site and the guides say
-  15+ now.
-
-### Fixed
-
-- **`$app.runInTransaction` in a hook runs `fn` in one transaction.** It only called `fn`, so
-  each save committed on its own and an error after the first left it saved. Now the writes
-  commit together, or roll back when `fn` throws. The model hooks of a save in it run their
-  database calls in the same transaction, so a hook that saves a row the transaction holds no
-  longer waits for it forever. Only half of the API's database connections run such
-  transactions at once, `hooks.db_wait_seconds` bounds each call in one (the transaction is
-  rolled back past it), and a save that fails and is caught leaves no row, file, collection or
-  settings change behind. Settings are saved as the settings API does, a `TRUNCATE` drops the
-  cached list totals at commit, and a password or token is read from the record as the
-  transaction has it. An `async` function is refused with a `TypeError` before it runs (a plain function that
-  returns a promise is rolled back after it ran, in the call that owns the transaction; in a
-  nested call it throws, and the outer function may catch it). The commit is bound by
-  `hooks.db_wait_seconds` too (the point where ending starts, not the longest the call can take),
-  and ended with the call when it waits for a lock; a commit that was cut short once sent,
-  or whose connection failed, is reported as not known, and no file is removed then (nor when the
-  outcome of a rollback is unconfirmed after COMMIT was sent). A file is
-  only removed when no committed row may refer to it: a record deleted and made again in the
-  call, or a collection made again with the same id, keeps the files of its last version.
-  Saving a collection in it runs no collection hooks, and fails if the collections were changed
-  elsewhere since it started (checked under the lock that serializes collection changes).
-  Settings saved in a migration or in such a transaction are checked as the settings API checks
-  them: the logo, favicon and background must name assets that exist.
-  **Upgrading:** a migration that sets one of them to a missing asset id now fails, where it was
-  stored before; correct the id (or upload the asset first) before the migration runs.
-  `$app.db()` in a migration or in `runInTransaction` now refuses `BEGIN`, `COMMIT`, `ROLLBACK`,
-  `SAVEPOINT`, `RELEASE` and `PREPARE TRANSACTION` (it would end the migration's own transaction).
-  It is documented in the extending guide, with what it guarantees.
-- **Connecting a project to a database on PostgreSQL 14 says why it can't.** The dashboard
-  answered "Something went wrong" (a server error); it now answers that the URL's server, with
-  its version, is not supported (15 or newer is required), before anything is started for it.
 
 ## [2.7.5] - 2026-12-12
 
@@ -3526,9 +3253,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0-rc.2...HEAD
-[2.8.0-rc.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.8.0-rc.2
-[2.8.0-rc.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.8.0-rc.1
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/ayeshrodz/slonbase/compare/v2.7.5...v2.8.0
 [2.7.5]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.7.5
 [2.7.4]: https://github.com/ayeshrodz/slonbase/compare/v2.7.3...v2.7.4
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
