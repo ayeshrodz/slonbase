@@ -130,6 +130,9 @@ fn stored_json(c: &Collection, key: Option<&SecretsKey>) -> serde_json::Value {
 pub enum WriteError {
     /// A database constraint rejected the change (e.g. a duplicate name from another instance).
     Conflict(String),
+    /// Another instance changed (or deleted) a collection after the change was checked against
+    /// it. The change is not applied, and may be sent again.
+    Changed(String),
     Other(anyhow::Error),
 }
 
@@ -667,7 +670,7 @@ async fn check_unchanged(
             .await?
             .map(|row| row.get(0));
         if stored.as_deref() != Some(old.updated.as_str()) {
-            return Err(WriteError::Conflict(
+            return Err(WriteError::Changed(
                 "the collection was changed by another request; try again".to_string(),
             ));
         }

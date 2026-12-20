@@ -39,6 +39,9 @@ fn not_found() -> ApiError {
 fn write_error(err: WriteError, message: &str) -> ApiError {
     match err {
         WriteError::Conflict(detail) => ApiError::bad_request(format!("{message} {detail}.")),
+        WriteError::Changed(detail) => {
+            ApiError::new(StatusCode::CONFLICT, format!("{message} {detail}."))
+        }
         WriteError::Other(e) => ApiError::internal(e),
     }
 }

@@ -10,9 +10,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- A collection change made while another instance changes the same collection is checked against
-  what is stored once the schema lock is held, and refused when the collection changed meanwhile,
-  instead of overwriting the other change (#433).
+- **Two instances changing a collection at once no longer overwrite each other (#433).** A
+  change was checked against the collection as the instance had read it, before the schema lock
+  was taken, so a change another instance made in between was overwritten. The change is now
+  checked again against what is stored once the lock is held, and refused with a `409` (send it
+  again) when the collection was changed or deleted meanwhile.
 
 ## [2.8.0] - 2026-12-20
 

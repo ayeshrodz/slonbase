@@ -70,14 +70,15 @@ async fn a_change_built_on_a_stale_collection_is_refused() {
     )
     .await;
     match refused {
-        Err(WriteError::Conflict(message)) => {
+        Err(WriteError::Changed(message)) => {
             assert!(message.contains("changed by another request"), "{message}")
         }
-        Err(WriteError::Other(e)) => panic!("expected a conflict: {e:#}"),
+        Err(WriteError::Conflict(e)) => panic!("expected a stale change: {e}"),
+        Err(WriteError::Other(e)) => panic!("expected a stale change: {e:#}"),
         Ok(_) => panic!("the stale update was applied"),
     }
     let refused = store::apply_with(&pool, Change::Delete(&old), None).await;
-    assert!(matches!(refused, Err(WriteError::Conflict(_))));
+    assert!(matches!(refused, Err(WriteError::Changed(_))));
 
     // metadata and table agree: the first change stands
     let stored = store::load_from_pool_with(&pool, None).await.unwrap();
