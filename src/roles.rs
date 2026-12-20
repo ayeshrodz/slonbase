@@ -1460,7 +1460,7 @@ mod tests {
             ("POST", "/api/files/token") => Some((
                 "via_key",
                 include_str!("guard.rs"),
-                r#"p.strip_suffix('/').unwrap_or(p) == "/api/files/token""#,
+                "policy::is_file_token(p.strip_suffix('/').unwrap_or(p))",
             )),
             ("PATCH" | "DELETE", "/api/collections/{collection}")
             | ("DELETE", "/api/collections/{collection}/truncate")

@@ -150,6 +150,11 @@ fn after_collection<'a>(path: &'a str, name: &str) -> Option<&'a str> {
     path.strip_prefix("/api/collections/")?.strip_prefix(name)
 }
 
+/// Whether `path` is the endpoint that makes file tokens.
+pub fn is_file_token(path: &str) -> bool {
+    path == "/api/files/token"
+}
+
 /// Whether `path` is a collection's, or under it (`/api/collections/{name}/...`).
 fn under_collection(path: &str, name: &str) -> bool {
     after_collection(path, name).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -212,7 +217,7 @@ impl Operation {
         {
             return Self::SuperuserAccount;
         }
-        if path == "/api/realtime" || path == "/api/files/token" || path == "/api/team/me" {
+        if path == "/api/realtime" || is_file_token(path) || path == "/api/team/me" {
             return Self::Session;
         }
         if under_collection(

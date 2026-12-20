@@ -875,8 +875,8 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         return ApiError::bad_request("Invalid collection in the request path.").into_response();
     };
     // file tokens would act for the key's superuser with their role, not the key's
-    let is_file_token = |p: &str| p.strip_suffix('/').unwrap_or(p) == "/api/files/token";
-    if via_key && (is_file_token(&sent) || is_file_token(&path)) {
+    let makes_file_token = |p: &str| policy::is_file_token(p.strip_suffix('/').unwrap_or(p));
+    if via_key && (makes_file_token(&sent) || makes_file_token(&path)) {
         return ApiError::forbidden("API keys can't make file tokens.").into_response();
     }
     let early = request.extensions_mut().remove::<EarlyAuth>();
