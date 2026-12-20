@@ -10,6 +10,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **The realtime triggers of existing collections follow the trigger function after an upgrade
+  (#437).** The trigger on each collection's table passes the function its configuration by
+  position, and a collection's trigger was made again only when the collection was saved. At
+  start, the triggers are now compared with what each collection calls for, and those that
+  differ or are missing are made again (logged, with their number).
 - **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
   rolling deploy, an instance that doesn't have a job registered by code (the previous version)
   could take its run and mark it done without running it. From this version on, an instance that

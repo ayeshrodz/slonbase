@@ -460,6 +460,7 @@ pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey
     crate::settings::convert_stored(pool, key).await?;
     crate::collections::system::ensure_with(pool, key).await?;
     crate::collections::store::heal_views_with(pool, key).await?;
+    crate::collections::store::reconcile_realtime_triggers_with(pool, key).await?;
     Ok(superusers::count(pool).await? > 0)
 }
 

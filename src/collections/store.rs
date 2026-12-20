@@ -284,6 +284,98 @@ pub async fn heal_views_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<()
     Ok(())
 }
 
+/// The collections whose realtime trigger isn't what the collection calls for (missing, with
+/// other arguments, or on another function), among those with a table.
+async fn drifted_triggers(
+    client: &impl GenericClient,
+    registry: &Registry,
+) -> Result<Vec<Arc<Collection>>> {
+    // (one query for every table: its trigger's arguments, if it has one)
+    let rows = client
+        .query(
+            "SELECT c.relname::text, t.tgargs, t.tgtype::int4, f.proname::text, fn.nspname::text
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = $1
+             LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname = $2 AND NOT t.tgisinternal
+             LEFT JOIN pg_proc f ON f.oid = t.tgfoid
+             LEFT JOIN pg_namespace fn ON fn.oid = f.pronamespace
+             WHERE c.relkind IN ('r', 'p')",
+            &[&schema::DATA_SCHEMA, &schema::REALTIME_TRIGGER],
+        )
+        .await?;
+    // AFTER (the default) + ROW (1) + INSERT (4) + DELETE (8) + UPDATE (16)
+    const EVENTS: i32 = 1 | 4 | 8 | 16;
+    let mut installed = std::collections::HashMap::new();
+    for row in rows {
+        let name: String = row.get(0);
+        let trigger = row.get::<_, Option<Vec<u8>>>(1).map(|args| {
+            let args: Vec<String> = args
+                .split(|b| *b == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect();
+            let function = (
+                row.get::<_, Option<String>>(3),
+                row.get::<_, Option<String>>(4),
+            );
+            (args, row.get::<_, Option<i32>>(2) == Some(EVENTS), function)
+        });
+        installed.insert(name, trigger);
+    }
+    let mut drifted = Vec::new();
+    for c in registry.all().iter().filter(|c| !c.is_view()) {
+        let Some(trigger) = installed.get(&c.name) else {
+            // (no table: not for this to make)
+            tracing::warn!(collection = %c.name, "a collection has no table to put its realtime trigger on");
+            continue;
+        };
+        let current = trigger.as_ref().is_some_and(|(args, events, function)| {
+            *events
+                && *args == schema::trigger_arguments(c)
+                && function.0.as_deref() == Some("record_change")
+                && function.1.as_deref() == Some("_slonbase")
+        });
+        if !current {
+            drifted.push(c.clone());
+        }
+    }
+    Ok(drifted)
+}
+
+/// Makes the realtime triggers of the collections' tables what the collections call for, and
+/// returns how many it made again. The trigger function reads what it is given by position,
+/// so after an upgrade the triggers made by the version before may pass less (or other) than
+/// the function now reads; this is what makes them again, without a save of each collection.
+/// It looks first without the schema lock, which is taken only to repair.
+pub async fn reconcile_realtime_triggers_with(
+    pool: &Pool,
+    key: Option<&SecretsKey>,
+) -> Result<usize> {
+    let mut client = pool.get().await.map_err(describe_pool_error)?;
+    let registry = load_with(&client, key).await?;
+    if drifted_triggers(&client, &registry).await?.is_empty() {
+        return Ok(0);
+    }
+    let tx = client.transaction().await?;
+    tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
+        .await?;
+    // (again under the lock: a change of a collection, or another instance, may have been first)
+    let registry = load_with(&tx, key).await?;
+    let drifted = drifted_triggers(&tx, &registry).await?;
+    for c in &drifted {
+        tx.batch_execute(&schema::realtime_trigger(c)).await?;
+    }
+    tx.commit().await?;
+    if !drifted.is_empty() {
+        tracing::info!(
+            repaired = drifted.len(),
+            "made the realtime triggers of collections again"
+        );
+    }
+    Ok(drifted.len())
+}
+
 /// Stores a new collection's definition (its table must be created in the same transaction).
 pub async fn insert_metadata_with(
     client: &impl GenericClient,
