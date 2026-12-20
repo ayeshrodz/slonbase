@@ -49,6 +49,11 @@ changes, listed in its **Upgrading** section.
   A scheduled run that no instance takes within ten minutes is dropped, with a warning; a manual
   run is given up after fifteen minutes. The instances being replaced have to be on this
   version for it to apply, so it protects the deploys after the one that installs it.
+- **Files of a stopped write are no longer left in storage (#432).** The files a delete, an
+  update or a truncate removes are recorded in the write's own transaction, and removed by the
+  cleanup (which runs every minute, for rows a minute old) if the request was cut short after
+  its commit (the client left, a timeout, a shutdown). A write whose commit got no answer but did
+  commit now has its files removed the same way, a minute later, instead of staying.
 
 ## [2.8.0] - 2026-12-20
 

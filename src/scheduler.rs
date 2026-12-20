@@ -90,6 +90,7 @@ async fn clean_up(core: &Core) {
     if let Err(err) = prune_expired(core).await {
         tracing::debug!(error = %format!("{err:#}"), "failed to delete expired rows");
     }
+    crate::records::files::remove_pending(core).await;
 }
 
 /// Deletes what has expired: the rows of instances that stopped, realtime forwards, rate limits,
