@@ -93,7 +93,9 @@ the GitHub release, with those notes, and the Docker image (built from the packa
 Before the packages are uploaded, the amd64 tarball's binary (the static musl build the release
 ships, which the debug-build tests never run) is unpacked and used by `scripts/e2e-smoke.mjs`
 against a PostgreSQL service; a binary that can't start or answer fails the build. The arm64
-binary is only checked for the files it ships, since the workflow has no arm64 runner.
+binary is only checked for the files it ships, since the workflow has no arm64 runner. The same step runs on a pull request that changes the workflow or the scripts it uses,
+and when the Package workflow is started by hand (Actions, Package, Run workflow), so it can be
+tried before a release.
 Alongside them it builds the experimental **macOS (Apple silicon) and Windows (x64) archives**
 (`.github/workflows/package-desktop.yml`, a `.tar.gz` and a `.zip` with the licenses): each is
 unpacked and used by `scripts/e2e-smoke.mjs` before it is uploaded, and it can be started by hand

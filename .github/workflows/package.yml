@@ -13,6 +13,24 @@ on:
         description: Commit to build (defaults to the triggering one)
         type: string
         default: ""
+  # run on a pull request that changes this workflow or what the smoke step uses, and by hand to
+  # try the packages of any commit, so the step is not first run by a release
+  pull_request:
+    paths:
+      - .github/workflows/package.yml
+      - scripts/e2e-smoke.mjs
+      - scripts/package.sh
+      - scripts/check-dist.sh
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version (defaults to the Cargo.toml version)
+        type: string
+        default: ""
+      ref:
+        description: Commit to build (defaults to the one selected for the run)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -99,8 +117,13 @@ jobs:
       # start or answer fails the job before anything is uploaded. The arm64 binary can't run on
       # this x86_64 runner (there is no arm64 runner in this workflow), so only amd64 is used;
       # both come from the same source and profile.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.arch == 'amd64'
+        with:
+          node-version: 22
       - name: Use the binary
         if: matrix.arch == 'amd64'
+        timeout-minutes: 10
         env:
           PGPASSWORD: postgres
         run: |
