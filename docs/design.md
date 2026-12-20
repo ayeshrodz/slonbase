@@ -658,8 +658,8 @@ registry as it will be, applied in one transaction), truncate, and crons (the jo
 **The SQL console** is off by default: on SQLite PocketBase's console can only touch its own
 database file, but on PostgreSQL it runs with the role's privileges, which for a superuser role
 include reading server files and running programs. When enabled (`--sql-console`), read queries
-run in read-only transactions, and every query has a 3 minute statement timeout and returns at
-most 1,000 rows.
+run in read-only transactions, and every query has a 30 second statement timeout and returns at
+most 1,000 rows unless it asks for more (5,000 at most).
 
 **The Apple client secret generator** (`POST /api/settings/apple/generate-client-secret`,
 superusers, as in PocketBase) signs the ES256 JWT Apple takes as a client secret, from the
@@ -789,9 +789,10 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   caller's transaction; single requests and batches use the same code. What a write did is
   recorded in the transaction's ledger (`src/ledger.rs`): new files are removed if the transaction
   fails, replaced and deleted files once it commits. The record API, batches, imports,
-  truncates, JavaScript transactions, SQL from hooks, the SQL console and the settings store apply
-  their ledgers the same way once their transactions end; the auth flows (OAuth2, passwords,
-  OTPs), time-series retention and the collections API still act on their writes themselves.
+  truncates, the account flows (verification, password reset, email change, OAuth2 and OTP
+  sign-in), JavaScript transactions, SQL from hooks, the SQL console and the settings store apply
+  their ledgers the same way once their transactions end; revoking tokens, time-series retention
+  and the collections API still act on their writes themselves.
   Realtime events go to the outbox in the same transaction (the tables' trigger writes them), so
   they're delivered only if the whole batch commits.
 - `PUT .../records` is an upsert (an update when the body's `id` exists).
