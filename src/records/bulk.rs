@@ -100,10 +100,6 @@ fn row_error(code: &'static str, message: impl Into<String>) -> Map<String, Valu
     errors.to_json()
 }
 
-fn db_error(err: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(err.into())
-}
-
 /// A record read from the input: its fields as given, or why it couldn't be read.
 type Parsed = Result<Map<String, Value>, String>;
 
@@ -432,8 +428,7 @@ async fn check_relations(
                 ),
                 &[&wanted],
             )
-            .await
-            .map_err(db_error)?
+            .await?
             .iter()
             .map(|row| row.get(0))
             .collect();
@@ -525,27 +520,26 @@ async fn load(
     if rows.is_empty() {
         return Ok(());
     }
-    tx.batch_execute("SAVEPOINT bulk").await.map_err(db_error)?;
+    tx.batch_execute("SAVEPOINT bulk").await?;
     let err = match copy(tx, c, &rows).await {
         Ok(n) => {
             report.imported += n;
             return tx
                 .batch_execute("RELEASE SAVEPOINT bulk")
                 .await
-                .map_err(db_error);
+                .map_err(ApiError::from);
         }
         Err(err) => err,
     };
     tx.batch_execute("ROLLBACK TO SAVEPOINT bulk; RELEASE SAVEPOINT bulk")
-        .await
-        .map_err(db_error)?;
+        .await?;
     // only what is about the data is a row's fault
     let data = err
         .as_db_error()
         .filter(|db| crate::db::is_data_error(db))
         .map(|db| db.message().to_string());
     let Some(message) = data else {
-        return Err(db_error(err));
+        return Err(ApiError::from(err));
     };
     if let [row] = rows.as_slice() {
         let error = super::api::write_error(err, c, "Failed to import the record.");
@@ -633,11 +627,7 @@ pub async fn import<E: std::fmt::Display>(
 ) -> Result<Report, ApiError> {
     check_target(c)?;
     let registry = core.registry();
-    let mut client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let mut client = core.db().get().await?;
     let realtime = if options.realtime {
         ""
     } else {
@@ -692,11 +682,11 @@ pub async fn import<E: std::fmt::Display>(
     report.finish();
 
     if options.atomic && report.failed > 0 {
-        tx.rollback().await.map_err(db_error)?;
+        tx.rollback().await?;
         report.imported = 0;
         return Ok(report);
     }
-    tx.commit().await.map_err(db_error)?;
+    tx.commit().await?;
     if !options.realtime {
         // no event says what changed: the other instances are told
         core.data_changed_everywhere_in(&client, &c.id).await;

@@ -25,7 +25,6 @@ use crate::collections::model::{Collection, Field, FieldKind, RuleAction};
 use crate::collections::schema::table_ref;
 use crate::core::Core;
 use crate::db::TextQuery;
-use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestContext, RequestInfo, quote_ident};
 
@@ -436,12 +435,7 @@ async fn fetch(
         table_ref(&c.name),
         super::store::row_order(c, ALIAS)
     );
-    let client = ctx
-        .core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(describe_pool_error(e)))?;
+    let client = ctx.core.db().get().await?;
     let rows = client
         .query_text(&sql, &params)
         .await

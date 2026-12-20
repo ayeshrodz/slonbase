@@ -17,6 +17,11 @@ changes, listed in its **Upgrading** section.
   is run again by another instance if it has attempts left (up to 90 seconds later), and is
   marked failed otherwise. A restore that stopped before its files were put in place is finished
   at the next start; before, the database was restored and the files were not.
+- **Deadlocks and serialization failures answer 409 (#436).** When PostgreSQL ended a
+  transaction because of a concurrent one, the API answered 500. It now answers 409 with a
+  message saying the request can be sent again, and logs a warning. A request that finds no
+  free database connection in time answers 503 instead of 500. An automation's step that fails
+  this way is tried again, as it is for a server error.
 - **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
   rolling deploy, an instance that doesn't have a job registered by code (the previous version)
   could take its run and mark it done without running it. From this version on, an instance that

@@ -404,11 +404,7 @@ impl Projects {
             .upgrade()
             .ok_or_else(|| ApiError::unavailable("slonbase is stopping."))?;
         let core = root.core()?;
-        let client = core
-            .db()
-            .get()
-            .await
-            .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+        let client = core.db().get().await?;
         let taken = client
             .query_opt("SELECT 1 FROM _slonbase.projects WHERE name = $1", &[&name])
             .await
@@ -628,11 +624,7 @@ impl Projects {
             .upgrade()
             .ok_or_else(|| ApiError::unavailable("slonbase is stopping."))?;
         let core = root.core()?;
-        let client = core
-            .db()
-            .get()
-            .await
-            .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+        let client = core.db().get().await?;
         let row = client
             .query_opt(
                 "SELECT database, role, role_password, url FROM _slonbase.projects WHERE name = $1",
@@ -1040,11 +1032,7 @@ impl Projects {
                     format!("{host} is the host name of the main installation."),
                 )])));
             }
-            let client = core
-                .db()
-                .get()
-                .await
-                .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+            let client = core.db().get().await?;
             let taken = client
                 .query_opt(
                     "SELECT name FROM _slonbase.projects WHERE name <> $1 AND hosts && $2",

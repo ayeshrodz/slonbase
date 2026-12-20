@@ -127,10 +127,6 @@ pub(crate) fn host_name() -> Option<String> {
         })
 }
 
-fn db_error(e: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(e.into())
-}
-
 pub async fn status(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
@@ -141,15 +137,11 @@ pub async fn status(
     let mut checks = Vec::new();
 
     // the database: a round trip, its version and size, the pool
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(|e| ApiError::internal(crate::db::describe_pool_error(e)))?;
+    let client = core.db().get().await?;
     // the round trip of a query on a connection in hand: waiting for a free one is not part of
     // it (the pool's own figures, and its check, say that)
     let started = Instant::now();
-    client.simple_query("SELECT 1").await.map_err(db_error)?;
+    client.simple_query("SELECT 1").await?;
     let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
     let row = client
         .query_one(
@@ -159,8 +151,7 @@ pub async fn status(
                     (SELECT count(*) FROM _slonbase.app_migrations)",
             &[],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     let (pg_version, db_size, db_name, migration, app_migrations): (String, i64, String, i32, i64) =
         (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
     // every instance that reported in the last ten minutes (the heartbeat is every 20 seconds, a
@@ -172,8 +163,7 @@ pub async fn status(
              FROM _slonbase.instances WHERE seen > now() - interval '10 minutes' ORDER BY id",
             &[],
         )
-        .await
-        .map_err(db_error)?
+        .await?
         .iter()
         .map(|r| {
             let id: String = r.get(0);
@@ -206,8 +196,7 @@ pub async fn status(
              FROM _slonbase.logs WHERE created > now() - interval '24 hours'",
             &[],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     let (errors, warnings): (i64, i64) = (logs.get(0), logs.get(1));
     // requests are the ones the server answered, not the dashboard's own calls to show itself;
     // the total is the sum of the hours, read once, so the two always agree
@@ -224,8 +213,7 @@ pub async fn status(
              FROM pg_stat_activity",
             &[],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     let (connections_used, connections_max): (i64, i64) = (connections.get(0), connections.get(1));
     let role_is_superuser = connections.get::<_, Option<bool>>(2).unwrap_or(false);
     drop(client);
