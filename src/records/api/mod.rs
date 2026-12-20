@@ -744,7 +744,7 @@ pub async fn truncate(
                     ledger
                         .deleted_records(tx, registry, records)
                         .await
-                        .map_err(db_error)?;
+                        .map_err(ApiError::from)?;
                     Ok(changes)
                 })
             },

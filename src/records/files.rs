@@ -866,7 +866,7 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
         return;
     }
     let result = async {
-        let client = core.db().get().await.map_err(describe_pool_error)?;
+        let client = core.db().get().await?;
         client
             .execute(
                 "DELETE FROM _slonbase.file_removals WHERE batch = ANY($1)",
@@ -932,7 +932,7 @@ pub async fn remove_pending(core: &Core) {
         }
         if !done.is_empty() {
             let result = async {
-                let client = core.db().get().await.map_err(describe_pool_error)?;
+                let client = core.db().get().await?;
                 client
                     .execute(
                         "DELETE FROM _slonbase.file_removals WHERE id = ANY($1)",
@@ -977,7 +977,7 @@ async fn pending_removals(
     core: &Core,
     after: i64,
 ) -> anyhow::Result<Vec<(i64, String, String, Option<String>, bool)>> {
-    let client = core.db().get().await.map_err(describe_pool_error)?;
+    let client = core.db().get().await?;
     let rows = client
         .query(
             "SELECT id, collection_id, record_id, name,

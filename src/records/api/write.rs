@@ -865,7 +865,7 @@ pub(super) async fn update_checked(
     effects
         .replaced_files(tx, &c.id, id, file_plan.removed)
         .await
-        .map_err(db_error)?;
+        .map_err(ApiError::from)?;
 
     let given = hook_view(c, &values);
     let hook = &core.hooks.on_record_update_execute;
@@ -1087,7 +1087,7 @@ pub(super) async fn delete_checked(
         effects
             .deleted_records(tx, ctx.registry, walk.visited)
             .await
-            .map_err(db_error)?;
+            .map_err(ApiError::from)?;
         Ok(((), current))
     })
     .await
