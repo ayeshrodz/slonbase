@@ -1,3 +1,9 @@
+-- To change this function again: the trigger on every collection table (made by
+-- `realtime_trigger` in src/collections/schema.rs) passes it its configuration by position
+-- (TG_ARGV[n]). A new argument is added to `trigger_arguments` there and read here with
+-- coalesce(TG_ARGV[n], ...), so that the triggers made before it keep working until the
+-- start of the server makes them again (`reconcile_realtime_triggers_with`). The test
+-- `the_trigger_gives_the_arguments_the_function_reads` fails when the two disagree.
 -- The same function as in 0033, with `geography` columns (geography fields) recorded as GeoJSON,
 -- with every digit of their coordinates, rather than as their binary form: so that what is read
 -- later needn't know which fields were geographies when the change was made. (PostGIS is found
