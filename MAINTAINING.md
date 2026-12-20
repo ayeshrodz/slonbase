@@ -90,6 +90,10 @@ Bumping the version on `main` is also a release: when CI passes on `main` and `C
 version without a tag, the **Release** workflow tags that commit and releases it. It checks that
 the changelog has the version's section, builds the packages once (amd64 and arm64), publishes
 the GitHub release, with those notes, and the Docker image (built from the packages' binaries).
+Before the packages are uploaded, the amd64 tarball's binary (the static musl build the release
+ships, which the debug-build tests never run) is unpacked and used by `scripts/e2e-smoke.mjs`
+against a PostgreSQL service; a binary that can't start or answer fails the build. The arm64
+binary is only checked for the files it ships, since the workflow has no arm64 runner.
 Alongside them it builds the experimental **macOS (Apple silicon) and Windows (x64) archives**
 (`.github/workflows/package-desktop.yml`, a `.tar.gz` and a `.zip` with the licenses): each is
 unpacked and used by `scripts/e2e-smoke.mjs` before it is uploaded, and it can be started by hand

@@ -1,4 +1,5 @@
-# Builds static Linux binaries and packages them (.deb, .rpm, .tar.gz) for each architecture.
+# Builds static Linux binaries and packages them (.deb, .rpm, .tar.gz) for each architecture. The
+# amd64 tarball's binary is used the way a person would (scripts/e2e-smoke.mjs) before upload.
 name: Package
 
 on:
@@ -30,6 +31,19 @@ jobs:
             arch: amd64
           - target: aarch64-unknown-linux-musl
             arch: arm64
+    # the PostgreSQL the smoke run below uses (only the amd64 leg starts the binary)
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +91,25 @@ jobs:
           scripts/package.sh ${{ matrix.target }} ${{ matrix.arch }} "$version"
           # what is shipped: license, notice and third-party licenses in every archive and package
           scripts/check-dist.sh dist "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # The release is a static musl build with full LTO, which the tests (a debug build) never
+      # run. Unpack the tarball being published and use it the way a person would (set up, sign
+      # in, a collection with a file, a hook, the dashboard), so a binary that builds but can't
+      # start or answer fails the job before anything is uploaded. The arm64 binary can't run on
+      # this x86_64 runner (there is no arm64 runner in this workflow), so only amd64 is used;
+      # both come from the same source and profile.
+      - name: Use the binary
+        if: matrix.arch == 'amd64'
+        env:
+          PGPASSWORD: postgres
+        run: |
+          unpack="$RUNNER_TEMP/unpacked"
+          rm -rf "$unpack" && mkdir -p "$unpack"
+          tar -xzf "dist/slonbase-$VERSION-linux-amd64.tar.gz" -C "$unpack" slonbase
+          file "$unpack/slonbase"
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE e2e"
+          SLONBASE_BIN="$unpack/slonbase" DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/e2e?sslmode=disable" node scripts/e2e-smoke.mjs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
