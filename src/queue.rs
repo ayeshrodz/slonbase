@@ -30,7 +30,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -131,7 +131,22 @@ pub struct Queue {
     stopping: AtomicBool,
     /// How many workers are between asking for a job and holding it.
     claiming: AtomicUsize,
+    /// What [`stats`] read last, and when: scrapes share it.
+    stats: tokio::sync::Mutex<Option<(Instant, Vec<JobStats>)>>,
 }
+
+/// The jobs of one kind in one state, as the metrics report them.
+#[derive(Debug, Clone)]
+pub(crate) struct JobStats {
+    pub kind: String,
+    pub state: String,
+    pub count: i64,
+    /// How long the oldest of them that is due has waited (queued jobs only).
+    pub oldest_due_seconds: f64,
+}
+
+/// How long [`stats`] answers from what it read.
+const STATS_CACHE: Duration = Duration::from_secs(10);
 
 impl Queue {
     pub(crate) fn new(handlers: Handlers) -> Self {
@@ -141,6 +156,7 @@ impl Queue {
             running: Default::default(),
             stopping: AtomicBool::new(false),
             claiming: AtomicUsize::new(0),
+            stats: Default::default(),
         }
     }
 
@@ -149,6 +165,15 @@ impl Queue {
         let mut kinds: Vec<_> = self.handlers.0.keys().copied().collect();
         kinds.sort_unstable();
         kinds
+    }
+
+    /// A job's kind as a metrics label: the kind when something runs it, `other` otherwise (the
+    /// kind of a row is whatever was queued, and a label for each would be unbounded).
+    fn kind_label(&self, kind: &str) -> String {
+        match self.handlers.0.contains_key(kind) {
+            true => kind.to_string(),
+            false => "other".to_string(),
+        }
     }
 
     /// Tells the workers a job was queued by other means than [`enqueue`] (in a transaction
@@ -452,15 +477,88 @@ async fn run(core: &Arc<Core>, job: Job, instance: &str) {
     // (with a wait that grows to half a minute, for as long as it takes: this instance can't
     // claim anything either while the database is out of reach)
     let mut wait = Duration::from_secs(1);
-    while !finish(core, &job, instance, &result).await {
+    let recorded = loop {
+        if let Some(recorded) = finish(core, &job, instance, &result).await {
+            break recorded;
+        }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(30));
+    };
+    // (a run whose lease was taken over didn't end the job: the attempt that has it counts)
+    if recorded {
+        crate::metrics::METRICS
+            .queue_run(&core.queue.kind_label(&job.kind), outcome(&job, &result));
     }
     core.queue
         .running
         .lock()
         .expect("running jobs lock")
         .remove(&job.id);
+}
+
+/// How a run ended, for the metrics: `ok`, `retried` (the job waits for another attempt) or
+/// `failed` (it won't be tried again).
+fn outcome(job: &Job, result: &Result<(), Failure>) -> &'static str {
+    match result {
+        Ok(()) => "ok",
+        Err(failure) if retries(job, failure) => "retried",
+        Err(_) => "failed",
+    }
+}
+
+/// Whether a failed run is tried again: the failure allows it and the job has an attempt left.
+fn retries(job: &Job, failure: &Failure) -> bool {
+    failure.retry && job.attempt < job.max_attempts
+}
+
+/// What the metrics say of the queue: per kind (the kinds with a handler, and `other`) and
+/// state, how many jobs there are, and the age of the oldest queued job that is due.
+///
+/// Only the states the metrics report are read: the queued and running jobs (the partial index
+/// `jobs_pending` covers them) and the failed ones, which have no index and are kept a week,
+/// but are few next to the finished ones, which are not read. The answer is kept for
+/// [`STATS_CACHE`] and shared by concurrent calls, so an instance reads at most once in that
+/// time whatever the scrape rate.
+pub(crate) async fn stats(core: &Core) -> Result<Vec<JobStats>> {
+    let mut cached = core.queue.stats.lock().await;
+    if let Some((at, jobs)) = cached.as_ref()
+        && at.elapsed() < STATS_CACHE
+    {
+        return Ok(jobs.clone());
+    }
+    let client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let rows = client
+        .query(
+            "SELECT kind, state, count(*)::bigint,
+                    COALESCE(max(extract(epoch FROM now() - run_after)::float8)
+                             FILTER (WHERE state = 'queued' AND run_after <= now()), 0)
+             FROM _slonbase.jobs WHERE state IN ('queued', 'running', 'failed')
+             GROUP BY kind, state",
+            &[],
+        )
+        .await?;
+    let jobs: Vec<JobStats> = rows
+        .iter()
+        .map(|r| JobStats {
+            kind: core.queue.kind_label(&r.get::<_, String>(0)),
+            state: r.get(1),
+            count: r.get(2),
+            oldest_due_seconds: r.get(3),
+        })
+        .collect();
+    *cached = Some((Instant::now(), jobs.clone()));
+    Ok(jobs)
+}
+
+/// Drops what [`stats`] kept, so the next call reads again (for tests that change the queue
+/// between scrapes).
+#[doc(hidden)]
+pub async fn forget_stats(core: &Core) {
+    *core.queue.stats.lock().await = None;
 }
 
 /// Renews the leases of the jobs this instance is running, all in one statement. It takes a
@@ -527,7 +625,14 @@ async fn renew_leases(core: Weak<Core>, instance: String) {
     }
 }
 
-async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Failure>) -> bool {
+/// Records how a run ended. `None` when it couldn't be recorded (to be tried again), otherwise
+/// whether the job was updated: `false` when its lease was taken over by another attempt.
+async fn finish(
+    core: &Core,
+    job: &Job,
+    instance: &str,
+    result: &Result<(), Failure>,
+) -> Option<bool> {
     let done = async {
         let client = core
             .db()
@@ -547,7 +652,7 @@ async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Fail
                         .await?
                 }
                 // tried again later, waiting longer each time
-                Err(failure) if failure.retry && job.attempt < job.max_attempts => {
+                Err(failure) if retries(job, failure) => {
                     let wait = match failure.retry_in {
                         Some(wait) => wait.as_secs().clamp(1, 3600) as i64,
                         None => 30i64
@@ -583,13 +688,13 @@ async fn finish(core: &Core, job: &Job, instance: &str, result: &Result<(), Fail
                 "a job's end was not recorded: its lease was taken over"
             );
         }
-        anyhow::Ok(())
+        anyhow::Ok(rows == 1)
     };
     match done.await {
-        Ok(()) => true,
+        Ok(updated) => Some(updated),
         Err(err) => {
             tracing::warn!(job = job.id, error = %format!("{err:#}"), "failed to record a job's end");
-            false
+            None
         }
     }
 }
@@ -621,7 +726,34 @@ pub(crate) async fn prune(core: &Core) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use super::{Job, outcome, short};
+    use crate::services::Failure;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    fn job(attempt: i32, max_attempts: i32) -> Job {
+        Job {
+            id: 1,
+            kind: "x".into(),
+            reference: String::new(),
+            payload: serde_json::json!({}),
+            attempt,
+            max_attempts,
+            lease_lost: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn a_run_ends_ok_retried_or_failed() {
+        assert_eq!(outcome(&job(1, 3), &Ok(())), "ok");
+        let retry = Err(Failure::transient("later"));
+        assert_eq!(outcome(&job(1, 3), &retry), "retried");
+        assert_eq!(outcome(&job(3, 3), &retry), "failed", "no attempt left");
+        assert_eq!(
+            outcome(&job(1, 3), &Err(Failure::permanent("no"))),
+            "failed"
+        );
+    }
 
     #[test]
     fn a_claim_that_panics_is_no_longer_counted() {
