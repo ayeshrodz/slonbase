@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- A collection change made while another instance changes the same collection is checked against
+  what is stored once the schema lock is held, and refused when the collection changed meanwhile,
+  instead of overwriting the other change (#433).
+
 ## [2.8.0] - 2026-12-20
 
 **Places, vectors, time series and record history.** New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.

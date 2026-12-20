@@ -484,6 +484,7 @@ pub async fn apply_in_with_views_pending(
     });
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;
+    check_unchanged(tx, &changes).await?;
 
     // the views the change deletes go first: the views it keeps may read them (a kept view
     // can't be dropped, to be made again, while one that reads it is still there)
@@ -638,6 +639,40 @@ pub async fn apply_in_with_views_pending(
         removed_files,
         unbuilt_views,
     })
+}
+
+/// Refuses the change when another instance changed (or deleted) a collection it updates or
+/// deletes since it was read: it was checked against the collection as it was then, and the
+/// lock is held now, so what is stored is what it would be applied on. A collection's `updated`
+/// stamp says whether it changed.
+async fn check_unchanged(
+    tx: &deadpool_postgres::Transaction<'_>,
+    changes: &[Change<'_>],
+) -> Result<(), WriteError> {
+    for change in changes {
+        let (Change::Update { old, .. } | Change::Delete(old)) = change else {
+            continue;
+        };
+        if old.updated.is_empty() {
+            continue;
+        }
+        let stored: Option<String> = tx
+            .query_opt(
+                &format!(
+                    "SELECT {} FROM _slonbase.collections WHERE id = $1",
+                    datetime::sql_format("updated")
+                ),
+                &[&old.id],
+            )
+            .await?
+            .map(|row| row.get(0));
+        if stored.as_deref() != Some(old.updated.as_str()) {
+            return Err(WriteError::Conflict(
+                "the collection was changed by another request; try again".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Drops the `views`, each after the views that read it: PostgreSQL refuses to drop a view that
