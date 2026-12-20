@@ -885,8 +885,9 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
 /// Removes the files recorded by writes that did not get to remove them themselves (they were
 /// stopped after their commit, or the storage failed): the rows a minute old. (The age is that
 /// of the insert, not of the commit: a write that runs longer than that may have its rows
-/// taken here while it removes its files itself. Both check the record under its lock and a
-/// file that is gone counts as removed, so that does no harm.) A row goes once its files are
+/// taken here while it removes its files itself. The cleanup checks the record under its lock,
+/// a file that is gone counts as removed, and a replaced file's name has a random part no
+/// record can name again, so that does no harm.) A row goes once its files are
 /// removed; one that fails stays for the next run, and so does one of a collection this
 /// instance doesn't know (until it is a day old). What a record still names is kept, for a file
 /// as for a folder. One run reads at most [`READS_PER_RUN`] batches of rows. No connection is
