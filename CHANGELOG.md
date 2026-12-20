@@ -11,8 +11,8 @@ changes, listed in its **Upgrading** section.
 ### Fixed
 
 - **Deadlocks and serialization failures answer 409 (#436).** When PostgreSQL ended a
-  transaction because of a concurrent one, the records, collections and authentication
-  endpoints answered 500. They now answer 409 with a message saying the request can be sent
+  transaction because of a concurrent one, the API
+  answered 500. It now answers 409 with a message saying the request can be sent
   again, and log a warning. A request that finds no free database connection in time answers
   503 instead of 500.
 

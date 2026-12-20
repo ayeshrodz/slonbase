@@ -149,8 +149,12 @@ impl From<tokio_postgres::Error> for ApiError {
 
 impl From<deadpool_postgres::PoolError> for ApiError {
     fn from(err: deadpool_postgres::PoolError) -> Self {
-        // no connection came free in time: the server is busy, not broken
-        if matches!(err, deadpool_postgres::PoolError::Timeout(_)) {
+        // no connection came free in time: the server is busy, not broken (a connection that
+        // couldn't be made or checked is another matter, and stays an internal error)
+        if matches!(
+            err,
+            deadpool_postgres::PoolError::Timeout(deadpool_postgres::TimeoutType::Wait)
+        ) {
             let details = format!("{:#}", crate::db::describe_pool_error(err));
             tracing::warn!(error = %details, "no database connection came free");
             let mut error = Self::unavailable("The database is busy; try again.");
