@@ -11,10 +11,16 @@ changes, listed in its **Upgrading** section.
 ### Fixed
 
 - **Deadlocks and serialization failures answer 409 (#436).** When PostgreSQL ended a
-  transaction because of a concurrent one, the API
-  answered 500. It now answers 409 with a message saying the request can be sent
-  again, and log a warning. A request that finds no free database connection in time answers
-  503 instead of 500.
+  transaction because of a concurrent one, the API answered 500. It now answers 409 with a
+  message saying the request can be sent again, and logs a warning. A request that finds no
+  free database connection in time answers 503 instead of 500.
+- **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
+  rolling deploy, an instance that doesn't have a job registered by code (the previous version)
+  could take its run and mark it done without running it. From this version on, an instance that
+  lacks the job leaves the run in the queue for one that has it, trying again every 15 seconds.
+  A scheduled run that no instance takes within ten minutes is dropped, with a warning; a manual
+  run is given up after fifteen minutes. The instances being replaced have to be on this
+  version for it to apply, so it protects the deploys after the one that installs it.
 
 ## [2.8.0] - 2026-12-20
 
