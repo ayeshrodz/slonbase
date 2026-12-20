@@ -17,6 +17,13 @@ changes, listed in its **Upgrading** section.
   A restore that stopped after its database part committed and before its files were swapped in
   is finished by the next start (or the next backup or restore), so the files no longer stay
   those from before the restore.
+- **A cron job's run isn't lost on an instance that doesn't have the job (#434).** During a
+  rolling deploy, an instance that doesn't have a job registered by code (the previous version)
+  could take its run and mark it done without running it. From this version on, an instance that
+  lacks the job leaves the run in the queue for one that has it, trying again every 15 seconds.
+  A scheduled run that no instance takes within ten minutes is dropped, with a warning; a manual
+  run is given up after fifteen minutes. The instances being replaced have to be on this
+  version for it to apply, so it protects the deploys after the one that installs it.
 
 ## [2.8.0] - 2026-12-20
 
