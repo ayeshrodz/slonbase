@@ -20,7 +20,6 @@ use crate::collections::schema::table_ref;
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::db::TextQuery;
-use crate::db::describe_pool_error;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql_with_params};
 use crate::ledger::Ledger;
@@ -30,10 +29,6 @@ pub type Record = Map<String, Value>;
 
 /// Keys of API records that aren't fields.
 const NON_FIELD_KEYS: [&str; 3] = ["collectionId", "collectionName", "expand"];
-
-fn db_error(err: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(err.into())
-}
 
 fn into_record(record: Value) -> Record {
     match record {
@@ -85,8 +80,7 @@ pub(crate) async fn find_by_id_in(
             ),
             &[&id],
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     Ok(row.map(|row| into_record(record_json(c, row_values(&fields, &row)))))
 }
 
@@ -131,8 +125,7 @@ pub(crate) async fn find_by_filter_in(
         crate::filter::sort::query_nearest(client, &sql, &sql_params).await
     } else {
         client.query_text(&sql, &sql_params).await
-    }
-    .map_err(db_error)?;
+    }?;
     Ok(rows
         .iter()
         .map(|row| into_record(record_json(c, row_values(&fields, row))))
@@ -158,8 +151,7 @@ pub(crate) async fn count_in(
             ),
             &sql_params,
         )
-        .await
-        .map_err(db_error)?;
+        .await?;
     Ok(row.get(0))
 }
 
@@ -194,11 +186,7 @@ pub(crate) async fn save_in(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let exists = !id.is_empty()
-        && store::find_by_id(tx, c, &id)
-            .await
-            .map_err(db_error)?
-            .is_some();
+    let exists = !id.is_empty() && store::find_by_id(tx, c, &id).await?.is_some();
     let record = if exists {
         data.remove("id");
         update_in(&ctx, tx, c, &id, data, uploads, effects).await?
@@ -241,10 +229,7 @@ impl Core {
     }
 
     async fn client(&self) -> Result<deadpool_postgres::Client, ApiError> {
-        self.db()
-            .get()
-            .await
-            .map_err(|e| ApiError::internal(describe_pool_error(e)))
+        self.db().get().await.map_err(ApiError::from)
     }
 
     /// A record by id, or `None`.
@@ -285,7 +270,7 @@ impl Core {
             .await;
         }
         // (in a transaction, for the index scan's settings: see `query_nearest`)
-        let tx = client.transaction().await.map_err(db_error)?;
+        let tx = client.transaction().await?;
         let records = find_by_filter_in(
             &tx,
             self.registry(),
@@ -297,7 +282,7 @@ impl Core {
             params,
         )
         .await?;
-        tx.commit().await.map_err(db_error)?;
+        tx.commit().await?;
         Ok(records)
     }
 

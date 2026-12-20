@@ -19,10 +19,6 @@ fn write_error(err: WriteError, message: &str) -> ApiError {
     }
 }
 
-fn db_error(e: tokio_postgres::Error) -> ApiError {
-    ApiError::internal(e.into())
-}
-
 fn parse(body: Map<String, Value>) -> Result<Collection, ApiError> {
     serde_json::from_value(Value::Object(body))
         .map_err(|e| ApiError::bad_request(format!("Invalid collection data: {e}.")))
@@ -49,12 +45,8 @@ async fn infer_view(
     } else {
         c.fields.clone()
     };
-    tx.batch_execute("SAVEPOINT slonbase_view")
-        .await
-        .map_err(db_error)?;
-    tx.batch_execute(super::view::SEARCH_PATH)
-        .await
-        .map_err(db_error)?;
+    tx.batch_execute("SAVEPOINT slonbase_view").await?;
+    tx.batch_execute(super::view::SEARCH_PATH).await?;
     let mut inferred = super::view::infer_fields(tx, &query, &previous).await;
     let new_query = old.is_none_or(|o| o.view_query.as_deref() != Some(query.as_str()));
     if let (Ok(_), Some(set_role), true) = (&inferred, reads_as, new_query) {
@@ -72,8 +64,7 @@ async fn infer_view(
         }
     }
     tx.batch_execute("ROLLBACK TO SAVEPOINT slonbase_view")
-        .await
-        .map_err(db_error)?;
+        .await?;
     match inferred {
         Ok(fields) => {
             c.fields = fields;
@@ -439,15 +430,12 @@ pub async fn import(
                         "SELECT to_regclass($1) IS NOT NULL",
                         &[&super::schema::table_ref(&view.name)],
                     )
-                    .await
-                    .map_err(db_error)?
+                    .await?
                     .get(0);
                 if present {
                     continue;
                 }
-                tx.batch_execute("SAVEPOINT omitted_view")
-                    .await
-                    .map_err(db_error)?;
+                tx.batch_execute("SAVEPOINT omitted_view").await?;
                 match apply(
                     vec![Change::Update {
                         old: &view,
@@ -459,17 +447,12 @@ pub async fn import(
                 {
                     Ok(next) => {
                         current = next;
-                        tx.batch_execute("RELEASE SAVEPOINT omitted_view")
-                            .await
-                            .map_err(db_error)?;
+                        tx.batch_execute("RELEASE SAVEPOINT omitted_view").await?;
                     }
                     Err(e) => {
                         tx.batch_execute("ROLLBACK TO SAVEPOINT omitted_view")
-                            .await
-                            .map_err(db_error)?;
-                        tx.batch_execute("RELEASE SAVEPOINT omitted_view")
-                            .await
-                            .map_err(db_error)?;
+                            .await?;
+                        tx.batch_execute("RELEASE SAVEPOINT omitted_view").await?;
                         first_error.get_or_insert(e);
                         left.push(view);
                     }
