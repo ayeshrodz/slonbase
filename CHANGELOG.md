@@ -12,6 +12,15 @@ changes, listed in its **Upgrading** section.
 
 **Places, vectors, time series and record history.** New field types and collection kinds for geographic and vector data, time series and materialized views, a history of every change to a record, custom realtime topics, aggregates, bulk import, and more filter and index options. It also carries the fixes for GHSA-r642-rwxx-37wj (read the Security section before upgrading: several fixes change behavior), and requires PostgreSQL 15 or newer.
 
+<!-- site-highlights
+Places: Keep locations and areas on a record, sort by what is nearest, and find records inside or close to a shape (areas and lines need PostGIS).
+Vector fields: Store embeddings and find the most similar records, for search by meaning (needs pgvector).
+Time series: Collections for readings and events that are split by day, week or month and drop old data by themselves, on TimescaleDB too.
+Record history: Keep every change of a record, before and after, and who made it, for as long as you choose.
+Live topics: Send your own messages to subscribed clients from SQL or a hook.
+Materialized views: Keep a view's rows stored and refreshed on a schedule or on demand, so heavy reports stay fast.
+-->
+
 ### Added
 
 - **Places (#342).** `geoPoint` fields sort with `@nearest()` and take a GiST index that narrows

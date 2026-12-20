@@ -58,7 +58,22 @@ export function notes(body) {
     if (items.length >= 3) break;
   }
   if (items.length < 3) items = headlines(body, "Added");
-  return { lead, summary, items };
+  return { lead, summary, items, highlights: highlights(body) };
+}
+
+/**
+ * What a release says about itself for the page, in plain words: a comment in its notes,
+ * `<!-- site-highlights` then one `Title: what it is and does` line each, then `-->` (invisible
+ * where the notes are shown). Without one, the card lists the headlines of the changes.
+ */
+function highlights(body) {
+  const block = (String(body).match(/<!--\s*site-highlights\s*\n([\s\S]*?)-->/) || [])[1] || "";
+  const found = [];
+  for (const line of block.split("\n")) {
+    const m = line.match(/^\s*([^:]+?):\s+(\S.*?)\s*$/);
+    if (m) found.push({ title: m[1], text: m[2] });
+  }
+  return found;
 }
 
 /** The bold headlines of the entries under a changelog heading (`### Added`, say). */
@@ -67,7 +82,7 @@ function headlines(body, section) {
   const found = [];
   for (const chunk of text.split(/^- /m)) {
     const m = chunk.match(/^\*\*([^*]+?)\*\*/);
-    if (m) found.push(m[1].replace(/[:.]$/, ""));
+    if (m) found.push(m[1].replace(/[:.]$/, "").replace(/\s*\((?:#\d+(?:,\s*)?)+\)/g, "").replace(/\s*\(GHSA-[\w-]+\)/g, ""));
   }
   return found;
 }
@@ -242,7 +257,7 @@ export function regions({ stable, preview }) {
   const card = (rel, kind) => {
     const n = notes(rel.body);
     const type = releaseType(rel.body);
-    const items = n.items.length >= 3 ? n.items.slice(0, 6) : [];
+    const items = n.highlights.length ? n.highlights.slice(0, 6) : n.items.length >= 3 ? n.items.slice(0, 6).map((title) => ({ title })) : [];
     return `<div class="release${kind === "preview" ? " preview" : ""}">
       <div class="rel-head">
         <div class="kind">${kind === "preview" ? "Preview: a release candidate" : "Latest release"}</div>
@@ -251,7 +266,7 @@ export function regions({ stable, preview }) {
         <p>${inline(n.summary || n.lead)}</p>
         <a class="btn" href="${escape(rel.html_url)}">Release notes →</a>
       </div>
-      ${items.length ? `<ul class="rel-list">${items.map((t) => `<li>${inline(t)}</li>`).join("")}</ul>` : `<div class="rel-list"><p>${kind === "preview" ? "Try it on a copy of a real installation first: it is never installed by updates on its own." : ""}</p></div>`}
+      ${items.length ? `<ul class="rel-list">${items.map((t) => `<li>${t.text ? `<b>${inline(t.title)}</b> ${inline(t.text)}` : inline(t.title)}</li>`).join("")}</ul>` : `<div class="rel-list"><p>${kind === "preview" ? "Try it on a copy of a real installation first: it is never installed by updates on its own." : ""}</p></div>`}
     </div>`;
   };
   r.release = card(stable, "stable") + (preview ? card(preview, "preview") : "");

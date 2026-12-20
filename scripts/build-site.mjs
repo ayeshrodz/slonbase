@@ -100,6 +100,12 @@ function test() {
   check(compare(version("2.8.0-rc.2"), version("2.8.0")) < 0 && compare(version("2.8.0-rc.2"), version("2.8.0-rc.10")) < 0, "versions order");
   const n = notes(rel("v2.7.1").body);
   check(n.lead === "A lead" && n.summary === "A summary." && n.items.join() === "One,Two,Three", "notes are read");
+  check(notes("### Added\n\n- **Places (#342).** x\n- **Two (#1, #2).** y\n- **Three.** z\n").items.join() === "Places,Two,Three", "issue numbers are left out of the headlines");
+  const hl = "**A lead.** A summary.\n\n<!-- site-highlights\nPlaces: Store locations and find what is near.\nVectors: Search by meaning: nearest first.\n-->\n\n### Added\n\n- **One.** x\n- **Two.** y\n- **Three.** z\n";
+  check(notes(hl).highlights.map((h) => h.title).join() === "Places,Vectors", "a release can say its highlights in plain words");
+  const card = regions(pick([rel("v2.7.1", { body: hl })])).release;
+  check(card.includes("<li><b>Places</b> Store locations and find what is near.</li>") && !card.includes("<li>One</li>") && !card.includes("site-highlights"), "the card lists the highlights, with what each is");
+  check(regions(pick([rel("v2.7.1")])).release.includes("<li>One</li>"), "without highlights: the headlines");
   // what kind of update a release is, from its notes (or its own say-so)
   const kind = (extra) => releaseType(`**A lead.** A summary.\n\n${extra}`).key;
   const added3 = "### Added\n\n- **A1.** a\n- **A2.** b\n- **A3.** c\n\n";
