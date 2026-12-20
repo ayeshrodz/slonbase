@@ -475,6 +475,7 @@ As in PocketBase, the keys of a body name fields exactly: `Title` is not `title`
 | `file` | `maxSelect`, `maxSize` (0: the default, 5 MiB), `mimeTypes`, `thumbs`, `protected` | `TEXT`, or `JSONB` when `maxSelect` is above 1 |
 | `geoPoint` | | `JSONB`, as `{"lon", "lat"}` |
 | `password` (auth collections) | `min`, `max`, `pattern`, `cost` | `TEXT` (the hash) |
+| `geography`, `vector` | see [Places](#places) and [Vector fields](#vector-fields) | |
 
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's

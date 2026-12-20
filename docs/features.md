@@ -5,7 +5,7 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 
 ## Data and API
 
-- **Collections as real tables.** Base, auth and view collections with 14 field types, indexes
+- **Collections as real tables.** Base, auth and view collections with 16 field types, indexes
   (unique and partial ones too) and relations. Each collection is a table in the `slonbase`
   schema: query it with SQL, join it, replicate it. See the [API guide](api.md).
 - **A REST API** with filtering, sorting, paging, `expand` for relations, field selection,

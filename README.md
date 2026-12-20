@@ -87,7 +87,7 @@ can query, replicate, back up and scale with the tools you already trust.
 <td width="50%" valign="top">
 
 **Data**
-- Base, auth and view collections, with 14 field types; live previews of views
+- Base, auth and view collections, with 16 field types; live previews of views
 - A filter language for queries and access rules: relation paths, `@request.*`, `@collection.*`
 - `expand`, back-relations, sorting and paging
 - `fields` with nested paths and plain-text `:excerpt`s of HTML, as in PocketBase

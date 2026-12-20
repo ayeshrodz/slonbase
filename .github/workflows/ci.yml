@@ -8,10 +8,10 @@ name: CI
 # - documentation, the project page, benchmarks and the other workflows: the checks in `lint`
 #   and `site`, a few minutes;
 # - code: the build and every test on the oldest and the newest PostgreSQL;
-# - everything, on all five PostgreSQL versions: a release (a version with no tag yet, which is
-#   what the Release workflow publishes), the nightly run, a run started by hand (Actions, CI,
-#   Run workflow: also how to run it on a branch before a release), and a change to CI itself,
-#   the dependencies or the migrations.
+# - everything, on every supported PostgreSQL version (15 to 18): a release (a version with no
+#   tag yet, which is what the Release workflow publishes), the nightly run, a run started by
+#   hand (Actions, CI, Run workflow: also how to run it on a branch before a release), and a
+#   change to CI itself, the dependencies or the migrations.
 # The one check a pull request needs is `CI passed`, which fails when a job that ran failed.
 on:
   push:
