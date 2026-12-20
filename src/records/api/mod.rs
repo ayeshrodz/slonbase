@@ -760,7 +760,7 @@ pub async fn truncate(
                     // (recorded in the transaction, for the files to be removed even if the
                     // request is stopped after the commit)
                     ledger
-                        .deleted_records(tx, records)
+                        .deleted_records(tx, registry, records)
                         .await
                         .map_err(db_error)?;
                     Ok(changes)

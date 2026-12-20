@@ -261,19 +261,10 @@ impl Ledger {
             .iter()
             .map(|n| (collection_id, record_id, Some(n.as_str())))
             .collect();
-        self.note_removals(tx, &rows).await?;
+        record_removals(&mut self.removals, tx, &rows).await?;
         self.replaced
             .push((collection_id.into(), record_id.into(), names));
         Ok(())
-    }
-
-    /// Records removals in `tx` (see [`Ledger::replaced_files`]).
-    async fn note_removals(
-        &mut self,
-        tx: &impl deadpool_postgres::GenericClient,
-        rows: &[(&str, &str, Option<&str>)],
-    ) -> Result<(), tokio_postgres::Error> {
-        record_removals(&mut self.removals, tx, rows).await
     }
 
     /// Notes a collection (id) written to in bulk, with no change of its own for the hooks.
@@ -336,16 +327,25 @@ impl Ledger {
 
     /// Notes deleted records (collection id, record id), cascades included: their files are
     /// removed once the transaction commits, and recorded in `tx`, which that transaction is
-    /// (see [`Ledger::replaced_files`]).
+    /// (see [`Ledger::replaced_files`]), those of collections that have file fields in
+    /// `registry` (or are not in it: that is not known).
     pub(crate) async fn deleted_records(
         &mut self,
         tx: &impl deadpool_postgres::GenericClient,
+        registry: &Registry,
         records: impl IntoIterator<Item = (String, String)>,
     ) -> Result<(), tokio_postgres::Error> {
         let from = self.deleted_records.len();
         self.deleted_records.extend(records);
         let rows: Vec<_> = self.deleted_records[from..]
             .iter()
+            .filter(|(c, _)| {
+                registry.get(c).is_none_or(|c| {
+                    c.fields
+                        .iter()
+                        .any(|f| matches!(f.kind, crate::collections::model::FieldKind::File(_)))
+                })
+            })
             .map(|(c, r)| (c.as_str(), r.as_str(), None))
             .collect();
         record_removals(&mut self.removals, tx, &rows).await

@@ -159,6 +159,42 @@ impl Env {
             .get(0)
     }
 
+    /// How many rows were ever recorded (the ones removed since are counted).
+    async fn recorded_ever(&self) -> i64 {
+        self.client
+            .query_one(
+                "SELECT coalesce(pg_sequence_last_value('_slonbase.file_removals_id_seq'), 0)::bigint",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// Whether directory permissions can't stop this process (it runs as root).
+    fn permissions_ignored(&self) -> bool {
+        let folder = self.storage();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = folder.join("probe");
+        let writable = std::fs::File::create(&probe).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        writable
+    }
+
+    /// Records a removal as if a write had, old enough for the cleanup.
+    async fn record_removal(&self, collection_id: &str, id: &str, name: Option<&str>, age: &str) {
+        self.client
+            .execute(
+                "INSERT INTO _slonbase.file_removals (batch, collection_id, record_id, name, created)
+                 VALUES ('b', $1, $2, $3, now() - $4::text::interval)",
+                &[&collection_id, &id, &name, &age],
+            )
+            .await
+            .unwrap();
+    }
+
     /// Makes what is recorded old enough for the cleanup to take.
     async fn age_pending(&self) {
         self.client
@@ -297,6 +333,9 @@ async fn a_recorded_removal_keeps_the_files_of_a_record_that_exists_again() {
 #[tokio::test]
 async fn a_failed_removal_leaves_its_row_for_the_next_run() {
     let Some(env) = Env::new().await else { return };
+    if env.permissions_ignored() {
+        return;
+    }
     let id = env.record_with(&["a.txt", "b.txt"]).await;
     let folder = env.folder(&id);
     let uri = format!("/api/collections/docs/records/{id}");
@@ -413,7 +452,20 @@ async fn the_connection_of_a_write_is_released_before_its_files_are_removed() {
         env.pending().await > 0
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // (the removal waits for the lock)
+    env.until("the removal to wait for the lock", async |env| {
+        let waiting: i64 = env
+            .client
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        waiting > 0
+    })
+    .await;
     let status = core.pool.status();
     assert!(
         status.size - status.available <= 1,
@@ -424,5 +476,137 @@ async fn the_connection_of_a_write_is_released_before_its_files_are_removed() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(env.stored_files().is_empty());
     assert_eq!(env.pending().await, 0);
+    env.tdb.drop_db().await;
+}
+
+/// A delete or a truncate in a collection with no file field records nothing: there is nothing
+/// to remove.
+#[tokio::test]
+async fn a_collection_without_file_fields_records_no_removal() {
+    let Some(env) = Env::new().await else { return };
+    let auth = env.auth();
+    let (status, body) = request(
+        &env.app,
+        "POST",
+        "/api/collections",
+        &[("authorization", auth.as_str())],
+        Some(json!({
+            "name": "notes",
+            "fields": [{ "name": "title", "type": "text" }],
+            "listRule": "", "viewRule": "",
+            "createRule": "", "updateRule": "", "deleteRule": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (status, record) = request(
+            &env.app,
+            "POST",
+            "/api/collections/notes/records",
+            &[("authorization", auth.as_str())],
+            Some(json!({ "title": "t" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        ids.push(record["id"].as_str().unwrap().to_string());
+    }
+    let (status, _) = request(
+        &env.app,
+        "DELETE",
+        &format!("/api/collections/notes/records/{}", ids[0]),
+        &[("authorization", auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request(
+        &env.app,
+        "DELETE",
+        "/api/collections/notes/truncate",
+        &[("authorization", auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(env.recorded_ever().await, 0);
+    env.tdb.drop_db().await;
+}
+
+/// A truncate whose request is dropped after its commit leaves its files to the cleanup.
+#[tokio::test]
+async fn files_of_a_truncate_stopped_after_its_commit_are_removed_by_the_cleanup() {
+    let Some(env) = Env::new().await else { return };
+    let id = env.record_with(&["a.txt"]).await;
+    let cid = env.collection_id().await;
+    let lock = HeldLock::take(&env, &cid, &id).await;
+    let (app, auth) = (env.app.clone(), env.auth());
+    let truncating = tokio::spawn(async move {
+        request(
+            &app,
+            "DELETE",
+            "/api/collections/docs/truncate",
+            &[("authorization", auth.as_str())],
+            None,
+        )
+        .await
+    });
+    env.until("the truncate to be committed", async |env| {
+        env.pending().await > 0
+    })
+    .await;
+    truncating.abort();
+    let _ = truncating.await;
+    lock.release().await;
+    assert_eq!(env.stored_files().len(), 1);
+    env.age_pending().await;
+    env.clean_up().await;
+    assert!(env.stored_files().is_empty(), "{:?}", env.stored_files());
+    assert_eq!(env.pending().await, 0);
+    env.tdb.drop_db().await;
+}
+
+/// A row for a file is run by the cleanup only if the record doesn't name the file: the files
+/// it still names stay (a row left from before a restore, say), and the row goes either way.
+#[tokio::test]
+async fn a_file_row_removes_a_file_only_when_the_record_no_longer_names_it() {
+    let Some(env) = Env::new().await else { return };
+    let id = env.record_with(&["kept.txt"]).await;
+    let cid = env.collection_id().await;
+    let folder = env.folder(&id);
+    let kept = env.stored_files().remove(0);
+    let kept_name = kept.rsplit('/').next().unwrap().to_string();
+    // (a file the update replaced, as it was left)
+    std::fs::write(folder.join("replaced_0123456789.txt"), b"old").unwrap();
+    env.record_removal(&cid, &id, Some(&kept_name), "2 minutes")
+        .await;
+    env.record_removal(&cid, &id, Some("replaced_0123456789.txt"), "2 minutes")
+        .await;
+    env.clean_up().await;
+    assert_eq!(
+        env.stored_files(),
+        vec![kept],
+        "only the file nothing names went"
+    );
+    assert_eq!(env.pending().await, 0);
+    env.tdb.drop_db().await;
+}
+
+/// A row for a collection the instance doesn't know stays for a later run, unless it is a day
+/// old.
+#[tokio::test]
+async fn a_row_of_an_unknown_collection_stays_for_a_later_run() {
+    let Some(env) = Env::new().await else { return };
+    env.record_removal("pbc_unknown0001", "r1", None, "2 minutes")
+        .await;
+    env.record_removal("pbc_unknown0001", "r2", Some("f.txt"), "2 minutes")
+        .await;
+    env.clean_up().await;
+    assert_eq!(env.pending().await, 2);
+    env.record_removal("pbc_unknown0001", "r3", None, "2 days")
+        .await;
+    env.clean_up().await;
+    assert_eq!(env.pending().await, 2, "the one a day old went");
     env.tdb.drop_db().await;
 }

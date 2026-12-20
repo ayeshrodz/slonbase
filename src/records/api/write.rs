@@ -1108,7 +1108,7 @@ pub(super) async fn delete_checked(
         walk.changes.report(effects);
         walked?;
         effects
-            .deleted_records(tx, walk.visited)
+            .deleted_records(tx, ctx.registry, walk.visited)
             .await
             .map_err(db_error)?;
         Ok(((), current))

@@ -3,7 +3,10 @@
 -- record's whole folder) and the files a record no longer names. The write removes them right
 -- after its commit and deletes the rows; the rows of a write that was cut short (the client
 -- left, the process stopped) are taken by the periodic cleanup once they are a minute old.
--- `batch` names the write.
+-- `batch` names the write. `created` is when the row was inserted, not when the write
+-- committed: a write that runs longer than the cleanup's grace may have its rows taken by
+-- another instance while it removes the files itself, which does no harm (removals are
+-- idempotent and check the record under its lock).
 CREATE TABLE IF NOT EXISTS _slonbase.file_removals (
     id            BIGSERIAL PRIMARY KEY,
     batch         TEXT NOT NULL,
