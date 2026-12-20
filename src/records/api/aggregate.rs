@@ -338,8 +338,7 @@ pub async fn aggregate(
     let superuser = auth.is_superuser();
 
     let Listing {
-        page,
-        per_page,
+        paging,
         mut params,
         where_sql,
         ..
@@ -389,8 +388,9 @@ pub async fn aggregate(
     } else {
         format!(" ORDER BY {}", order.join(", "))
     };
+    let Paging { page, per_page } = paging;
     let limit = params.push(per_page.to_string());
-    let skip = params.push((page - 1).saturating_mul(per_page).to_string());
+    let skip = params.push(paging.offset().to_string());
     let sql = format!(
         "SELECT {} FROM (SELECT {} FROM {} {ALIAS} WHERE {where_sql}{group_by}) __a{order} \
          LIMIT {limit}::bigint OFFSET {skip}::bigint",
