@@ -17,6 +17,9 @@ pub struct ApiError {
     pub data: Map<String, Value>,
     /// The internal cause (logged, never returned; boxed to keep errors small).
     pub details: Option<Box<String>>,
+    /// Whether sending the same request again may succeed (a deadlock, a busy pool): a caller
+    /// that retries, such as an automation, tries again on a `4xx` that says so.
+    pub retryable: bool,
 }
 
 /// Attached to error responses for the request log.
@@ -33,6 +36,7 @@ impl ApiError {
             message: message.into(),
             data: Map::new(),
             details: None,
+            retryable: false,
         }
     }
 
@@ -116,6 +120,22 @@ impl ApiError {
                 "The database could not complete this request because of a concurrent change; try again.",
             );
             error.details = Some(Box::new(details));
+            error.retryable = true;
+            return error;
+        }
+        // no connection came free in time, reported by a caller that kept the pool error
+        if err.chain().any(|e| {
+            matches!(
+                e.downcast_ref::<deadpool_postgres::PoolError>(),
+                Some(deadpool_postgres::PoolError::Timeout(
+                    deadpool_postgres::TimeoutType::Wait
+                ))
+            )
+        }) {
+            tracing::warn!(error = %details, "no database connection came free");
+            let mut error = Self::unavailable("The database is busy; try again.");
+            error.details = Some(Box::new(details));
+            error.retryable = true;
             return error;
         }
         // a `jsonPath()` PostgreSQL can't read: the path is the caller's, not a fault of the
@@ -159,6 +179,7 @@ impl From<deadpool_postgres::PoolError> for ApiError {
             tracing::warn!(error = %details, "no database connection came free");
             let mut error = Self::unavailable("The database is busy; try again.");
             error.details = Some(Box::new(details));
+            error.retryable = true;
             return error;
         }
         Self::internal(crate::db::describe_pool_error(err))

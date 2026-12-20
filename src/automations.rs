@@ -635,7 +635,7 @@ pub(crate) fn unmask(config: &mut Value, saved: &JobDef) -> Result<(), String> {
 
 fn api_failure(err: ApiError) -> Failure {
     let message = err.details.as_deref().unwrap_or(&err.message).to_string();
-    match err.status.is_client_error() {
+    match err.status.is_client_error() && !err.retryable {
         true => Failure::permanent(message),
         false => Failure::transient(message),
     }
@@ -1141,6 +1141,17 @@ async fn run_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_the_request_may_not_repeat_is_permanent_and_one_it_may_is_not() {
+        let refused = ApiError::new(axum::http::StatusCode::CONFLICT, "In use.");
+        assert!(!api_failure(refused).retry);
+        let mut deadlock = ApiError::new(axum::http::StatusCode::CONFLICT, "Try again.");
+        deadlock.retryable = true;
+        assert!(api_failure(deadlock).retry);
+        let missing = ApiError::new(axum::http::StatusCode::NOT_FOUND, "Missing.");
+        assert!(!api_failure(missing).retry);
+    }
 
     #[test]
     fn data_fills_in_a_path_not_a_server() {

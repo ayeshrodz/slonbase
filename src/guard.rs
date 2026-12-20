@@ -569,11 +569,13 @@ pub(crate) async fn within_limit(
     max: u32,
     seconds: u64,
 ) -> anyhow::Result<bool> {
-    let client = core
-        .db()
-        .get()
-        .await
-        .map_err(crate::db::describe_pool_error)?;
+    let client = core.db().get().await.map_err(|e| match e {
+        // kept as it is, so a wait for a free connection answers 503 where it is reported
+        deadpool_postgres::PoolError::Timeout(t) => {
+            anyhow::Error::new(deadpool_postgres::PoolError::Timeout(t))
+        }
+        other => crate::db::describe_pool_error(other),
+    })?;
     let (n, max) = (
         i32::try_from(n).unwrap_or(i32::MAX),
         i32::try_from(max).unwrap_or(i32::MAX),

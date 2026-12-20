@@ -132,3 +132,16 @@ fn a_pool_that_times_out_is_unavailable() {
     assert_eq!(err.message, "The database is busy; try again.");
     assert!(err.details.is_some());
 }
+
+#[test]
+fn a_pool_timeout_kept_in_an_error_chain_is_unavailable_and_retryable() {
+    let chain = anyhow::Error::new(PoolError::Timeout(deadpool_postgres::TimeoutType::Wait));
+    let err = ApiError::internal(chain);
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(err.retryable);
+    let create = anyhow::Error::new(PoolError::Timeout(deadpool_postgres::TimeoutType::Create));
+    assert_eq!(
+        ApiError::internal(create).status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
