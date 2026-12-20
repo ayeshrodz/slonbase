@@ -145,6 +145,20 @@ pub async fn statement_timeout_dropped(pool: &Pool, configured: u64) -> Result<O
     Ok((applied != configured * 1000).then_some(applied))
 }
 
+/// Whether the connections of `pool` lack `slonbase.notify = off`, which slonbase sends as a
+/// startup option: a pooler that ignores the `options` startup parameter drops it, and then the
+/// realtime triggers notify for every write as well as slonbase announcing it. A setting made
+/// for the role or the database (`ALTER ROLE .. SET slonbase.notify = 'off'`) counts, as it
+/// reaches the connection whatever the pooler drops.
+pub async fn notify_option_dropped(pool: &Pool) -> Result<bool> {
+    let client = pool.get().await.map_err(describe_pool_error)?;
+    let applied: Option<String> = client
+        .query_one("SELECT current_setting('slonbase.notify', true)", &[])
+        .await?
+        .get(0);
+    Ok(applied.as_deref() != Some("off"))
+}
+
 /// Builds a connection pool. Connections are opened lazily,
 /// so call [`check_server`] to verify the database is reachable.
 pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
