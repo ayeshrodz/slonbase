@@ -474,6 +474,27 @@ pub async fn apply_in_with(
 /// the view is left out, and reported in [`Applied::unbuilt_views`].
 pub async fn apply_in_with_views_pending(
     tx: &deadpool_postgres::Transaction<'_>,
+    changes: Vec<Change<'_>>,
+    key: Option<&SecretsKey>,
+    pending_views: &[String],
+) -> Result<Applied, WriteError> {
+    let read: Vec<&Collection> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Update { old, .. } | Change::Delete(old) => Some(*old),
+            Change::Create(_) => None,
+        })
+        .collect();
+    lock_and_check_unchanged(tx, &read).await?;
+    apply_checked_with_views_pending(tx, changes, key, pending_views).await
+}
+
+/// [`apply_in_with_views_pending`] for a caller that applied [`lock_and_check_unchanged`] to
+/// the collections its changes were built on, and applies them in several passes of one
+/// transaction: the collections its earlier passes wrote (the views they rebuilt) are no
+/// longer as it read them.
+pub async fn apply_checked_with_views_pending(
+    tx: &deadpool_postgres::Transaction<'_>,
     mut changes: Vec<Change<'_>>,
     key: Option<&SecretsKey>,
     pending_views: &[String],
@@ -487,7 +508,6 @@ pub async fn apply_in_with_views_pending(
     });
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;
-    check_unchanged(tx, &changes).await?;
 
     // the views the change deletes go first: the views it keeps may read them (a kept view
     // can't be dropped, to be made again, while one that reads it is still there)
@@ -644,22 +664,21 @@ pub async fn apply_in_with_views_pending(
     })
 }
 
-/// Refuses the change when another instance changed (or deleted) a collection it updates or
-/// deletes since it was read: it was checked against the collection as it was then, and the
-/// lock is held now, so what is stored is what it would be applied on. A collection's `updated`
-/// stamp says whether it changed.
-async fn check_unchanged(
+/// Takes the schema lock and refuses the changes made to `read` (the collections as a change was
+/// checked against them) when another instance changed or deleted one of them since it was read:
+/// the lock is held now, so what is stored is what the change would be applied on. A
+/// collection's `updated` stamp says whether it changed.
+pub async fn lock_and_check_unchanged(
     tx: &deadpool_postgres::Transaction<'_>,
-    changes: &[Change<'_>],
+    read: &[&Collection],
 ) -> Result<(), WriteError> {
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
+        .await?;
     // (the stamp is milliseconds, and the time a change's transaction began: two changes that
     // began in the same millisecond can't be told apart, which a stale reader would also need)
-    let read: Vec<&Collection> = changes
+    let read: Vec<&Collection> = read
         .iter()
-        .filter_map(|change| match change {
-            Change::Update { old, .. } | Change::Delete(old) => Some(*old),
-            Change::Create(_) => None,
-        })
+        .copied()
         // (a collection that was never stored has no stamp: none of the callers builds one)
         .filter(|old| !old.updated.is_empty())
         .collect();

@@ -136,6 +136,49 @@ async fn a_concurrent_create_of_the_same_name_is_refused_cleanly() {
     );
 }
 
+/// An import that changes a table and a view that reads it applies in more than one pass of one
+/// transaction: the first rebuilds the view (and so rewrites its stamp), the second applies the
+/// view of the import. The import must not be refused for a change it made itself.
+#[tokio::test]
+async fn an_import_is_not_refused_for_what_it_changed_itself() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    let (status, body) = as_admin(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [
+            { "name": "items", "type": "base", "fields": [{ "name": "title", "type": "text" }] },
+            { "name": "items_view", "type": "view", "viewQuery": "SELECT id, title FROM items" },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // the options of the column the view reads change, which the view takes on when it is rebuilt
+    let (_, mut items) = as_admin(&app, &token, "GET", "/api/collections/items", None).await;
+    for field in items["fields"].as_array_mut().unwrap() {
+        if field["name"] == "title" {
+            field["max"] = json!(50);
+        }
+    }
+    let (status, body) = as_admin(
+        &app,
+        &token,
+        "PUT",
+        "/api/collections/import",
+        Some(json!({ "collections": [
+            items,
+            { "name": "items_view", "type": "view", "viewQuery": "SELECT id, title FROM items", "listRule": "" },
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
 /// Hooks on the instance that changes a collection slowly, so that another instance changes it
 /// meanwhile: what the slow change was checked against is out of date when it is applied.
 #[cfg(feature = "js")]
