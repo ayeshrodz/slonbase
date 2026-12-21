@@ -85,7 +85,7 @@ jobs:
       # the installer people pipe into a root shell
       - run: shellcheck -s sh site/install.sh packaging/scripts/*.sh scripts/package.sh scripts/check-dist.sh scripts/installer-test/run.sh
       # the other scripts (bash), warnings and errors
-      - run: shellcheck --severity=warning scripts/ci-plan.sh bench/run.sh compat/run.sh compat/*/run.sh scripts/build-repo.sh scripts/release-notes.sh scripts/demo/run.sh bench/compare.sh scripts/fleet-test/run.sh soak/run.sh ui/test/run.sh site/test/run.sh
+      - run: shellcheck --severity=warning scripts/ci-plan.sh scripts/check-semver.sh bench/run.sh compat/run.sh compat/*/run.sh scripts/build-repo.sh scripts/release-notes.sh scripts/demo/run.sh bench/compare.sh scripts/fleet-test/run.sh soak/run.sh ui/test/run.sh site/test/run.sh
       # the workflows themselves (expressions, permissions, shell in `run:`)
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       # the third-party license list (written at packaging time, from Cargo.lock) can be generated
@@ -136,6 +136,25 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit
+
+  # the Rust crate's supported interface (src/lib.rs, docs/stability.md) against the baseline
+  # release in .github/semver-baseline; nothing to compare with until that release exists
+  semver:
+    name: Rust interface
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the baseline is a tag, so the history it needs
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-semver-checks
+      - run: scripts/check-semver.sh
 
   test:
     name: test (PostgreSQL ${{ matrix.postgres }})
@@ -682,7 +701,7 @@ jobs:
   passed:
     name: CI passed
     if: ${{ always() }}
-    needs: [plan, lint, msrv, audit, build, test, installer, compat, differential, site, dashboard, import, fleet, upgrade]
+    needs: [plan, lint, msrv, audit, semver, build, test, installer, compat, differential, site, dashboard, import, fleet, upgrade]
     runs-on: ubuntu-24.04
     steps:
       - env:

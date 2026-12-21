@@ -211,7 +211,7 @@ pub struct Staged {
     pub record_id: String,
     pub name: String,
     /// The record id was made for this write, and nothing knows it before the write commits: no
-    /// removal of the record's files (see [`remove_deleted`]) can have taken the file meanwhile.
+    /// removal of the record's files (see `remove_deleted`) can have taken the file meanwhile.
     pub fresh_id: bool,
 }
 
@@ -889,7 +889,7 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
 /// record can name again, so that does no harm.) A row goes once its files are
 /// removed; one that fails stays for the next run, and so does one of a collection this
 /// instance doesn't know (until it is a day old). What a record still names is kept, for a file
-/// as for a folder. One run reads at most [`READS_PER_RUN`] batches of rows. No connection is
+/// as for a folder. One run reads at most `READS_PER_RUN` batches of rows. No connection is
 /// held while the storage is waited for, but by the removal from a record that has file
 /// fields, which reads the record under its lock.
 pub async fn remove_pending(core: &Core) {

@@ -61,7 +61,7 @@ pub struct Options {
 pub struct Report {
     pub imported: u64,
     pub failed: u64,
-    /// The first [`MAX_REPORTED`] failed rows, in the order of the input.
+    /// The first `MAX_REPORTED` failed rows, in the order of the input.
     pub errors: Vec<RowError>,
     /// The errors while importing, by row (rows fail in different passes, not in order).
     #[serde(skip)]

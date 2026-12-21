@@ -5,7 +5,7 @@
 //!
 //! - **No reach.** A template sees the data it is given and nothing else: there is no include,
 //!   no import, no file or network access and no way to call code.
-//! - **Bounded.** Rendering stops after a fixed amount of work ([`FUEL`]) and a fixed amount of
+//! - **Bounded.** Rendering stops after a fixed amount of work (`FUEL`) and a fixed amount of
 //!   output ([`MAX_OUTPUT`]), so a loop typed wrongly can't hold a worker.
 //! - **Escaped where it matters.** HTML output ([`Mode::Html`]) escapes every value unless the
 //!   template says `| safe`; text output ([`Mode::Text`]) is for subjects, addresses and the

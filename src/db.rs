@@ -61,7 +61,7 @@ fn stays_local(pg: &tokio_postgres::Config) -> bool {
     !pg.get_hosts().is_empty() && pg.get_hosts().iter().all(local)
 }
 
-/// Whether a database URL connects only on this machine (see [`stays_local`]).
+/// Whether a database URL connects only on this machine (see `stays_local`).
 pub fn is_local(url: &str) -> bool {
     url.parse::<tokio_postgres::Config>()
         .is_ok_and(|pg| stays_local(&pg))
@@ -666,7 +666,7 @@ fn is_stale_plan(err: &tokio_postgres::Error) -> bool {
 /// Runs queries whose parameters are all text (the filter compiler's [`Params`]). SQL that
 /// repeats runs as a statement prepared once per connection (PostgreSQL parses and plans it
 /// once: a lookup by id costs about a third), the rest in one round trip with the parameter
-/// types sent along, unprepared. Statements are bounded per connection ([`MAX_STATEMENTS`])
+/// types sent along, unprepared. Statements are bounded per connection (`MAX_STATEMENTS`)
 /// and dropped when collections change.
 ///
 /// [`Params`]: crate::filter::Params
@@ -686,7 +686,7 @@ pub trait TextQuery: Sync {
         count: usize,
     ) -> impl std::future::Future<Output = Result<tokio_postgres::Statement, tokio_postgres::Error>> + Send;
 
-    /// The statement for `sql` when it repeats (see [`seen_before`]).
+    /// The statement for `sql` when it repeats (see `seen_before`).
     fn prepared(
         &self,
         sql: &str,

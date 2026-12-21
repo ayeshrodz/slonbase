@@ -1,4 +1,4 @@
-//! Who may make a request of the API: each request is one [`Operation`], and [`rule`] is the one
+//! Who may make a request of the API: each request is one [`Operation`], and `rule` is the one
 //! table of the dashboard roles and API key roles allowed to do each. The request guard asks
 //! [`decide`] for every request by a superuser, routes added by extensions included (a request no
 //! operation names is [`Operation::Read`] or [`Operation::Administer`]).
@@ -27,7 +27,7 @@ pub enum Operation {
     /// `/api/team/me`.
     Session,
     /// What every superuser does for their own account in the superusers collection: signing in,
-    /// OTPs, password resets, ending their sessions (the routes of [`ACCOUNT_ROUTES`] and
+    /// OTPs, password resets, ending their sessions (the routes of `ACCOUNT_ROUTES` and
     /// `records/{id}/revoke-tokens`).
     SuperuserAccount,
     /// Changing a superuser's record: theirs to do, or an owner's.

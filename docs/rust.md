@@ -56,3 +56,6 @@ directly reaches them too, through the tables' triggers, but within about 5 seco
 call `slonbase::realtime::written(&core)` after committing (slonbase's connections don't send
 a notification per write).
 
+Only `Extensions` and the modules this page uses (`app`, `auth`, `cli`, `core`, `hooks` and
+`realtime`) are the crate's supported interface; the other modules are internal and can change
+in any release. See [stability](stability.md#the-rust-crate).

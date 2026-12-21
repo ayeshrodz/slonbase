@@ -269,7 +269,7 @@ pub struct LoginLockout {
 }
 
 /// The lockout's default: on since 2.4 (older installations are switched on once, see
-/// [`upgrade_login_lockout`]).
+/// `upgrade_login_lockout`).
 pub const DEFAULT_LOCKOUT_ATTEMPTS: u32 = 10;
 
 impl Default for LoginLockout {

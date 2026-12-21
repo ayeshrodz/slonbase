@@ -39,7 +39,7 @@ const MAX_NODES: usize = 24;
 /// collections multiplies the copies at every step.
 const MAX_EXPANDED: usize = 50_000;
 
-/// What a request is told when it asks for more than [`MAX_EXPANDED`].
+/// What a request is told when it asks for more than `MAX_EXPANDED`.
 pub const BUDGET_MESSAGE: &str = "The expand parameter would return too many records. Expand fewer relations, or fewer records at once.";
 
 /// The key of `data` that marks the refusal for asking for too many expanded records.
@@ -156,7 +156,7 @@ pub struct Context<'a> {
     pub core: &'a std::sync::Arc<Core>,
     pub auth: &'a RequestAuth,
     pub request: &'a RequestInfo,
-    /// Records put in the answer so far (see [`MAX_EXPANDED`]).
+    /// Records put in the answer so far (see `MAX_EXPANDED`).
     pub expanded: Arc<std::sync::atomic::AtomicUsize>,
     /// Records this `expand` alone has put in the answer; `expanded` may be shared.
     pub own: std::sync::atomic::AtomicUsize,

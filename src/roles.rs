@@ -464,7 +464,7 @@ fn owners_busy() -> ApiError {
 /// lock is the transaction's, so it is released with it, on commit or rollback, and cannot
 /// outlive or be lost before the change it guards, which is on the same connection. It also
 /// holds across instances sharing the database, and through a pooler in transaction mode. It
-/// waits for another change to the owners at most [`OWNERS_LOCK_WAIT`], then the change is
+/// waits for another change to the owners at most `OWNERS_LOCK_WAIT`, then the change is
 /// refused with a conflict.
 pub async fn lock_owners_in(tx: &impl deadpool_postgres::GenericClient) -> Result<(), ApiError> {
     let wait = async {
