@@ -8,6 +8,14 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The record editor's image preview loads a thumbnail, not the whole file (#459).** The
+  dashboard asked for the preview of an image at a size the file field doesn't list, and the
+  server answers that with the original file, so opening a record with photos waited for each of
+  them to download in full. The preview now uses `100x100`, which every file field has, or
+  `200x140` when the field lists it.
+
 ## [2.8.1] - 2026-12-21
 
 **A safer stop, no stray files, and metrics for background work.** Fixes for what could be lost when a server stops or a request is cut off, for two instances changing a collection at once, and for a few smaller problems, with metrics for the job queue and the backups.
