@@ -37,6 +37,10 @@ pub(crate) struct Ledger {
     /// Records deleted (collection id, record id), cascades included: their files are removed
     /// once the transaction commits.
     deleted_records: Vec<(String, String)>,
+    /// The writes whose removals of `replaced` and `deleted_records` are recorded in the
+    /// database, in the transaction (see [`files::note_removals`]): the rows go once the files
+    /// do, and the cleanup removes the files of those that were stopped before.
+    removals: Vec<String>,
     /// Record changes, for the after-success hooks.
     changes: Vec<Change>,
     /// Record changes a delete kept in a file rather than in memory, for the after-success
@@ -244,15 +248,23 @@ impl Ledger {
     }
 
     /// Notes the files of a record that it no longer names: removed once the transaction
-    /// commits.
-    pub(crate) fn replaced_files(
+    /// commits. They are recorded in `tx`, which that transaction is, so a write that is stopped
+    /// before it removes them leaves them to the cleanup (see [`files::remove_pending`]).
+    pub(crate) async fn replaced_files(
         &mut self,
+        tx: &impl deadpool_postgres::GenericClient,
         collection_id: &str,
         record_id: &str,
         names: Vec<String>,
-    ) {
+    ) -> Result<(), tokio_postgres::Error> {
+        let rows: Vec<_> = names
+            .iter()
+            .map(|n| (collection_id, record_id, Some(n.as_str())))
+            .collect();
+        record_removals(&mut self.removals, tx, &rows).await?;
         self.replaced
             .push((collection_id.into(), record_id.into(), names));
+        Ok(())
     }
 
     /// Notes a collection (id) written to in bulk, with no change of its own for the hooks.
@@ -313,9 +325,30 @@ impl Ledger {
         });
     }
 
-    /// Notes deleted records (collection id, record id), cascades included.
-    pub(crate) fn deleted_records(&mut self, records: impl IntoIterator<Item = (String, String)>) {
+    /// Notes deleted records (collection id, record id), cascades included: their files are
+    /// removed once the transaction commits, and recorded in `tx`, which that transaction is
+    /// (see [`Ledger::replaced_files`]), those of collections that have file fields in
+    /// `registry` (or are not in it: that is not known).
+    pub(crate) async fn deleted_records(
+        &mut self,
+        tx: &impl deadpool_postgres::GenericClient,
+        registry: &Registry,
+        records: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<(), tokio_postgres::Error> {
+        let from = self.deleted_records.len();
         self.deleted_records.extend(records);
+        let rows: Vec<_> = self.deleted_records[from..]
+            .iter()
+            .filter(|(c, _)| {
+                registry.get(c).is_none_or(|c| {
+                    c.fields
+                        .iter()
+                        .any(|f| matches!(f.kind, crate::collections::model::FieldKind::File(_)))
+                })
+            })
+            .map(|(c, r)| (c.as_str(), r.as_str(), None))
+            .collect();
+        record_removals(&mut self.removals, tx, &rows).await
     }
 
     /// Notes a record change, for the after-success hooks.
@@ -346,6 +379,7 @@ impl Ledger {
         self.replaced.extend(other.replaced);
         self.written_to.extend(other.written_to);
         self.deleted_records.extend(other.deleted_records);
+        self.removals.extend(other.removals);
         let before = self.changes.len();
         self.changes.extend(other.changes);
         self.spooled.extend(
@@ -455,13 +489,17 @@ impl Ledger {
         for file in self.unused_staged() {
             files::discard(core, std::slice::from_ref(file)).await;
         }
+        let mut removed = true;
         for (collection_id, record_id, names) in &self.replaced {
-            files::remove_replaced(core, collection_id, record_id, names).await;
+            removed &= files::remove_replaced(core, collection_id, record_id, names).await;
         }
         // the files of every deleted record (including cascades), except the ones a record
         // that is there after the commit names (made again, or put back by SQL that ran in
         // the call)
-        files::remove_deleted(core, &self.deleted_records).await;
+        removed &= files::remove_deleted(core, &self.deleted_records).await;
+        if removed {
+            files::forget_removals(core, &self.removals).await;
+        }
         if let Some(change) = self.settings {
             crate::settings::committed(core, change.settings, &change.before);
         }
@@ -501,6 +539,21 @@ impl Ledger {
         files::remove_field_files(core, &self.dropped_files).await;
         Ok(value)
     }
+}
+
+/// Records removals in `tx` for the write `batches` names (the first, made when there is none).
+async fn record_removals(
+    batches: &mut Vec<String>,
+    tx: &impl deadpool_postgres::GenericClient,
+    rows: &[(&str, &str, Option<&str>)],
+) -> Result<(), tokio_postgres::Error> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    if batches.is_empty() {
+        batches.push(crate::ids::uuid_v7());
+    }
+    files::note_removals(tx, &batches[0], rows).await
 }
 
 /// Installs the collections as they are stored, once, unless another change gets there first

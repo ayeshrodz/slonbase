@@ -81,6 +81,9 @@ pub struct Core {
     pub(crate) backup_encryption_required: bool,
     /// Held while a backup is created or restored on this instance.
     pub backup_lock: tokio::sync::Mutex<()>,
+    /// Tests: a restore ends right after its database part commits, as if the process had
+    /// stopped there.
+    pub(crate) restore_stops_before_swap: std::sync::atomic::AtomicBool,
     /// Rate limit counters of this instance.
     pub rate_limiter: crate::guard::RateLimiter,
     pub mail_throttle: crate::guard::MailThrottle,
@@ -252,6 +255,8 @@ impl Core {
             core.connections
                 .set_reserve(crate::db::connect(url, &jobs_db)?);
         }
+        // an interrupted restore is finished before anything serves or runs
+        crate::backups::recover_at_start(&core).await;
         crate::queue::spawn_workers(&core, workers);
         if app_logs {
             crate::logs::capture_app_logs(&core.logs);
@@ -336,6 +341,7 @@ impl Core {
             health: Default::default(),
             view_file_sources: Default::default(),
             backup_lock: tokio::sync::Mutex::new(()),
+            restore_stops_before_swap: Default::default(),
             sql_console: config.server.sql_console,
             sql_console_writes: config.server.sql_console_writes,
             sql_console_role: config.server.sql_console_role.clone(),
@@ -560,6 +566,14 @@ impl Core {
     #[doc(hidden)]
     pub fn secrets_key_for_tests(&self) -> Option<&crate::secrets::SecretsKey> {
         self.secrets_key()
+    }
+
+    /// Tests: makes a restore end right after its database part commits, as if the process had
+    /// stopped there.
+    #[doc(hidden)]
+    pub fn stop_restores_before_swap(&self, stop: bool) {
+        self.restore_stops_before_swap
+            .store(stop, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn settings(&self) -> Arc<Settings> {
