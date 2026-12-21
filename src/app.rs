@@ -460,6 +460,16 @@ pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey
     crate::settings::convert_stored(pool, key).await?;
     crate::collections::system::ensure_with(pool, key).await?;
     crate::collections::store::heal_views_with(pool, key).await?;
+    // (the triggers that are there keep working: the function reads what they pass, and what
+    // they lack, as it did before the upgrade)
+    if let Err(error) = crate::collections::store::reconcile_realtime_triggers_with(pool, key).await
+    {
+        tracing::warn!(
+            ?error,
+            "the realtime triggers could not be checked; the existing ones keep working; \
+             they are checked again at the next start"
+        );
+    }
     Ok(superusers::count(pool).await? > 0)
 }
 

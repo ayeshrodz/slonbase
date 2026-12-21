@@ -95,25 +95,39 @@ fn reads_any(index: &Index, fields: &[&Field]) -> bool {
 /// (left out of events), its date columns (formatted as the API sends them), and its decimal,
 /// vector and geography columns, if any (sent as text, as lists and as GeoJSON).
 pub fn realtime_trigger(c: &Collection) -> String {
+    let arguments: Vec<String> = trigger_arguments(c)
+        .iter()
+        .map(|argument| format!("'{}'", argument.replace('\'', "''")))
+        .collect();
+    format!(
+        "CREATE OR REPLACE TRIGGER {REALTIME_TRIGGER} AFTER INSERT OR UPDATE OR DELETE ON {} \
+         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change({})",
+        table_ref(&c.name),
+        arguments.join(", ")
+    )
+}
+
+/// The name of the trigger on every collection table that writes the realtime events.
+pub const REALTIME_TRIGGER: &str = "_slonbase_realtime";
+
+/// The arguments [`realtime_trigger`] gives `_slonbase.record_change`, in the order the function
+/// reads them (`TG_ARGV[0]`, `TG_ARGV[1]`, ...): the collection's id, then its secret, date,
+/// decimal, vector and geography columns as array literals, up to the last one with columns
+/// (the function reads the later ones with `coalesce`, so a trigger with fewer still works).
+pub fn trigger_arguments(c: &Collection) -> Vec<String> {
     let columns = trigger_columns(c);
-    // (the arguments up to the last one with columns)
     let more = [&columns.decimals, &columns.vectors, &columns.geographies];
     let given = more
         .iter()
         .rposition(|names| !names.is_empty())
         .map_or(0, |i| i + 1);
-    let more: String = more[..given]
-        .iter()
-        .map(|names| format!(", {}", array_literal(names)))
-        .collect();
-    format!(
-        "CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE ON {} \
-         FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('{}', {}, {}{more})",
-        table_ref(&c.name),
-        c.id.replace('\'', "''"),
-        array_literal(&columns.secrets),
-        array_literal(&columns.dates)
-    )
+    let mut arguments = vec![
+        c.id.clone(),
+        array_value(&columns.secrets),
+        array_value(&columns.dates),
+    ];
+    arguments.extend(more[..given].iter().map(|names| array_value(names)));
+    arguments
 }
 
 /// Has the recorded history follow its fields: what a removed field held goes with it, and a
@@ -158,8 +172,13 @@ pub fn history_trigger(c: &Collection) -> String {
 }
 
 fn array_literal(names: &[&str]) -> String {
+    format!("'{}'", array_value(names).replace('\'', "''"))
+}
+
+/// The text of a PostgreSQL array of `names`.
+fn array_value(names: &[&str]) -> String {
     let items: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-    format!("'{{{}}}'", items.join(",").replace('\'', "''"))
+    format!("{{{}}}", items.join(","))
 }
 
 /// The columns the change trigger treats in their own way.
@@ -620,6 +639,71 @@ mod tests {
              slonbase.\"places\" FOR EACH ROW EXECUTE FUNCTION \
              _slonbase.record_change('pbc_1', '{}', '{}', '{}', '{}', '{\"area\"}')"
         );
+    }
+
+    /// How many arguments the newest definition of `_slonbase.record_change` reads, and the
+    /// most [`realtime_trigger`] gives. Both must be the same: a function that reads an
+    /// argument no trigger is given reads nothing, and one given that the function ignores is
+    /// dead weight. (How to change the function: `docs/design.md`, "Changes outside the
+    /// records API".)
+    #[test]
+    fn the_trigger_gives_the_arguments_the_function_reads() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+            .collect();
+        files.sort();
+        let newest = files
+            .iter()
+            .rev()
+            .map(|path| (path, std::fs::read_to_string(path).unwrap()))
+            .find(|(_, sql)| sql.contains("FUNCTION _slonbase.record_change"))
+            .expect("a migration defines the function");
+        let read = tg_argv_positions(&newest.1);
+        assert!(read > 0, "{}: no TG_ARGV read", newest.0.display());
+
+        let c = collection(json!({
+            "id": "pbc_1",
+            "name": "everything",
+            "fields": [
+                default_id_field(),
+                { "id": "f1", "name": "secret", "type": "password" },
+                { "id": "f2", "name": "at", "type": "date" },
+                { "id": "f3", "name": "price", "type": "number", "storage": "decimal" },
+                { "id": "f4", "name": "embedding", "type": "vector", "dimensions": 3,
+                  "metric": "l2" },
+                { "id": "f5", "name": "area", "type": "geography" }
+            ]
+        }));
+        assert_eq!(
+            trigger_arguments(&c).len(),
+            read,
+            "{} reads {read} arguments; teach `trigger_arguments` the same (and keep the new \
+             ones read with coalesce, see docs/design.md)",
+            newest.0.display()
+        );
+    }
+
+    /// The number of argument positions the SQL reads (comments left out): one more than the
+    /// highest `TG_ARGV[n]`.
+    fn tg_argv_positions(sql: &str) -> usize {
+        let code: String = sql
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        code.match_indices("TG_ARGV[")
+            .map(|(at, found)| {
+                let digits: String = code[at + found.len()..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                digits.parse::<usize>().expect("a number in TG_ARGV[n]") + 1
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     #[test]
