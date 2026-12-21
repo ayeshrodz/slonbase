@@ -68,14 +68,21 @@ Within a major version, a change that breaks code written against them waits for
 
 Every other module is internal. It is `pub` only because the `slonbase` binary and the tests
 use it, it is hidden from the crate's documentation (`#[doc(hidden)]`), and it can change or go
-away in any release. The types that the supported modules take and return are part of what
-they promise as far as their use goes (calling a method, reading a field of an event), not
-their module paths.
+away in any release.
+
+Some types of internal modules appear in the signatures of the supported ones: `Collection`,
+`ApiError`, `RequestInfo`, `Settings`, `Storage`, `Logger`, `Mailer` and `mail::Message`, among
+others. A supported module promises that you can use what it gives you (call a method, read a
+field of an event, return an error from a hook), and such a type can still be named by its path
+when your code needs to. That path, and anything of the type you don't reach through a
+supported module, is internal: it may move or change in a release, and the Rust library guide
+doesn't use any of them by name.
 
 CI checks the supported interface with `cargo semver-checks` against the baseline release named
-in `.github/semver-baseline`, and a change that removes or alters something in it fails the
-check. The baseline is the first release that carries the marking, so the check starts with
-the release after it (see [MAINTAINING](https://github.com/ayeshrodz/slonbase/blob/main/MAINTAINING.md#rust-interface-check)).
+in `.github/semver-baseline`, and reports a change that removes or alters something in it. The
+baseline is the first release that carries the marking, so the check starts once that release
+is tagged (see
+[MAINTAINING](https://github.com/ayeshrodz/slonbase/blob/main/MAINTAINING.md#rust-interface-check)).
 
 ## Upgrades
 
