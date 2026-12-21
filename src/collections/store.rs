@@ -130,6 +130,9 @@ fn stored_json(c: &Collection, key: Option<&SecretsKey>) -> serde_json::Value {
 pub enum WriteError {
     /// A database constraint rejected the change (e.g. a duplicate name from another instance).
     Conflict(String),
+    /// Another instance changed (or deleted) a collection after the change was checked against
+    /// it. The change is not applied, and may be sent again.
+    Changed(String),
     Other(anyhow::Error),
 }
 
@@ -471,6 +474,27 @@ pub async fn apply_in_with(
 /// the view is left out, and reported in [`Applied::unbuilt_views`].
 pub async fn apply_in_with_views_pending(
     tx: &deadpool_postgres::Transaction<'_>,
+    changes: Vec<Change<'_>>,
+    key: Option<&SecretsKey>,
+    pending_views: &[String],
+) -> Result<Applied, WriteError> {
+    let read: Vec<&Collection> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Update { old, .. } | Change::Delete(old) => Some(*old),
+            Change::Create(_) => None,
+        })
+        .collect();
+    lock_and_check_unchanged(tx, &read).await?;
+    apply_checked_with_views_pending(tx, changes, key, pending_views).await
+}
+
+/// [`apply_in_with_views_pending`] for a caller that applied [`lock_and_check_unchanged`] to
+/// the collections its changes were built on, and applies them in several passes of one
+/// transaction: the collections its earlier passes wrote (the views they rebuilt) are no
+/// longer as it read them.
+pub async fn apply_checked_with_views_pending(
+    tx: &deadpool_postgres::Transaction<'_>,
     mut changes: Vec<Change<'_>>,
     key: Option<&SecretsKey>,
     pending_views: &[String],
@@ -638,6 +662,50 @@ pub async fn apply_in_with_views_pending(
         removed_files,
         unbuilt_views,
     })
+}
+
+/// Takes the schema lock and refuses the changes made to `read` (the collections as a change was
+/// checked against them) when another instance changed or deleted one of them since it was read:
+/// the lock is held now, so what is stored is what the change would be applied on. A
+/// collection's `updated` stamp says whether it changed.
+pub async fn lock_and_check_unchanged(
+    tx: &deadpool_postgres::Transaction<'_>,
+    read: &[&Collection],
+) -> Result<(), WriteError> {
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
+        .await?;
+    // (the stamp is milliseconds, and the time a change's transaction began: two changes that
+    // began in the same millisecond can't be told apart, which a stale reader would also need)
+    let read: Vec<&Collection> = read
+        .iter()
+        .copied()
+        // (a collection that was never stored has no stamp: none of the callers builds one)
+        .filter(|old| !old.updated.is_empty())
+        .collect();
+    if read.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = read.iter().map(|old| old.id.as_str()).collect();
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT id, {} FROM _slonbase.collections WHERE id = ANY($1)",
+                datetime::sql_format("updated")
+            ),
+            &[&ids],
+        )
+        .await?;
+    let stored: std::collections::HashMap<String, String> =
+        rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+    if read
+        .iter()
+        .any(|old| stored.get(&old.id) != Some(&old.updated))
+    {
+        return Err(WriteError::Changed(
+            "the collection was changed by another request; try again".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Drops the `views`, each after the views that read it: PostgreSQL refuses to drop a view that

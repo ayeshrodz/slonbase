@@ -12,9 +12,14 @@ use super::store::{self, Change, Registry, WriteError};
 use super::validate;
 use crate::error::ApiError;
 
-fn write_error(err: WriteError, message: &str) -> ApiError {
+/// The answer to a change the store refused.
+pub(super) fn write_error(err: WriteError, message: &str) -> ApiError {
     match err {
         WriteError::Conflict(detail) => ApiError::bad_request(format!("{message} {detail}.")),
+        WriteError::Changed(detail) => ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            format!("{message} {detail}."),
+        ),
         WriteError::Other(e) => ApiError::internal(e),
     }
 }
@@ -238,7 +243,7 @@ pub async fn import(
             if changes.is_empty() {
                 store::load_with(tx, key).await.map_err(ApiError::internal)
             } else {
-                let applied = store::apply_in_with_views_pending(tx, changes, key, pending)
+                let applied = store::apply_checked_with_views_pending(tx, changes, key, pending)
                     .await
                     .map_err(|e| write_error(e, failed))?;
                 removed_files
@@ -284,6 +289,16 @@ pub async fn import(
     } else {
         vec![]
     };
+    // what the import was checked against must be what is stored: checked once, here, because
+    // its passes rewrite the views they rebuild
+    let read: Vec<&Collection> = pairs
+        .iter()
+        .filter_map(|(old, _)| old.as_deref())
+        .chain(deleted.iter().map(|c| c.as_ref()))
+        .collect();
+    store::lock_and_check_unchanged(tx, &read)
+        .await
+        .map_err(|e| write_error(e, failed))?;
     let mut current = apply(changes, &pending).await?;
 
     // then the views, inferred from their queries. Each is made as soon as it is inferred, so a
@@ -417,7 +432,9 @@ pub async fn import(
         let mut omitted: Vec<Arc<Collection>> = unbuilt
             .iter()
             .filter(|id| !pairs.iter().any(|(_, c)| &c.id == *id))
-            .filter_map(|id| registry.by_id(id).cloned())
+            // (as the transaction has them, under the lock: another instance may have changed
+            // one since the request read the collections)
+            .filter_map(|id| current.by_id(id).cloned())
             .collect();
         while !omitted.is_empty() {
             let before = omitted.len();

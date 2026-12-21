@@ -10,7 +10,8 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use super::model::Collection;
-use super::store::{self, Change, Registry, WriteError};
+use super::store::{self, Change, Registry};
+use super::tx::write_error;
 use super::validate;
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -35,13 +36,6 @@ pub use write::*;
 
 fn not_found() -> ApiError {
     ApiError::not_found()
-}
-
-fn write_error(err: WriteError, message: &str) -> ApiError {
-    match err {
-        WriteError::Conflict(detail) => ApiError::bad_request(format!("{message} {detail}.")),
-        WriteError::Other(e) => ApiError::internal(e),
-    }
 }
 
 /// With a console role set (`--sql-console-role`), a view query a superuser writes may read only
