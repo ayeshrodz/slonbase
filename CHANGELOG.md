@@ -10,6 +10,17 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.1] - 2026-12-21
 
+**A safer stop, no stray files, and metrics for background work.** Fixes for what could be lost when a server stops or a request is cut off, for two instances changing a collection at once, and for a few smaller problems, with metrics for the job queue and the backups.
+
+<!-- site-highlights
+Safer stops: A stop or restart waits for running jobs and for a restore, and a restore that was cut off before its files were put in place is finished when the server starts again.
+No stray files: Files of a write that was cancelled or cut off after it was saved are cleaned up and not left in storage.
+Schema changes: Two instances changing a collection at the same time no longer overwrite each other; the later change is told to try again.
+Background metrics: The length of the job queue, the age of its oldest job, the runs that failed or were retried and the last successful backup are in the metrics, for alerts.
+Rolling updates: A scheduled cron run is no longer lost while an update reaches the instances one by one.
+Rust interface: The documentation now says which part of the Rust crate is supported, and CI checks it.
+-->
+
 ### Added
 
 - **Metrics for the job queue and the backups (#442).** `/metrics` now has
@@ -3336,7 +3347,7 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
-[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.3...v2.7.0
+[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
 [2.6.3]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/ayeshrodz/slonbase/compare/v2.6.0...v2.6.1
