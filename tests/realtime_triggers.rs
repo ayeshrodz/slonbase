@@ -135,7 +135,34 @@ async fn triggers_that_differ_from_their_collections_are_made_again() {
             "{definition} {when}"
         );
         assert_eq!(arguments(&pool, "accounts").await.unwrap(), whole);
+        // (and what was made is what the collection calls for: nothing is left to repair)
+        assert_eq!(
+            reconcile_realtime_triggers_with(&pool, None).await.unwrap(),
+            0,
+            "{definition} {when}: made again, still not as it should be"
+        );
     }
+
+    // a constraint trigger of that name can't be replaced, so it is dropped and made again
+    client
+        .batch_execute(&format!(
+            "DROP TRIGGER _slonbase_realtime ON slonbase.accounts;
+             CREATE CONSTRAINT TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE OR DELETE \
+             ON slonbase.accounts DEFERRABLE FOR EACH ROW WHEN (false) EXECUTE FUNCTION \
+             _slonbase.record_change('{id}', '{{}}', '{{\"opened\"}}', '{{\"balance\"}}')"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        reconcile_realtime_triggers_with(&pool, None).await.unwrap(),
+        1,
+        "a constraint trigger"
+    );
+    assert_eq!(arguments(&pool, "accounts").await.unwrap(), whole);
+    assert_eq!(
+        reconcile_realtime_triggers_with(&pool, None).await.unwrap(),
+        0
+    );
     let enabled = || async {
         let client = pool.get().await.unwrap();
         let row = client

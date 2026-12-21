@@ -383,6 +383,15 @@ pub async fn reconcile_realtime_triggers_with(
     let registry = load_with(&tx, key).await?;
     let drifted = drifted_triggers(&tx, &registry).await?;
     for c in &drifted {
+        // (dropped first: PostgreSQL won't replace a constraint trigger of that name, and a
+        // trigger of ours is made again whole either way; the transaction keeps the table
+        // covered, since the drop is undone with it if anything fails)
+        tx.batch_execute(&format!(
+            "DROP TRIGGER IF EXISTS {} ON {}",
+            schema::REALTIME_TRIGGER,
+            schema::table_ref(&c.name)
+        ))
+        .await?;
         tx.batch_execute(&schema::realtime_trigger(c)).await?;
     }
     tx.commit().await?;
