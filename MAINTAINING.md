@@ -63,6 +63,21 @@ To run everything on a branch (before a release, or for a change you want checke
 PostgreSQL): Actions, CI, Run workflow. A release always gets everything, because the Release
 workflow only publishes after CI passes on the `main` commit that bumps the version.
 
+## Rust interface check
+
+The `slonbase` crate's supported interface (`Extensions` and the visible modules in
+`src/lib.rs`; see [stability](docs/stability.md#the-rust-crate)) is checked in CI by the job
+`Rust interface`, which runs `scripts/check-semver.sh`: `cargo semver-checks` compares it with
+the release tag named in `.github/semver-baseline`. The crate isn't published, so the baseline
+is a revision. While that tag doesn't exist yet the job prints a notice and passes; it starts
+checking once the release is tagged.
+
+Change `.github/semver-baseline` only for a new major version, to the first release of it.
+When the check fails, the change breaks the supported interface: either it is meant for the
+next major version (hold it back until then), or restore compatibility. Don't change the
+baseline, or hide a module, to make the check pass. A new module is internal until it is made
+visible on purpose in `src/lib.rs` and added to the stability page.
+
 ## Releasing
 
 Maintainers release with a pull request:

@@ -29,8 +29,9 @@ release restores on any later release of its major version, encrypted ones inclu
 and [migrations](migrations.md), with their arguments and return values. Hooks and migrations
 written for 1.0 run on every later release of the same major version.
 
-**The Rust library.** The public API of the `slonbase` crate (see [Rust library](rust.md)).
-The minimum supported Rust version can rise in a minor release, announced in the changelog.
+**The Rust library.** The supported interface of the `slonbase` crate (see [Rust library](rust.md)
+and [below](#the-rust-crate)). The minimum supported Rust version can rise in a minor release,
+announced in the changelog.
 
 **Metrics.** The names and labels of the Prometheus metrics. New metrics and labels can appear.
 
@@ -58,6 +59,23 @@ know.
 Something to be removed is first deprecated in a minor release: the changelog says so and what
 to use instead, the documentation marks it, and using it logs a warning. It keeps working
 until the next major version.
+
+## The Rust crate
+
+The supported interface of the `slonbase` crate is `Extensions` and these modules, which the
+[Rust library](rust.md) guide uses: `app`, `auth`, `cli`, `core`, `hooks` and `realtime`.
+Within a major version, a change that breaks code written against them waits for the next one.
+
+Every other module is internal. It is `pub` only because the `slonbase` binary and the tests
+use it, it is hidden from the crate's documentation (`#[doc(hidden)]`), and it can change or go
+away in any release. The types that the supported modules take and return are part of what
+they promise as far as their use goes (calling a method, reading a field of an event), not
+their module paths.
+
+CI checks the supported interface with `cargo semver-checks` against the baseline release named
+in `.github/semver-baseline`, and a change that removes or alters something in it fails the
+check. The baseline is the first release that carries the marking, so the check starts with
+the release after it (see [MAINTAINING](https://github.com/ayeshrodz/slonbase/blob/main/MAINTAINING.md#rust-interface-check)).
 
 ## Upgrades
 

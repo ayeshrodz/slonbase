@@ -18,6 +18,13 @@ changes, listed in its **Upgrading** section.
 
 ### Documentation
 
+- **The Rust crate's supported interface is stated (#444).** `Extensions` and the modules
+  `app`, `auth`, `cli`, `core`, `hooks` and `realtime`, which the [Rust library](docs/rust.md)
+  guide uses, are the supported interface. The other modules are hidden from the crate's
+  documentation and aren't covered by 2.x compatibility, so they can change in any release.
+  CI checks the supported interface against the previous release from the next release on (see
+  [stability](docs/stability.md#the-rust-crate)).
+
 - **What a hook can read, and how to limit it (#441).** The hooks guide has a section on the
   default of no time or memory limit and the settings that set them, and says that
   `$os.getenv` reads every environment variable of the process, including the database URL.
