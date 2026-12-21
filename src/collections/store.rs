@@ -300,7 +300,7 @@ async fn drifted_triggers(
         .query(
             "SELECT c.relname::text, t.tgargs, t.tgtype::int4, f.proname::text, fn.nspname::text,
                     t.tgenabled::text,
-                    (t.tgqual IS NULL AND cardinality(t.tgattr::int2[]) = 0)
+                    (t.tgqual IS NULL AND cardinality(t.tgattr::int2[]) = 0 AND t.tgconstraint = 0)
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = $1
              LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname = $2 AND NOT t.tgisinternal
