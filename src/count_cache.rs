@@ -31,7 +31,7 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_KEY: usize = 8 << 10;
 
 /// The generations a count was made at: of all data, and of each collection it reads (in the
-/// order of [`Entry::collections`]).
+/// order of `Entry::collections`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     all: u64,

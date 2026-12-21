@@ -842,7 +842,7 @@ fn same_auth(a: &RequestAuth, b: &RequestAuth) -> bool {
 /// `POST /api/realtime`: replaces a client's subscriptions. The request's auth becomes
 /// the client's auth; a guest client may become authenticated, but a client's auth
 /// can't change to another one. A client whose stream is on another instance is handled
-/// there (see [`forward`]), so no client affinity is needed.
+/// there (see `forward`), so no client affinity is needed.
 pub async fn subscribe(
     State(app): State<Arc<App>>,
     auth: RequestAuth,

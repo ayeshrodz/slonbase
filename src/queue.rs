@@ -305,7 +305,7 @@ impl Drop for Claiming<'_> {
 /// Stops the queue of `core`: its workers take no further job, and the jobs running now are
 /// waited for, for at most `grace`. Returns whether they all ended. A job still running at the
 /// limit is left as it is. This instance renews its lease until the process ends, so the job
-/// can be taken over by another instance after up to [`LEASE_SECONDS`] more; if it has no
+/// can be taken over by another instance after up to `LEASE_SECONDS` more; if it has no
 /// attempt left it is marked failed instead. (A restore is not a job: it runs in its request.)
 pub async fn drain(core: &Core, grace: Duration) -> bool {
     let queue = &core.queue;

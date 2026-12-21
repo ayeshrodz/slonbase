@@ -216,7 +216,7 @@ pub async fn cleanup(pool: &Pool, max_days: u32, max_rows: u32) -> anyhow::Resul
 
 /// The log entries the dashboard counts as requests (the Overview, Health and the command
 /// center): the requests the server answered, not the calls the dashboard's own pages make to
-/// show themselves (see [`from_dashboard`]). A SQL condition on the `data` column.
+/// show themselves (see `from_dashboard`). A SQL condition on the `data` column.
 pub const COUNTED_REQUESTS: &str =
     "data->>'type' = 'request' AND (data->>'dashboard') IS DISTINCT FROM 'true'";
 

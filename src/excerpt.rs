@@ -31,7 +31,7 @@ const MAX_DEPTH: u32 = 512;
 /// [`Dom::spend`]): far more than ordinary documents take, and about a tenth of a second.
 const MAX_WORK: u64 = 20_000_000;
 
-/// HTML nested deeper than [`MAX_DEPTH`].
+/// HTML nested deeper than `MAX_DEPTH`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooDeep;
 
