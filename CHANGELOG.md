@@ -29,6 +29,11 @@ changes, listed in its **Upgrading** section.
   position, and a collection's trigger was made again only when the collection was saved. At
   start, the triggers are now compared with what each collection calls for, and those that
   differ or are missing are made again (logged, with their number).
+- **Two instances changing a collection at once no longer overwrite each other (#433).** A
+  change was checked against the collection as the instance had read it, before the schema lock
+  was taken, so a change another instance made in between was overwritten. The change is now
+  checked again against what is stored once the lock is held, and refused with a `409` (send it
+  again) when the collection was changed or deleted meanwhile.
 - **A stop waits for running jobs and for a restore (#435).** A stop or restart now waits up to
   30 seconds for the jobs that are running and for a backup or restore, and takes no new job
   meanwhile; a second signal ends the wait. Give the service at least 35 seconds before it is
