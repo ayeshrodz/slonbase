@@ -68,9 +68,11 @@ workflow only publishes after CI passes on the `main` commit that bumps the vers
 The `slonbase` crate's supported interface (`Extensions` and the visible modules in
 `src/lib.rs`; see [stability](docs/stability.md#the-rust-crate)) is checked in CI by the job
 `Rust interface`, which runs `scripts/check-semver.sh`: `cargo semver-checks` compares it with
-the release tag named in `.github/semver-baseline`. The crate isn't published, so the baseline
-is a revision. While that tag doesn't exist yet the job prints a notice and passes; it starts
-checking once the release is tagged.
+the newest stable release of the same major version. The crate isn't published, so the baseline
+is a revision: `.github/semver-baseline` names the first release that carries the marking, and
+the script compares with the newest `vX.Y.Z` tag of that major version (so a supported item
+added in a minor release is protected from the next one on). While the first release doesn't
+exist yet the job prints a notice and passes; it starts checking once it is tagged.
 
 Change `.github/semver-baseline` only for a new major version, to the first release of it.
 When the check fails, the change breaks the supported interface: either it is meant for the

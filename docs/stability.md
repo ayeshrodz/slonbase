@@ -78,10 +78,9 @@ when your code needs to. That path, and anything of the type you don't reach thr
 supported module, is internal: it may move or change in a release, and the Rust library guide
 doesn't use any of them by name.
 
-CI checks the supported interface with `cargo semver-checks` against the baseline release named
-in `.github/semver-baseline`, and reports a change that removes or alters something in it. The
-baseline is the first release that carries the marking, so the check starts once that release
-is tagged (see
+CI checks the supported interface with `cargo semver-checks` against the newest release of
+the same major version, and reports a change that removes or alters something in it. The
+check starts once the first release that carries the marking is tagged (see
 [MAINTAINING](https://github.com/ayeshrodz/slonbase/blob/main/MAINTAINING.md#rust-interface-check)).
 
 ## Upgrades

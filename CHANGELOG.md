@@ -22,8 +22,8 @@ changes, listed in its **Upgrading** section.
   `app`, `auth`, `cli`, `core`, `hooks` and `realtime`, which the [Rust library](docs/rust.md)
   guide uses, are the supported interface. The other modules are hidden from the crate's
   documentation and aren't covered by 2.x compatibility, so they can change in any release.
-  CI checks the supported interface against this release, once it is tagged, for every change
-  after it (see [stability](docs/stability.md#the-rust-crate)).
+  CI checks the supported interface against the newest release of the major version, from this
+  release on (see [stability](docs/stability.md#the-rust-crate)).
 
 - **What a hook can read, and how to limit it (#441).** The hooks guide has a section on the
   default of no time or memory limit and the settings that set them, and says that
