@@ -862,7 +862,10 @@ pub(super) async fn update_checked(
     let storage = core.storage();
     effects.claim_staged(&mut file_plan, &storage);
     files::write(&storage, &mut file_plan, effects.written_files()).await?;
-    effects.replaced_files(&c.id, id, file_plan.removed);
+    effects
+        .replaced_files(tx, &c.id, id, file_plan.removed)
+        .await
+        .map_err(ApiError::from)?;
 
     let given = hook_view(c, &values);
     let hook = &core.hooks.on_record_update_execute;
@@ -1081,7 +1084,10 @@ pub(super) async fn delete_checked(
         // hooks are told (Ledger::apply); only a delete that went through removes files
         walk.changes.report(effects);
         walked?;
-        effects.deleted_records(walk.visited);
+        effects
+            .deleted_records(tx, ctx.registry, walk.visited)
+            .await
+            .map_err(ApiError::from)?;
         Ok(((), current))
     })
     .await

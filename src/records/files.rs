@@ -787,23 +787,216 @@ pub async fn discard(core: &Core, files: &[NewFile]) {
     }
 }
 
-/// Deletes the files removed from a record, after it's saved.
-pub async fn remove_replaced(core: &Core, collection_id: &str, record_id: &str, names: &[String]) {
+/// Deletes the files removed from a record, after it's saved. False when one could not be
+/// deleted (the ones that are already gone are). (The record is not read: the write that
+/// replaced the files has just saved it without them. A row the cleanup runs is checked, see
+/// [`remove_pending`].)
+pub async fn remove_replaced(
+    core: &Core,
+    collection_id: &str,
+    record_id: &str,
+    names: &[String],
+) -> bool {
+    let mut done = true;
     for name in names {
-        let results = [
-            core.storage()
-                .delete(&file_key(collection_id, record_id, name))
-                .await,
-            core.storage()
-                .delete_prefix(&thumbs_prefix(collection_id, record_id, name))
-                .await,
-        ];
-        for result in results {
-            if let Err(err) = result {
-                tracing::warn!(error = %format!("{err:#}"), "failed to delete a replaced file");
-            }
+        if let Err(err) = delete_named(core, collection_id, record_id, name).await {
+            tracing::warn!(error = %format!("{err:#}"), "failed to delete a replaced file");
+            done = false;
         }
     }
+    done
+}
+
+/// Deletes a file of a record with its thumbnails.
+async fn delete_named(
+    core: &Core,
+    collection_id: &str,
+    record_id: &str,
+    name: &str,
+) -> anyhow::Result<()> {
+    let storage = core.storage();
+    let file = storage
+        .delete(&file_key(collection_id, record_id, name))
+        .await;
+    let thumbs = storage
+        .delete_prefix(&thumbs_prefix(collection_id, record_id, name))
+        .await;
+    file.and(thumbs)
+}
+
+/// How many rows a statement of [`note_removals`] takes.
+const REMOVALS_PER_STATEMENT: usize = 10_000;
+/// How long (seconds) a recorded removal is left to the write that recorded it before the
+/// cleanup takes it up.
+const REMOVAL_GRACE_SECS: f64 = 60.0;
+/// How long (seconds) the cleanup keeps a row of a collection the instance doesn't know.
+const REMOVAL_UNKNOWN_SECS: f64 = 86_400.0;
+/// How many recorded removals the cleanup reads at a time, how many it runs at once, and how
+/// many reads one run makes at most.
+const REMOVALS_PER_READ: i64 = 500;
+const REMOVALS_AT_ONCE: usize = 4;
+const READS_PER_RUN: usize = 20;
+
+/// Records in `tx`, the transaction of the write, the files to remove once it commits: for each
+/// `(collection id, record id, name)` the file, or with no name the folder of the record.
+/// `batch` names the write (see [`forget_removals`]).
+pub(crate) async fn note_removals(
+    tx: &impl deadpool_postgres::GenericClient,
+    batch: &str,
+    removals: &[(&str, &str, Option<&str>)],
+) -> Result<(), tokio_postgres::Error> {
+    for chunk in removals.chunks(REMOVALS_PER_STATEMENT) {
+        let collections: Vec<&str> = chunk.iter().map(|r| r.0).collect();
+        let records: Vec<&str> = chunk.iter().map(|r| r.1).collect();
+        let names: Vec<Option<&str>> = chunk.iter().map(|r| r.2).collect();
+        tx.execute(
+            "INSERT INTO _slonbase.file_removals (batch, collection_id, record_id, name)
+             SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[])",
+            &[&batch, &collections, &records, &names],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Deletes the rows of the writes `batches`, whose files are removed (a row left is taken up
+/// by [`remove_pending`]).
+pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
+    if batches.is_empty() {
+        return;
+    }
+    let result = async {
+        let client = core.db().get().await?;
+        client
+            .execute(
+                "DELETE FROM _slonbase.file_removals WHERE batch = ANY($1)",
+                &[&batches],
+            )
+            .await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+    }
+}
+
+/// Removes the files recorded by writes that did not get to remove them themselves (they were
+/// stopped after their commit, or the storage failed): the rows a minute old. (The age is that
+/// of the insert, not of the commit: a write that runs longer than that may have its rows
+/// taken here while it removes its files itself. The cleanup checks the record under its lock,
+/// a file that is gone counts as removed, and a replaced file's name has a random part no
+/// record can name again, so that does no harm.) A row goes once its files are
+/// removed; one that fails stays for the next run, and so does one of a collection this
+/// instance doesn't know (until it is a day old). What a record still names is kept, for a file
+/// as for a folder. One run reads at most [`READS_PER_RUN`] batches of rows. No connection is
+/// held while the storage is waited for, but by the removal from a record that has file
+/// fields, which reads the record under its lock.
+pub async fn remove_pending(core: &Core) {
+    let mut after = 0_i64;
+    let (mut failed, mut unknown) = (0_usize, 0_usize);
+    let mut first_error = None;
+    let mut more = false;
+    for read in 0..READS_PER_RUN {
+        let rows = match pending_removals(core, after).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::debug!(error = %format!("{err:#}"), "failed to read the recorded file removals");
+                return;
+            }
+        };
+        let Some(last) = rows.last() else { break };
+        after = last.0;
+        let full = rows.len() as i64 == REMOVALS_PER_READ;
+        let results: Vec<(i64, anyhow::Result<bool>, bool)> = futures_util::stream::iter(rows)
+            .map(|(id, collection_id, record_id, name, stale)| async move {
+                let removed =
+                    remove_record_files(core, &collection_id, &record_id, name.as_deref()).await;
+                (id, removed, stale)
+            })
+            .buffer_unordered(REMOVALS_AT_ONCE)
+            .collect()
+            .await;
+        let mut done = Vec::new();
+        for (id, result, stale) in results {
+            match result {
+                Ok(true) => done.push(id),
+                // (a collection that isn't installed here yet: another run decides)
+                Ok(false) if stale => done.push(id),
+                Ok(false) => unknown += 1,
+                Err(err) => {
+                    failed += 1;
+                    first_error.get_or_insert(format!("{err:#}"));
+                }
+            }
+        }
+        if !done.is_empty() {
+            let result = async {
+                let client = core.db().get().await?;
+                client
+                    .execute(
+                        "DELETE FROM _slonbase.file_removals WHERE id = ANY($1)",
+                        &[&done],
+                    )
+                    .await?;
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(err) = result {
+                tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+                return;
+            }
+        }
+        if !full {
+            break;
+        }
+        more = read + 1 == READS_PER_RUN;
+    }
+    if let Some(error) = first_error {
+        tracing::warn!(
+            failed,
+            error = %error,
+            "failed to remove recorded files, left for the next run"
+        );
+    }
+    if unknown > 0 {
+        tracing::debug!(
+            unknown,
+            "recorded file removals of collections not installed here"
+        );
+    }
+    if more {
+        tracing::debug!("more recorded file removals remain, left for the next run");
+    }
+}
+
+/// The recorded removals after row `after` that have waited out their write: (row, collection
+/// id, record id, file name or none for the record's folder, whether the row is old enough to
+/// be dropped when its collection is unknown).
+async fn pending_removals(
+    core: &Core,
+    after: i64,
+) -> anyhow::Result<Vec<(i64, String, String, Option<String>, bool)>> {
+    let client = core.db().get().await?;
+    let rows = client
+        .query(
+            "SELECT id, collection_id, record_id, name,
+                    created < now() - make_interval(secs => $4)
+             FROM _slonbase.file_removals
+             WHERE id > $1 AND created < now() - make_interval(secs => $2)
+             ORDER BY id LIMIT $3",
+            &[
+                &after,
+                &REMOVAL_GRACE_SECS,
+                &REMOVALS_PER_READ,
+                &REMOVAL_UNKNOWN_SECS,
+            ],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect())
 }
 
 /// Takes, until `tx` ends, the lock of a record's files: a write takes it before it stores
@@ -828,30 +1021,40 @@ pub(crate) async fn lock_record_files(
 /// that is there now names (made again with the same id, or put back by SQL). What can't be
 /// told is left: a collection the installed ones don't have yet, or a read that failed, removes
 /// nothing. Each record is read and cleared under its lock (see [`lock_record_files`]): a write
-/// that stores a file for it meanwhile is waited for, and its file kept.
+/// that stores a file for it meanwhile is waited for, and its file kept. False when the files of
+/// a record could not be removed.
 pub(crate) async fn remove_deleted<'a>(
     core: &Core,
     records: impl IntoIterator<Item = &'a (String, String)>,
-) {
+) -> bool {
+    let mut done = true;
     let mut seen = HashSet::new();
     for (collection_id, record_id) in records {
         if !seen.insert((collection_id, record_id)) {
             continue;
         }
-        if let Err(err) = remove_deleted_one(core, collection_id, record_id).await {
+        // (a collection the registry doesn't have: the write deleted it, and its files go)
+        if let Err(err) = remove_record_files(core, collection_id, record_id, None).await {
             tracing::warn!(error = %format!("{err:#}"), "failed to delete record files");
+            done = false;
         }
     }
+    done
 }
 
-async fn remove_deleted_one(
+/// Removes the files of a record that no record names now: all of its folder, or with `only`
+/// the file of that name (and its thumbnails). A record that has file fields is read under its
+/// lock (see [`lock_record_files`]) and what it names is kept. False when the collection is not
+/// in the registry (nothing is removed: it is not known what the record could name).
+async fn remove_record_files(
     core: &Core,
     collection_id: &str,
     record_id: &str,
-) -> anyhow::Result<()> {
+    only: Option<&str>,
+) -> anyhow::Result<bool> {
     let registry = core.registry();
     let Some(c) = registry.get(collection_id) else {
-        return Ok(());
+        return Ok(false);
     };
     let wanted: Vec<&crate::collections::model::Field> = c
         .fields
@@ -862,7 +1065,11 @@ async fn remove_deleted_one(
     let storage = core.storage();
     // (no file field: no record names a file of its own, nothing to keep)
     if wanted.is_empty() {
-        return storage.delete_prefix(&prefix).await;
+        match only {
+            Some(name) => delete_named(core, collection_id, record_id, name).await?,
+            None => storage.delete_prefix(&prefix).await?,
+        }
+        return Ok(true);
     }
     let mut client = core
         .db()
@@ -898,12 +1105,21 @@ async fn remove_deleted_one(
             );
         }
     }
-    // (not `delete_prefix`, also when nothing is kept: a write may be storing a file for the
-    // record before it takes the lock, see `store_staged`)
-    let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
-    storage.delete_prefix_except(&prefix, &keep).await?;
+    match only {
+        Some(name) => {
+            if !keep.contains(&file_key(collection_id, record_id, name)) {
+                delete_named(core, collection_id, record_id, name).await?;
+            }
+        }
+        None => {
+            // (not `delete_prefix`, also when nothing is kept: a write may be storing a file
+            // for the record before it takes the lock, see `store_staged`)
+            let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+            storage.delete_prefix_except(&prefix, &keep).await?;
+        }
+    }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.

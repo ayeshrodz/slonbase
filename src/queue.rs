@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -127,6 +127,10 @@ pub struct Queue {
     /// The jobs this instance is running now: their leases are renewed, and they are never
     /// taken a second time here, whatever their lease says.
     running: Mutex<HashMap<i64, Held>>,
+    /// Set when the instance stops: the workers take no further job.
+    stopping: AtomicBool,
+    /// How many workers are between asking for a job and holding it.
+    claiming: AtomicUsize,
     /// What [`stats`] read last, and when: scrapes share it.
     stats: tokio::sync::Mutex<Option<(Instant, Vec<JobStats>)>>,
 }
@@ -150,6 +154,8 @@ impl Queue {
             handlers,
             wake: Default::default(),
             running: Default::default(),
+            stopping: AtomicBool::new(false),
+            claiming: AtomicUsize::new(0),
             stats: Default::default(),
         }
     }
@@ -246,9 +252,21 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
         tokio::pin!(woken);
         woken.as_mut().enable();
         let Some(strong) = core.upgrade() else { return };
+        if strong.queue.stopping.load(Ordering::SeqCst) {
+            return;
+        }
         // the reserved connections are the workers' from now until this worker sleeps
         let working = strong.db().working();
-        let wait = match claim(&strong, &instance).await {
+        // (counted from before the claim to after the job is held, so a stop that looks
+        // between the two doesn't miss it)
+        let claiming = Claiming::new(&strong.queue.claiming);
+        let claimed = if strong.queue.stopping.load(Ordering::SeqCst) {
+            Ok(None)
+        } else {
+            claim(&strong, &instance).await
+        };
+        drop(claiming);
+        let wait = match claimed {
             Ok(Some(job)) => {
                 run(&strong, job, &instance).await;
                 continue;
@@ -265,6 +283,60 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
             _ = &mut woken => {}
             _ = tokio::time::sleep(wait) => {}
         }
+    }
+}
+
+/// Counts a worker as claiming while it lives, also when the claim panics or is dropped.
+struct Claiming<'a>(&'a AtomicUsize);
+
+impl<'a> Claiming<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Claiming<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Stops the queue of `core`: its workers take no further job, and the jobs running now are
+/// waited for, for at most `grace`. Returns whether they all ended. A job still running at the
+/// limit is left as it is. This instance renews its lease until the process ends, so the job
+/// can be taken over by another instance after up to [`LEASE_SECONDS`] more; if it has no
+/// attempt left it is marked failed instead. (A restore is not a job: it runs in its request.)
+pub async fn drain(core: &Core, grace: Duration) -> bool {
+    let queue = &core.queue;
+    queue.stopping.store(true, Ordering::SeqCst);
+    let started = tokio::time::Instant::now();
+    let mut told = None;
+    loop {
+        let jobs = queue.running();
+        // (a backup or a restore runs in the request that made it, not as a job)
+        let backup = core.backup_lock.try_lock().is_err();
+        if jobs.is_empty() && !backup && queue.claiming.load(Ordering::SeqCst) == 0 {
+            return true;
+        }
+        if started.elapsed() >= grace {
+            tracing::warn!(
+                jobs = ?jobs,
+                backup,
+                "stopping with work still running: a job that has attempts left is run again by an instance that is still up once its lease runs out (up to 90 seconds), otherwise it is marked failed"
+            );
+            return false;
+        }
+        if told != Some((jobs.len(), backup)) {
+            told = Some((jobs.len(), backup));
+            tracing::info!(
+                jobs = jobs.len(),
+                backup,
+                grace = ?grace,
+                "stopping: waiting for running jobs to finish"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -681,6 +753,19 @@ mod tests {
             outcome(&job(1, 3), &Err(Failure::permanent("no"))),
             "failed"
         );
+    }
+
+    #[test]
+    fn a_claim_that_panics_is_no_longer_counted() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = AtomicUsize::new(0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _claiming = super::Claiming::new(&count);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            panic!("the claim failed");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
     #[test]

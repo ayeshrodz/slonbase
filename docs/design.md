@@ -562,6 +562,17 @@ between text formats, so a text file named `x.png` is rejected by an `image/png`
 - New files are written before the database transaction, and removed again if it fails.
 - Files replaced or removed by an update are deleted only after commit, with their thumbnails.
 - Deleting a record deletes the files of every deleted record, cascades included.
+- The files a write is to remove after its commit are recorded in the write's own transaction
+  (`_slonbase.file_removals`: a row per replaced file, and per deleted record of a collection
+  with file fields) and its rows deleted once they are removed. A write that is stopped in
+  between (the client left, a timeout, the process died), or whose COMMIT got no answer but did
+  happen, leaves its rows, and the cleanup that runs every minute removes the files of those a
+  minute old, keeping what a record that exists again names. A write that runs longer than that
+  may have its rows taken meanwhile, which does no harm: removals are idempotent and check the
+  record under its lock. The table is not part of a backup and a restore leaves it alone: a row
+  that names a file the restored record names is dropped without removing the file.
+- The files of dropped collections and removed file fields are still removed only inline, after
+  the commit.
 - Deleting a collection deletes its files.
 
 **Serving** (`/api/files/...`):
@@ -990,7 +1001,8 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   are `on_mailer_send` handlers that skip other kinds without entering JavaScript.
 - Watching: the server polls a fingerprint of the hooks directory (paths, sizes and mtimes; hidden
   entries and `node_modules` skipped) every second; after a change settles it shuts down
-  gracefully (at most 5 s, as realtime streams never end on their own) and `exec`s itself with the
+  gracefully (at most 5 s, as realtime streams never end on their own), waits up to 30 s for the
+  running jobs and a backup or restore, and `exec`s itself with the
   same arguments, keeping its PID for systemd and Docker.
 - Files: a route's multipart uploads and `$filesystem` files (`fileFromBytes`, `fileFromPath`,
   `fileFromURL`) live in the running

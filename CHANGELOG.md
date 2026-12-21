@@ -29,6 +29,13 @@ changes, listed in its **Upgrading** section.
   was taken, so a change another instance made in between was overwritten. The change is now
   checked again against what is stored once the lock is held, and refused with a `409` (send it
   again) when the collection was changed or deleted meanwhile.
+- **A stop waits for running jobs and for a restore (#435).** A stop or restart now waits up to
+  30 seconds for the jobs that are running and for a backup or restore, and takes no new job
+  meanwhile; a second signal ends the wait. Give the service at least 35 seconds before it is
+  killed (`stop_grace_period`, `terminationGracePeriodSeconds`). A job that is still running then
+  is run again by another instance if it has attempts left (up to 90 seconds later), and is
+  marked failed otherwise. A restore that stopped before its files were put in place is finished
+  at the next start; before, the database was restored and the files were not.
 - **A pooler that drops slonbase's startup options is reported for the notify option too (#443).**
   Behind PgBouncer with `ignore_startup_parameters = options`, `slonbase.notify = off` never
   reached the database, so every write sent a notification from the trigger as well as being
@@ -47,6 +54,11 @@ changes, listed in its **Upgrading** section.
   A scheduled run that no instance takes within ten minutes is dropped, with a warning; a manual
   run is given up after fifteen minutes. The instances being replaced have to be on this
   version for it to apply, so it protects the deploys after the one that installs it.
+- **Files of a stopped write are no longer left in storage (#432).** The files a delete, an
+  update or a truncate removes are recorded in the write's own transaction, and removed by the
+  cleanup (which runs every minute, for rows a minute old) if the request was cut short after
+  its commit (the client left, a timeout, a shutdown). A write whose commit got no answer but did
+  commit now has its files removed the same way, a minute later, instead of staying.
 
 ## [2.8.0] - 2026-12-20
 
