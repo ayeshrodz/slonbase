@@ -546,6 +546,13 @@ replaces the password while password sign-in is off.
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
 
+**A name that moves to another field.** Indexes, constraints and generated fields name fields.
+When one save gives a name to another field (two fields exchange their names, or one is renamed
+or removed and another takes its name), those that read it are made again on the field that has
+the name now, and the save is refused if the records break them. A start of the server does the
+same for any that PostgreSQL holds differently from the collection's definition; one that the
+records break is left as it is and reported in the log.
+
 ### Generated fields
 
 A `text`, `number`, `bool` or `date` field with a `generated` expression is computed from the

@@ -26,6 +26,13 @@ changes, listed in its **Upgrading** section.
   and stored files were deleted and the request answered success. It is now the existing field of
   the same name and type. After upgrading, an import that gives an existing name another type is
   refused with a 400; a save still replaces the field, as before.
+- **Indexes, constraints and generated fields follow a field name that moves (#463).** When a
+  save exchanged two field names, or gave a removed or renamed field's name to another, they
+  stayed on the old column or were lost with it, so uniqueness and checks weren't enforced and a
+  backup could not be restored. After upgrading, the start makes the affected ones again; this
+  builds indexes, which takes a while on large tables. One that the records already break is left
+  as it is, with a warning in the log naming it: correct the records and restart. A restore
+  refused for such records names the collection and the constraint.
 
 ## [2.8.1] - 2026-12-21
 

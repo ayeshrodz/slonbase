@@ -287,6 +287,15 @@ pub async fn heal_views_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<()
     Ok(())
 }
 
+/// Makes the indexes, constraints and generated columns that aren't what their collection
+/// defines again, and returns how many tables were repaired (see `drift`).
+pub(crate) async fn repair_definitions_with(
+    pool: &Pool,
+    key: Option<&SecretsKey>,
+) -> Result<usize> {
+    super::drift::repair(pool, key).await
+}
+
 /// The collections whose realtime trigger isn't what the collection calls for (missing, with
 /// other arguments or events, a condition or columns it fires for, on another function, or
 /// disabled), among those with a table. (What is checked is the trigger on each collection's own

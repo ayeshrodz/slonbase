@@ -999,6 +999,29 @@ fn dependent_object(err: &anyhow::Error) -> Option<String> {
     Some(message)
 }
 
+/// The error of a collection's rows that could not be copied back: when one of them breaks a
+/// constraint of the collection, it names both, as the backup can't be restored as it is.
+fn collection_not_restored(err: anyhow::Error, collection: &str) -> anyhow::Error {
+    let broken = err
+        .downcast_ref::<tokio_postgres::Error>()
+        .and_then(tokio_postgres::Error::as_db_error)
+        // (class 23: integrity constraint violation)
+        .filter(|db| db.code().code().starts_with("23"));
+    match broken {
+        Some(db) => Unreadable(format!(
+            "The backup can't be restored: a record of the {collection} collection breaks {}: {}. \
+             Nothing was changed.",
+            db.constraint().map_or_else(
+                || "its definition".to_string(),
+                |name| format!("the constraint {name:?}")
+            ),
+            db.message()
+        ))
+        .into(),
+        None => err.context(format!("failed to restore the {collection} collection")),
+    }
+}
+
 /// A backup whose settings or signing secret this installation's encryption key can't read
 /// (rolled back before anything changes).
 #[derive(Debug, thiserror::Error)]
@@ -1172,7 +1195,7 @@ async fn restore_database(
             &table_file(dir, &table.file)?,
         )
         .await
-        .with_context(|| format!("failed to restore the {} collection", table.table))?;
+        .map_err(|err| collection_not_restored(err, &table.table))?;
     }
     // restored records of a time series with no partition yet went to its default one: upkeep
     // moves them to their own partitions. None are dropped for their age here: the backup's

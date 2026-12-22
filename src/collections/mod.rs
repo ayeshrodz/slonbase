@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod constraints;
+mod drift;
 pub mod generated;
 pub mod indexes;
 pub mod lock;

@@ -1,6 +1,6 @@
 //! DDL for collection tables, which live in the `slonbase` schema.
 
-use super::indexes::{Index, Pred};
+use super::indexes::{Expression, Index, Pred};
 use super::model::{
     CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
 };
@@ -28,7 +28,7 @@ pub fn token_key_index_name(collection_id: &str) -> String {
     format!("_tokenkey_{collection_id}")
 }
 
-fn column_def(c: &Collection, field: &Field) -> String {
+pub(super) fn column_def(c: &Collection, field: &Field) -> String {
     // (a partitioned table's key has to include what it is partitioned by: the table declares
     // it)
     if field.is_primary_key() && c.time_series.is_some() {
@@ -55,8 +55,17 @@ fn column_def(c: &Collection, field: &Field) -> String {
     )
 }
 
+/// Whether the field that `name` stands for in `old` isn't the one it stands for in `new`
+/// (two fields exchanged their names, or one took the name of another). An index, constraint
+/// or generated column that reads the name is on the other field then, though its definition
+/// reads the same.
+fn moved(old: &Collection, new: &Collection, name: &str) -> bool {
+    old.field(name)
+        .is_some_and(|o| new.field(name).is_none_or(|n| n.id != o.id))
+}
+
 /// The generated fields of `new` whose column must be made again: their expression changed,
-/// or a column it reads changes its type.
+/// or a column it reads changes its type or is another field's.
 fn regenerated<'a>(old: &Collection, new: &'a Collection) -> Vec<&'a Field> {
     let changes_type = |name: &str| {
         new.fields.iter().find(|f| f.name == name).is_some_and(|f| {
@@ -71,23 +80,30 @@ fn regenerated<'a>(old: &Collection, new: &'a Collection) -> Vec<&'a Field> {
                 && old.field_by_id(&f.id).is_some_and(|o| {
                     o.generated != f.generated
                         || o.column_type() != f.column_type()
-                        || super::generated::compile(new, f)
-                            .is_ok_and(|compiled| compiled.reads.iter().any(|n| changes_type(n)))
+                        || super::generated::compile(new, f).is_ok_and(|compiled| {
+                            compiled
+                                .reads
+                                .iter()
+                                .any(|n| changes_type(n) || moved(old, new, n))
+                        })
                 })
         })
         .collect()
 }
 
-/// Whether an index reads any of the columns.
-fn reads_any(index: &Index, fields: &[&Field]) -> bool {
-    fields.iter().any(|f| {
-        index.columns.iter().any(|c| c.name == f.name)
-            || index.predicate.as_ref().is_some_and(|predicate| {
-                predicate
-                    .iter()
-                    .any(|p| matches!(p, Pred::Column(name) if *name == f.name))
-            })
-    })
+/// Whether an index reads a column whose name `which` picks: one it is on, one it covers, or
+/// one in its condition.
+pub(super) fn index_reads(index: &Index, which: impl Fn(&str) -> bool) -> bool {
+    index.columns.iter().any(|column| {
+        which(&column.name)
+            || matches!(&column.expression, Expression::Search { rest, .. }
+                if rest.iter().any(|name| which(name)))
+    }) || index.include.iter().any(|name| which(name))
+        || index
+            .predicate
+            .iter()
+            .flatten()
+            .any(|token| matches!(token, Pred::Column(name) if which(name)))
 }
 
 /// The trigger that writes the realtime events of every change of the table (any writer's;
@@ -225,7 +241,7 @@ fn trigger_columns(c: &Collection) -> TriggerColumns<'_> {
     columns
 }
 
-fn parsed_indexes(c: &Collection) -> Vec<Index> {
+pub(super) fn parsed_indexes(c: &Collection) -> Vec<Index> {
     // indexes are validated before reaching here
     c.indexes
         .iter()
@@ -245,7 +261,7 @@ fn collations(c: &Collection) -> Vec<String> {
 }
 
 /// Each constraint's name and definition.
-fn constraint_definitions(c: &Collection) -> Vec<(String, String)> {
+pub(super) fn constraint_definitions(c: &Collection) -> Vec<(String, String)> {
     // constraints are validated before reaching here
     c.constraints
         .iter()
@@ -253,7 +269,7 @@ fn constraint_definitions(c: &Collection) -> Vec<(String, String)> {
         .collect()
 }
 
-fn add_constraint(table: &str, name: &str, definition: &str) -> String {
+pub(super) fn add_constraint(table: &str, name: &str, definition: &str) -> String {
     format!(
         "ALTER TABLE {table} ADD CONSTRAINT {} {definition}",
         quote_ident(name)
@@ -371,15 +387,18 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     let regenerated = regenerated(old, new);
     let old_constraints = constraint_definitions(old);
     let new_constraints = constraint_definitions(new);
+    let is_remade = |name: &str| {
+        regenerated
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(name))
+    };
+    let has_moved = |name: &str| moved(old, new, name);
+    // (a constraint over a column made again, or over a name that is another field's now)
     let reads_remade = |name: &str| {
         new.constraints
             .iter()
             .find(|c| c.name == name)
-            .is_some_and(|c| {
-                c.fields()
-                    .iter()
-                    .any(|f| regenerated.iter().any(|r| r.name == *f))
-            })
+            .is_some_and(|c| c.fields().iter().any(|f| is_remade(f) || has_moved(f)))
     };
     for (name, _) in old_constraints
         .iter()
@@ -394,9 +413,13 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     // indexes are compared by definition; changed ones are recreated
     let old_indexes = parsed_indexes(old);
     let new_indexes = parsed_indexes(new);
-    for index in old_indexes.iter().filter(|i| !new_indexes.contains(i)) {
+    for index in old_indexes
+        .iter()
+        .filter(|i| !new_indexes.contains(i) || index_reads(i, has_moved))
+    {
+        // (one that was lost with a column it was on isn't there to drop)
         statements.push(format!(
-            "DROP INDEX {DATA_SCHEMA}.{}",
+            "DROP INDEX IF EXISTS {DATA_SCHEMA}.{}",
             quote_ident(&index.name)
         ));
     }
@@ -554,10 +577,9 @@ pub fn update(old: &Collection, new: &Collection) -> Vec<String> {
     }
 
     // (dropping a column drops its indexes with it, so those are made again too)
-    for index in new_indexes
-        .iter()
-        .filter(|i| !old_indexes.contains(i) || reads_any(i, &regenerated))
-    {
+    for index in new_indexes.iter().filter(|i| {
+        !old_indexes.contains(i) || index_reads(i, is_remade) || index_reads(i, has_moved)
+    }) {
         statements.push(index.to_postgres_sql(&table));
     }
     for (name, sql) in new_constraints
@@ -621,6 +643,34 @@ mod tests {
                  _slonbase.record_change('pbc_1', '{}', '{\"created\"}')",
             ]
         );
+    }
+
+    #[test]
+    fn what_reads_a_name_that_moves_is_made_again() {
+        let old = collection(json!({
+            "id": "pbc_1",
+            "name": "pairs",
+            "fields": [
+                default_id_field(),
+                { "id": "f1", "name": "a", "type": "number" },
+                { "id": "f2", "name": "b", "type": "number" }
+            ],
+            "indexes": ["CREATE INDEX `idx_a` ON `pairs` (`a`)"],
+            "constraints": [{ "name": "a_small", "type": "check", "expression": "a < 100" }]
+        }));
+        let mut new = old.clone();
+        new.fields[1].name = "b".into();
+        new.fields[2].name = "a".into();
+        let sql = update(&old, &new).join("\n");
+        for expected in [
+            "DROP CONSTRAINT IF EXISTS \"a_small\"",
+            "DROP INDEX IF EXISTS slonbase.\"idx_a\"",
+            "CREATE INDEX \"idx_a\"",
+            "ADD CONSTRAINT \"a_small\"",
+        ] {
+            assert!(sql.contains(expected), "{expected}: {sql}");
+        }
+        assert!(update(&old, &old).is_empty());
     }
 
     #[test]
@@ -807,7 +857,7 @@ mod tests {
             sql[0],
             "ALTER TABLE slonbase.\"posts\" RENAME TO \"articles\""
         );
-        assert_eq!(sql[1], "DROP INDEX slonbase.\"idx_first\"");
+        assert_eq!(sql[1], "DROP INDEX IF EXISTS slonbase.\"idx_first\"");
         assert_eq!(
             sql[2],
             "ALTER TABLE slonbase.\"articles\" DROP COLUMN \"gone\""

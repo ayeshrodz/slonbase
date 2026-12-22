@@ -470,6 +470,13 @@ pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey
              they are checked again at the next start"
         );
     }
+    if let Err(error) = crate::collections::store::repair_definitions_with(pool, key).await {
+        tracing::warn!(
+            ?error,
+            "the indexes and constraints of the collections could not be repaired; \
+             they are checked again at the next start"
+        );
+    }
     Ok(superusers::count(pool).await? > 0)
 }
 
