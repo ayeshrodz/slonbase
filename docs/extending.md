@@ -213,7 +213,8 @@ files it stored.
 Only what goes through the transaction's connection is undone on a rollback: records, collections,
 settings and `$app.db()` queries, and the files that saves stored. `$app.createBackup()` and the
 like use connections of their own, so a backup made in `fn` stays when `fn` throws and doesn't
-hold the writes `fn` hasn't committed; emails, HTTP calls and anything else outside the database
+hold the writes `fn` hasn't committed (after `fn` changed a collection, making or restoring a backup
+is an error); emails, HTTP calls and anything else outside the database
 aren't taken back either.
 
 #### What `runInTransaction` guarantees

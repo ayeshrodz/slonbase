@@ -33,6 +33,12 @@ changes, listed in its **Upgrading** section.
   builds indexes, which takes a while on large tables. One that the records already break is left
   as it is, with a warning in the log naming it: correct the records and restart. A restore
   refused for such records names the collection and the constraint.
+- **A collection change during a backup no longer empties it in the backup (#462).** A change
+  that rewrote a table left it without rows in the archive, one that exchanged field names
+  exchanged their values, and the backup reported success. Collection changes now wait until the
+  backup has copied the database. A hook or migration transaction that changed a collection can
+  no longer call `$app.createBackup()` or `$app.restoreBackup()`, which would wait for itself:
+  it gets an error.
 
 ## [2.8.1] - 2026-12-21
 

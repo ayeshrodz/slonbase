@@ -158,6 +158,11 @@ There are two complementary ways to back up:
   snapshots) cover the whole database, with point-in-time recovery if you need it. Back up the
   storage directory (or bucket) alongside them.
 
+While a slonbase backup copies the database, collection changes wait, as do time series upkeep
+and the start of another instance; records go on being read and written. It doesn't hold back SQL
+of your own: don't run `ALTER TABLE` or `TRUNCATE` on collection tables (in the SQL console or a
+migration) while a backup runs, or the backup can miss those tables' rows.
+
 Test a restore before you need one. Restoring a slonbase backup replaces every collection and
 the settings on every instance, and signs everyone out, since the signing key is restored too.
 

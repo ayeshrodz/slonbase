@@ -656,6 +656,16 @@ pub(super) fn call_in_tx(
             ctx.state.lock().expect("state lock").settings = Some(settings);
             Ok(value)
         })(),
+        // a backup waits until no collection change is under way, and a restore replaces
+        // them all: once this transaction changed one, either would wait for it for ever
+        "createBackup" | "restoreBackup" => {
+            if !ctx.state.lock().expect("state lock").schema_checked {
+                return None;
+            }
+            Err(bad(
+                "A backup can't be made or restored in a transaction that changed collections.",
+            ))
+        }
         "saveCollection" | "importCollections" => (|| {
             let (items, delete_missing) = if name == "saveCollection" {
                 (vec![a.value(0)], false)
