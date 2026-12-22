@@ -285,7 +285,12 @@ export function Schema({ draft, setDraft, collection, errors }) {
     end: () => setDragState({ handle: null, dragging: null, over: null }),
   };
 
-  const stillRemoved = removed.filter((r) => !fields.some((f) => f.id === r.id) && collection.fields.some((f) => f.id === r.id));
+  // (a new field with the name and type of a removed one takes its place, values and all)
+  const stillRemoved = removed.filter(
+    (r) =>
+      !fields.some((f) => f.id === r.id || (!f.id && f.type === r.type && f.name.toLowerCase() === r.name.toLowerCase())) &&
+      collection.fields.some((f) => f.id === r.id),
+  );
   const fieldErrors = (i) => {
     const prefix = `fields.${i}.`;
     const out = {};

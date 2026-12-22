@@ -240,6 +240,6 @@ pub(crate) async fn save_definition(
     core: &Arc<Core>,
     definition: Value,
 ) -> Result<Arc<Collection>, ApiError> {
-    let saved = import_definitions(core, vec![definition], false).await?;
+    let saved = import_definitions_as(core, vec![definition], false, Importer::Save).await?;
     saved.into_iter().next().ok_or_else(not_found)
 }

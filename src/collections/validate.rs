@@ -64,7 +64,49 @@ pub(crate) fn deletable(registry: &Registry, c: &Collection) -> Result<(), ApiEr
 /// Normalizes `c` (ids, defaults, canonical indexes) and validates it.
 /// `old` is the stored version when updating.
 pub fn prepare(c: &mut Collection, old: Option<&Collection>, registry: &Registry) -> Errors {
+    keep_field_ids(c, old, Source::Save);
     prepare_inner(c, old, registry, false)
+}
+
+/// Like [`prepare`], for a definition that is imported, which may come from another
+/// installation: a field that keeps its name but not its type is refused, not replaced.
+pub fn prepare_import(c: &mut Collection, old: Option<&Collection>, registry: &Registry) -> Errors {
+    keep_field_ids(c, old, Source::Import);
+    prepare_inner(c, old, registry, false)
+}
+
+/// Where a changed definition comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Save,
+    Import,
+}
+
+/// Columns belong to field ids. A submitted field with no id, or with one the collection
+/// doesn't have (written by hand, or exported by another installation), is the stored field of
+/// the same name, and takes its id so that the values stay. That isn't so when another
+/// submitted field has that id, or, in a save, when the type differs or the field turns into a
+/// generated one: the field is then a new one in place of the old.
+fn keep_field_ids(c: &mut Collection, old: Option<&Collection>, source: Source) {
+    // (a view's fields come from its query)
+    let Some(old) = old.filter(|_| !c.is_view()) else {
+        return;
+    };
+    let mut claimed: HashSet<String> = c.fields.iter().map(|f| f.id.clone()).collect();
+    for field in &mut c.fields {
+        if old.field_by_id(&field.id).is_some() {
+            continue;
+        }
+        let Some(stored) = old.field(field.name.trim()) else {
+            continue;
+        };
+        let replaces = source == Source::Save
+            && (stored.type_name() != field.type_name()
+                || (field.is_generated() && !stored.is_generated()));
+        if !replaces && claimed.insert(stored.id.clone()) {
+            field.id = stored.id.clone();
+        }
+    }
 }
 
 /// Like [`prepare`], for a new system collection (whose name starts with `_`).

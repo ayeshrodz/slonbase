@@ -477,6 +477,13 @@ As in PocketBase, the keys of a body name fields exactly: `Title` is not `title`
 | `password` (auth collections) | `min`, `max`, `pattern`, `cost` | `TEXT` (the hash) |
 | `geography`, `vector` | see [Places](#places) and [Vector fields](#vector-fields) | |
 
+**Changing fields.** A field's values belong to its `id`: a field sent with another `name` is
+renamed and keeps them, and a field left out of `fields` is removed with them. A field sent without
+an `id`, or with one the collection doesn't have (a definition written by hand, or exported by
+another installation), is the existing field of the same name and type, and keeps its values and
+files. With another type it is a new field in place of the old one, whose values are lost, except
+in an import (`PUT /api/collections/import`, `app.importCollections`), which refuses it.
+
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's
 `autogeneratePattern` (any regular expression, e.g. `INV-[0-9]{6}`) fills it on create when

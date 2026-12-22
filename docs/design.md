@@ -135,7 +135,9 @@ default sorting and pagination:
 | `id` | `TEXT PRIMARY KEY` |
 
 **Schema changes** run the DDL and the metadata update in one transaction under the schema
-advisory lock. Fields are matched by id, so renames keep the data. Renames go through temporary
+advisory lock. Fields are matched by id, so renames keep the data (a submitted field with no
+id the collection has takes that of the field of the same name; see the
+[API guide](api.md#collections)). Renames go through temporary
 names, so two fields can swap names. Switching a select or relation between single and multiple
 values converts the column in place. Changing a field's type is rejected, as in PocketBase.
 Before validating a change, the registry is reloaded from the database, so changes made by

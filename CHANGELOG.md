@@ -21,6 +21,11 @@ changes, listed in its **Upgrading** section.
 - **Dashboard: superusers can sign in with MFA on, and with one-time passwords only (#468).** The
   sign-in page follows the collection's sign-in options, and takes the code and id that
   `slonbase superuser otp` prints.
+- **A collection saved or imported without its field ids keeps its values (#461).** A field sent
+  without an `id`, or with the id of another installation, was taken for a new field: its column
+  and stored files were deleted and the request answered success. It is now the existing field of
+  the same name and type. After upgrading, an import that gives an existing name another type is
+  refused with a 400; a save still replaces the field, as before.
 
 ## [2.8.1] - 2026-12-21
 
