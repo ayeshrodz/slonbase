@@ -1,6 +1,6 @@
 // The data workspace: the collections panel and a collection's tabs. Schema, rules,
 // indexes, auth options and settings edit one draft, saved from the floating save bar.
-import { html, useState, useEffect, useMemo, useStore, navigate, route, cx, lazy } from "../lib/core.js";
+import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, cx, lazy } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
 import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
@@ -407,6 +407,16 @@ function CollectionSettings({ draft, setDraft, collection }) {
   </div>`;
 }
 
+function confirmChanged(collection, theirs, conflicts) {
+  const both = conflicts.length ? ` Both of you changed ${conflicts.join(", ")}: your version replaces the other one.` : "";
+  return confirmDialog({
+    title: `“${collection.name}” changed since you opened it`,
+    message: `Changed meanwhile: ${theirs.join(", ")}. Your changes are saved on top, and the rest stays as it is now.${both}`,
+    confirm: "Save my changes",
+    danger: conflicts.length > 0,
+  });
+}
+
 function CollectionView({ collection, tab, recordId }) {
   const [draft, setDraft] = useState(() => clone(collection));
   const [saving, setSaving] = useState(false);
@@ -421,11 +431,23 @@ function CollectionView({ collection, tab, recordId }) {
   const tabs = TABS(collection, locked);
   const active = tabs.some((t) => t.id === tab) ? tab : "records";
 
+  // one save at a time, also while it asks
+  const busy = useRef(false);
+  // the collection may have changed since this page loaded it (someone else, another tab, a
+  // script): only what was edited here is sent, on top of what is stored now, and after asking
   const save = async () => {
+    if (busy.current) return;
+    busy.current = true;
     setSaving(true);
     setErrors({});
+    let sent = draft;
     try {
-      const saved = await api.patch(`/api/collections/${enc(collection.id)}`, draft);
+      const url = `/api/collections/${enc(collection.id)}`;
+      const stored = await api.get(url);
+      const { body, theirs, conflicts } = mergeCollection(collection, draft, stored);
+      if (stored.updated !== collection.updated && theirs.length && !(await confirmChanged(collection, theirs, conflicts))) return;
+      sent = { ...draft, ...body };
+      const saved = await api.patch(url, body);
       upsertCollection(saved);
       toast("Changes saved.");
       if (saved.name !== collection.name) navigate(`/data/${enc(saved.name)}/${active}`, true);
@@ -435,14 +457,24 @@ function CollectionView({ collection, tab, recordId }) {
       const key = Object.keys(fields)[0];
       if (key) {
         const m = /^fields\.(\d+)\.(.+)$/.exec(key);
-        const where = m ? `${(draft.fields[Number(m[1])] || {}).name || "field"} → ${m[2]}` : key === "viewQuery" ? "Query" : key;
+        const where = m ? `${(sent.fields[Number(m[1])] || {}).name || "field"} → ${m[2]}` : key === "viewQuery" ? "Query" : key;
         toast.error(`${where}: ${fields[key]}`);
       } else {
         toast.error(err);
       }
     } finally {
+      busy.current = false;
       setSaving(false);
     }
+  };
+
+  // drops the edits, and shows the collection as it is stored now
+  const discard = async () => {
+    setDraft(clone(collection));
+    setErrors({});
+    try {
+      upsertCollection(await api.get(`/api/collections/${enc(collection.id)}`));
+    } catch (_) {}
   };
 
   useEffect(() => {
@@ -489,10 +521,7 @@ function CollectionView({ collection, tab, recordId }) {
     html`<div class="savebar">
       <${Icon} name="edit" size=${16} />
       <span class="grow">Unsaved changes to <b>${collection.name}</b></span>
-      <${Button} variant="ghost" size="sm" icon="undo" onClick=${() => {
-        setDraft(clone(collection));
-        setErrors({});
-      }}>Discard</${Button}>
+      <${Button} variant="ghost" size="sm" icon="undo" onClick=${discard}>Discard</${Button}>
       <${Button} variant="primary" size="sm" loading=${saving} onClick=${save}>Save changes</${Button}>
     </div>`}
   </div>`;

@@ -10,6 +10,11 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Dashboard: saving from a page loaded earlier no longer removes fields and collections added
+  since (#466).** Mail templates and token lifetimes send only the option that changed. The
+  collection editor sends only what was edited, and when the collection changed since it was
+  loaded it says what changed and asks before saving on top of it. An import is planned from
+  the current collections, and an untouched lifetime input saves nothing.
 - **Dashboard: number inputs store what is typed, and comma-separated inputs can be typed into
   (#467).** Typing `19.99` or `-5` key by key could store `9919` or `5`; check values entered
   that way, including map coordinates and field limits.

@@ -118,4 +118,106 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await page.getByRole("button", { name: "Discard" }).click();
     expect((await excluded.inputValue()) === before, `list inputs: "Discard" leaves "${await excluded.inputValue()}"`);
   });
+
+  await call("POST", "/api/collections", {
+    name: "members",
+    type: "auth",
+    otp: { enabled: true, duration: 300, length: 8 },
+    authToken: { duration: 90 },
+  });
+
+  // each page is loaded, then something else is added elsewhere, then the page saves
+  await open("saving from a stale page: mail and token lifetimes", async (page) => {
+    await signIn(page);
+    await visit(page, "/settings/mail");
+    const addField = async (name) => {
+      const c = await collection("members");
+      await call("PATCH", "/api/collections/members", { fields: [...c.fields, { name, type: "text" }] });
+    };
+    await addField("phone");
+    const member = await call("POST", "/api/collections/members/records", { email: "member@example.com", password: "member-password", passwordConfirm: "member-password", phone: "555-0100" });
+    const group = page.locator(".mail-group", { has: page.locator(".mail-group-label", { hasText: /^members$/ }) });
+    for (const template of ["Verification", "One-time password"]) {
+      await group.getByRole("button", { name: template }).click();
+      await page.getByLabel("Subject").fill(`${template} for members`);
+      await page.getByRole("button", { name: "Save template" }).click();
+      await page.getByRole("button", { name: "Save template" }).and(page.locator(":disabled")).waitFor();
+    }
+    let c = await collection("members");
+    expect(c.verificationTemplate.subject === "Verification for members", "stale mail page: the template wasn't saved");
+    expect(c.otp.emailTemplate.subject === "One-time password for members", "stale mail page: the one-time password's template wasn't saved");
+    expect(c.otp.enabled && c.otp.duration === 300, `stale mail page: saving a template changed the one-time password options to ${JSON.stringify({ ...c.otp, emailTemplate: undefined })}`);
+    expect((await fieldNames("members")).includes("phone"), "stale mail page: saving a template dropped a field added since");
+
+    await visit(page, "/settings/storage");
+    const session = page.getByLabel("members: Session in minutes");
+    await session.waitFor();
+    await addField("city");
+    const sent = [];
+    page.on("request", (r) => r.method() === "PATCH" && sent.push(r.url()));
+    await session.focus();
+    await session.blur();
+    await page.waitForTimeout(500);
+    expect(sent.length === 0, "token lifetimes: leaving an untouched input saves");
+    c = await collection("members");
+    expect(c.authToken.duration === 90, `token lifetimes: leaving an untouched input made 90 seconds ${c.authToken.duration}`);
+    await session.fill("30");
+    await session.blur();
+    await page.getByText("Saved.", { exact: true }).waitFor();
+    c = await collection("members");
+    expect(c.authToken.duration === 1800, `token lifetimes: 30 minutes are stored as ${c.authToken.duration} seconds`);
+    expect((await fieldNames("members")).includes("city"), "stale storage page: saving a lifetime dropped a field added since");
+    const record = await call("GET", `/api/collections/members/records/${member.id}`);
+    expect(record.phone === "555-0100", "stale page: the added field's value is gone");
+  });
+
+  await open("saving from a stale page: the collection editor", async (page) => {
+    await signIn(page);
+    await visit(page, "/data/members/schema");
+    const c = await collection("members");
+    await call("PATCH", "/api/collections/members", { fields: [...c.fields, { name: "nickname", type: "text" }], viewRule: "id = @request.auth.id" });
+    // a change of the fields, here, on top of the other one
+    await (await fieldCard(page, "phone")).getByRole("button", { name: "Options" }).click();
+    await page.getByLabel("Help text").fill("Mobile number");
+    const save = page.getByRole("button", { name: "Save changes" });
+    await save.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    const asked = await dialog.innerText();
+    expect(asked.includes("nickname") && asked.includes("viewRule"), `stale editor: the question doesn't say what changed: ${asked}`);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    expect(!(await collection("members")).fields.find((f) => f.name === "phone").help, "stale editor: cancelling saved");
+    await save.click();
+    await dialog.getByRole("button", { name: "Save my changes" }).click();
+    await save.waitFor({ state: "hidden" });
+    const after = await collection("members");
+    const names = after.fields.map((f) => f.name);
+    expect(names.includes("nickname"), "stale editor: saving dropped a field added since");
+    expect(after.viewRule === "id = @request.auth.id", "stale editor: saving put back a rule changed since");
+    expect(after.fields.find((f) => f.name === "phone").help === "Mobile number", "stale editor: the change made here wasn't saved");
+    // the page now shows what is stored
+    await hasField(page, "nickname");
+  });
+
+  await open("import with Replace after a collection was added", async (page) => {
+    await signIn(page);
+    await visit(page, "/settings/transfer");
+    const all = (await call("GET", "/api/collections?perPage=500")).items.filter((c) => !c.system);
+    const file = [...all, { name: "imported", type: "base", fields: [] }];
+    await page.getByRole("button", { name: "Replace" }).click();
+    await page.getByLabel("The collections to import, as JSON").fill(JSON.stringify(file));
+    await page.waitForLoadState("networkidle");
+    await call("POST", "/api/collections", { name: "invoices", fields: [{ name: "total", type: "number" }] });
+    const run = page.getByRole("button", { name: "Import", exact: true });
+    await run.click();
+    // the new plan is shown before anything is done
+    await page.locator(".import-plan", { hasText: "invoices" }).waitFor();
+    await run.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    expect((await dialog.innerText()).includes("invoices"), "stale import: the confirmation doesn't name the collection added since");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect((await api("GET", "/api/collections/invoices", undefined, token)).status === 200, "stale import: a collection added since was deleted");
+  });
 }

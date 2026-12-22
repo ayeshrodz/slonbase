@@ -150,12 +150,13 @@ function Where({ refreshKey }) {
 export function TokenLifetimes({ only }) {
   const collections = useStore(app, (st) => st.collections).filter((c) => c.type === "auth" && (only ? only.includes(c.name) : c.name !== "_superusers"));
   const [busy, setBusy] = useState("");
+  const shown = (c, key) => Math.round(((c[key] || {}).duration || 0) / 60);
   const set = async (c, key, minutes) => {
     const seconds = Math.round(Number(minutes) * 60);
     if (!(seconds >= 60)) return toast.error(new Error("At least one minute."));
     setBusy(c.id + key);
     try {
-      const res = await api.patch(`/api/collections/${enc(c.id)}`, { ...c, [key]: { ...c[key], duration: seconds } });
+      const res = await api.patch(`/api/collections/${enc(c.id)}`, { [key]: { duration: seconds } });
       upsertCollection(res);
       toast("Saved.");
     } catch (err) {
@@ -177,7 +178,7 @@ export function TokenLifetimes({ only }) {
           (c) => html`<tr key=${c.id}>
             <td><b>${c.name}</b></td>
             ${rows.map(
-              ([key, label]) => html`<td><input class="input" type="number" min="1" aria-label=${`${c.name}: ${label} in minutes`} defaultValue=${Math.round(((c[key] || {}).duration || 0) / 60)} disabled=${busy === c.id + key} onBlur=${(e) => Number(e.target.value) * 60 !== (c[key] || {}).duration && set(c, key, e.target.value)} style="max-width:140px" /></td>`
+              ([key, label]) => html`<td><input class="input" type="number" min="1" aria-label=${`${c.name}: ${label} in minutes`} defaultValue=${shown(c, key)} disabled=${busy === c.id + key} onBlur=${(e) => e.target.value !== String(shown(c, key)) && set(c, key, e.target.value)} style="max-width:140px" /></td>`
             )}
           </tr>`
         )}

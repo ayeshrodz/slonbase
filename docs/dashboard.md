@@ -82,7 +82,9 @@ auth or view. Open a collection to get its tabs:
 | Settings | The collection's name and other settings; delete it. | |
 
 Changes to the schema, the rules, the sign-in options, the indexes and the settings of a
-collection are one draft, saved from the bar that appears at the bottom.
+collection are one draft, saved from the bar that appears at the bottom. Only what you edited is
+saved; when the collection changed since the page loaded it, the dashboard says what changed and
+asks first.
 
 ![The records of a collection](assets/screenshots/records-light.png)
 

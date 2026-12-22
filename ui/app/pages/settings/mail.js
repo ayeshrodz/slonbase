@@ -112,8 +112,12 @@ function TemplateEditor({ collection, template }) {
     setBusy(true);
     setError("");
     try {
-      const next = setIn(collection, t.path, draft);
-      const res = await api.patch(`/api/collections/${enc(collection.id)}`, next);
+      // only the option the template is part of (`otp` for the one-time password's), as it is
+      // stored now: the collection may have changed since this page loaded it
+      const url = `/api/collections/${enc(collection.id)}`;
+      const [option] = t.path;
+      const next = setIn(await api.get(url), t.path, draft);
+      const res = await api.patch(url, { [option]: next[option] });
       upsertCollection(res);
       toast("Template saved.");
     } catch (err) {
