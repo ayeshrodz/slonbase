@@ -39,6 +39,10 @@ changes, listed in its **Upgrading** section.
   backup has copied the database. A hook or migration transaction that changed a collection can
   no longer call `$app.createBackup()` or `$app.restoreBackup()`, which would wait for itself:
   it gets an error.
+- A file field sent with a name the record doesn't have (a stale name, a URL) is refused with
+  400 `validation_invalid_file`, as in PocketBase. Before, the request succeeded and removed the
+  files that weren't named. Clients and hooks that relied on unknown names being ignored now get
+  an error. The order of the names sent for a multiple file field is now kept (#465).
 
 ## [2.8.1] - 2026-12-21
 

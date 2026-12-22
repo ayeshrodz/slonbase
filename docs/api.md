@@ -863,6 +863,9 @@ Files are uploaded with `multipart/form-data` on create and update:
 
 - `avatar` replaces a field's files, `files+` appends, and `files-` (or a list of the names to
   keep) removes.
+- A list of names keeps those files in the order sent; an empty value removes all. A name that
+  isn't one of the record's files (a stale one, or a URL) is refused with
+  `validation_invalid_file`, on create and update, and nothing changes.
 - Other fields are sent as form values, or as JSON in `@jsonPayload`.
 - Types are detected from the content (never the name) and checked against `mimeTypes`.
 - Thumbnails (`?thumb=100x100`, `0x300`, `200x100t`/`b`/`f`) are generated on first request and kept;

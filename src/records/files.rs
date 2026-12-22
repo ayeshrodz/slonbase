@@ -603,8 +603,7 @@ pub fn apply(
         // `field`: kept names and/or replacement uploads
         let set_uploads = uploads_by_key.remove(name.as_str()).unwrap_or_default();
         if let Some(value) = body.get(name.as_str()) {
-            let keep: HashSet<String> = values::as_strings(value).into_iter().collect();
-            list.retain(|n| keep.contains(n));
+            list = named(value, &existing, name, errors);
         } else if !set_uploads.is_empty() {
             list.clear();
         }
@@ -640,6 +639,40 @@ pub fn apply(
         values.insert(name.clone(), value);
     }
     plan
+}
+
+/// The files of the field that `value` names, in the order it names them (each once). An empty
+/// value (`null`, `""`, `[]`) names none. Anything else that isn't one of `existing` is an
+/// error: ignoring it would remove files the sender didn't mean to (a name that another write
+/// replaced meanwhile, say).
+fn named(value: &Value, existing: &[String], field: &str, errors: &mut Errors) -> Vec<String> {
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for item in items {
+        match item {
+            Value::Null => {}
+            Value::String(name) if name.is_empty() => {}
+            Value::String(name) if existing.contains(name) => {
+                if !kept.contains(name) {
+                    kept.push(name.clone());
+                }
+            }
+            other => {
+                let shown = other
+                    .as_str()
+                    .map_or_else(|| other.to_string(), String::from);
+                errors.add(
+                    field,
+                    "validation_invalid_file",
+                    format!("Invalid file {shown:?}: the record doesn't have it."),
+                );
+            }
+        }
+    }
+    kept
 }
 
 /// Writes new files, each added to `written` before it is stored (so that a write that is
