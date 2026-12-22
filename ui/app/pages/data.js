@@ -4,7 +4,8 @@ import { html, useState, useEffect, useMemo, useStore, navigate, route, cx, lazy
 import { api, enc } from "../lib/api.js";
 import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
-import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
+import { mergeCollection } from "../lib/merge.js";
+import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
 import { DataOverview, groupCollections } from "./collections.js";
 import { Records } from "./records.js";
 import { Schema } from "./schema.js";
@@ -351,12 +352,12 @@ function CollectionSettings({ draft, setDraft, collection }) {
       <div class="card-head"><h3>Time series</h3><span class="small muted">${hypertable ? "A TimescaleDB hypertable" : "Partitioned"} by <code>${draft.timeSeries.field}</code>, one ${hypertable ? "chunk" : "partition"} a ${draft.timeSeries.interval}</span></div>
       <div class="card-body stack">
         <${Field} label="Keep records for (days)" help=${`Older ${hypertable ? "chunks" : "partitions"} are dropped, without events or history. 0 keeps records for good.`}>
-          <${Input} type="number" min="0" value=${draft.timeSeries.retentionDays} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, retentionDays: Number(v) || 0 } })} />
+          <${NumberInput} min="0" value=${draft.timeSeries.retentionDays} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, retentionDays: v } })} />
         </${Field}>
         ${hypertable &&
         ((timescaledb && timescaledb.compression) || draft.timeSeries.compressAfterDays > 0) &&
         html`<${Field} label="Compress after (days)" help="Chunks whose records are all older are compressed. A field's type can't change, nor a computed field be added, while it is on. 0 turns it off, decompressing the table.">
-          <${Input} type="number" min="0" value=${draft.timeSeries.compressAfterDays || 0} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, compressAfterDays: Number(v) || 0 } })} />
+          <${NumberInput} min="0" value=${draft.timeSeries.compressAfterDays || 0} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, compressAfterDays: v } })} />
         </${Field}>`}
       </div>
     </div>`}
@@ -369,7 +370,7 @@ function CollectionSettings({ draft, setDraft, collection }) {
         ${draft.history &&
         html`<div class="row wrap" style="align-items:flex-start;gap:12px">
           <${Field} label="Keep for (days)" help="0 keeps changes for good.">
-            <${Input} type="number" min="0" value=${draft.history.retentionDays} onInput=${(v) => setHistory({ ...draft.history, retentionDays: Number(v) || 0 })} />
+            <${NumberInput} min="0" value=${draft.history.retentionDays} onInput=${(v) => setHistory({ ...draft.history, retentionDays: v })} />
           </${Field}>
           <${Field} label="Who else can read it" help="A rule applied to the record. Empty: only superusers.">
             <${Input} class="mono" value=${draft.history.rule || ""} onInput=${(v) => setHistory({ ...draft.history, rule: v.trim() ? v : null })} placeholder="owner = @request.auth.id" />

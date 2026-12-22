@@ -61,6 +61,52 @@ export function Input({ value, onInput, invalid, class: cls, ...rest }) {
   />`;
 }
 
+// A number input for a value kept as a number. The typed text stays the input's own, since
+// writing the parsed number back on each key would drop an unfinished "-" or "1.": it is replaced
+// only when the value from outside differs from what the text means. `empty` is the value of an
+// empty input; `parse` and `format` convert where the input shows another unit than the value's.
+export function NumberInput({ value, onInput, empty = 0, parse = (text) => (text === "" ? empty : Number(text)), format = String, invalid, class: cls, ...rest }) {
+  const ref = useRef();
+  const mounted = useRef(false);
+  const show = () => {
+    ref.current.value = value === null || value === undefined ? "" : format(value);
+  };
+  useLayoutEffect(() => {
+    if (!mounted.current || parse(ref.current.value) !== (value ?? empty)) show();
+    mounted.current = true;
+  });
+  return html`<input
+    ref=${ref}
+    type="number"
+    class=${cx("input", { invalid }, cls)}
+    onInput=${(e) => onInput(parse(e.target.value))}
+    onBlur=${(e) => e.target.value === "" && show()}
+    ...${rest}
+  />`;
+}
+
+const splitList = (text) =>
+  text
+    .split(/[,\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+// A list typed as text, separated by commas or lines. As with NumberInput, the text is kept as
+// typed (a separator stays while you type) until the list from outside says something else.
+export function ListInput({ value, onChange, separator = ", ", as: Control = Input, ...rest }) {
+  const list = value || [];
+  const [text, setText] = useState(() => list.join(separator));
+  const kept = JSON.stringify(splitList(text)) === JSON.stringify(list);
+  return html`<${Control}
+    value=${kept ? text : list.join(separator)}
+    onInput=${(v) => {
+      setText(v);
+      onChange(splitList(v));
+    }}
+    ...${rest}
+  />`;
+}
+
 export function TextArea({ value, onInput, invalid, code, class: cls, inputRef, ...rest }) {
   return html`<textarea
     ref=${inputRef}

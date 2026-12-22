@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useRef, cx, useDebounced } from "../lib/core.js";
 import { api, qs, enc, fileUrl, getFileToken } from "../lib/api.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, TextArea, Switch, Modal, SheetHead, Check, Skeleton, Empty, Segmented } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, NumberInput, TextArea, Switch, Modal, SheetHead, Check, Skeleton, Empty, Segmented } from "../lib/ui.js";
 import { isImage, bytes, recordLabel, truncate } from "../lib/format.js";
 import { collectionByName } from "../lib/state.js";
 
@@ -283,8 +283,8 @@ function GeoInput({ value, onChange }) {
   const v = value || { lat: 0, lon: 0 };
   return html`<div class="stack tight">
     <div class="grid-2">
-      <${Field} label="Longitude"><${Input} type="number" step="any" min="-180" max="180" value=${v.lon} onInput=${(x) => onChange({ ...v, lon: Number(x) })} /></${Field}>
-      <${Field} label="Latitude"><${Input} type="number" step="any" min="-90" max="90" value=${v.lat} onInput=${(x) => onChange({ ...v, lat: Number(x) })} /></${Field}>
+      <${Field} label="Longitude"><${NumberInput} step="any" min="-180" max="180" value=${v.lon} onInput=${(x) => onChange({ ...v, lon: x })} /></${Field}>
+      <${Field} label="Latitude"><${NumberInput} step="any" min="-90" max="90" value=${v.lat} onInput=${(x) => onChange({ ...v, lat: x })} /></${Field}>
     </div>
     ${(v.lat !== 0 || v.lon !== 0) && html`<${MapPreview} lat=${v.lat} lon=${v.lon} />`}
   </div>`;
@@ -315,7 +315,7 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
         input = html`<${Input} inputmode="decimal" class="mono" value=${value} invalid=${!!error} onInput=${(v) => onChange(v === "" ? "0" : v)} />`;
         break;
       }
-      input = html`<${Input} type="number" step=${field.onlyInt ? 1 : "any"} min=${field.min ?? undefined} max=${field.max ?? undefined} value=${value} invalid=${!!error} onInput=${(v) => onChange(v === "" ? 0 : Number(v))} />`;
+      input = html`<${NumberInput} step=${field.onlyInt ? 1 : "any"} min=${field.min ?? undefined} max=${field.max ?? undefined} value=${value} invalid=${!!error} onInput=${onChange} />`;
       break;
     case "email":
       input = html`<${Input} type="email" value=${value} invalid=${!!error} onInput=${onChange} />`;

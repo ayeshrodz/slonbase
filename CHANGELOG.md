@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Dashboard: number inputs store what is typed, and comma-separated inputs can be typed into
+  (#467).** Typing `19.99` or `-5` key by key could store `9919` or `5`; check values entered
+  that way, including map coordinates and field limits.
+
 ## [2.8.1] - 2026-12-21
 
 **A safer stop, no stray files, and metrics for background work.** Fixes for what could be lost when a server stops or a request is cut off, for two instances changing a collection at once, and for a few smaller problems, with metrics for the job queue and the backups.

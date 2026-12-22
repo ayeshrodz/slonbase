@@ -6,7 +6,7 @@ import { api, enc, BASE } from "../../lib/api.js";
 import { branding } from "../../lib/branding.js";
 import { app, upsertCollection } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
-import { Button, Field, Input, TextArea, Switch, Select, Segmented, Empty, toast } from "../../lib/ui.js";
+import { Button, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Empty, toast } from "../../lib/ui.js";
 import { Card } from "./shared.js";
 
 const TEMPLATES = [
@@ -240,7 +240,7 @@ export function Mail({ s }) {
       html`<div class="stack enter">
         <div class="grid-3" style="grid-template-columns:2fr 1fr 1fr">
           <${Field} label="Host" error=${s.errors["smtp.host"]}><${Input} value=${d.smtp.host} onInput=${(v) => s.set("smtp.host", v)} /></${Field}>
-          <${Field} label="Port" error=${s.errors["smtp.port"]}><${Input} type="number" value=${d.smtp.port} onInput=${(v) => s.set("smtp.port", Number(v))} /></${Field}>
+          <${Field} label="Port" error=${s.errors["smtp.port"]}><${NumberInput} value=${d.smtp.port} onInput=${(v) => s.set("smtp.port", v)} /></${Field}>
           <${Field} label="Encryption">
             <${Select} value=${d.smtp.tls ? "tls" : "starttls"} onChange=${(v) => s.set("smtp.tls", v === "tls")} options=${[{ value: "starttls", label: "STARTTLS" }, { value: "tls", label: "TLS" }]} />
           </${Field}>

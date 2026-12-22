@@ -1,19 +1,8 @@
 // The schema editor: fields as cards that can be reordered, configured and removed.
 import { html, useState, useRef, useEffect, useStore, cx } from "../lib/core.js";
 import { Icon, FIELD_TYPES, fieldMeta } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, TextArea, Switch, Modal, SheetHead, Menu, Callout, Select } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, TextArea, NumberInput, ListInput, Switch, Modal, SheetHead, Menu, Callout, Select } from "../lib/ui.js";
 import { app } from "../lib/state.js";
-
-function list(text) {
-  return text
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function num(v) {
-  return v === "" || v === null || v === undefined ? null : Number(v);
-}
 
 function defaults(type) {
   const base = { id: "", name: "", type, system: false, hidden: false, presentable: false, help: "" };
@@ -68,13 +57,13 @@ const GENERATABLE = ["text", "number", "bool", "date"];
 
 function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
   const n = (key, label, help, attrs = {}) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
-    <${Input} type="number" value=${field[key] ?? ""} onInput=${(v) => set({ [key]: attrs.nullable ? num(v) : Number(v || 0) })} ...${attrs} />
+    <${NumberInput} value=${field[key]} onInput=${(v) => set({ [key]: v })} ...${attrs} />
   </${Field}>`;
   const t = (key, label, help, attrs = {}) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
     <${Input} class=${attrs.mono ? "mono" : ""} value=${field[key] ?? ""} onInput=${(v) => set({ [key]: v })} placeholder=${attrs.placeholder} />
   </${Field}>`;
   const l = (key, label, help, placeholder) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
-    <${Input} value=${(field[key] || []).join(", ")} onInput=${(v) => set({ [key]: list(v) })} placeholder=${placeholder} />
+    <${ListInput} value=${field[key]} onChange=${(v) => set({ [key]: v })} placeholder=${placeholder} />
   </${Field}>`;
   switch (field.type) {
     case "text":
@@ -89,7 +78,7 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
       return html`<div class="grid-2">${n("maxSize", "Max size (bytes)", "0 for the default")}
         <div class="field"><span class="label">URLs</span><${Switch} checked=${field.convertURLs} onChange=${(v) => set({ convertURLs: v })} label="Convert to relative" /></div></div>`;
     case "number":
-      return html`<div class="stack"><div class="grid-3">${n("min", "Min", "", { nullable: true, step: "any" })}${n("max", "Max", "", { nullable: true, step: "any" })}
+      return html`<div class="stack"><div class="grid-3">${n("min", "Min", "", { empty: null, step: "any" })}${n("max", "Max", "", { empty: null, step: "any" })}
         <div class="field"><span class="label">Integers</span><${Switch} checked=${field.onlyInt} onChange=${(v) => set({ onlyInt: v })} label="Only integers" /></div></div>
       <div class="grid-3">
         <${Field} label="Storage" help="Fixed once the field is saved" error=${errs.storage}>

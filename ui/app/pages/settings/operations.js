@@ -2,7 +2,7 @@
 import { html, useState, useEffect, cx } from "../../lib/core.js";
 import { api, qs, enc, getFileToken, BASE } from "../../lib/api.js";
 import { Icon } from "../../lib/icons.js";
-import { Button, IconButton, Field, Input, Select, Switch, Skeleton, Empty, Segmented, toast, confirmDialog } from "../../lib/ui.js";
+import { Button, IconButton, Field, Input, NumberInput, Select, Switch, Skeleton, Empty, Segmented, toast, confirmDialog } from "../../lib/ui.js";
 import { bytes, formatDate, formatDateIn, relativeTime, timeZones, browserTimeZone } from "../../lib/format.js";
 import { Card } from "./shared.js";
 import { S3Fields, TestS3 } from "./storage.js";
@@ -284,7 +284,7 @@ export function Backups({ s }) {
         <${Field} label="Schedule" error=${s.errors["backups.cron"]} help=${`e.g. 0 3 * * * for every day at 03:00 ${d.schedule.timezone === "UTC" ? "UTC" : "(" + d.schedule.timezone + ")"} — empty turns it off`}>
           <${Input} class="mono" value=${d.backups.cron} onInput=${(v) => s.set("backups.cron", v)} placeholder="0 3 * * *" />
         </${Field}>
-        <${Field} label="Keep" help="How many automatic backups to keep: older ones are deleted (also when you lower this). Manual backups are never deleted."><${Input} type="number" min="1" value=${d.backups.cronMaxKeep} onInput=${(v) => s.set("backups.cronMaxKeep", Number(v))} /></${Field}>
+        <${Field} label="Keep" help="How many automatic backups to keep: older ones are deleted (also when you lower this). Manual backups are never deleted."><${NumberInput} min="1" value=${d.backups.cronMaxKeep} onInput=${(v) => s.set("backups.cronMaxKeep", v)} /></${Field}>
         <${TimeZoneField} s=${s} />
       </div>
       <div class="chips">

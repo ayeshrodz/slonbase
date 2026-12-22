@@ -19,6 +19,11 @@ page:
   closing only the top one, the page's scroll lock), a copy button whose clipboard refuses, the
   title that labels each dialog, and `useClickOutside` running the latest handler.
 
+Last, `flows.mjs` does what people do, with real key presses and, where it matters, a second
+change made through the API while a page is open: typing into number and list inputs, saving a
+page loaded before something else changed, and signing in as `_superusers` can be set up to (it
+stands in for the mail server to read the codes).
+
 ```sh
 cd ui/test && npm ci && npx playwright install chromium
 DATABASE_URL='postgres://...an empty database...' ./run.sh            # check
