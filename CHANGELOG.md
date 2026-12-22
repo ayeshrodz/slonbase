@@ -53,6 +53,10 @@ changes, listed in its **Upgrading** section.
   backup or a restore part-way: a restore could be left with the restored database and the old
   files, a backup unfinished, uploaded files with no record, and a committed write without its
   after-success hooks. Such work now runs to its end, and a stop waits for it (#470).
+- Realtime events are no longer lost without a sign when the database fails briefly or the
+  connection pool is busy: delivery tries again, and when events can't be delivered (or were
+  removed before they could be) the streams concerned are closed, so that clients reconnect and
+  load their data again (#523).
 
 ## [2.8.1] - 2026-12-21
 

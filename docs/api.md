@@ -934,6 +934,12 @@ or other programs writing to the tables. A trigger on each table writes the even
 change's transaction, so rolled-back changes are never announced. A session can skip events for
 a bulk load with `SET slonbase.realtime = off`.
 
+While a stream stays open, its client has not missed an event it subscribed to. When the database
+fails briefly or is busy, delivery waits and tries again for up to 30 seconds. After that, or when
+events are known to be lost (events are kept for five minutes), the server ends the streams
+concerned. A client that reconnects should load its data again, as after any lost connection:
+events are not sent again.
+
 ## Upsert
 
 `PUT /api/collections/{collection}/records` updates the record with the body's `id`, or creates

@@ -444,6 +444,14 @@ If the listener's connection drops, it reconnects with backoff, reloads collecti
 settings, and wakes the poller, whose snapshot still covers what happened meanwhile (within the
 five minutes events are kept). A test kills the listener's backend mid-stream to check this.
 
+**A stream that stays open has missed nothing.** A step of the delivery that fails because the
+database is unavailable (no connection, a lost one, a timeout) is tried again for up to 30
+seconds, holding up the events behind it; then the clients concerned are disconnected, all of
+them if the events couldn't be read. They are disconnected as well when events are gone before
+they were read: a row missing from a batch, or a poller that couldn't read for nearly the five
+minutes events are kept. A check that fails for another reason (a filter that can't be
+evaluated) is made for each subscriber alone and counts as "no" for that one.
+
 **Access checks.** Each subscriber is checked against:
 - the `listRule` (collection topics) or `viewRule` (record topics)
 - the topic's `filter`

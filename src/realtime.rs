@@ -51,6 +51,10 @@ const MAX_SUBSCRIPTIONS: usize = 1000;
 const MAX_TOPIC_LENGTH: usize = 2500;
 /// Conditions evaluated per access check query.
 const CHECK_CHUNK: usize = 50;
+/// How long a step of the delivery that fails for want of the database is tried again before
+/// the subscribers concerned are disconnected. Well below the time events are kept, as the
+/// events behind it wait meanwhile.
+const DELIVERY_RETRY_FOR: Duration = Duration::from_secs(30);
 /// The topic of OAuth2 redirects (the SDKs' popup sign-in flow).
 pub const OAUTH2_TOPIC: &str = "@oauth2";
 
@@ -291,6 +295,8 @@ pub struct Hub {
     announced: std::sync::atomic::AtomicBool,
     /// Held to keep events from being delivered (tests, see [`Hub::hold_delivery`]).
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
+    /// [`DELIVERY_RETRY_FOR`], in milliseconds (shortened by tests).
+    retry_for_ms: std::sync::atomic::AtomicU64,
     /// Held to keep subscriptions from being set once their snapshot is taken (tests, see
     /// [`Hub::hold_subscribing`]).
     subscribe_gate: Arc<tokio::sync::Mutex<()>>,
@@ -335,6 +341,7 @@ impl Default for Hub {
             others: Default::default(),
             announced: Default::default(),
             delivery_gate: Default::default(),
+            retry_for_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_FOR.as_millis() as u64),
             subscribe_gate: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
@@ -512,6 +519,24 @@ impl Hub {
             .acquire()
             .await
             .expect("the delivery semaphore is never closed")
+    }
+
+    /// Shortens [`DELIVERY_RETRY_FOR`]. Public for the integration tests.
+    #[doc(hidden)]
+    pub fn set_delivery_retry(&self, retry_for: Duration) {
+        self.retry_for_ms.store(
+            retry_for.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Disconnects every client because events they subscribed to may be lost: they reconnect
+    /// and load their data again.
+    fn disconnect_after_loss(&self, why: &str) {
+        if self.client_count() > 0 {
+            tracing::warn!("{why}: disconnecting the realtime clients, so that they reload");
+            self.disconnect_all();
+        }
     }
 
     /// Disconnects every client (their streams end).
@@ -1318,6 +1343,72 @@ struct Target {
     account_read: bool,
 }
 
+/// No connection could be had from the pool.
+#[derive(Debug)]
+struct NoConnection(anyhow::Error);
+
+impl std::fmt::Display for NoConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NoConnection {}
+
+/// A connection for a step of the delivery.
+async fn delivery_connection(core: &Core) -> anyhow::Result<deadpool_postgres::Object> {
+    core.db()
+        .get()
+        .await
+        .map_err(|e| anyhow::Error::new(NoConnection(db::describe_pool_error(e))))
+}
+
+/// Whether a step failed for want of the database (so that it may work later), rather than for
+/// what it asked (a rule that can't be evaluated, which fails the same way every time).
+fn unavailable(err: &anyhow::Error) -> bool {
+    if err.is::<NoConnection>() {
+        return true;
+    }
+    let Some(err) = err.downcast_ref::<tokio_postgres::Error>() else {
+        return false;
+    };
+    match err.code() {
+        // connection lost, a conflict, out of resources, locked, stopped or canceled, internal
+        Some(code) => ["08", "25", "40", "53", "55", "57", "58", "XX"]
+            .iter()
+            .any(|class| code.code().starts_with(class)),
+        None => {
+            err.is_closed()
+                || std::error::Error::source(err).is_some_and(|s| s.is::<std::io::Error>())
+        }
+    }
+}
+
+/// Runs a step of the delivery, again for a while when the database is unavailable.
+async fn retried<T, F, Fut>(core: &Core, what: &str, mut step: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let retry_for = Duration::from_millis(
+        core.realtime
+            .retry_for_ms
+            .load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let deadline = tokio::time::Instant::now() + retry_for;
+    let mut wait = Duration::from_millis(100);
+    loop {
+        match step().await {
+            Err(err) if unavailable(&err) && tokio::time::Instant::now() + wait < deadline => {
+                tracing::debug!(error = %format!("{err:#}"), "{what} failed, trying again");
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(2));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 /// A published message for the subscribers of its topic who may receive it.
 async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<(Target, Message)> {
     use futures_util::FutureExt;
@@ -1361,12 +1452,18 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                         Some((topic, matched)) => match &topic.rule {
                             None => false,
                             Some(rule) if rule.trim().is_empty() => true,
-                            Some(rule) => may_receive(core, rule, name, matched, &target)
-                                .await
-                                .unwrap_or_else(|err| {
-                                    tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
-                                    false
-                                }),
+                            Some(rule) => retried(core, "a topic rule check", || {
+                                may_receive(core, rule, name, matched, &target)
+                            })
+                            .await
+                            .unwrap_or_else(|err| {
+                                tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
+                                // (not "no": the subscriber may have missed the message)
+                                if unavailable(&err) {
+                                    core.realtime.remove(&target.client_id);
+                                }
+                                false
+                            }),
                         },
                         None => false,
                     };
@@ -1413,7 +1510,7 @@ async fn may_receive(
     let condition = crate::topics::condition(rule, &request, &mut params)
         .map_err(|e| anyhow::anyhow!("invalid stored topic rule: {e}"))?;
     let _slot = core.realtime.delivery_slot().await;
-    let client = core.db().get().await.map_err(db::describe_pool_error)?;
+    let client = delivery_connection(core).await?;
     let row = client
         .query_text_opt(&format!("SELECT 1 WHERE {condition}"), &params)
         .await?;
@@ -1476,26 +1573,60 @@ async fn prepare(
     let mut checks = Vec::new();
     for chunk in targets.chunks(CHECK_CHUNK) {
         checks.push(
-            async move { (chunk, check_access(core, collection, checked, chunk).await) }.boxed(),
+            async move { (chunk, check_chunk(core, collection, checked, chunk).await) }.boxed(),
         );
     }
     let checks = run_several(checks).await;
     let mut allowed = Vec::new();
-    for (chunk, checked) in checks {
-        match checked {
-            Ok(results) => {
-                for (target, access) in chunk.iter().zip(results) {
-                    if let Some(email_visible) = access {
-                        allowed.push((target.clone(), email_visible));
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::error!(error = %format!("{err:#}"), "realtime access check failed")
+    for (chunk, results) in checks {
+        for (target, access) in chunk.iter().zip(results) {
+            if let Some(email_visible) = access {
+                allowed.push((target.clone(), email_visible));
             }
         }
     }
     render_all(core, &c, action, &record, allowed).await
+}
+
+/// [`check_access`] for a chunk of an event's subscribers. Those it can't be told of for want
+/// of the database are disconnected. A check that fails otherwise is made for each subscriber
+/// alone, so that one whose filter can't be evaluated doesn't take the event from the others.
+async fn check_chunk(
+    core: &Core,
+    c: &Collection,
+    record: &Values,
+    targets: &[Target],
+) -> Vec<Option<bool>> {
+    let check = async |targets: &[Target]| {
+        retried(core, "a realtime access check", || {
+            check_access(core, c, record, targets)
+        })
+        .await
+    };
+    let err = match check(targets).await {
+        Ok(results) => return results,
+        Err(err) => err,
+    };
+    tracing::error!(error = %format!("{err:#}"), "realtime access check failed");
+    let mut results = Vec::with_capacity(targets.len());
+    let mut lost = unavailable(&err);
+    for target in targets {
+        let alone = match lost {
+            true => None,
+            false => match check(std::slice::from_ref(target)).await {
+                Ok(results) => results.first().copied().flatten(),
+                Err(err) => {
+                    lost = unavailable(&err);
+                    None
+                }
+            },
+        };
+        if lost {
+            core.realtime.remove(&target.client_id);
+        }
+        results.push(alone);
+    }
+    results
 }
 
 /// The accounts of one collection that an event's subscribers are signed in with, and what was
@@ -1729,7 +1860,7 @@ async fn check_access(
         columns.join(", ")
     );
     let _slot = core.realtime.delivery_slot().await;
-    let client = core.db().get().await.map_err(db::describe_pool_error)?;
+    let client = delivery_connection(core).await?;
     let row = client.query_text_one(&sql, &params).await?;
 
     Ok((0..targets.len())
@@ -2059,6 +2190,8 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
             let _open = gate.lock().await;
             if let Err(err) = deliver_events(&core, &ids).await {
                 tracing::error!(error = %format!("{err:#}"), "failed to deliver events");
+                core.realtime
+                    .disconnect_after_loss("events couldn't be read");
             }
         }
     });
@@ -2067,15 +2200,23 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
 
 async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
     use futures_util::StreamExt;
-    let client = core.db().get().await.map_err(db::describe_pool_error)?;
-    let rows = client
-        .query(
-            "SELECT collection_id, action, record, xid::text FROM _slonbase.events
-             WHERE id = ANY($1) ORDER BY id",
-            &[&ids],
-        )
-        .await?;
-    drop(client);
+    let rows = retried(core, "reading events", || async {
+        let client = delivery_connection(core).await?;
+        Ok(client
+            .query(
+                "SELECT collection_id, action, record, xid::text FROM _slonbase.events
+                 WHERE id = ANY($1) ORDER BY id",
+                &[&ids],
+            )
+            .await?)
+    })
+    .await?;
+    // (pruned while they waited: what they said is gone)
+    if rows.len() < ids.len() {
+        core.realtime
+            .disconnect_after_loss("events were removed before they could be delivered");
+        return Ok(());
+    }
     crate::metrics::METRICS
         .realtime_events
         .fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -2110,6 +2251,10 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
 /// announced: by this instance's own commits, the other instances' notices and the triggers of
 /// other programs' connections; the timer covers a notice that was lost).
 const POLL_EVERY: Duration = Duration::from_millis(500);
+/// The longest the poller may go without reading before events may have been removed unread
+/// (a little short of how long they are kept).
+const READ_GAP_MAX: Duration =
+    Duration::from_secs(crate::scheduler::EVENT_RETENTION_SECS as u64 - 30);
 /// And how often at most while nothing comes: the interval doubles up to this.
 const POLL_IDLE: Duration = Duration::from_secs(5);
 /// Writes announced to the other instances at most this often (one notice for all of them).
@@ -2152,6 +2297,7 @@ async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i
 fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
     tokio::spawn(async move {
         let mut since: Option<String> = None;
+        let mut read_at = tokio::time::Instant::now();
         let mut every = POLL_EVERY;
         loop {
             let Some(core) = core.upgrade() else { return };
@@ -2165,6 +2311,13 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
             };
             match result {
                 Ok((next, ids, collections)) => {
+                    // (after longer than events are kept, some are gone unread: nothing says
+                    // which, so every stream ends)
+                    if since.is_some() && read_at.elapsed() >= READ_GAP_MAX {
+                        core.realtime
+                            .disconnect_after_loss("new events couldn't be read in time");
+                    }
+                    read_at = tokio::time::Instant::now();
                     since = Some(next);
                     if ids.is_empty() {
                         every = (every * 2).min(POLL_IDLE);

@@ -3143,3 +3143,157 @@ async fn enrich_hooks_of_expanded_records_can_take_a_connection() {
     drop((stream, app));
     tdb.drop_db().await;
 }
+
+impl Stream {
+    /// Whether the server ends the stream within `timeout` (events read meanwhile are dropped).
+    async fn ends(&mut self, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, async {
+            while let Some(Ok(_)) = self.body.frame().await {}
+        })
+        .await
+        .is_ok()
+    }
+}
+
+/// An app whose statements time out after a second, with a `posts` collection that a member
+/// reads by a rule over `members`, a stream subscribed to it, and a connection of the test's
+/// own to lock tables with.
+async fn delivery_setup() -> Option<(
+    TestDb,
+    Arc<App>,
+    String,
+    Stream,
+    tokio_postgres::Client,
+    tempfile::TempDir,
+)> {
+    let tdb = TestDb::create().await?;
+    let (app, admin, dir) = ready_app_with_file(
+        &tdb,
+        "[database]\nstatement_timeout = 1\nmax_connections = 6\n",
+    )
+    .await;
+    for (name, rule) in [
+        ("members", ""),
+        ("posts", "@collection.members.name ?= 'ann'"),
+    ] {
+        let body = json!({ "name": name, "listRule": rule, "viewRule": rule,
+            "fields": [{ "name": "name", "type": "text" }] });
+        as_admin(&app, &admin, "POST", "/api/collections", Some(body)).await;
+    }
+    let body = json!({ "name": "ann" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/members/records",
+        Some(body),
+    )
+    .await;
+    let stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    Some((tdb, app, admin, stream, client, dir))
+}
+
+async fn post_named(app: &Arc<App>, admin: &str, name: &str) {
+    let body = json!({ "name": name });
+    as_admin(
+        app,
+        admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(body),
+    )
+    .await;
+}
+
+/// Creates a post and has its delivery start while `table` is locked for `locked_for`.
+async fn post_delivered_while_locked(
+    app: &Arc<App>,
+    admin: &str,
+    locks: &tokio_postgres::Client,
+    table: &str,
+    name: &str,
+    locked_for: Duration,
+) {
+    let held = app.core().unwrap().realtime.hold_delivery().await;
+    post_named(app, admin, name).await;
+    // (the poller has read it, and it waits for the delivery)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    locks
+        .batch_execute(&format!("BEGIN; LOCK TABLE {table}"))
+        .await
+        .unwrap();
+    drop(held);
+    tokio::time::sleep(locked_for).await;
+    locks.batch_execute("COMMIT").await.unwrap();
+}
+
+#[tokio::test]
+async fn events_survive_a_delivery_that_fails_for_a_while() {
+    let Some((tdb, app, admin, mut stream, locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    let longer = Duration::from_millis(2500);
+    // the events can't be read, then the subscriber can't be checked
+    for (name, table) in [("read", "_slonbase.events"), ("check", "slonbase.members")] {
+        post_delivered_while_locked(&app, &admin, &locks, table, name, longer).await;
+        let (_, data) = stream.next(Duration::from_secs(10)).await.expect(name);
+        assert_eq!(data["record"]["name"], name);
+    }
+
+    // every connection is taken
+    let held = app.core().unwrap().realtime.hold_delivery().await;
+    post_named(&app, &admin, "busy").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let core = app.core().unwrap();
+    let mut taken = Vec::new();
+    while let Ok(Ok(connection)) =
+        tokio::time::timeout(Duration::from_millis(500), core.db().get()).await
+    {
+        taken.push(connection);
+    }
+    drop(held);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    drop(taken);
+    let (_, data) = stream.next(Duration::from_secs(10)).await.expect("busy");
+    assert_eq!(data["record"]["name"], "busy");
+
+    drop(app);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_stream_that_would_miss_an_event_is_ended() {
+    let Some((tdb, app, admin, mut stream, locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    app.core()
+        .unwrap()
+        .realtime
+        .set_delivery_retry(Duration::from_secs(1));
+    let longer = Duration::from_millis(3000);
+    for table in ["_slonbase.events", "slonbase.members"] {
+        post_delivered_while_locked(&app, &admin, &locks, table, "lost", longer).await;
+        assert!(stream.ends(Duration::from_secs(10)).await, "{table}");
+        stream = Stream::open(&app).await;
+        subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+    }
+
+    // removed before it was delivered
+    let held = app.core().unwrap().realtime.hold_delivery().await;
+    post_named(&app, &admin, "pruned").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    locks
+        .batch_execute("DELETE FROM _slonbase.events")
+        .await
+        .unwrap();
+    drop(held);
+    assert!(stream.ends(Duration::from_secs(10)).await);
+
+    drop(app);
+    tdb.drop_db().await;
+}
