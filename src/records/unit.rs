@@ -14,6 +14,28 @@ use crate::records::api::password_turn;
 use crate::records::files::HeldFiles;
 use crate::records::txtask::commit_error;
 
+/// What the database calls of a write's model hooks did in its transaction (see [`lend`]).
+pub(crate) type HookWrites = Arc<std::sync::Mutex<Ledger>>;
+
+/// Takes what [`lend`] left in `writes`.
+pub(crate) fn take_writes(writes: &HookWrites) -> Ledger {
+    std::mem::take(&mut *writes.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(feature = "js")]
+pub(crate) use crate::js::lend;
+
+/// Without the JavaScript engine there are no database calls to run in the transaction.
+#[cfg(not(feature = "js"))]
+pub(crate) async fn lend<F: std::future::Future>(
+    _core: &Arc<Core>,
+    _tx: &Transaction<'_>,
+    _writes: &HookWrites,
+    work: F,
+) -> F::Output {
+    work.await
+}
+
 /// A connection from the pool.
 pub(crate) async fn pooled(core: &Core) -> Result<Client, ApiError> {
     core.db().get().await.map_err(ApiError::from)
@@ -162,7 +184,12 @@ impl<'c> RecordWrite<'c> {
             if let Some(staged) = self.staged.take() {
                 self.ledger.stage(staged.hand_over());
             }
-            let value = body(&tx, &mut self.ledger, &&()).await?;
+            let writes = HookWrites::default();
+            let work = body(&tx, &mut self.ledger, &&());
+            let value = lend(self.core, &tx, &writes, work).await;
+            // (whatever the outcome: a rollback removes the files they stored)
+            self.ledger.append(take_writes(&writes));
+            let value = value?;
             tx.commit().await.map_err(|e| {
                 let (err, lost) = commit_error(e);
                 unknown = lost;

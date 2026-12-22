@@ -978,6 +978,10 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   wouldn't. Update and delete read the record for the hook without `FOR UPDATE` and take the row
   lock afterwards: a handler that writes the record through another connection doesn't wait on
   its own transaction (that read is a moment older than the locked one).
+- The database calls of a JavaScript model hook run in the write's transaction. The write lends
+  it (`js::lend`): a `TxHandle` over the borrowed transaction, whose jobs are served while the
+  write is awaited, and which the handlers find as they find a `runInTransaction`'s. What the
+  calls stored or changed is added to the write's ledger once it ends, whatever the outcome.
 - `on_record_validate` runs in the write functions once the record's own validation passed, on
   the final values (no secrets); its changes are ignored, an error rejects the write.
 - Execute hooks (`on_record_create_execute`, ...) wrap the statement that writes the record

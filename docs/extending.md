@@ -163,8 +163,11 @@ $app.db().newQuery("DELETE FROM {{posts}} WHERE [[status]] = {:s}").bind({ s: "s
 
 ### Transactions
 
-Every `$app.save()` and `$app.delete()` in a handler commits on its own. To make several writes
-apply together, run them in `$app.runInTransaction`:
+Model hooks (`onRecordCreate`, `onRecordValidate`, `onRecordCreateExecute` and the like) belong
+to the write that runs them: what they do through `$app` happens in the write's transaction. They
+see its uncommitted rows, and what they write is committed with it, or undone when the write (or
+the batch it is part of) fails. Elsewhere, every `$app.save()` and `$app.delete()` in a handler
+commits on its own. To make several writes apply together, run them in `$app.runInTransaction`:
 
 ```js
 $app.runInTransaction((txApp) => {
@@ -284,7 +287,12 @@ functions.
   When all of them are busy, extra runtimes start, and they stop again when idle. Handlers can
   nest: a `routerUse` handler waits while the route runs, and the route may run a model hook.
 - **Model hooks** run before the record is written, inside its transaction. Changes to
-  `e.record` are written, and throwing cancels the write. The record is written once the
+  `e.record` are written, and throwing cancels the write. Their `$app` calls (finds, saves,
+  deletes, `$app.db()`) run in the same transaction and use no other database connection; a
+  statement of theirs is bounded by `database.statement_timeout`, not by
+  `hooks.db_wait_seconds`. This holds for JavaScript hooks: the record service calls a Rust
+  model hook makes (`core.save_record` and the others) still run on connections of their own,
+  outside the write. The record is written once the
   handlers return, so code after `e.next()` still sees it unsaved; use
   `onRecordAfter*Success` for work after the write. Don't write the same record through `$app`
   from its own model hook; change `e.record` instead. Records deleted by a cascade run

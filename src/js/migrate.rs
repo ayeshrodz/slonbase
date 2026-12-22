@@ -27,6 +27,7 @@ use crate::error::ApiError;
 use crate::ledger::Ledger;
 use crate::records::service;
 use crate::records::txtask::{BoxFuture, TxHandle};
+use crate::records::unit::HookWrites;
 use crate::settings::Settings;
 
 /// Advisory lock key for applying migrations ("slonmigr" in ASCII).
@@ -211,6 +212,31 @@ pub(super) fn in_call() -> Option<TxContext> {
     IN_CALL.try_with(Clone::clone).ok()
 }
 
+/// Runs `work`, a write in `tx`, so that the database calls of the handlers it starts (its
+/// model hooks) run in that transaction. What those calls did is left in `writes`, for the
+/// write's owner to act on once the transaction has ended.
+pub(crate) async fn lend<F: std::future::Future>(
+    core: &Arc<Core>,
+    tx: &Transaction<'_>,
+    writes: &HookWrites,
+    work: F,
+) -> F::Output {
+    let (handle, lent) = TxHandle::lent();
+    let ctx = TxContext {
+        kept: writes.clone(),
+        // (what a call did is handed to `writes` as soon as it is done)
+        nested: true,
+        ..TxContext::new(
+            core,
+            handle,
+            core.registry_generation(),
+            core.registry(),
+            None,
+        )
+    };
+    lent.serve(tx, IN_CALL.scope(ctx, work)).await
+}
+
 /// Makes the transaction of a call the one the database calls of this thread run in (a
 /// handler that the call started), or none.
 pub(super) fn set_current(ctx: Option<TxContext>) {
@@ -370,70 +396,78 @@ impl TxContext {
             nested: true,
             ..self.clone()
         };
+        // (the handlers this call starts are one level below the one that made it, though the
+        // call runs on the transaction's task)
+        let depth = crate::nest::current();
         let call = self.tx.run(move |tx, effects| {
-            Box::pin(IN_CALL.scope(for_handlers, async move {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                // (a name of its own: a nested call that failed must not leave its savepoint
-                // for the rollback of the call that ran it to find)
-                let savepoint = format!(
-                    "slonbase_call_{}",
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                );
-                let mut own = KeepOnDrop {
-                    effects,
-                    kept: kept.clone(),
-                    nested,
-                    done: false,
-                };
-                let (mark, kept_mark) = (own.effects.mark(), kept_files(&kept).mark());
-                let staged = state.lock().expect("state lock").mark();
-                // (no transaction in progress: something ended it, and what it did is not known)
-                let lost = |e: &tokio_postgres::Error| {
-                    if e.code() == Some(&tokio_postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
-                    {
-                        state.lock().expect("state lock").commit_unknown = true;
-                    }
-                };
-                tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
-                    .await
-                    .inspect_err(lost)
-                    .map_err(db_error)?;
-                // (`f` records what it did, collections and settings included, before the
-                // savepoint is released: if the release or the rollback to it fails, the call
-                // fails and what it recorded is kept, but the transaction can't commit then (the
-                // connection is gone or the transaction ended), so it is applied only as a
-                // transaction that failed, which acts on none of it, or as one whose commit isn't
-                // known, which reads the collections and settings again from the database)
-                let result = f(tx, &mut *own.effects).await;
-                let end = if result.is_ok() {
-                    format!("RELEASE SAVEPOINT {savepoint}")
-                } else {
-                    format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
-                };
-                tx.batch_execute(&end)
-                    .await
-                    .inspect_err(lost)
-                    .map_err(db_error)?;
-                if result.is_err() {
-                    // (what the handlers of the call kept was rolled back with it: forgotten
-                    // under the lock, its files removed once it is let go)
-                    let mut doomed = Doomed {
-                        files: kept_files(&kept).rewind_forgetting_files(&kept_mark),
+            Box::pin(crate::nest::scope(
+                depth,
+                IN_CALL.scope(for_handlers, async move {
+                    static NEXT: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    // (a name of its own: a nested call that failed must not leave its savepoint
+                    // for the rollback of the call that ran it to find)
+                    let savepoint = format!(
+                        "slonbase_call_{}",
+                        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    );
+                    let mut own = KeepOnDrop {
+                        effects,
                         kept: kept.clone(),
+                        nested,
+                        done: false,
                     };
-                    crate::records::files::discard_from(&core.storage(), &mut doomed.files, 0)
-                        .await;
-                    own.effects.rewind(&core, &mark).await;
-                    state.lock().expect("state lock").rewind(staged);
-                } else if nested {
-                    // (this call's own effects wait for the call that started the handler)
-                    kept_files(&kept).append(std::mem::take(own.effects));
-                } else {
-                    own.effects.append(std::mem::take(&mut *kept_files(&kept)));
-                }
-                own.done = true;
-                result
-            }))
+                    let (mark, kept_mark) = (own.effects.mark(), kept_files(&kept).mark());
+                    let staged = state.lock().expect("state lock").mark();
+                    // (no transaction in progress: something ended it, and what it did is not known)
+                    let lost = |e: &tokio_postgres::Error| {
+                        if e.code()
+                            == Some(&tokio_postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
+                        {
+                            state.lock().expect("state lock").commit_unknown = true;
+                        }
+                    };
+                    tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
+                        .await
+                        .inspect_err(lost)
+                        .map_err(db_error)?;
+                    // (`f` records what it did, collections and settings included, before the
+                    // savepoint is released: if the release or the rollback to it fails, the call
+                    // fails and what it recorded is kept, but the transaction can't commit then (the
+                    // connection is gone or the transaction ended), so it is applied only as a
+                    // transaction that failed, which acts on none of it, or as one whose commit isn't
+                    // known, which reads the collections and settings again from the database)
+                    let result = f(tx, &mut *own.effects).await;
+                    let end = if result.is_ok() {
+                        format!("RELEASE SAVEPOINT {savepoint}")
+                    } else {
+                        format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
+                    };
+                    tx.batch_execute(&end)
+                        .await
+                        .inspect_err(lost)
+                        .map_err(db_error)?;
+                    if result.is_err() {
+                        // (what the handlers of the call kept was rolled back with it: forgotten
+                        // under the lock, its files removed once it is let go)
+                        let mut doomed = Doomed {
+                            files: kept_files(&kept).rewind_forgetting_files(&kept_mark),
+                            kept: kept.clone(),
+                        };
+                        crate::records::files::discard_from(&core.storage(), &mut doomed.files, 0)
+                            .await;
+                        own.effects.rewind(&core, &mark).await;
+                        state.lock().expect("state lock").rewind(staged);
+                    } else if nested {
+                        // (this call's own effects wait for the call that started the handler)
+                        kept_files(&kept).append(std::mem::take(own.effects));
+                    } else {
+                        own.effects.append(std::mem::take(&mut *kept_files(&kept)));
+                    }
+                    own.done = true;
+                    result
+                }),
+            ))
         });
         match self.db_wait {
             None => handle.block_on(call),

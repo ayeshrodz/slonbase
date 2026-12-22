@@ -43,6 +43,12 @@ changes, listed in its **Upgrading** section.
   400 `validation_invalid_file`, as in PocketBase. Before, the request succeeded and removed the
   files that weren't named. Clients and hooks that relied on unknown names being ignored now get
   an error. The order of the names sent for a multiple file field is now kept (#465).
+- The `$app` calls of JavaScript model hooks run in the transaction of the write they belong to,
+  for single writes, batches and cascaded deletes, and no longer take a second connection (which
+  could exhaust the pool, or make a cascade wait for itself). Upgrading: what such a hook writes
+  is now undone when the write or its batch fails (an audit row saved in `onRecordCreate` before
+  the hook throws is not kept), and its after-success hooks run once the write has committed.
+  `hooks.db_wait_seconds` doesn't apply to these calls; `database.statement_timeout` does (#464).
 
 ## [2.8.1] - 2026-12-21
 
