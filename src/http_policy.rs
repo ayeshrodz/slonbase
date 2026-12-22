@@ -341,7 +341,11 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
             Body::new(http_body_util::Limited::new(body, limit as usize)),
         );
     }
-    let _turn = core.heavy_writes.acquire().await.ok();
+    let turn = core.heavy_writes.clone().acquire_owned().await.ok();
+    let turn = turn.map(crate::detach::HeavyTurn::new);
+    if let Some(turn) = &turn {
+        request.extensions_mut().insert(turn.clone());
+    }
     next.run(request).await
 }
 

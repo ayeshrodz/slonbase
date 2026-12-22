@@ -70,6 +70,8 @@ fn project_api(app: &App) -> Router<Arc<App>> {
 }
 
 fn app_router(app: Arc<App>) -> Router {
+    // for the writes that must finish even when their client leaves (see `crate::detach`)
+    let finish = || axum::middleware::from_fn_with_state(app.clone(), crate::detach::layer);
     Router::new()
         // relative, so it works under a project's /p/{name}/ too
         .route("/", get(|| async { Redirect::temporary("./_/") }))
@@ -189,12 +191,14 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/import",
-            axum::routing::put(collections::api::import),
+            axum::routing::put(collections::api::import).layer(finish()),
         )
         .route(
             "/api/collections/{collection}/import",
             // (read as it arrives, however large: superusers only)
-            post(records::bulk::handler).layer(DefaultBodyLimit::disable()),
+            post(records::bulk::handler)
+                .layer(DefaultBodyLimit::disable())
+                .layer(finish()),
         )
         .route(
             "/api/collections/{collection}/refresh",
@@ -202,7 +206,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/truncate",
-            axum::routing::delete(records::api::truncate),
+            axum::routing::delete(records::api::truncate).layer(finish()),
         )
         .route(
             "/api/realtime",
@@ -214,7 +218,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/auth-with-otp",
-            post(records::otp::auth_with_otp),
+            post(records::otp::auth_with_otp).layer(finish()),
         )
         .route(
             "/api/collections/{collection}/request-otp",
@@ -222,7 +226,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/auth-with-oauth2",
-            post(oauth2_api::auth_with_oauth2),
+            post(oauth2_api::auth_with_oauth2).layer(finish()),
         )
         .route(
             "/api/oauth2-redirect",
@@ -234,7 +238,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/records/{id}/external-auths/{provider}",
-            axum::routing::delete(oauth2_api::unlink_external_auth),
+            axum::routing::delete(oauth2_api::unlink_external_auth).layer(finish()),
         )
         .route(
             "/api/collections/{collection}/records/{id}/revoke-tokens",
@@ -254,7 +258,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/confirm-verification",
-            post(auth_api::confirm_verification),
+            post(auth_api::confirm_verification).layer(finish()),
         )
         .route(
             "/api/collections/{collection}/request-password-reset",
@@ -262,7 +266,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/confirm-password-reset",
-            post(auth_api::confirm_password_reset),
+            post(auth_api::confirm_password_reset).layer(finish()),
         )
         .route(
             "/api/collections/{collection}/request-email-change",
@@ -270,7 +274,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/confirm-email-change",
-            post(auth_api::confirm_email_change),
+            post(auth_api::confirm_email_change).layer(finish()),
         )
         .route(
             "/api/collections/{collection}/impersonate/{id}",
@@ -278,20 +282,24 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections",
-            get(collections::api::list).post(collections::api::create),
+            get(collections::api::list)
+                .post(collections::api::create)
+                .layer(finish()),
         )
         .route(
             "/api/collections/{collection}",
             get(collections::api::view)
                 .patch(collections::api::update)
-                .delete(collections::api::delete),
+                .delete(collections::api::delete)
+                .layer(finish()),
         )
         .route(
             "/api/collections/{collection}/records",
             get(records::api::list)
                 .post(records::api::create)
                 .put(records::upsert::upsert)
-                .layer(upload_limit()),
+                .layer(upload_limit())
+                .layer(finish()),
         )
         .route(
             "/api/collections/{collection}/records/{id}/history",
@@ -306,11 +314,14 @@ fn app_router(app: Arc<App>) -> Router {
             get(records::api::view)
                 .patch(records::api::update)
                 .delete(records::api::delete)
-                .layer(upload_limit()),
+                .layer(upload_limit())
+                .layer(finish()),
         )
         .route(
             "/api/batch",
-            post(records::batch::batch).layer(upload_limit()),
+            post(records::batch::batch)
+                .layer(upload_limit())
+                .layer(finish()),
         )
         .route("/api/files/token", post(records::files::token))
         .route(
@@ -319,7 +330,9 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/backups",
-            get(crate::backups::list).post(crate::backups::create_handler),
+            get(crate::backups::list)
+                .post(crate::backups::create_handler)
+                .layer(finish()),
         )
         .route(
             "/api/backups/upload",
@@ -332,7 +345,9 @@ fn app_router(app: Arc<App>) -> Router {
         .route(
             "/api/backups/{key}/restore",
             // at most an identity file (about 3 KiB)
-            post(crate::backups::restore_handler).layer(DefaultBodyLimit::max(64 * 1024)),
+            post(crate::backups::restore_handler)
+                .layer(DefaultBodyLimit::max(64 * 1024))
+                .layer(finish()),
         )
         .route("/api/logs", get(logs::list).delete(logs::truncate))
         .route("/api/logs/stats", get(logs::stats))

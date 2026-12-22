@@ -586,6 +586,11 @@ between text formats, so a text file named `x.png` is rejected by an `image/png`
   the commit.
 - Deleting a collection deletes its files.
 
+**A client that leaves** doesn't stop a write. The server drops a request when its connection
+closes, so the routes that write records or collections, sign in with OAuth2, confirm an account
+change, or make or restore a backup run in a task of their own, which the request only waits for
+(`detach.rs`). A heavy write keeps its turn until that task ends, and a stop waits for it.
+
 **Serving** (`/api/files/...`):
 - Images, video, audio and PDF are served inline. Everything else is an attachment (as in
   PocketBase).

@@ -49,6 +49,10 @@ changes, listed in its **Upgrading** section.
   is now undone when the write or its batch fails (an audit row saved in `onRecordCreate` before
   the hook throws is not kept), and its after-success hooks run once the write has committed.
   `hooks.db_wait_seconds` doesn't apply to these calls; `database.statement_timeout` does (#464).
+- A client that disconnects (a closed tab, a proxy's time limit) no longer stops a write, a
+  backup or a restore part-way: a restore could be left with the restored database and the old
+  files, a backup unfinished, uploaded files with no record, and a committed write without its
+  after-success hooks. Such work now runs to its end, and a stop waits for it (#470).
 
 ## [2.8.1] - 2026-12-21
 

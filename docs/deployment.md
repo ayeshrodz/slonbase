@@ -93,7 +93,8 @@ Any `SLONBASE_*` variable from [configuration](configuration.md) can go in
 (`sudo systemctl edit slonbase`) rather than editing the unit, which upgrades replace.
 
 On a stop or restart, slonbase finishes requests in flight for up to 5 seconds, then waits up to
-30 seconds for running jobs and for a backup or restore to finish, and takes no new job meanwhile.
+30 seconds for running jobs, for a backup or restore, and for writes whose client has left to
+finish, and takes no new job meanwhile.
 A second `SIGINT` or `SIGTERM` ends the wait. Realtime clients are disconnected; the SDKs
 reconnect and resubscribe on their own. Give the service at least 35 seconds before it is killed
 (systemd's `TimeoutStopSec` is 90 seconds by default).

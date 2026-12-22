@@ -31,7 +31,9 @@ pub struct Core {
     /// How many heavy writes (`/api/batch`, uploads, upserts) may run at once: the pool's size
     /// less one.
     /// The others wait here rather than for a connection (see `http_policy`).
-    pub(crate) heavy_writes: tokio::sync::Semaphore,
+    pub(crate) heavy_writes: Arc<tokio::sync::Semaphore>,
+    /// The requests whose work runs on even when their client leaves (see [`crate::detach`]).
+    pub(crate) detached: crate::detach::Running,
     /// How many writes that set a password may hold a connection at once: half of the API pool.
     /// Hashing is slow on purpose and waits for a free CPU, so a burst of sign-ups would
     /// otherwise take every connection; the others wait here (see
@@ -301,8 +303,9 @@ impl Core {
         tracing::info!(storage = %storage.describe(), "file storage");
         // heavy writes (batches, uploads, upserts) hold a connection for a long time: they may use
         // all but one, so everything else (the dashboard, health checks) always finds one free
-        let heavy_writes =
-            tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
+        let heavy_writes = Arc::new(tokio::sync::Semaphore::new(
+            pool.status().max_size.saturating_sub(1).max(1),
+        ));
         let password_writes = tokio::sync::Semaphore::new((pool.status().max_size / 2).max(1));
         let hook_transaction_slots = pool.status().max_size / 2;
         let mut handlers = crate::queue::Handlers::default();
@@ -318,6 +321,7 @@ impl Core {
             queue: crate::queue::Queue::new(handlers),
             maintenance_ticks: Default::default(),
             heavy_writes,
+            detached: Default::default(),
             password_writes,
             hook_transactions: Arc::new(tokio::sync::Semaphore::new(hook_transaction_slots)),
             hook_transaction_slots,
