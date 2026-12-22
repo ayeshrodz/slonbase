@@ -1,4 +1,5 @@
-// Superuser sign-in (password, then OTP when MFA is on) and password reset.
+// Superuser sign-in (a password, a one-time password or OAuth2, as `_superusers` allows, with a
+// second of them when MFA is on) and password reset.
 import { html, useState, useRef, useEffect, navigate, useStore, cx } from "../lib/core.js";
 import { api, session, ApiError, PROJECT, BASE } from "../lib/api.js";
 import { Logo, Icon } from "../lib/icons.js";
@@ -84,7 +85,7 @@ export function AuthFrame({ children, title, subtitle, primary = false, preview 
 // Signing in with an OAuth2 provider, as the PocketBase SDK does: the provider in a popup,
 // which redirects to /api/oauth2-redirect; the server hands the code over realtime ("@oauth2",
 // to this page's connection, named in `state`), and the code is traded for a session.
-function oauth2SignIn(provider) {
+function oauth2SignIn(provider, mfaId) {
   return new Promise((resolve, reject) => {
     const redirectURL = location.origin + BASE + "/api/oauth2-redirect";
     const popup = window.open("", "slonbase-oauth2", "width=520,height=680");
@@ -118,7 +119,7 @@ function oauth2SignIn(provider) {
         if (msg.error || !msg.code) throw new Error(msg.error || "The provider didn't sign you in.");
         const res = await api.post(
           "/api/collections/_superusers/auth-with-oauth2",
-          { provider: provider.name, code: msg.code, codeVerifier: provider.codeVerifier, redirectURL },
+          { provider: provider.name, code: msg.code, codeVerifier: provider.codeVerifier, redirectURL, mfaId },
           { noAuth: true }
         );
         finish(resolve, res);
@@ -130,22 +131,36 @@ function oauth2SignIn(provider) {
   });
 }
 
-function OAuth2Buttons({ onError }) {
-  const [providers, setProviders] = useState([]);
-  const [busy, setBusy] = useState("");
+// which ways `_superusers` can sign in; a password until the server says otherwise
+function useAuthMethods() {
+  const [methods, setMethods] = useState({ password: true, otp: false, providers: [] });
   useEffect(() => {
     api
-      .get("/api/collections/_superusers/auth-methods", { noAuth: true })
-      .then((m) => setProviders((m.oauth2 && m.oauth2.enabled && m.oauth2.providers) || []))
+      .get(`${SU}/auth-methods`, { noAuth: true })
+      .then((m) =>
+        setMethods({
+          password: !!(m.password && m.password.enabled),
+          otp: !!(m.otp && m.otp.enabled),
+          providers: (m.oauth2 && m.oauth2.enabled && m.oauth2.providers) || [],
+        })
+      )
       .catch(() => {});
   }, []);
+  return methods;
+}
+
+function signedIn(res) {
+  session.set(res.token, res.record);
+  navigate(location.hash.replace(/^#/, "") || "/", true);
+}
+
+function OAuth2Buttons({ providers, mfaId, alone, onError }) {
+  const [busy, setBusy] = useState("");
   if (!providers.length) return null;
   const go = async (p) => {
     setBusy(p.name);
     try {
-      const res = await oauth2SignIn(p);
-      session.set(res.token, res.record);
-      navigate(location.hash.replace(/^#/, "") || "/", true);
+      signedIn(await oauth2SignIn(p, mfaId));
     } catch (err) {
       onError(err);
     } finally {
@@ -153,7 +168,7 @@ function OAuth2Buttons({ onError }) {
     }
   };
   return html`<div class="stack tight oauth2-buttons">
-    <div class="or-line"><span>or</span></div>
+    ${!alone && html`<div class="or-line"><span>or</span></div>`}
     ${providers.map(
       (p) => html`<${Button} class="block" icon="key" loading=${busy === p.name} onClick=${() => go(p)}>Continue with ${p.displayName}</${Button}>`
     )}
@@ -162,74 +177,127 @@ function OAuth2Buttons({ onError }) {
 }
 
 export function Login() {
+  const methods = useAuthMethods();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [otp, setOtp] = useState("");
-  const [mfa, setMfa] = useState(null); // { mfaId, otpId }
+  const [code, setCode] = useState("");
+  const [otpId, setOtpId] = useState("");
+  const [sentTo, setSentTo] = useState("");
+  // the step moved to: "password", "email" (ask for a code), "code" or "oauth2"
+  const [step, setStep] = useState("");
+  // the second step of MFA: the id of the sign-in, and how it began
+  const [mfa, setMfa] = useState(null); // { id, by }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [shake, setShake] = useState(0);
+  const view = step || (methods.password ? "password" : methods.otp ? "email" : "oauth2");
 
   const fail = (err) => {
     setError(err.message || "Failed to sign in.");
     setShake((n) => n + 1);
+  };
+  const requestCode = async () => {
+    const sent = await api.post(`${SU}/request-otp`, { email }, { noAuth: true });
+    setOtpId(sent.otpId);
+    setSentTo(email);
+    setCode("");
+    setStep("code");
+    toast("We emailed you a one-time password.", "info");
+  };
+  // a first method that MFA asks a second one after: on to another method
+  const secondStep = async (id, by) => {
+    setMfa({ id, by });
+    setError("");
+    setOtpId("");
+    setSentTo("");
+    setCode("");
+    if (by !== "otp" && methods.otp) {
+      // (an OAuth2 sign-in doesn't say whose it is, and a user name is no address)
+      if (by !== "password" || !email.includes("@")) return setStep("email");
+      // the step is there also when the email can't be sent, for a code made on the server
+      setStep("code");
+      await requestCode().catch(fail);
+    } else {
+      setStep(by !== "password" && methods.password ? "password" : "oauth2");
+    }
+  };
+  // an answer asking for a second method, or an error
+  const refused = async (err, by) => {
+    const id = !mfa && err instanceof ApiError && err.status === 401 && err.response.mfaId;
+    if (id) await secondStep(id, by);
+    else fail(err);
   };
 
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     setError("");
+    const mfaId = mfa ? mfa.id : undefined;
     try {
-      if (mfa) {
-        const res = await api.post(`${SU}/auth-with-otp`, { otpId: mfa.otpId, password: otp, mfaId: mfa.mfaId }, { noAuth: true });
-        session.set(res.token, res.record);
-        return;
-      }
-      const res = await api.post(`${SU}/auth-with-password`, { identity: email, password }, { noAuth: true });
-      session.set(res.token, res.record);
-      navigate(location.hash.replace(/^#/, "") || "/", true);
-    } catch (err) {
-      if (err instanceof ApiError && err.data && err.data.mfaId) {
-        try {
-          const sent = await api.post(`${SU}/request-otp`, { email }, { noAuth: true });
-          setMfa({ mfaId: err.data.mfaId, otpId: sent.otpId });
-          toast("We emailed you a one-time password.", "info");
-        } catch (otpErr) {
-          fail(otpErr);
-        }
+      if (view === "email") {
+        await requestCode();
+      } else if (view === "code") {
+        signedIn(await api.post(`${SU}/auth-with-otp`, { otpId: otpId.trim(), password: code.trim(), mfaId }, { noAuth: true }));
       } else {
-        fail(err);
+        signedIn(await api.post(`${SU}/auth-with-password`, { identity: email, password, mfaId }, { noAuth: true }));
       }
+    } catch (err) {
+      await refused(err, view === "code" ? "otp" : "password");
     } finally {
       setBusy(false);
     }
   };
+  const restart = () => {
+    setMfa(null);
+    setStep("");
+    setError("");
+    setCode("");
+    setOtpId("");
+    setSentTo("");
+  };
 
-  return html`<${AuthFrame}
-    primary=${!mfa}
-    title=${mfa ? "Check your inbox" : "Welcome back"}
-    subtitle=${mfa ? `Enter the one-time password sent to ${email}.` : "Sign in with your superuser account."}
-  >
-    <form class=${"stack" + (shake ? " shake" : "")} key=${shake} onSubmit=${submit}>
+  const titles = {
+    password: mfa ? ["One more step", "Now sign in with your password."] : ["Welcome back", "Sign in with your superuser account."],
+    email: mfa ? ["One more step", "We'll email you a one-time password."] : ["Welcome back", "We'll email you a one-time password to sign in with."],
+    code: sentTo ? ["Check your inbox", `Enter the one-time password sent to ${sentTo}.`] : ["Enter your code", "A one-time password and its id."],
+    oauth2: mfa ? ["One more step", "Confirm it's you with one of these."] : ["Welcome back", "Sign in with your superuser account."],
+  };
+  const [title, subtitle] = titles[view];
+  const first = !mfa && (view === "password" || view === "email");
+
+  return html`<${AuthFrame} primary=${first} title=${title} subtitle=${subtitle}>
+    ${view !== "oauth2" &&
+    html`<form class=${"stack" + (shake ? " shake" : "")} key=${`${view}-${shake}`} onSubmit=${submit}>
       ${error && html`<${Callout} kind="danger">${error}</${Callout}>`}
-      ${mfa
-        ? html`<${Field} label="One-time password">
-            <${Input} value=${otp} onInput=${setOtp} autofocus inputmode="numeric" autocomplete="one-time-code" class="mono" style="letter-spacing:.3em;font-size:var(--text-xl);text-align:center" />
-          </${Field}>`
-        : html`
-            <${Field} label="Email">
-              <${Input} type="email" value=${email} onInput=${setEmail} autofocus required autocomplete="username" placeholder="you@example.com" />
-            </${Field}>
-            <${Field} label="Password" extra=${html`<a class="small" href="#/request-password-reset">Forgot?</a>`}>
-              <${Input} type="password" value=${password} onInput=${setPassword} required autocomplete="current-password" />
-            </${Field}>
-          `}
+      ${(view === "password" || view === "email") &&
+      html`<${Field} label="Email">
+        <${Input} type="email" value=${email} onInput=${setEmail} autofocus required autocomplete="username" placeholder="you@example.com" />
+      </${Field}>`}
+      ${view === "password" &&
+      html`<${Field} label="Password" extra=${html`<a class="small" href="#/request-password-reset">Forgot?</a>`}>
+        <${Input} type="password" value=${password} onInput=${setPassword} required autocomplete="current-password" />
+      </${Field}>`}
+      ${view === "code" &&
+      html`<${Field} label="Code id" help="Filled in for an emailed code; slonbase superuser otp prints its own">
+          <${Input} class="mono" value=${otpId} onInput=${setOtpId} required autocomplete="off" />
+        </${Field}>
+        <${Field} label="One-time password">
+          <${Input} value=${code} onInput=${setCode} required autofocus inputmode="numeric" autocomplete="one-time-code" class="mono" style="letter-spacing:.3em;font-size:var(--text-xl);text-align:center" />
+        </${Field}>`}
       <${Button} variant="primary" size="lg" class="block" loading=${busy} type="submit" iconRight="arrowRight">
-        ${mfa ? "Verify and sign in" : "Sign in"}
+        ${view === "email" ? "Email me a code" : view === "code" ? "Verify and sign in" : "Sign in"}
       </${Button}>
-      ${mfa && html`<${Button} variant="ghost" onClick=${() => setMfa(null)}>Use another account</${Button}>`}
-    </form>
-    ${!mfa && html`<${OAuth2Buttons} onError=${fail} />`}
+      ${methods.otp &&
+      view !== "code" &&
+      (!mfa || mfa.by !== "otp") &&
+      html`<${Button} variant="ghost" onClick=${() => {
+        setError("");
+        setStep("code");
+      }}>I have a code from the command line</${Button}>`}
+    </form>`}
+    ${view === "oauth2" && error && html`<${Callout} kind="danger">${error}</${Callout}>`}
+    ${(!mfa || mfa.by !== "oauth2") && html`<${OAuth2Buttons} providers=${methods.providers} mfaId=${mfa ? mfa.id : undefined} alone=${view === "oauth2"} onError=${(err) => refused(err, "oauth2")} />`}
+    ${(mfa || step) && html`<${Button} variant="ghost" onClick=${restart}>Use another account</${Button}>`}
   </${AuthFrame}>`;
 }
 

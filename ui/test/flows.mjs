@@ -3,6 +3,41 @@
 // ways a superuser signs in. Run by check.mjs after the screen checks (it changes settings and
 // collections).
 
+import net from "node:net";
+
+// a mail server that keeps what it is sent: the text of each message
+async function mailbox() {
+  const messages = [];
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    let data = null;
+    socket.on("error", () => {});
+    socket.write("220 localhost ESMTP\r\n");
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("latin1");
+      let end;
+      while ((end = buffer.indexOf("\r\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (data) {
+          if (line === ".") {
+            // (quoted-printable, as far as a code and an id need)
+            messages.push(data.join("\n").replace(/=\n/g, "").replace(/=3D/g, "="));
+            data = null;
+            socket.write("250 OK\r\n");
+          } else data.push(line);
+        } else if (/^DATA/i.test(line)) {
+          data = [];
+          socket.write("354 go on\r\n");
+        } else if (/^QUIT/i.test(line)) socket.end("221 bye\r\n");
+        else socket.write("250 OK\r\n");
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { port: server.address().port, messages, close: () => server.close() };
+}
+
 export async function flows({ browser, base, api, email, password, viewport, failures, errors }) {
   const login = await api("POST", "/api/collections/_superusers/auth-with-password", { identity: email, password });
   const token = login.json.token;
@@ -220,4 +255,73 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await dialog.getByRole("button", { name: "Cancel" }).click();
     expect((await api("GET", "/api/collections/invoices", undefined, token)).status === 200, "stale import: a collection added since was deleted");
   });
+
+  // ------------------------------------------------------------------ signing in
+
+  const mail = await mailbox();
+  const { smtp, security } = await call("GET", "/api/settings");
+  await call("PATCH", "/api/settings", { smtp: { ...smtp, enabled: true, host: "127.0.0.1", port: mail.port, tls: false }, security: { ...security, authEmailInterval: 5 } });
+  const superuser = async (name) => {
+    const address = `${name}@example.com`;
+    await call("POST", "/api/collections/_superusers/records", { email: address, password, passwordConfirm: password });
+    return address;
+  };
+  const users = [await superuser("mfa"), await superuser("codes"), await superuser("cli")];
+  const signInOptions = (patch) => call("PATCH", "/api/collections/_superusers", patch);
+  const otp = { enabled: true, duration: 300, length: 8 };
+  // the code and its id of the newest email to `address`
+  const received = async (page, address, after) => {
+    for (let waited = 0; waited < 10000; waited += 100) {
+      const message = mail.messages.slice(after).find((m) => m.includes(address));
+      if (message) return message;
+      await page.waitForTimeout(100);
+    }
+    throw new Error(`no email to ${address}`);
+  };
+  // the default template says the code; the id is in the answer to the request for it
+  const codeIn = (message) => {
+    const found = /<(?:strong|b)>\s*(\d{8})\s*</.exec(message) || /\b(\d{8})\b/.exec(message.slice(message.indexOf("\n\n")));
+    if (!found) throw new Error("no code in the email");
+    return found[1];
+  };
+  try {
+    await signInOptions({ otp, mfa: { enabled: true, duration: 600, rule: "" } });
+    await open("sign-in with MFA", async (page) => {
+      const before = mail.messages.length;
+      await page.fill("input[type=email]", users[0]);
+      await page.fill("input[type=password]", password);
+      await page.click("button[type=submit]");
+      await page.getByLabel("One-time password").fill(codeIn(await received(page, users[0], before)));
+      await page.getByRole("button", { name: "Verify and sign in" }).click();
+      await page.waitForSelector(".sidebar");
+    });
+
+    await signInOptions({ mfa: { enabled: false }, passwordAuth: { enabled: false, identityFields: ["email"] } });
+    await open("sign-in with codes only", async (page) => {
+      await page.getByRole("button", { name: "Email me a code" }).waitFor();
+      expect((await page.locator("input[type=password]").count()) === 0, "sign-in with codes only: the page asks for a password");
+      const before = mail.messages.length;
+      await page.fill("input[type=email]", users[1]);
+      await page.getByRole("button", { name: "Email me a code" }).click();
+      await page.getByLabel("One-time password").fill(codeIn(await received(page, users[1], before)));
+      await page.getByRole("button", { name: "Verify and sign in" }).click();
+      await page.waitForSelector(".sidebar");
+    });
+
+    // as `slonbase superuser otp` makes one: a code this page didn't ask for, with its own id
+    await signInOptions({ passwordAuth: { enabled: true, identityFields: ["email"] } });
+    await open("sign-in with a code from the command line", async (page) => {
+      const before = mail.messages.length;
+      const made = await api("POST", "/api/collections/_superusers/request-otp", { email: users[2] });
+      const code = codeIn(await received(page, users[2], before));
+      await page.getByRole("button", { name: "I have a code from the command line" }).click();
+      await page.getByLabel("Code id").fill(made.json.otpId);
+      await page.getByLabel("One-time password").fill(code);
+      await page.getByRole("button", { name: "Verify and sign in" }).click();
+      await page.waitForSelector(".sidebar");
+    });
+  } finally {
+    await signInOptions({ mfa: { enabled: false }, otp: { enabled: false }, passwordAuth: { enabled: true, identityFields: ["email"] } });
+    mail.close();
+  }
 }

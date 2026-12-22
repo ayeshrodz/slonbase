@@ -10,10 +10,14 @@ superuser can do the same from a script.
 
 Sign in with the email and password of a superuser. The first superuser is made when you install
 (see the [quick start](quickstart.md)) or at `/_/setup`, which asks for the setup token the server
-prints (see [the platform setups](platforms.md)).
+prints (see [the platform setups](platforms.md)). The page offers what the `_superusers`
+collection's sign-in options allow.
 
-- **MFA:** when multi-factor auth is on for superusers, a correct password is followed by a
-  one-time password sent by email.
+- **One-time passwords:** with password sign-in off, the page emails a code. A code made with
+  `slonbase superuser otp <email>` is entered with the id the command prints: choose "I have a
+  code from the command line".
+- **MFA:** when multi-factor auth is on for superusers, the first method is followed by a second
+  one: after a password, a one-time password sent by email.
 - **OAuth2:** a button for each provider set on the `_superusers` collection, in a pop-up
   window.
 - **Forgot?** sends a link by email that opens a page to choose a new password. It answers the

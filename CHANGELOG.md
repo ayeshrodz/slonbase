@@ -18,6 +18,9 @@ changes, listed in its **Upgrading** section.
 - **Dashboard: number inputs store what is typed, and comma-separated inputs can be typed into
   (#467).** Typing `19.99` or `-5` key by key could store `9919` or `5`; check values entered
   that way, including map coordinates and field limits.
+- **Dashboard: superusers can sign in with MFA on, and with one-time passwords only (#468).** The
+  sign-in page follows the collection's sign-in options, and takes the code and id that
+  `slonbase superuser otp` prints.
 
 ## [2.8.1] - 2026-12-21
 
