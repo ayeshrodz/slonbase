@@ -223,6 +223,8 @@ pub struct Staged {
 pub struct RecordBody {
     pub data: Map<String, Value>,
     pub uploads: Vec<Upload>,
+    /// The keys of the form's file inputs that were left empty (their value is `""`).
+    pub empty_files: Vec<String>,
     /// Form values are strings; JSON fields are parsed from them.
     pub from_form: bool,
     /// Held while the uploads are in memory (see [`UploadBudget`]).
@@ -488,6 +490,7 @@ impl RecordBody {
                 return Ok(Self {
                     data: Map::new(),
                     uploads: vec![],
+                    empty_files: vec![],
                     from_form: false,
                     _budget: None,
                 });
@@ -501,6 +504,7 @@ impl RecordBody {
                 Ok(Value::Object(data)) => Ok(Self {
                     data,
                     uploads: vec![],
+                    empty_files: vec![],
                     from_form: false,
                     _budget: None,
                 }),
@@ -531,17 +535,25 @@ impl RecordBody {
         let mut values: Vec<(String, String)> = Vec::new();
         let mut data = Map::new();
         let mut uploads = Vec::new();
+        let mut empty_files = Vec::new();
         while let Some(mut field) = multipart.next_field().await.map_err(invalid)? {
             let key = field.name().unwrap_or_default().to_string();
             match field.file_name().map(str::to_string) {
                 Some(original_name) => {
                     let data = read_file(&mut field, cap).await?;
-                    uploads.push(Upload {
-                        key,
-                        original_name,
-                        data,
-                        staged: None,
-                    });
+                    // what a browser sends for a file input without a selection: an empty
+                    // value, not a file
+                    if original_name.is_empty() && data.is_empty() {
+                        empty_files.push(key.clone());
+                        values.push((key, String::new()));
+                    } else {
+                        uploads.push(Upload {
+                            key,
+                            original_name,
+                            data,
+                            staged: None,
+                        });
+                    }
                 }
                 None => {
                     let text = field
@@ -582,6 +594,7 @@ impl RecordBody {
         Ok(Self {
             data,
             uploads,
+            empty_files,
             from_form: true,
             _budget: budget,
         })
