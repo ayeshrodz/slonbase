@@ -192,7 +192,8 @@ function OAuth2Buttons({ providers, mfaId, alone, begin }) {
   </div>`;
 }
 
-export function Login() {
+// `kept`: shown over pages that still hold unsaved edits, which `onDiscard` gives up
+export function Login({ kept = false, onDiscard }) {
   const [methods, loadMethods] = useAuthMethods();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -314,6 +315,8 @@ export function Login() {
   const first = !mfa && (view === "password" || view === "email");
 
   return html`<${AuthFrame} primary=${first} title=${title} subtitle=${subtitle}>
+    ${(kept || session.ended) &&
+    html`<${Callout} kind="warn">Your session ended. Sign in again${kept ? " to go on: your unsaved changes are still here" : ""}.</${Callout}>`}
     ${view !== "oauth2" &&
     html`<form class=${"stack" + (shake ? " shake" : "")} key=${`${view}-${shake}`} onSubmit=${submit}>
       ${error && html`<${Callout} kind="danger">${error}</${Callout}>`}
@@ -347,6 +350,7 @@ export function Login() {
     ${view === "oauth2" && error && html`<${Callout} kind="danger">${error}</${Callout}>`}
     ${(!mfa || mfa.by !== "oauth2") && html`<${OAuth2Buttons} key=${account.current} providers=${methods.providers} mfaId=${mfa ? mfa.id : undefined} alone=${view === "oauth2"} begin=${() => begin("oauth2")} />`}
     ${(mfa || step) && html`<${Button} variant="ghost" onClick=${restart}>Use another account</${Button}>`}
+    ${kept && html`<${Button} variant="ghost" onClick=${onDiscard}>Discard my changes and leave the page</${Button}>`}
   </${AuthFrame}>`;
 }
 

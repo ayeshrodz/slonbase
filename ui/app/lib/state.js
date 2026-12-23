@@ -14,9 +14,15 @@ export const app = createStore({
 });
 
 export async function loadCollections() {
-  const res = await api.get("/api/collections?perPage=500&sort=name");
-  app.set({ collections: res.items, collectionsLoaded: true });
-  return res.items;
+  const items = [];
+  // every page of them: a collection left out would read as one that doesn't exist
+  for (let page = 1, pages = 1; page <= pages; page++) {
+    const res = await api.get(`/api/collections?perPage=500&sort=name&page=${page}`);
+    items.push(...res.items);
+    pages = res.totalPages;
+  }
+  app.set({ collections: items, collectionsLoaded: true });
+  return items;
 }
 
 export function collectionByName(name) {

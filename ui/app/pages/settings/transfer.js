@@ -7,24 +7,11 @@ import { Icon } from "../../lib/icons.js";
 import { Button, TextArea, Switch, Segmented, Callout, toast, confirmDialog, CollectionGlyph } from "../../lib/ui.js";
 import { plural } from "../../lib/format.js";
 import { same } from "../../lib/merge.js";
+import { planImport } from "../../lib/import-plan.js";
 import { download } from "../../lib/export.js";
 import { Card } from "./shared.js";
 
-const RULES = ["listRule", "viewRule", "createRule", "updateRule", "deleteRule"];
 const strip = ({ created, updated, ...c }) => c;
-
-// what importing `next` over `current` changes: fields added, removed and changed, rules, indexes
-function diff(current, next) {
-  const byName = (list) => new Map((list || []).map((f) => [f.name, f]));
-  const before = byName(current.fields);
-  const after = byName(next.fields);
-  const added = [...after.keys()].filter((k) => !before.has(k));
-  const removed = [...before.keys()].filter((k) => !after.has(k) && !(before.get(k) || {}).system);
-  const changed = [...after.keys()].filter((k) => before.has(k) && JSON.stringify(before.get(k)) !== JSON.stringify(after.get(k)));
-  const rules = RULES.filter((r) => r in next && (current[r] ?? null) !== (next[r] ?? null));
-  const indexes = JSON.stringify(current.indexes || []) !== JSON.stringify(next.indexes || []);
-  return { added, removed, changed, rules, indexes, same: !added.length && !removed.length && !changed.length && !rules.length && !indexes && current.name === next.name };
-}
 
 function Export() {
   const collections = useStore(app, (st) => st.collections);
@@ -67,15 +54,22 @@ function Export() {
   </${Card}>`;
 }
 
-// what an import of `list` over `collections` would do
-function planImport(collections, list, mode) {
-  const find = (p) => collections.find((c) => c.id === p.id || c.name === p.name);
-  const rows = list.map((p) => {
-    const current = find(p);
-    return { name: p.name, type: p.type || "base", status: current ? "update" : "create", diff: current ? diff(current, p) : null };
-  });
-  const removed = mode === "replace" ? collections.filter((c) => !c.system && !list.some((p) => p.id === c.id || p.name === c.name)) : [];
-  return { rows, removed };
+// a rule in words where it isn't one
+function ruleText(rule, value) {
+  if (value === null) return rule === "authRule" || rule === "manageRule" ? "nobody" : "superusers only";
+  return value === "" ? "everyone" : html`<code>${value}</code>`;
+}
+
+function Change({ diff }) {
+  return html`<span class="diff-line">
+    ${diff.added.length > 0 && html`<span class="diff-add">+ ${diff.added.join(", ")}</span>`}
+    ${diff.changed.length > 0 && html`<span class="diff-change">~ ${diff.changed.join(", ")}</span>`}
+    ${diff.removed.length > 0 && html`<span class="diff-remove">− ${diff.removed.join(", ")} (with ${diff.removed.length > 1 ? "their" : "its"} data)</span>`}
+    ${diff.rules.map((r) => html`<span class="diff-change">${r.key}: ${ruleText(r.key, r.from)} → ${ruleText(r.key, r.to)}</span>`)}
+    ${diff.indexes && html`<span class="diff-change">indexes</span>`}
+    ${diff.other.length > 0 && html`<span class="diff-change">${diff.other.join(", ")}</span>`}
+    ${diff.loses.length > diff.removed.length && html`<span class="diff-remove">deletes data</span>`}
+  </span>`;
 }
 
 const samePlan = (a, b) => same(a.rows, b.rows) && same(a.removed.map((c) => c.id), b.removed.map((c) => c.id));
@@ -116,8 +110,14 @@ function Import() {
       setBusy(false);
     }
   };
+  // what the import deletes, named and confirmed
+  const losses = () => [
+    ...(plan.removed.length ? [`${plural(plan.removed.length, "collection")} with their records: ${plan.removed.map((c) => c.name).join(", ")}.`] : []),
+    ...plan.rows.filter((r) => r.diff?.loses.length).map((r) => `From ${r.name}: ${r.diff.loses.join(", ")}.`),
+  ];
   const apply = async () => {
-    if (plan.removed.length && !(await confirmDialog({ title: `Delete ${plural(plan.removed.length, "collection")}?`, message: `${plan.removed.map((c) => c.name).join(", ")} — with their records.`, confirm: "Import and delete", danger: true, typed: "delete" }))) return;
+    const lost = losses();
+    if (lost.length && !(await confirmDialog({ title: "Import and delete data?", message: `This deletes ${lost.join(" ")}`, confirm: "Import and delete", danger: true, typed: "delete" }))) return;
     setErrors(null);
     try {
       await api.put("/api/collections/import", { collections: parsed.list, deleteMissing: mode === "replace" });
@@ -131,7 +131,7 @@ function Import() {
   };
   const created = plan ? plan.rows.filter((r) => r.status === "create").length : 0;
   const updated = plan ? plan.rows.filter((r) => r.status === "update" && !r.diff.same).length : 0;
-  const same = plan ? plan.rows.length - created - updated : 0;
+  const unchanged = plan ? plan.rows.filter((r) => r.status === "update" && r.diff.same).length : 0;
   return html`<${Card} title="Import" subtitle="Create or update collections from JSON (PocketBase exports work too)" icon="upload">
     <div class="row">
       <label class="btn sm"><${Icon} name="file" size=${15} /><span>Load a file</span><input type="file" accept=".json,application/json" hidden onChange=${async (e) => e.target.files[0] && setText(await e.target.files[0].text())} /></label>
@@ -146,7 +146,7 @@ function Import() {
       <div class="row wrap">
         <span class="chip ok">+ ${created} new</span>
         <span class="chip warn">~ ${updated} changed</span>
-        ${same > 0 && html`<span class="chip outline">${same} unchanged</span>`}
+        ${unchanged > 0 && html`<span class="chip outline">${unchanged} unchanged</span>`}
         ${mode === "replace" && html`<span class="chip danger">− ${plan.removed.length} deleted</span>`}
       </div>
       <div class="table-wrap"><table class="table import-plan">
@@ -158,15 +158,11 @@ function Import() {
               <td class="small">
                 ${r.status === "create"
                   ? html`<span class="chip ok">new</span>`
+                  : r.status === "skip"
+                  ? html`<span class="muted">skipped (a system collection this installation doesn't have)</span>`
                   : r.diff.same
                   ? html`<span class="muted">no change</span>`
-                  : html`<span class="diff-line">
-                      ${r.diff.added.length > 0 && html`<span class="diff-add">+ ${r.diff.added.join(", ")}</span>`}
-                      ${r.diff.changed.length > 0 && html`<span class="diff-change">~ ${r.diff.changed.join(", ")}</span>`}
-                      ${r.diff.removed.length > 0 && html`<span class="diff-remove">− ${r.diff.removed.join(", ")} (with their data)</span>`}
-                      ${r.diff.rules.length > 0 && html`<span class="diff-change">rules: ${r.diff.rules.map((x) => x.replace("Rule", "")).join(", ")}</span>`}
-                      ${r.diff.indexes && html`<span class="diff-change">indexes</span>`}
-                    </span>`}
+                  : html`<${Change} diff=${r.diff} />`}
               </td>
             </tr>`
           )}
@@ -180,7 +176,7 @@ function Import() {
 }
 
 // the settings, without passwords and secrets, to set up another installation alike
-function SettingsTransfer() {
+function SettingsTransfer({ apply }) {
   const [busy, setBusy] = useState(false);
   const exportSettings = async () => {
     try {
@@ -201,7 +197,7 @@ function SettingsTransfer() {
       if (s.meta) for (const k of ["logo", "logoDark", "favicon"]) delete s.meta[k];
       if (s.login) for (const k of ["logo", "backgroundAsset"]) delete s.login[k];
       if (s.login && s.login.background === "asset") s.login.background = "none";
-      await api.patch("/api/settings", s);
+      await apply(s);
       toast("Settings applied. Reload to see them everywhere.");
     } catch (err) {
       toast.error(err);
@@ -218,6 +214,6 @@ function SettingsTransfer() {
   </${Card}>`;
 }
 
-export function Transfer() {
-  return html`<div class="stack loose"><${Export} /><${Import} /><${SettingsTransfer} /></div>`;
+export function Transfer({ apply }) {
+  return html`<div class="stack loose"><${Export} /><${Import} /><${SettingsTransfer} apply=${apply} /></div>`;
 }
