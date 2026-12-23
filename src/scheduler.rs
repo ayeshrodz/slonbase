@@ -2,8 +2,8 @@
 //! and time-series partitions, and the cleanups (expired rows, old logs and job runs, idle
 //! connections).
 //!
-//! The clocks run while the cluster listener is connected (see
-//! [`crate::realtime::spawn_listener`]), which also sends the heartbeat on the schedule's tick.
+//! The cluster listener's task holds the clocks (see [`crate::realtime::spawn_listener`]) and
+//! sends the heartbeat on the schedule's tick; they run whether or not it is connected.
 //! Every instance looks at the schedule, and what is due runs once: it goes to the job queue
 //! with a key for its minute (or hour), which the queue takes once whichever instance asks.
 
@@ -24,7 +24,7 @@ pub(crate) const EVENT_RETENTION_SECS: i64 = 300;
 /// OTPs and MFA sessions are removed this long after creation (their longest duration).
 const AUTH_RETENTION_SECS: i64 = 86_400;
 
-/// The clocks of one connection of the listener. Each ticks at once when started, then every
+/// The clocks of an instance. Each ticks at once when started, then every
 /// [`SCHEDULE_EVERY`] and [`CLEAN_UP_EVERY`].
 pub(crate) struct Clocks {
     pub(crate) clean_up: tokio::time::Interval,
@@ -38,6 +38,22 @@ impl Clocks {
             schedule: tokio::time::interval(SCHEDULE_EVERY),
         }
     }
+}
+
+impl Clocks {
+    /// The next tick of either clock.
+    pub(crate) async fn tick(&mut self) -> Tick {
+        tokio::select! {
+            _ = self.schedule.tick() => Tick::Schedule,
+            _ = self.clean_up.tick() => Tick::CleanUp,
+        }
+    }
+}
+
+/// Which clock ticked.
+pub(crate) enum Tick {
+    Schedule,
+    CleanUp,
 }
 
 /// Runs what is due: scheduled backups, cron jobs, materialized view refreshes and time-series

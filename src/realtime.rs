@@ -322,6 +322,8 @@ pub struct Hub {
     settings_retry: Retry,
     ping_seen: std::sync::atomic::AtomicU64,
     sync: std::sync::atomic::AtomicU8,
+    /// Set while the listener has no connection.
+    disconnected: std::sync::atomic::AtomicBool,
     /// Self-tests failed in a row, how often that replaced the listener's connection without
     /// helping, and what asks for that.
     failed_tests: std::sync::atomic::AtomicU32,
@@ -361,6 +363,7 @@ impl Default for Hub {
             settings_retry: Default::default(),
             ping_seen: Default::default(),
             sync: Default::default(),
+            disconnected: Default::default(),
             failed_tests: Default::default(),
             patience: Default::default(),
             silent: Default::default(),
@@ -582,8 +585,22 @@ impl Hub {
         self.others.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Whether this instance gets back the notifications it sends (see [`check_sync`]).
+    pub(crate) fn set_listening(&self, listening: bool) {
+        self.disconnected
+            .store(!listening, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the listener has no connection (never, before its first attempt has ended).
+    pub(crate) fn disconnected(&self) -> bool {
+        self.disconnected.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether this instance gets back the notifications it sends (see [`check_sync`]):
+    /// broken too while it can't listen at all.
     pub fn sync_state(&self) -> SyncState {
+        if self.disconnected() {
+            return SyncState::Broken;
+        }
         match self.sync.load(std::sync::atomic::Ordering::Relaxed) {
             1 => SyncState::Working,
             2 => SyncState::Broken,
@@ -2920,7 +2937,7 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
 }
 
 /// Runs the listener until the core is dropped: delivers events, reloads collections and
-/// settings changed by other instances, runs the [scheduler]'s clocks while connected, and
+/// settings changed by other instances, runs the [scheduler]'s clocks, and
 /// reconnects with backoff (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
@@ -2940,72 +2957,116 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
         // never reach it)
         let mut disconnected_at: Option<chrono::DateTime<chrono::Utc>> = Some(chrono::Utc::now());
         let mut first_connection = true;
+        // one attempt to connect, after a wait
+        let connect = |wait: Duration| {
+            let (url, cfg) = (url.clone(), cfg.clone());
+            Box::pin(async move {
+                tokio::time::sleep(wait).await;
+                cluster::subscribe(&url, &cfg).await
+            })
+        };
+        let mut connecting = Some(connect(Duration::ZERO));
+        let mut messages: Option<cluster::Subscription> = None;
+        // the clocks run whether or not this instance can listen: the schedule and the
+        // cleanups only need the pool. They start once the first attempt has ended, so what
+        // is due is run with what was read after listening
+        let mut clocks: Option<scheduler::Clocks> = None;
 
         loop {
             if weak.strong_count() == 0 {
                 return;
             }
-            let mut messages = match cluster::subscribe(&url, &cfg).await {
-                Ok(subscription) => subscription,
-                Err(err) => {
-                    tracing::warn!(error = %format!("{err:#}"), retry_in = ?delay, "realtime listener failed to connect");
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(30));
-                    continue;
-                }
-            };
-            delay = Duration::from_secs(1);
-
-            // catch up on what happened while not listening (read after LISTEN is active, so
-            // nothing falls between the reading and the first notification)
-            if let (Some(_), Some(core)) = (disconnected_at.take(), weak.upgrade()) {
-                if std::mem::take(&mut first_connection) {
-                    tracing::debug!(
-                        "realtime listener connected, reading what changed before it listened"
-                    );
-                } else {
-                    tracing::info!("realtime listener reconnected, catching up");
-                }
-                reload_collections(&core).await;
-                if !reload_settings(&core).await {
-                    keep_reloading_settings(&core);
-                }
-                // (missed events: the poller reads them by snapshot, whatever happened)
-                core.realtime.poll.notify_one();
-                core.realtime.dispatch.notify_one();
-            }
-
-            let mut clocks = scheduler::Clocks::start();
-            loop {
-                tokio::select! {
-                    _ = stop.notified() => return,
-                    // nothing arrives on this connection (see [`check_sync`])
-                    _ = silent.notified() => break,
-                    message = messages.recv() => {
-                        let Some(message) = message else { break };
-                        let Some(core) = weak.upgrade() else { return };
-                        handle(&core, message).await;
-                    }
-                    _ = clocks.schedule.tick() => {
-                        let Some(core) = weak.upgrade() else { return };
-                        heartbeat(&core).await;
-                        // (off the listener's task: the answer comes back through it)
-                        let tester = weak.clone();
-                        tokio::spawn(async move {
-                            if let Some(core) = tester.upgrade() {
-                                check_sync(&core).await;
+            tokio::select! {
+                _ = stop.notified() => return,
+                subscribed = async { connecting.as_mut().expect("connecting").await },
+                    if connecting.is_some() =>
+                {
+                    clocks.get_or_insert_with(scheduler::Clocks::start);
+                    let subscription = match subscribed {
+                        Ok(subscription) => subscription,
+                        Err(err) => {
+                            tracing::warn!(error = %format!("{err:#}"), retry_in = ?delay, "realtime listener failed to connect");
+                            if let Some(core) = weak.upgrade() {
+                                core.realtime.set_listening(false);
                             }
-                        });
-                        scheduler::run_due(&core).await;
+                            connecting = Some(connect(delay));
+                            delay = (delay * 2).min(Duration::from_secs(30));
+                            continue;
+                        }
+                    };
+                    connecting = None;
+                    messages = Some(subscription);
+                    delay = Duration::from_secs(1);
+
+                    // catch up on what happened while not listening (read after LISTEN is
+                    // active, so nothing falls between the reading and the first notification)
+                    if let (Some(_), Some(core)) = (disconnected_at.take(), weak.upgrade()) {
+                        core.realtime.set_listening(true);
+                        if std::mem::take(&mut first_connection) {
+                            tracing::debug!(
+                                "realtime listener connected, reading what changed before it listened"
+                            );
+                        } else {
+                            tracing::info!("realtime listener reconnected, catching up");
+                        }
+                        reload_collections(&core).await;
+                        if !reload_settings(&core).await {
+                            keep_reloading_settings(&core);
+                        }
+                        // (missed events: the poller reads them by snapshot, whatever happened)
+                        core.realtime.poll.notify_one();
+                        core.realtime.dispatch.notify_one();
+                        spawn_check(weak.clone());
                     }
-                    _ = clocks.clean_up.tick() => {
-                        let Some(core) = weak.upgrade() else { return };
-                        cleaner.run(&core);
+                }
+                // nothing arrives on this connection (see [`check_sync`])
+                _ = silent.notified(), if messages.is_some() => {
+                    messages = None;
+                }
+                message = async { messages.as_mut().expect("listening").recv().await },
+                    if messages.is_some() =>
+                {
+                    match message {
+                        Some(message) => {
+                            let Some(core) = weak.upgrade() else { return };
+                            handle(&core, message).await;
+                        }
+                        None => messages = None,
+                    }
+                }
+                tick = async { clocks.as_mut().expect("started").tick().await },
+                    if clocks.is_some() =>
+                {
+                    let Some(core) = weak.upgrade() else { return };
+                    match tick {
+                        scheduler::Tick::Schedule => {
+                            heartbeat(&core).await;
+                            if messages.is_some() {
+                                spawn_check(weak.clone());
+                            }
+                            scheduler::run_due(&core).await;
+                        }
+                        scheduler::Tick::CleanUp => cleaner.run(&core),
                     }
                 }
             }
-            disconnected_at = Some(chrono::Utc::now());
-            tracing::warn!("realtime listener disconnected, reconnecting");
+            if messages.is_none() && connecting.is_none() {
+                disconnected_at = Some(chrono::Utc::now());
+                if let Some(core) = weak.upgrade() {
+                    core.realtime.set_listening(false);
+                }
+                tracing::warn!("realtime listener disconnected, reconnecting");
+                connecting = Some(connect(Duration::ZERO));
+            }
+        }
+    });
+}
+
+/// Runs [`check_sync`] in a task of its own: the answer comes back through the listener.
+fn spawn_check(core: std::sync::Weak<Core>) {
+    tokio::spawn(async move {
+        if let Some(core) = core.upgrade() {
+            check_sync(&core).await;
         }
     });
 }
