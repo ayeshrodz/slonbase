@@ -205,6 +205,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   (#522).** A thumbnail size with `f` now leaves a smaller picture at its size (clear the
   thumbnails to make existing ones again), and `IMG_1.png` is stored as `img_1_….png` instead
   of `i_m_g_1_….png`. Names already stored don't change.
+- **Unknown URLs get the usual 404 (#500).** On the main installation, a URL that matches no
+  route was answered with an empty body and left out of the logs. It now gets the JSON error,
+  headers and log entry of any other request.
 
 ## [2.8.1] - 2026-12-21
 
