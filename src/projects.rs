@@ -98,6 +98,9 @@ pub struct Projects {
     /// One restart at a time. Apart from `lock`: a restart waits for its app, which for a
     /// database that can't be reached takes the whole wait.
     restarting: tokio::sync::Mutex<()>,
+    /// The app that restart is starting, with its project's name: not in the list yet, and
+    /// stopped with its project all the same.
+    pending: std::sync::Mutex<Option<(String, Arc<App>)>>,
     /// How long a restart waits for the new app to be ready before it takes over (milliseconds;
     /// tests make it short).
     #[doc(hidden)]
@@ -239,6 +242,27 @@ fn move_aside(dir: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(target))
 }
 
+/// The app of a restart under way (see [`Projects::set_pending`]). One that didn't take over,
+/// also because the restart was dropped, is ended.
+struct Pending<'a> {
+    projects: &'a Projects,
+    app: Arc<App>,
+    installed: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.projects
+            .pending
+            .lock()
+            .expect("pending lock")
+            .take_if(|(_, app)| Arc::ptr_eq(app, &self.app));
+        if !self.installed {
+            shut_down(&self.app, "the restart didn't take over");
+        }
+    }
+}
+
 /// Ends a project's app: its start, its streams and listener, and its connections.
 fn shut_down(app: &App, status: &str) {
     app.stop_bootstrap();
@@ -309,6 +333,7 @@ impl Projects {
             active: AtomicBool::new(false),
             lock: tokio::sync::Mutex::new(()),
             restarting: tokio::sync::Mutex::new(()),
+            pending: std::sync::Mutex::new(None),
             restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
         }
     }
@@ -442,6 +467,7 @@ impl Projects {
                 }
                 _ => match start(&root, row).await {
                     Ok(project) => {
+                        self.stop_pending(&project.name);
                         project.app.spawn_bootstrap();
                         self.insert(project);
                     }
@@ -465,25 +491,26 @@ impl Projects {
             return Ok(());
         };
         let project = start(&root, old.row()).await?;
-        // (the others are created, deleted and followed while this one gets ready)
-        drop(guard);
+        let mut pending = self.set_pending(name, project.app.clone());
         // in a task of its own: a start that takes longer than the wait goes on (dropped, it
         // would leave the project starting for good)
         let mut bootstrap = project.app.spawn_bootstrap();
+        // (the others are created, deleted and followed while this one gets ready)
+        drop(guard);
         let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
         if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
             tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
         }
         let _guard = self.lock.lock().await;
-        // deleted or replaced meanwhile: the new app serves nobody
+        // deleted or replaced meanwhile: the new app serves nobody (and `pending` ends it)
         let Some(current) = self.get(name).filter(|p| Arc::ptr_eq(&p.app, &old.app)) else {
-            shut_down(&project.app, "the project changed while it restarted");
             return Ok(());
         };
         self.insert(Project {
             hosts: current.hosts.clone(),
             ..project
         });
+        pending.installed = true;
         // (the old app's own start, if it never ended, has nothing left to start)
         old.app.stop_bootstrap();
         if let Mode::Ready { core } = old.app.mode() {
@@ -507,9 +534,56 @@ impl Projects {
         project
     }
 
+    /// Records the app a restart is starting, until what is returned is dropped.
+    fn set_pending(&self, name: &str, app: Arc<App>) -> Pending<'_> {
+        *self.pending.lock().expect("pending lock") = Some((name.to_string(), app.clone()));
+        Pending {
+            projects: self,
+            app,
+            installed: false,
+        }
+    }
+
+    /// Ends the app a restart is starting for `name`: its project was stopped or replaced.
+    fn stop_pending(&self, name: &str) {
+        let pending = self
+            .pending
+            .lock()
+            .expect("pending lock")
+            .take_if(|(of, _)| of == name);
+        if let Some((_, app)) = pending {
+            shut_down(&app, "the project was stopped");
+        }
+    }
+
+    /// The app a restart is starting. Public for the integration tests.
+    #[doc(hidden)]
+    pub fn pending_app(&self) -> Option<Arc<App>> {
+        let pending = self.pending.lock().expect("pending lock");
+        pending.as_ref().map(|(_, app)| app.clone())
+    }
+
+    /// The apps whose work a stop of the server waits for: the projects', and the one a
+    /// restart is starting, whose start ends here if it isn't ready yet (it would run jobs
+    /// nobody waits for). Public for the integration tests.
+    #[doc(hidden)]
+    pub fn apps_to_drain(&self) -> Vec<Arc<App>> {
+        // (read first: a restart lists its app before it lets go of it)
+        let pending = self.pending_app();
+        let mut apps: Vec<_> = self.list().iter().map(|p| p.app.clone()).collect();
+        if let Some(app) = pending {
+            if !matches!(app.mode(), Mode::Ready { .. }) {
+                app.stop_bootstrap();
+            }
+            apps.push(app);
+        }
+        apps
+    }
+
     /// Stops a project on this instance: its requests answer 503 and its background
     /// work ends once the last request holding its core finishes.
     fn stop(&self, name: &str) {
+        self.stop_pending(name);
         let removed = self.projects.write().expect("projects lock").remove(name);
         if let Some(project) = removed {
             shut_down(&project.app, "the project was deleted");

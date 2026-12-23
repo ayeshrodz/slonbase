@@ -2225,21 +2225,99 @@ async fn a_restart_that_waits_holds_up_no_other_change() {
         let app = app.clone();
         async move { app.projects().restart("stuck").await }
     });
-    // (time to take the lock and reach the wait)
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    let pending = pending_app(&app).await;
 
-    let others = async {
-        create("other").await;
-        let delete = "/api/projects/stuck?confirm=stuck&backup=false";
-        let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
-        assert_eq!(status, StatusCode::OK, "{res}");
-    };
-    tokio::time::timeout(Duration::from_secs(25), others)
+    tokio::time::timeout(Duration::from_secs(25), create("other"))
         .await
-        .expect("they wait for the restart");
+        .expect("it waits for the restart");
     assert!(!restarting.is_finished());
-    restarting.await.unwrap().unwrap();
+    // the deletion ends the start the restart waits for, so a new project of this name doesn't
+    // get its database taken by it
+    let delete = "/api/projects/stuck?confirm=stuck&backup=false";
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tokio::time::timeout(Duration::from_secs(10), restarting)
+        .await
+        .expect("the restart goes on waiting")
+        .unwrap()
+        .unwrap();
     assert!(app.projects().get("stuck").is_none());
+    create("stuck").await;
+    assert!(matches!(
+        pending.mode(),
+        slonbase::app::Mode::Starting { .. }
+    ));
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// The app a restart under way is starting.
+async fn pending_app(app: &Arc<App>) -> Arc<App> {
+    assert!(eventually(async || app.projects().pending_app().is_some()).await);
+    app.projects().pending_app().unwrap()
+}
+
+/// The app a restart is still starting is stopped when the restart is dropped, and when the
+/// server stops, which also waits for its work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_app_a_restart_is_starting_is_not_left_behind() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let body = json!({ "name": "blog", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let project_url =
+        tdb.url
+            .replacen(&format!("/{}", tdb.name), &format!("/{}_blog", tdb.name), 1);
+    let (client, connection) = tokio_postgres::connect(&project_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema_lock = async |function: &str| {
+        let sql = format!("SELECT {function}($1)");
+        client
+            .execute(&sql, &[&slonbase::migrations::SCHEMA_LOCK_KEY])
+            .await
+            .unwrap();
+    };
+    let restart = || {
+        let app = app.clone();
+        tokio::spawn(async move { app.projects().restart("blog").await })
+    };
+    let ready = |app: &Arc<App>| matches!(app.mode(), slonbase::app::Mode::Ready { .. });
+    let served = app.projects().get("blog").unwrap().app.clone();
+
+    // dropped while it waits
+    schema_lock("pg_advisory_lock").await;
+    let restarting = restart();
+    let dropped = pending_app(&app).await;
+    restarting.abort();
+    assert!(restarting.await.unwrap_err().is_cancelled());
+    assert!(app.projects().pending_app().is_none());
+    schema_lock("pg_advisory_unlock").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !ready(&dropped),
+        "the dropped restart's app went on starting"
+    );
+    assert!(Arc::ptr_eq(
+        &served,
+        &app.projects().get("blog").unwrap().app
+    ));
+
+    // the server stops while it waits
+    schema_lock("pg_advisory_lock").await;
+    let restarting = restart();
+    let pending = pending_app(&app).await;
+    let drained = app.projects().apps_to_drain();
+    assert!(drained.iter().any(|a| Arc::ptr_eq(a, &pending)));
+    schema_lock("pg_advisory_unlock").await;
+    restarting.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!ready(&pending), "it started after the stop");
     drop(app);
     tdb.drop_db().await;
 }

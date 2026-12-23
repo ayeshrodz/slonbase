@@ -1521,9 +1521,9 @@ async fn drain_jobs(app: &std::sync::Arc<crate::app::App>) {
     }
     cores.extend(
         app.projects()
-            .list()
+            .apps_to_drain()
             .iter()
-            .filter_map(|project| project.app.core().ok()),
+            .filter_map(|app| app.core().ok()),
     );
     futures_util::future::join_all(
         cores
