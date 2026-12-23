@@ -1,4 +1,5 @@
 // The API client: JSON requests with the superuser token, errors as ApiError.
+import { parse, stringify } from "./exact.js";
 
 // set by /_/context.js: the project this dashboard manages, the path it's served under and
 // the main installation's dashboard (on another host when the project has a host name)
@@ -153,7 +154,7 @@ export async function request(method, path, body, options = {}) {
   let payload = body;
   if (body !== undefined && !(body instanceof FormData) && typeof body !== "string") {
     headers["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
+    payload = stringify(body);
   }
   let res;
   try {
@@ -164,7 +165,17 @@ export async function request(method, path, body, options = {}) {
   }
   if (res.status === 204) return null;
   const type = res.headers.get("content-type") || "";
-  const data = type.includes("application/json") ? await res.json().catch(() => null) : await res.text();
+  // (records and their history keep integers JavaScript can't hold exactly)
+  const read = /^\/api\/collections\/[^/]+\/records/.test(path) ? parse : JSON.parse;
+  const text = await res.text().catch(() => "");
+  let data = text;
+  if (type.includes("application/json")) {
+    try {
+      data = read(text);
+    } catch (_) {
+      data = null;
+    }
+  }
   if (!res.ok) {
     // (only for the session the request was made with: a late answer doesn't end a newer one)
     if (res.status === 401 && !options.noAuth && session.token && headers.Authorization === session.token) {
@@ -287,7 +298,7 @@ export function realtime(topics, onEvent) {
     for (const topic of topics) {
       source.addEventListener(topic, (e) => {
         try {
-          onEvent(topic, JSON.parse(e.data));
+          onEvent(topic, parse(e.data));
         } catch (_) {}
       });
     }

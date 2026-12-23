@@ -508,4 +508,121 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await row("voters").innerText()).includes("otp"), "import plan: a changed sign-in option reads as no change");
   });
 
+
+  // ------------------------------------------------------------------ late answers, long lists, large numbers
+  const [apples] = await make("fruit", undefined, [{ title: "apple" }, { title: "banana" }]);
+  await make("baskets", [{ name: "label", type: "text" }, { name: "fruit", type: "relation", collectionId: (await call("GET", "/api/collections/fruit")).id, maxSelect: 1 }], [{ label: "one" }]);
+  // answers the requests whose address has `first` only after those that follow
+  const address = (request) => decodeURIComponent(request.url().replace(/\+/g, " "));
+  const late = async (page, pattern, first) => {
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    await page.route(pattern, async (route) => {
+      if (address(route.request()).includes(first)) await gate;
+      await route.fallback();
+    });
+    return async () => {
+      const answered = page.waitForResponse((r) => address(r).includes(first));
+      release();
+      await answered;
+      await page.waitForTimeout(300);
+    };
+  };
+  await open("late answers: the relation picker", async (page) => {
+    await visit(page, "/data/baskets/records");
+    await rows(page).first().click();
+    await page.locator(".record-fields").waitFor();
+    await page.locator(".record-fields button", { hasText: "Pick" }).click();
+    const search = page.getByPlaceholder("Search", { exact: true });
+    const picker = page.locator(".picker-list");
+    await picker.getByText("banana").waitFor();
+    const release = await late(page, "**/api/collections/fruit/records*", '~ "apple"');
+    await search.fill("apple");
+    await page.waitForTimeout(500);
+    await search.fill("banana");
+    await picker.getByText("apple").waitFor({ state: "detached" });
+    await release();
+    expect((await picker.innerText()).includes("banana") && !(await picker.innerText()).includes("apple"), `late answers: the picker shows ${await picker.innerText()}`);
+    await page.route("**/api/collections/fruit/records*", (route) => route.fulfill({ status: 500, json: { message: "The search broke." } }));
+    await search.fill("cherry");
+    await page.waitForTimeout(800);
+    expect((await picker.innerText()).includes("The search broke."), `late answers: a failed search reads "${await picker.innerText()}"`);
+  });
+  await open("late answers: the logs", async (page) => {
+    await visit(page, "/logs");
+    const filter = page.locator(".filter-box input");
+    const release = await late(page, "**/api/logs?*", "987654");
+    await filter.fill("data.status = 987654");
+    await filter.press("Enter");
+    await page.waitForTimeout(300);
+    await filter.fill("");
+    await filter.press("Enter");
+    await page.waitForTimeout(500);
+    await release();
+    expect((await page.locator("table.grid tbody tr").count()) > 0, "late answers: the logs show an earlier search");
+  });
+
+  await open("a long list of collections", async (page) => {
+    // (the server is asked for pages of 3, as it would be past 500)
+    await page.route("**/api/collections?*", (route) => route.fallback({ url: route.request().url().replace("perPage=500", "perPage=3") }));
+    await page.reload();
+    await page.waitForSelector(".sidebar");
+    await page.evaluate(() => (location.hash = "#/data/ruled/records"));
+    await rows(page).first().waitFor({ timeout: 4000 }).catch(() => failures.push("long list: a collection past the first page reads as missing"));
+  });
+
+  // protected files, once the token that read them has expired
+  const { fileToken } = await call("GET", "/api/collections/_superusers");
+  await call("PATCH", "/api/collections/_superusers", { fileToken: { duration: 12 } });
+  try {
+    await make("vault", [{ name: "title", type: "text" }, { name: "photo", type: "file", maxSelect: 1, protected: true }]);
+    const form = new FormData();
+    const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    form.append("title", "first");
+    form.append("photo", new Blob([pixel], { type: "image/png" }), "pixel.png");
+    await fetch(base + "/api/collections/vault/records", { method: "POST", headers: { authorization: token }, body: form });
+    await open("protected thumbnails", async (page) => {
+      await visit(page, "/data/vault/records");
+      const thumb = page.locator("img.thumb");
+      const loaded = () => thumb.evaluate((img) => img.complete && img.naturalWidth > 0);
+      await page.waitForFunction(() => document.querySelector("img.thumb")?.naturalWidth > 0);
+      const src = await thumb.getAttribute("src");
+      await page.waitForTimeout(13000);
+      await button(page, "Refresh").click();
+      await page.waitForTimeout(1500);
+      expect((await thumb.getAttribute("src")) !== src && (await loaded()), "protected thumbnails: the token isn't renewed with the list");
+    });
+  } finally {
+    await call("PATCH", "/api/collections/_superusers", { fileToken });
+  }
+
+  // integers beyond what JavaScript holds exactly
+  const big = "9007199254740993";
+  await call("POST", "/api/collections", { name: "ledger", fields: [{ name: "title", type: "text" }, { name: "serial", type: "number", storage: "bigint" }, { name: "meta", type: "json" }] });
+  const raw = async (url, init = {}) => (await fetch(base + url, { ...init, headers: { authorization: token, "content-type": "application/json" } })).text();
+  await raw("/api/collections/ledger/records", { method: "POST", body: `{"title":"big","serial":${big},"meta":{"id":12345678901234567}}` });
+  await open("large integers", async (page) => {
+    await visit(page, "/data/ledger/records");
+    await rows(page).first().waitFor();
+    expect((await rows(page).first().innerText()).includes(big), `large integers: the list shows ${await rows(page).first().innerText()}`);
+    await page.locator(".col-actions").nth(1).click();
+    expect((await input(page, "serial").inputValue()) === big, `large integers: the editor shows ${await input(page, "serial").inputValue()}`);
+    expect((await input(page, "meta").inputValue()).includes("12345678901234567"), `large integers: the JSON shows ${await input(page, "meta").inputValue()}`);
+    await page.getByRole("button", { name: "More" }).click();
+    await page.getByRole("button", { name: "Duplicate" }).click();
+    await page.getByRole("heading", { name: "New ledger record" }).waitFor();
+    await input(page, "title").fill("copy");
+    await button(page, "Create record").click();
+    await page.locator(".record-fields").waitFor({ state: "hidden" });
+    const copy = await raw("/api/collections/ledger/records?filter=" + encodeURIComponent("title='copy'"));
+    expect(copy.includes(`"serial":${big}`) && copy.includes('"id":12345678901234567'), `large integers: the copy is ${copy}`);
+    // typed into JSON, kept too
+    await rows(page).filter({ hasText: "copy" }).locator(".col-actions").click();
+    await input(page, "meta").fill('{"id": 98765432109876543}');
+    await button(page, "Save").click();
+    await page.locator(".record-fields").waitFor({ state: "hidden" });
+    const saved = await raw("/api/collections/ledger/records?filter=" + encodeURIComponent("title='copy'"));
+    expect(saved.includes('"id":98765432109876543') && saved.includes(`"serial":${big}`), `large integers: the edited record is ${saved}`);
+  });
+
 }

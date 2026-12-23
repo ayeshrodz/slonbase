@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Skeleton, Menu, Callout, CopyButton, toast, confirmDialog } from "../lib/ui.js";
 import { formatDate, relativeTime, recordLabel } from "../lib/format.js";
 import { FieldInput } from "./field-inputs.js";
+import { stringify } from "../lib/exact.js";
 import { useUnsaved, mayDrop } from "../lib/guard.js";
 
 // a record to start a new one from (Duplicate)
@@ -50,7 +51,7 @@ function RecordHistory({ collection: c, recordId, saved }) {
     };
   }, [recordId, saved]);
   const who = (actor) => (actor ? `${actor.type === "record" ? "user" : actor.type === "apiKey" ? "API key" : "superuser"} ${actor.id || ""}` : "not signed in");
-  const show = (value) => (value === undefined ? "—" : JSON.stringify(value));
+  const show = (value) => (value === undefined ? "—" : stringify(value));
   return html`<div class="meta-item" style="margin-top:14px">
     <span class="k">History</span>
     ${error
@@ -154,7 +155,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
           if (state.removed && state.removed.length) data[f.name + "-"] = state.removed;
           for (const file of state.added || []) body.append(f.name + "+", file);
         }
-        body.append("@jsonPayload", JSON.stringify(data));
+        body.append("@jsonPayload", stringify(data));
       }
       const saved = isNew
         ? await api.post(`/api/collections/${enc(c.name)}/records`, body)
@@ -269,7 +270,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
         html`<${Menu}
           trigger=${(toggle) => html`<${IconButton} icon="more" label="More" onClick=${toggle} />`}
           items=${[
-            { icon: "copy", label: "Copy JSON", onClick: () => navigator.clipboard.writeText(JSON.stringify(record, null, 2)).then(() => toast("Copied.")) },
+            { icon: "copy", label: "Copy JSON", onClick: () => navigator.clipboard.writeText(stringify(record, null, 2)).then(() => toast("Copied.")) },
             {
               icon: "layers",
               label: "Duplicate",

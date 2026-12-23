@@ -352,6 +352,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   collection doesn't change while the import changed `authRule` or `manageRule`, or removed a
   field. It now matches fields by id and then name, as the server does, compares every property,
   shows each rule's old and new value, and asks to confirm when data would be deleted.
+- **Dashboard: late answers, expired file tokens, long lists and large numbers (#511).** A slow
+  earlier search no longer replaces the current one in the relation picker or the logs, and a
+  failed one shows its error. Thumbnails of protected files get a fresh token with each load of
+  the list. Collections past the first 500 are loaded too. Integers beyond JavaScript's exact
+  range are shown and saved as they are, so "Duplicate" copies them unrounded.
 
 ## [2.8.1] - 2026-12-21
 
