@@ -215,6 +215,10 @@ for (const theme of ["light", "dark"]) {
   await page.getByRole("button", { name: "Run a hook function" }).click();
   await page.waitForTimeout(800);
   await check(page, "automation editor", { screenshot: false }, theme, failures);
+  // (closed: leaving with it filled in asks first)
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await page.locator(".sheet.drawer").waitFor({ state: "detached" });
   // a record open in the drawer
   await page.goto(`${base}/_/#/data/tasks/records`);
   await page.waitForSelector("tbody tr[data-row]");

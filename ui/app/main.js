@@ -3,7 +3,7 @@ import { html, render, useState, useEffect, useRef, useLayoutEffect, useStore, r
 import { session, refreshAuth, api, PROJECT, BASE, listProjects, dashboardUrl } from "./lib/api.js";
 import { app, initTheme, setTheme, loadCollections } from "./lib/state.js";
 import { Icon } from "./lib/icons.js";
-import { Toasts, Menu, CollectionGlyph, useAutofocus } from "./lib/ui.js";
+import { Toasts, Menu, CollectionGlyph, useAutofocus, Portal, Button } from "./lib/ui.js";
 import { initials } from "./lib/format.js";
 import { Login, PasswordResetRequest, PasswordResetConfirm } from "./pages/login.js";
 import { PublicAuth } from "./pages/public-auth.js";
@@ -12,6 +12,7 @@ import { DataWorkspace, CollectionTree } from "./pages/data.js";
 import { Settings } from "./pages/settings.js";
 import { branding, applyBranding, pageTitle } from "./lib/branding.js";
 import { BrandMark } from "./lib/brand-mark.js";
+import { hasUnsaved, mayDropAll, releaseAll } from "./lib/guard.js";
 // opened by few visits: loaded when first shown (see `lazy`)
 const Logs = lazy(() => import("./pages/logs.js"), "Logs");
 const SqlConsole = lazy(() => import("./pages/sql.js"), "SqlConsole");
@@ -73,6 +74,13 @@ function ProjectSwitcher() {
     </button>`}
     items=${items}
   />`;
+}
+
+// after asking about unsaved edits
+async function signOut() {
+  if (!(await mayDropAll())) return;
+  releaseAll();
+  session.clear();
 }
 
 function SideNav({ path, onNavigate }) {
@@ -146,7 +154,7 @@ function Sidebar({ path, collapsed, onCollapse, open, onClose, onSearch }) {
           { icon: "user", label: "Superusers", onClick: () => navigate("/data/_superusers") },
           { icon: "settings", label: "Settings", onClick: () => navigate("/settings") },
           "-",
-          { icon: "logout", label: "Sign out", danger: true, onClick: () => session.clear() },
+          { icon: "logout", label: "Sign out", danger: true, onClick: signOut },
         ]}
       />
     </div>
@@ -194,7 +202,7 @@ function Palette({ onClose }) {
     { icon: "cloud", label: "File storage", hint: "Settings", run: () => navigate("/settings/storage") },
     { icon: "zap", label: "Rate limits", hint: "Settings", run: () => navigate("/settings/security") },
     { icon: theme === "dark" ? "sun" : "moon", label: "Toggle theme", hint: "Appearance", run: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
-    { icon: "logout", label: "Sign out", hint: "Account", run: () => session.clear() },
+    { icon: "logout", label: "Sign out", hint: "Account", run: signOut },
   ].filter(Boolean);
   const q = query.trim().toLowerCase();
   const filtered = q
@@ -402,23 +410,62 @@ function Shell() {
   </div>`;
 }
 
+// Over the pages whose session ended while they hold unsaved edits: they stay as they are
+// behind it, out of reach, until the same account signs in again.
+function SignInAgain({ onDiscard }) {
+  return html`<${Portal}><${Reauth} onDiscard=${onDiscard} /></${Portal}>`;
+}
+
+function Reauth({ onDiscard }) {
+  const ref = useRef();
+  useLayoutEffect(() => {
+    const behind = [...document.body.children].filter((el) => !el.contains(ref.current) && !el.inert);
+    behind.forEach((el) => (el.inert = true));
+    return () => behind.forEach((el) => (el.inert = false));
+  }, []);
+  const account = session.record;
+  // (keys pressed here aren't the pages' shortcuts)
+  return html`<div class="reauth" ref=${ref} onKeyDown=${(e) => e.stopPropagation()}>
+    ${account
+      ? html`<div class="empty">
+          <h3>Signed in as ${account.email}</h3>
+          <p class="small">The unsaved changes here were made with another account.</p>
+          <div class="row">
+            <${Button} variant="danger" onClick=${onDiscard}>Discard them and continue</${Button}>
+            <${Button} onClick=${() => session.end()}>Sign in with the other account</${Button}>
+          </div>
+        </div>`
+      : html`<${Login} kept onDiscard=${onDiscard} />`}
+  </div>`;
+}
+
 function Root() {
-  const [signedIn, setSignedIn] = useState(!!session.token);
+  const [, setChanges] = useState(0);
+  const changed = () => setChanges((n) => n + 1);
   const { path } = useStore(route);
-  useEffect(() => session.subscribe((a) => setSignedIn(!!a)), []);
+  useEffect(() => session.subscribe(changed), []);
+  const account = session.token ? (session.record || {}).id || "?" : null;
+  // Whose pages are shown. When the session ends or becomes another account's, pages with
+  // unsaved edits stay until that account is back.
+  const owner = useRef(account);
+  if (owner.current !== account && !hasUnsaved()) owner.current = account;
 
   // pages for links in emails work without signing in
   let params;
   if ((params = match("/auth/:action/:token", path))) {
     return html`<${PublicAuth} action=${params.action} token=${params.token} /><${Toasts} />`;
   }
-  if (!signedIn) {
+  if (!owner.current) {
     let page = html`<${Login} />`;
     if (path === "/request-password-reset") page = html`<${PasswordResetRequest} />`;
     else if ((params = match("/confirm-password-reset/:token", path))) page = html`<${PasswordResetConfirm} token=${params.token} />`;
     return html`${page}<${Toasts} />`;
   }
-  return html`<${Shell} /><${Toasts} />`;
+  const discard = () => {
+    releaseAll();
+    changed();
+  };
+  return html`<${Shell} key=${owner.current} />${owner.current !== account && html`<${SignInAgain} onDiscard=${discard} />`}<${Toasts} />`;
 }
 
 render(html`<${Root} />`, document.getElementById("app"));

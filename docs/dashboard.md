@@ -23,7 +23,10 @@ collection's sign-in options allow.
 - **Forgot?** sends a link by email that opens a page to choose a new password. It answers the
   same whether or not the address belongs to a superuser.
 
-A session is renewed while the dashboard is open. The sign-in page can be changed under
+A session is renewed while the dashboard is open. When it ends all the same (revoked, or expired
+while the computer slept) the sign-in page says so, and a page with unsaved changes is kept
+behind it until you sign in again. Closing an editor, leaving a page, signing out or closing
+the tab asks before unsaved changes are discarded. The sign-in page can be changed under
 [Settings → Login screen](#branding-and-the-sign-in-page).
 
 ## Moving around

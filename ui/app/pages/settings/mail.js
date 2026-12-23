@@ -2,6 +2,7 @@
 // every email and each auth collection's templates, edited as HTML with a live preview of what
 // would be sent (rendered by the server, shown in a sandboxed frame that runs nothing).
 import { html, useState, useEffect, useRef, useStore, cx } from "../../lib/core.js";
+import { useUnsaved, mayDrop } from "../../lib/guard.js";
 import { api, enc, BASE } from "../../lib/api.js";
 import { branding } from "../../lib/branding.js";
 import { app, upsertCollection } from "../../lib/state.js";
@@ -98,7 +99,7 @@ function Preview({ preview }) {
 
 // keyed by collection and template: the draft starts from what is stored, and nothing replaces
 // what is typed (an effect setting it would run a moment after the inputs are there)
-function TemplateEditor({ collection, template }) {
+function TemplateEditor({ collection, template, held }) {
   const t = TEMPLATES.find((x) => x.id === template);
   const saved = get(collection, t.path) || { subject: "", body: "" };
   const [draft, setDraft] = useState(saved);
@@ -109,6 +110,8 @@ function TemplateEditor({ collection, template }) {
   const ref = useRef();
   const preview = usePreview({ collection: collection.name, template, subject: draft.subject, body: draft.body });
   const dirty = draft.subject !== saved.subject || draft.body !== saved.body;
+  // another section, or another email (the designer asks), starts over
+  held.current = useUnsaved(dirty, (path) => path !== "/settings/mail");
   const save = async () => {
     setBusy(true);
     setError("");
@@ -201,10 +204,18 @@ function Designer({ s }) {
   const collections = useStore(app, (st) => st.collections).filter((c) => c.type === "auth");
   const [selected, setSelected] = useState({ kind: "layout" });
   const current = selected.kind === "template" && collections.find((c) => c.id === selected.collection);
+  // the open template's edits
+  const held = useRef(null);
+  const pick = async (next) => {
+    if (next.collection === selected.collection && next.template === selected.template) return;
+    if (held.current && !(await mayDrop([held.current]))) return;
+    held.current = null;
+    setSelected(next);
+  };
   return html`<${Card} title="Emails" subtitle="The layout around every email, and each auth collection's messages" icon="edit" class="mail-designer-card">
     <div class="mail-designer">
       <nav class="mail-list" aria-label="Emails">
-        <button type="button" class=${cx("mail-item", { on: selected.kind === "layout" })} onClick=${() => setSelected({ kind: "layout" })}>
+        <button type="button" class=${cx("mail-item", { on: selected.kind === "layout" })} onClick=${() => pick({ kind: "layout" })}>
           <${Icon} name="layers" size=${15} /><span>Layout</span>
         </button>
         ${collections.map(
@@ -214,7 +225,7 @@ function Designer({ s }) {
               (t) => html`<button
                 type="button"
                 class=${cx("mail-item", { on: current && current.id === c.id && selected.template === t.id })}
-                onClick=${() => setSelected({ kind: "template", collection: c.id, template: t.id })}
+                onClick=${() => pick({ kind: "template", collection: c.id, template: t.id })}
               ><${Icon} name="mail" size=${15} /><span>${t.label}</span></button>`
             )}
           </div>`
@@ -224,7 +235,7 @@ function Designer({ s }) {
         ${selected.kind === "layout"
           ? html`<${LayoutEditor} s=${s} />`
           : current
-          ? html`<${TemplateEditor} key=${current.id + selected.template} collection=${current} template=${selected.template} />`
+          ? html`<${TemplateEditor} key=${current.id + selected.template} collection=${current} template=${selected.template} held=${held} />`
           : html`<${Empty} icon="mail" title="Choose an email" />`}
       </div>
     </div>

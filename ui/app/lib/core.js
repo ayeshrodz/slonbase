@@ -73,13 +73,43 @@ function currentRoute() {
 }
 
 export const route = createStore(currentRoute());
-window.addEventListener("hashchange", () => route.set(currentRoute()));
+// the address of the page that is shown
+let shown = location.hash;
+
+// `block(path)`: null to go there, or a promise of whether to (see guard.js)
+let block = () => null;
+export function setBlocker(fn) {
+  block = fn;
+}
+
+function show() {
+  shown = location.hash;
+  route.set(currentRoute());
+}
+
+window.addEventListener("hashchange", () => {
+  const ask = block(currentRoute().path);
+  if (!ask) return show();
+  // back to what is shown while it asks
+  const target = location.hash;
+  history.replaceState(null, "", shown || "#/");
+  ask.then((ok) => {
+    if (!ok) return;
+    history.pushState(null, "", target);
+    show();
+  });
+});
 
 export function navigate(path, replace = false) {
-  const target = "#" + path;
-  if (replace) history.replaceState(null, "", target);
-  else history.pushState(null, "", target);
-  route.set(currentRoute());
+  const go = () => {
+    const target = "#" + path;
+    if (replace) history.replaceState(null, "", target);
+    else history.pushState(null, "", target);
+    show();
+  };
+  const ask = block(path.split("?")[0] || "/");
+  if (ask) ask.then((ok) => ok && go());
+  else go();
 }
 
 // matches "/collections/:name/:tab?" against a path

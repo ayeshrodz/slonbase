@@ -73,7 +73,13 @@ export const remembered = {
   },
 };
 
+// whether the last session ended on its own, not by signing out here
+let ended = false;
+
 export const session = {
+  get ended() {
+    return ended;
+  },
   get token() {
     return auth ? auth.token : "";
   },
@@ -88,6 +94,7 @@ export const session = {
       accountChanges++;
     }
     auth = token ? { token, record } : null;
+    if (auth) ended = false;
     try {
       if (auth) localStorage.setItem(TOKEN_KEY, JSON.stringify(auth));
       else localStorage.removeItem(TOKEN_KEY);
@@ -95,6 +102,12 @@ export const session = {
     listeners.forEach((fn) => fn(auth));
   },
   clear() {
+    ended = false;
+    this.set(null);
+  },
+  // the server no longer takes the token
+  end() {
+    ended = true;
     this.set(null);
   },
   subscribe(fn) {
@@ -132,8 +145,9 @@ export async function request(method, path, body, options = {}) {
   const type = res.headers.get("content-type") || "";
   const data = type.includes("application/json") ? await res.json().catch(() => null) : await res.text();
   if (!res.ok) {
-    if (res.status === 401 && session.token && !options.noAuth) {
-      session.clear();
+    // (only for the session the request was made with: a late answer doesn't end a newer one)
+    if (res.status === 401 && !options.noAuth && session.token && headers.Authorization === session.token) {
+      session.end();
     }
     const message = data && typeof data === "object" ? data.message : String(data || res.statusText);
     throw new ApiError(res.status, message, data && data.data, data);
