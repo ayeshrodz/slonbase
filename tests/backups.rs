@@ -1841,3 +1841,86 @@ async fn a_marker_that_cannot_be_read_keeps_every_staged_folder() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "{ torn");
     tdb.drop_db().await;
 }
+
+/// The database commits a restore and the connection fails before the answer arrives: the
+/// restored files are put in place, not removed.
+#[tokio::test]
+async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (relay, through) = relay_to(&tdb).await;
+    let (app, token, dir) = ready_app(&through).await;
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(storage.join("kept.txt"), "in the backup").unwrap();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "lost.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    std::fs::remove_file(storage.join("kept.txt")).unwrap();
+
+    // the restore's commit waits for a lock the test holds
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(
+            "CREATE FUNCTION public.stuck_commit() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN PERFORM pg_advisory_xact_lock(424243); RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER stuck_commit AFTER INSERT OR UPDATE ON _slonbase.params
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+               WHEN (NEW.key = 'restore_files_pending')
+               EXECUTE FUNCTION public.stuck_commit();
+             SELECT pg_advisory_lock(424243);",
+        )
+        .await
+        .unwrap();
+
+    let restore = {
+        let (app, token) = (app.clone(), token.clone());
+        tokio::spawn(async move {
+            admin(&app, &token, "POST", "/api/backups/lost.zip/restore", None).await
+        })
+    };
+    let mut waiting = false;
+    for _ in 0..200 {
+        waiting = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                 AND objid = 424243 AND NOT granted
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(waiting, "the restore didn't reach its commit");
+    // the answer can't arrive any more; the server goes on and commits a moment later
+    relay.cut();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    client
+        .batch_execute("SELECT pg_advisory_unlock(424243)")
+        .await
+        .unwrap();
+
+    let (status, res) = restore.await.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        std::fs::read_to_string(storage.join("kept.txt")).unwrap(),
+        "in the backup"
+    );
+    assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}

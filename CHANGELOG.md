@@ -241,6 +241,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   wakes the other instances. A run that isn't made, because the previous one is still going or
   because it waited more than 10 minutes, now appears in the history with the status `skipped`
   and the reason.
+- **A restore whose commit gets no answer keeps the restored files (#471).** When the connection
+  to the database failed just as a restore committed, the files staged for it were removed,
+  leaving the restored records without their files. The database is now asked whether the restore
+  committed, once its transaction has ended: if it did, the restore is finished and succeeds.
 
 ## [2.8.1] - 2026-12-21
 
