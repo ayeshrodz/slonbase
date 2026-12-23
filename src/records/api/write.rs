@@ -536,6 +536,18 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     ctx: &WriteContext<'_>,
     tx: &C,
     c: &Collection,
+    body: Map<String, Value>,
+    uploads: Vec<files::Upload>,
+    effects: &mut Ledger,
+) -> Result<Value, ApiError> {
+    let write = create_checked_inner(ctx, tx, c, body, uploads, effects);
+    crate::records::hook_state::creating(write).await
+}
+
+async fn create_checked_inner<C: TextQuery + GenericClient>(
+    ctx: &WriteContext<'_>,
+    tx: &C,
+    c: &Collection,
     mut body: Map<String, Value>,
     uploads: Vec<files::Upload>,
     effects: &mut Ledger,
@@ -561,7 +573,28 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
         body.remove(FIELD_VERIFIED);
     }
     let seen = rule_request(c, &values::defaults(c), request, &uploads, true);
-    let record = hook_record(c, values::defaults(c), &body);
+    let mut record = hook_record(c, values::defaults(c), &body);
+    // as in PocketBase, the create hooks have the id
+    if core.hooks.on_record_create.has_handlers(Some(c)) && record_id(&record).is_empty() {
+        // (the one files were already stored for, if any: see `plan_staging`)
+        let staged = uploads.iter().filter_map(|u| u.staged.as_ref());
+        let id = match staged
+            .filter(|s| s.fresh_id)
+            .map(|s| s.record_id.clone())
+            .next()
+        {
+            Some(id) => Some(id),
+            None => {
+                let mut values = values::defaults(c);
+                values::finalize(c, &mut values, true, &request.now, &mut Errors::new());
+                Some(record_id(&values).to_string()).filter(|id| !id.is_empty())
+            }
+        };
+        if let Some(id) = id {
+            body.insert("id".into(), Value::String(id));
+            record = hook_record(c, values::defaults(c), &body);
+        }
+    }
     model_hook(ctx, &core.hooks.on_record_create, c, record, &mut body).await?;
 
     let mut values = values::defaults(c);
@@ -736,6 +769,19 @@ pub(super) async fn update_checked(
     tx: &Transaction<'_>,
     c: &Collection,
     id: &str,
+    body: Map<String, Value>,
+    uploads: Vec<files::Upload>,
+    effects: &mut Ledger,
+) -> Result<Value, ApiError> {
+    let write = update_checked_inner(ctx, tx, c, id, body, uploads, effects);
+    crate::records::hook_state::updating(write).await
+}
+
+async fn update_checked_inner(
+    ctx: &WriteContext<'_>,
+    tx: &Transaction<'_>,
+    c: &Collection,
+    id: &str,
     mut body: Map<String, Value>,
     uploads: Vec<files::Upload>,
     effects: &mut Ledger,
@@ -762,6 +808,7 @@ pub(super) async fn update_checked(
             false,
         )
         .await?;
+        crate::records::hook_state::set_original(c, &hook_view(c, &current));
         let record = hook_record(c, current, &body);
         model_hook(ctx, &core.hooks.on_record_update, c, record, &mut body).await?;
     }

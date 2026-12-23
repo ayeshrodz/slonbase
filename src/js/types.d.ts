@@ -14,6 +14,8 @@ declare class RecordModel<T = { [field: string]: any }> {
   id: string;
   collection(): Collection;
   isNew(): boolean;
+  /** The record as stored, before the changes of an update. */
+  original(): this;
   markAsNew(): void;
   get<K extends keyof T & string>(field: K): T[K];
   set<K extends keyof T & string>(field: K, value: T[K]): void;
@@ -321,7 +323,7 @@ declare namespace slonbase {
   interface CollectionEvent extends Event { collection: Collection; [key: string]: any; }
   interface CollectionErrorEvent extends CollectionEvent { error: ApiError; }
   interface RecordAuthRequestEvent extends RequestEvent { collection: Collection; record: RecordModel; token: string; meta: any; authMethod: string; }
-  interface RecordEnrichEvent extends Event { record: RecordModel; requestInfo: RequestInfo; }
+  interface RecordEnrichEvent extends Event { record: RecordModel; requestInfo: RequestInfo & (() => RequestInfo); }
   interface MailerEvent extends Event { message: MailMessage & { [key: string]: any }; record?: RecordModel; collection?: Collection; meta?: any; }
   interface DataEvent extends RequestEvent {}
   /** A record or a collection (the "_collections" tag). */

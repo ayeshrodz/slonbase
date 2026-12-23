@@ -307,6 +307,13 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   `async` from migrations that have not been applied everywhere (a new installation runs them
   all). `onBootstrap` and `onServe` handlers, and `on_ready` in Rust, now run after the pending
   migrations.
+- **Record hooks as in PocketBase (#513).** **Hooks behave differently after upgrading:** the
+  create model hooks have the record's id, `isNew()` is true while a record being created is
+  validated, a second `e.next()` returns the first result (with a warning) instead of failing,
+  and a record create, update or delete request hook that throws after `e.next()` is logged and
+  the normal answer sent, as the write is committed already (batches still fail, and roll back).
+  `e.requestInfo` in `onRecordEnrich` has PocketBase's properties (and can still be called).
+  `record.original()` is new.
 
 ## [2.8.1] - 2026-12-21
 

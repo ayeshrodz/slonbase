@@ -45,7 +45,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 |---|---|
 | `onRecord{Create,Update,Delete,View}Request`, `onRecordsListRequest` | Around record API requests. `e.record` is the record as it would be written (on create with the fields' defaults), casts and modifiers applied (files of a multipart upload aren't in it yet), and `e.realIP()` the caller's address. A handler can change `e.record`, throw, or answer itself instead of calling `e.next()`. Without `e.next()` and without an answer nothing is written and no records are sent: the response is an empty 200 (204 for a delete). |
 | `onRecord{Create,Update,Delete}` | Model hooks: every write (API, batches, `$app.save`, the Rust record service), inside its transaction, before the record is written. A handler that doesn't call `e.next()` cancels the write, which fails. |
-| `onRecordValidate` | Every create and update, after the built-in validation passed |
+| `onRecordValidate` | Every create and update, after the built-in validation passed. Changes made to `e.record` here aren't stored |
 | `onRecord{Create,Update,Delete}Execute` | The write itself, after validation, inside its transaction: `e.next()` writes the record, and code after it sees it as written. Field changes before `e.next()` are written (checked like the request's; files and passwords can't change here). Throwing, before or after `e.next()`, rolls the write back; a handler that doesn't call `e.next()` cancels it, and the write fails. Cascaded deletes run them too. |
 | `onRecordAfter{Create,Update,Delete}Success` | After the change is committed, in the background |
 | `onRecordAfter{Create,Update,Delete}Error` | After a write failed, in the background: `e.record` (what a create would have written, or the stored record with an update's data), `e.error` (an `ApiError`). Validation and hook errors count, and so do writes a failed transaction undid (the other requests of a failed batch). Requests the rules refuse don't. |
@@ -76,6 +76,14 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `routerAdd(method, path, handler, ...middlewares)` | A custom route. Middlewares: `$apis.requireAuth(...collections)`, `requireSuperuserAuth()`, `requireSuperuserOrOwnerAuth(param)`, `requireGuestOnly()`. A route added twice, or one that clashes with another (`/a/{id}` and `/a/{name}`) or with a built-in one, is an error that stops the files from loading. |
 | `routerUse(handler)` | Middleware around every request; `e.next()` continues |
 | `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). With both the day of the month and the day of the week set, a day has to match both, as in PocketBase. They run on one instance per minute and show in the dashboard. A job doesn't run twice at once, and jobs of the code take all of an instance's background workers but one. A run that waited more than 10 minutes for a worker, or whose job was still running, is not made: the history shows it as skipped, with the reason. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
+
+As in PocketBase, `e.record` has its id in the create model hooks and `isNew()` is true until the
+record is created, and `e.record.original()` is the record as stored before an update (it isn't
+available in after-success and after-error hooks). `e.next()` runs the rest of the chain once: a
+second call returns the first result and logs a warning. When a record create, update or delete
+request hook throws after `e.next()`, the write is committed already: the error is logged and the
+normal answer sent. (In a batch it isn't committed yet, and the batch fails. Model hooks roll the
+write back, and view, list and sign-in hooks refuse.)
 
 Record and file hooks take collection names (or ids) after the handler to limit them to
 those collections.
