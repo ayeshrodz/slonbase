@@ -8,6 +8,9 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 // what a property left out means too
 const blank = (v) => v === undefined || v === null || v === false || v === "" || v === 0 || (Array.isArray(v) ? !v.length : isObject(v) && Object.values(v).every(blank));
 
+// what the server takes for a key left out of these options, where that isn't a blank value
+const DEFAULTS = { passwordAuth: { enabled: true, identityFields: ["email"] }, authAlert: { enabled: true } };
+
 // Whether two values of the property `key` say the same
 function alike(a, b, key) {
   // (a rule of null is nobody, of "" everyone; no smallest or largest number isn't 0)
@@ -85,7 +88,7 @@ function diff(current, next) {
       if (from !== to) out.rules.push({ key, from, to });
     } else if (key === "indexes") {
       out.indexes = !alike(current.indexes || [], next.indexes || []);
-    } else if (!alike(current[key], next[key], key)) {
+    } else if (!alike(current[key], DEFAULTS[key] && isObject(next[key]) ? { ...DEFAULTS[key], ...next[key] } : next[key], key)) {
       out.other.push(key === "name" ? `name ${current.name} → ${next.name}` : key);
     }
   }

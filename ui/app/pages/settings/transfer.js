@@ -131,7 +131,7 @@ function Import() {
   };
   const created = plan ? plan.rows.filter((r) => r.status === "create").length : 0;
   const updated = plan ? plan.rows.filter((r) => r.status === "update" && !r.diff.same).length : 0;
-  const unchanged = plan ? plan.rows.length - created - updated : 0;
+  const unchanged = plan ? plan.rows.filter((r) => r.status === "update" && r.diff.same).length : 0;
   return html`<${Card} title="Import" subtitle="Create or update collections from JSON (PocketBase exports work too)" icon="upload">
     <div class="row">
       <label class="btn sm"><${Icon} name="file" size=${15} /><span>Load a file</span><input type="file" accept=".json,application/json" hidden onChange=${async (e) => e.target.files[0] && setText(await e.target.files[0].text())} /></label>

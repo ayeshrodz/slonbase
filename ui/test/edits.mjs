@@ -378,6 +378,72 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await input(page, "title").inputValue({ timeout: 1000 }).catch(() => "")) === "for the copy", "leaving: the copy with the edits is closed away");
   });
 
+  await open("leaving: a question keeps the shortcuts", async (page) => {
+    const writes = [];
+    page.on("request", (r) => r.method() === "PATCH" && writes.push(r.url()));
+    const shortcuts = async (keys, what) => {
+      const stay = button(page, "Keep editing");
+      await stay.waitFor();
+      for (const key of keys) await page.keyboard.press(key);
+      await page.waitForTimeout(500);
+      expect(!writes.length, `question: a shortcut saves ${what} while it asks`);
+      expect((await stay.count()) === 1, `question: a shortcut answers it over ${what}`);
+      await keep(page, what);
+    };
+    await visit(page, "/data/kept/records");
+    await rows(page).first().click();
+    await input(page, "title").fill("not to be saved");
+    await page.keyboard.press("Escape");
+    await shortcuts(["Control+Enter", "Control+s"], "the record editor");
+    await page.keyboard.press("Escape");
+    await button(page, "Discard changes").click();
+    await page.locator(".record-fields").waitFor({ state: "detached" });
+    await visit(page, "/data/kept/settings");
+    await page.locator(".card", { hasText: "General" }).locator("input").first().fill("renamed");
+    await page.locator(".side-nav").getByRole("link", { name: "Overview" }).click();
+    await shortcuts(["Control+s"], "the collection editor");
+  });
+  await open("leaving: back after an entry of the same address", async (page) => {
+    await visit(page, "/data/kept/settings");
+    await page.getByRole("tab", { name: "Settings" }).click();
+    await page.goBack();
+    await page.waitForTimeout(200);
+    await visit(page, "/data/ruled/rules");
+    await page.locator(".rule-card", { hasText: "Create" }).getByRole("button", { name: "Everyone" }).click();
+    await page.goBack();
+    await keep(page, "going back past an entry of the same address");
+    await page.waitForTimeout(200);
+    const hash = await page.evaluate(() => location.hash);
+    expect(hash === "#/data/ruled/rules", `history: after "Keep editing" the address is ${hash}`);
+  });
+  await call("PATCH", "/api/collections/kept", { listRule: "" });
+  await open("leaving: discarding a rule", async (page) => {
+    await visit(page, "/data/kept/rules");
+    const card = page.locator(".rule-card", { hasText: "List & search" });
+    await card.getByRole("button", { name: "Custom" }).click();
+    await button(page, "Discard").click();
+    await button(page, "Save changes").waitFor({ state: "detached" });
+    expect((await card.locator("textarea").count()) === 0, "discard: a rule stays on Custom");
+  });
+  await open("a removed field's edits", async (page) => {
+    await visit(page, "/data/kept/schema");
+    const card = page.locator(".field-card").nth(2);
+    const name = card.getByLabel("Field name");
+    await name.fill("renamed");
+    await card.getByRole("button", { name: "Remove" }).click();
+    await page.getByRole("tab", { name: "API rules" }).click();
+    await page.getByRole("tab", { name: /Schema/ }).click();
+    await button(page, "Restore").click({ timeout: 2000 });
+    const restored = await page.locator(".field-card").nth(2).getByLabel("Field name").inputValue();
+    expect(restored === "renamed", `removed field: restored as "${restored}", without its edits`);
+  });
+  await open("leaving: the settings for the old cron jobs address", async (page) => {
+    await visit(page, "/settings/general");
+    await page.getByLabel("Application name").fill("Renamed");
+    await page.evaluate(() => (location.hash = "#/settings/crons"));
+    await keep(page, "the old address of the cron jobs");
+  });
+
   // a session revoked while a record is being edited
   const other = "leaver@example.com";
   const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });
@@ -402,6 +468,17 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     };
     await page.mouse.click(5, 5);
     await shortcuts("on the sign-in form");
+    await page.getByRole("link", { name: "Forgot?" }).click();
+    await button(page, "Keep editing").waitFor();
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Control+Enter");
+    await page.keyboard.press("Escape");
+    await button(page, "Keep editing").waitFor({ state: "detached", timeout: 2000 }).catch(async () => {
+      failures.push("session ended: Escape doesn't close a question");
+      await button(page, "Keep editing").click();
+      await button(page, "Keep editing").waitFor({ state: "detached" });
+    });
+    expect(!sent.length, `session ended: a shortcut over a question sends ${sent}`);
     // another account signs in, in another tab
     const second = await context.newPage();
     await second.goto(base + "/_/");
@@ -517,7 +594,47 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await accent()) === saved, `settings: the previewed accent stays after leaving (${await accent()})`);
   });
 
-  await call("PATCH", "/api/settings", { meta: { appName: "slonbase", appURL: "http://localhost:8090" } });
+  await open("settings: an accent picked while another is saved", async (page) => {
+    await visit(page, "/settings/general");
+    const accent = () => page.evaluate(() => document.documentElement.dataset.accent);
+    await page.locator(".accent-card[data-accent=ocean]").click();
+    const held = await hold(page, "**/api/settings", "PATCH");
+    await button(page, "Save settings").click();
+    await page.locator(".accent-card[data-accent=rose]").click();
+    const answered = page.waitForResponse((r) => r.request().method() === "PATCH");
+    held.release();
+    await answered;
+    await page.waitForTimeout(300);
+    expect((await accent()) === "rose", `settings: the picked accent is rose, the shown one ${await accent()}`);
+  });
+  await open("settings: an import chosen while a save is under way", async (page) => {
+    await visit(page, "/settings/general");
+    await page.getByLabel("Application name").fill("Saved first");
+    const exported = await settings();
+    exported.meta.appName = "Imported after";
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    let held = false;
+    await page.route("**/api/settings", async (route) => {
+      if (route.request().method() === "PATCH" && !held) {
+        held = true;
+        await gate;
+      }
+      await route.fallback();
+    });
+    await button(page, "Save settings").click();
+    await page.evaluate(() => (location.hash = "#/settings/transfer"));
+    await page.locator(".card", { hasText: "Every setting" }).locator("input[type=file]").setInputFiles({ name: "s.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(exported)) });
+    await button(page, "Apply").waitFor();
+    release();
+    await page.getByText("Settings saved").waitFor();
+    await button(page, "Apply").click();
+    await page.getByText("Settings applied").waitFor();
+    await page.waitForTimeout(300);
+    expect((await page.locator(".savebar", { hasText: "Unsaved settings" }).count()) === 0, "settings: an import leaves the values of an earlier save as unsaved edits");
+  });
+
+  await call("PATCH", "/api/settings", { meta: { appName: "slonbase", appURL: "http://localhost:8090", accentColor: "" } });
   await call("POST", "/api/projects", { name: "uiedits", superuserEmail: email, superuserPassword: password });
   try {
     await open("a project's settings changed elsewhere", async (page) => {
@@ -545,6 +662,7 @@ export async function edits({ browser, base, api, email, password, viewport, fai
   // ------------------------------------------------------------------ what an import would change
   await call("POST", "/api/collections", { name: "planned", fields: [{ name: "title", type: "text" }, { name: "extra", type: "text" }, { name: "count", type: "text" }], viewRule: "title != ''" });
   await call("POST", "/api/collections", { name: "voters", type: "auth" });
+  await call("POST", "/api/collections", { name: "coded", type: "auth", passwordAuth: { enabled: false, identityFields: ["email"] }, otp: { enabled: true } });
   await open("the import plan", async (page) => {
     await visit(page, "/settings/transfer");
     const planned = await call("GET", "/api/collections/planned");
@@ -587,6 +705,13 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     // everything else a definition says is compared too
     await plan([{ name: "voters", otp: { ...voters.otp, enabled: true } }]);
     expect((await row("voters").innerText()).includes("otp"), "import plan: a changed sign-in option reads as no change");
+    // a key left out of an option is what the server takes for it, not a blank
+    await plan([{ name: "coded", passwordAuth: { identityFields: ["email"] } }]);
+    expect((await row("coded").innerText()).includes("passwordAuth"), "import plan: password sign-in turned on reads as no change");
+    // a skipped definition isn't an unchanged one
+    await plan([{ name: "_elsewhere", system: true }]);
+    text = await page.locator(".card", { has: box }).innerText();
+    expect(text.includes("skipped") && !text.includes("unchanged"), "import plan: a skipped collection is counted as unchanged");
   });
 
 

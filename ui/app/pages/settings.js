@@ -84,7 +84,8 @@ const SECTIONS = GROUPS.flatMap((g) => g.items);
 export function Settings({ section }) {
   const s = useSettings();
   // the draft lasts while any section of the settings is shown
-  useUnsaved(!!s.dirty, (path) => !path.startsWith("/settings"));
+  // (the old address of the cron jobs leads out of them)
+  useUnsaved(!!s.dirty, (path) => !path.startsWith("/settings") || path.startsWith("/settings/crons"));
   const active = SECTIONS.find((x) => x.id === section) || SECTIONS[0];
   const needsDraft = !["transfer", "users", "app-users", "extensions"].includes(active.id);
   return html`<div class="page enter">

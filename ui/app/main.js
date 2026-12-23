@@ -422,9 +422,10 @@ function Reauth({ onDiscard }) {
     const behind = [...document.body.children].filter((el) => !el.contains(ref.current) && !el.inert);
     behind.forEach((el) => (el.inert = true));
     // The pages' shortcuts listen on the window, and with the pages inert the keys come from
-    // the body: none gets past but from here, or from a question asked over this.
+    // the body: none gets past but from here. A question asked over this holds the keys back
+    // itself, all but its Escape.
     const block = (e) => {
-      if (!ref.current.contains(e.target) && !e.target.closest?.(".ask")) e.stopPropagation();
+      if (!ref.current.contains(e.target) && !document.querySelector(".ask")) e.stopPropagation();
     };
     window.addEventListener("keydown", block, true);
     return () => {

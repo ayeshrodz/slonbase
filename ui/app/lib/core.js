@@ -91,6 +91,12 @@ function show() {
   route.set(currentRoute());
 }
 
+// Back or forward between entries of the shown address changes no hash: the page stays, at
+// another place
+window.addEventListener("popstate", () => {
+  if (location.hash === shown && history.state?.at !== undefined) position = history.state.at;
+});
+
 window.addEventListener("hashchange", () => {
   // (an entry without a place is a new one: a link, or the hash was set)
   if (history.state?.at === undefined) history.replaceState({ at: position + 1 }, "");

@@ -227,7 +227,7 @@ function TypePicker({ onPick, onClose, auth }) {
   </${Modal}>`;
 }
 
-export function Schema({ draft, setDraft, collection, errors }) {
+export function Schema({ draft, setDraft, collection, errors, removedFields }) {
   const collections = useStore(app, (s) => s.collections);
   const [open, setOpen] = useState(null);
   const [picking, setPicking] = useState(false);
@@ -252,11 +252,14 @@ export function Schema({ draft, setDraft, collection, errors }) {
       }
     }, 60);
   };
-  const remove = (i) => setDraft({ ...draft, fields: fields.filter((_, j) => j !== i) });
-  // back where it was among the saved ones
+  const remove = (i) => {
+    if (fields[i].id) removedFields.set(fields[i].id, fields[i]);
+    setDraft({ ...draft, fields: fields.filter((_, j) => j !== i) });
+  };
+  // back where it was among the saved ones, with what had been edited in it
   const restore = (f) => {
     const next = [...fields];
-    next.splice(collection.fields.indexOf(f), 0, JSON.parse(JSON.stringify(f)));
+    next.splice(collection.fields.indexOf(f), 0, JSON.parse(JSON.stringify(removedFields.get(f.id) || f)));
     setDraft({ ...draft, fields: next });
   };
 

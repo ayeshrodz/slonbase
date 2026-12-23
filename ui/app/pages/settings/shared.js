@@ -4,7 +4,7 @@ import { api, BASE } from "../../lib/api.js";
 import { app } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
 import { toast } from "../../lib/ui.js";
-import { applyBranding, brandingFromSettings } from "../../lib/branding.js";
+import { applyAccent, applyBranding, brandingFromSettings } from "../../lib/branding.js";
 
 export function clone(v) {
   return JSON.parse(JSON.stringify(v));
@@ -60,6 +60,12 @@ export function useSettings() {
     return () => applyBranding();
   }, []);
   const dirty = useMemo(() => saved && JSON.stringify(saved) !== JSON.stringify(draft), [saved, draft]);
+  // the draft's accent stays previewed when settings are stored under it (their branding is
+  // applied then)
+  const accent = draft?.meta.accentColor;
+  useEffect(() => {
+    if (draft) applyAccent(accent);
+  }, [saved, accent]);
   // the settings as the server has them now, after they were stored here; the draft keeps what
   // it changes from `base`
   const stored = (res, base) => {
@@ -86,8 +92,11 @@ export function useSettings() {
       setSaving(false);
     }
   };
-  // after a change made outside the draft (an imported file)
-  const imported = (res) => stored(res, saved);
+  // after a change made outside the draft (an imported file), over what is saved by then: a save
+  // may end while the file is read and imported
+  const latest = useRef(saved);
+  latest.current = saved;
+  const imported = (res) => stored(res, latest.current);
   const set = (path, value) => {
     setDraft((d) => {
       const next = clone(d);

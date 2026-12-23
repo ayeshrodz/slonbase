@@ -462,9 +462,20 @@ export function confirmDialog({ title, message, confirm = "Confirm", cancel = "C
     function Confirm() {
       const [text, setText] = useState("");
       const ok = !typed || text === typed;
+      // The shortcuts of what it is asked over listen on the window: while it is there, no key
+      // but the Escape that closes it gets past (and none saves the page in the browser).
+      useLayoutEffect(() => {
+        const block = (e) => {
+          if (e.key === "Escape") return;
+          if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "Enter")) e.preventDefault();
+          e.stopPropagation();
+        };
+        window.addEventListener("keydown", block, true);
+        return () => window.removeEventListener("keydown", block, true);
+      }, []);
       return html`<${Modal} size="narrow" onClose=${remove}>
         ${(close) => html`
-          <div class="sheet-body stack">
+          <div class="sheet-body stack ask">
             <div class="row top">
               <div class="field-type-badge" style=${danger ? "color:var(--danger)" : ""}>
                 <${Icon} name=${danger ? "warning" : "info"} />

@@ -501,7 +501,12 @@ function CollectionView({ collection, tab, recordId }) {
   // drops the edits, and shows the collection as it is stored now: nothing can be edited until
   // it is here, or it would replace what was typed meanwhile
   const [discarding, setDiscarding] = useState(false);
+  // counts the discards: the tabs start over, with what they keep of their own
+  const [discards, setDiscards] = useState(0);
+  // the removed saved fields as they were edited, by id, for Restore
+  const removedFields = useRef(new Map());
   const discard = async () => {
+    setDiscards((n) => n + 1);
     setDraft(clone(collection));
     setErrors({});
     setDiscarding(true);
@@ -547,9 +552,9 @@ function CollectionView({ collection, tab, recordId }) {
     </div>
     ${locked && html`<div style="margin-bottom:14px"><${Callout} icon="lock">Schema editing is locked in Settings → Application.</${Callout}></div>`}
     <${Tabs} tabs=${tabs} active=${active} onChange=${(id) => navigate(`/data/${enc(collection.name)}/${id}`)} />
-    <div key=${active} class="enter" inert=${discarding}>
+    <div key=${`${active}:${discards}`} class="enter" inert=${discarding}>
       ${active === "records" && html`<${Records} collection=${collection} recordId=${recordId} />`}
-      ${active === "schema" && html`<${Schema} ...${props} />`}
+      ${active === "schema" && html`<${Schema} ...${props} removedFields=${removedFields.current} />`}
       ${active === "rules" && html`<${Rules} ...${props} />`}
       ${active === "auth" && html`<${AuthOptions} ...${props} />`}
       ${active === "indexes" && html`<${Indexes} ...${props} />`}
