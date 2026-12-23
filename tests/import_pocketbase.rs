@@ -173,6 +173,26 @@ async fn identity_fields_keep_their_indexes_when_something_else_is_left_out() {
         "CREATE UNIQUE INDEX idx_nick ON members (nick) WHERE no_such_column = 1",
     ]);
     collection(&db, "members", &members, indexes, [None, None, None]);
+    // none of their identity fields can be imported, and email signs in to neither
+    for (name, mfa) in [("staff", false), ("vault", true)] {
+        let indexes = json!([
+            format!("CREATE UNIQUE INDEX idx_{name}_tokenKey ON {name} (tokenKey)"),
+            format!("CREATE UNIQUE INDEX idx_{name}_email ON {name} (email) WHERE email != ''"),
+            format!("CREATE UNIQUE INDEX idx_{name}_nick ON {name} (nick) WHERE nothing = 1"),
+        ]);
+        collection(&db, name, &members, indexes, [None, None, None]);
+        db.execute(
+            "UPDATE _collections SET type = 'auth', options = ?1 WHERE name = ?2",
+            [
+                json!({ "authRule": "",
+                        "passwordAuth": { "enabled": true, "identityFields": ["nick"] },
+                        "otp": { "enabled": mfa }, "mfa": { "enabled": mfa } })
+                .to_string(),
+                name.to_string(),
+            ],
+        )
+        .unwrap();
+    }
     db.execute(
         "UPDATE _collections SET type = 'auth', options = ?1 WHERE name = 'members'",
         [json!({ "passwordAuth": { "enabled": true,
@@ -209,6 +229,17 @@ async fn identity_fields_keep_their_indexes_when_something_else_is_left_out() {
         members["indexes"].to_string().contains("idx_username"),
         "{members}"
     );
+    let (_, staff) = request(&app, "GET", "/api/collections/staff", &headers, None).await;
+    assert_eq!(staff["passwordAuth"]["enabled"], false, "{staff}");
+    assert!(
+        report.contains("\"staff\": password sign-in is off"),
+        "{report}"
+    );
+    // (two methods are needed for the second factor: nobody signs in instead)
+    let (_, vault) = request(&app, "GET", "/api/collections/vault", &headers, None).await;
+    assert_eq!(vault["authRule"], Value::Null, "{vault}");
+    assert_eq!(vault["mfa"]["enabled"], true, "{vault}");
+    assert!(report.contains("\"vault\": nobody can sign in"), "{report}");
     tdb.drop_db().await;
 }
 
