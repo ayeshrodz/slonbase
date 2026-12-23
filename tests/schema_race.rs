@@ -459,7 +459,18 @@ onCollectionDelete((e) => { if (e.collection.name.startsWith("slow")) sleep(1500
             .await;
             let target_uri = format!("/api/collections/{target}");
             let source_uri = format!("/api/collections/{source}");
-            let (_, mut relation) = as_admin(&fast, &token, "GET", &source_uri, None).await;
+            // (the second instance hears of the new collections a moment later)
+            for uri in [&target_uri, &source_uri] {
+                for _ in 0..100 {
+                    let (status, _) = as_admin(&fast, &token, "GET", uri, None).await;
+                    if status.is_success() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+            let (status, mut relation) = as_admin(&fast, &token, "GET", &source_uri, None).await;
+            assert!(status.is_success(), "{relation}");
             relation["fields"]
                 .as_array_mut()
                 .unwrap()
