@@ -129,13 +129,29 @@ struct Cli {
     encryption_key: Option<String>,
 
     /// Enable the dashboard's SQL console (runs any SQL with the database role's privileges).
-    #[arg(long, global = true, env = "SLONBASE_SQL_CONSOLE")]
-    sql_console: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_SQL_CONSOLE",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    sql_console: Option<bool>,
 
     /// Let the SQL console change data (INSERT, UPDATE, DELETE, DDL, scripts); without it, the
     /// console only runs reads, one statement at a time, in read-only transactions.
-    #[arg(long, global = true, env = "SLONBASE_SQL_CONSOLE_WRITES")]
-    sql_console_writes: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_SQL_CONSOLE_WRITES",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    sql_console_writes: Option<bool>,
 
     /// Run the SQL console's statements as this PostgreSQL role (`SET LOCAL ROLE`), e.g. a
     /// role that can only read; slonbase's own role must be a member of it. This guards against
@@ -156,14 +172,30 @@ struct Cli {
     sql_console_url: Option<String>,
 
     /// Don't gzip JSON answers (saves their CPU where bandwidth costs nothing).
-    #[arg(long, global = true, env = "SLONBASE_NO_COMPRESSION")]
-    no_compression: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_NO_COMPRESSION",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    no_compression: Option<bool>,
 
     /// Development mode (never for production): keeps the type definitions of the hook API
     /// and the collections up to date in types.d.ts, logs the SQL that runs, and tells
     /// superusers the details of errors.
-    #[arg(long, global = true, env = "SLONBASE_DEV")]
-    dev: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_DEV",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    dev: Option<bool>,
 
     /// Directory with JavaScript hooks (`*.pb.js`) [default: slonbase_hooks].
     #[arg(long, global = true, env = "SLONBASE_HOOKS_DIR")]
@@ -460,11 +492,11 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         backups_encryption_key: cli.backups_encryption_key,
         backups_recipient: cli.backups_recipient,
         encryption_key: cli.encryption_key,
-        sql_console: cli.sql_console.then_some(true),
-        sql_console_writes: cli.sql_console_writes.then_some(true),
+        sql_console: cli.sql_console,
+        sql_console_writes: cli.sql_console_writes,
         sql_console_role: cli.sql_console_role,
         sql_console_url: cli.sql_console_url,
-        compression: cli.no_compression.then_some(false),
+        compression: cli.no_compression.map(|off| !off),
         dev: cli.dev,
         hooks_dir: cli.hooks_dir,
         hooks_pool_size: cli.hooks_pool,
@@ -1578,6 +1610,28 @@ mod unix_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_work_without_a_value_and_take_false() {
+        let parse = |args: &[&str]| {
+            let cli = Cli::try_parse_from(["slonbase"].iter().chain(args)).unwrap();
+            [
+                cli.sql_console,
+                cli.sql_console_writes,
+                cli.no_compression,
+                cli.dev,
+            ]
+        };
+        let flags = [
+            "--sql-console",
+            "--sql-console-writes",
+            "--no-compression",
+            "--dev",
+        ];
+        assert_eq!(parse(&[&flags[..], &["serve"]].concat()), [Some(true); 4]);
+        let off = flags.map(|flag| format!("{flag}=false"));
+        assert_eq!(parse(&off.each_ref().map(String::as_str)), [Some(false); 4]);
+    }
 
     /// What the packaged service and compose.yaml allow a stop outlasts what a stop may take.
     #[test]

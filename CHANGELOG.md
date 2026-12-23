@@ -274,6 +274,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **`import-pocketbase` works in the container image and with a read-only `pb_data` (#477).** It
   extracts a backup zip beside slonbase's backups and no longer needs a temporary directory, and
   reads a copy of a database it can't open where it is.
+- **`false` turns a switch of the configuration file off (#499).** `SLONBASE_SQL_CONSOLE=false`,
+  `SLONBASE_SQL_CONSOLE_WRITES=false`, `SLONBASE_DEV=false` and `SLONBASE_NO_COMPRESSION=false`
+  were ignored, so the file's setting stood. After upgrading they override it: check for such a
+  variable if you rely on the file. The flags still work without a value.
 
 ## [2.8.1] - 2026-12-21
 
