@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use regex::Regex;
 use serde_json::{Map, Number, Value};
 
@@ -315,8 +315,60 @@ fn has_fraction(value: &Value) -> bool {
     }
 }
 
-/// Converts loosely typed input into the field's normalized JSON form.
+/// Converts loosely typed input into the field's normalized JSON form, which PostgreSQL can
+/// store: without NUL characters, and with dates in the years 1 to 9999.
 pub fn normalize(field: &Field, raw: &Value) -> Result<Value, String> {
+    let value = converted(field, raw)?;
+    if has_nul(&value) {
+        return Err("Must not contain NUL characters.".into());
+    }
+    if field.storage() == Storage::Date && !value.as_str().is_some_and(storable_date) {
+        return Err("Must be a date in the years 1 to 9999.".into());
+    }
+    Ok(value)
+}
+
+/// Whether a normalized date (`""` for none) is one PostgreSQL can store.
+fn storable_date(date: &str) -> bool {
+    date.is_empty() || datetime::parse(date).is_some_and(|d| (1..=9999).contains(&d.year()))
+}
+
+/// Whether a string or an object key of `value` has a NUL character.
+fn has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| key.contains('\0') || has_nul(value)),
+        _ => false,
+    }
+}
+
+/// `value` without the NUL characters of its strings and keys.
+pub(crate) fn without_nul(value: &Value) -> Option<Value> {
+    let clean = |s: &str| s.replace('\0', "");
+    has_nul(value).then(|| match value {
+        Value::String(s) => Value::String(clean(s)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| without_nul(item).unwrap_or_else(|| item.clone()))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| {
+                    let value = without_nul(value).unwrap_or_else(|| value.clone());
+                    (clean(key), value)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    })
+}
+
+fn converted(field: &Field, raw: &Value) -> Result<Value, String> {
     if matches!(field.kind, FieldKind::GeoPoint(_)) {
         return geo_point(raw);
     }

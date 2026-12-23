@@ -224,6 +224,24 @@ fn field_value(field: &crate::collections::model::Field, raw: ValueRef<'_>) -> V
     }
 }
 
+/// Changes a value PocketBase stored that PostgreSQL can't: NUL characters are left out, and a
+/// date that isn't one in the years 1 to 9999 becomes empty. Says what was done.
+fn make_storable(field: &crate::collections::model::Field, value: &mut Value) -> Option<String> {
+    if let Some(clean) = values::without_nul(value) {
+        *value = clean;
+        return Some("its NUL characters were left out".into());
+    }
+    let date = value
+        .as_str()
+        .filter(|d| field.storage() == Storage::Date && !d.is_empty())?;
+    if values::normalize(field, value).is_ok() {
+        return None;
+    }
+    let message = format!("{date:?} isn't a date in the years 1 to 9999: left empty");
+    *value = Value::String(String::new());
+    Some(message)
+}
+
 /// Copies the records of `c` from SQLite table `table`; returns (written, skipped as already
 /// present).
 async fn copy_records(
@@ -232,6 +250,7 @@ async fn copy_records(
     c: &Collection,
     table: &str,
     skip_existing: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<(usize, usize)> {
     let fields: Vec<_> = c.fields.clone();
     // the columns PocketBase has for these fields
@@ -291,6 +310,21 @@ async fn copy_records(
             break;
         };
         last = *last_rowid;
+        let mut chunk = chunk;
+        let id_at = present.iter().position(|f| f.is_primary_key());
+        for (rowid, vals) in &mut chunk {
+            let record = id_at
+                .and_then(|i| vals[i].as_str())
+                .map_or_else(|| format!("row {rowid}"), str::to_string);
+            for (field, value) in present.iter().zip(vals) {
+                if let Some(what) = make_storable(field, value) {
+                    warnings.push(format!(
+                        "collection {:?}, record {record:?}, field {:?}: {what}",
+                        c.name, field.name
+                    ));
+                }
+            }
+        }
         for rows in chunk.chunks(rows_per_insert) {
             let mut params = Params::default();
             let mut tuples = Vec::with_capacity(rows.len());
@@ -480,7 +514,15 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
             .get(name)
             .cloned()
             .with_context(|| format!("collection {name} is missing after the import"))?;
-        let (n, _) = copy_records(core, &source, &collection, &collection.name, false).await?;
+        let (n, _) = copy_records(
+            core,
+            &source,
+            &collection,
+            &collection.name,
+            false,
+            &mut report.warnings,
+        )
+        .await?;
         report.records.push((collection.name.clone(), n));
         report.collections.push(collection.name.clone());
         collection_ids.push(collection.id.clone());
@@ -492,7 +534,15 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         let Some(collection) = registry.by_id(id).cloned() else {
             continue;
         };
-        let (n, skipped) = copy_records(core, &source, &collection, &collection.name, true).await?;
+        let (n, skipped) = copy_records(
+            core,
+            &source,
+            &collection,
+            &collection.name,
+            true,
+            &mut report.warnings,
+        )
+        .await?;
         if id == SUPERUSERS_COLLECTION_ID {
             report.superusers = n;
             report.superusers_skipped = skipped;
