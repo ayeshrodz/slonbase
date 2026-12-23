@@ -360,3 +360,51 @@ async fn a_run_that_is_not_made_is_in_the_history() {
     drop(app);
     tdb.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_that_cant_be_read_delays_a_code_job_and_doesnt_drop_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let release = Arc::new(Notify::new());
+    let (extensions, runs) = held_jobs(&["mark"], &release);
+    let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("ALTER TABLE _slonbase.job_runs RENAME TO job_runs_away")
+        .await
+        .unwrap();
+    run_now(&app, &token, "mark").await;
+    // tried, and left in the queue to try again
+    assert!(
+        eventually(async || {
+            client
+                .query_one(
+                    "SELECT count(*) FROM _slonbase.jobs
+                     WHERE ref = 'mark' AND attempt = 1 AND state = 'queued'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 1
+        })
+        .await,
+        "{:?}",
+        state(&tdb, "mark").await
+    );
+    client
+        .batch_execute("ALTER TABLE _slonbase.job_runs_away RENAME TO job_runs")
+        .await
+        .unwrap();
+    for _ in 0..300 {
+        if runs[0].load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(runs[0].load(Ordering::SeqCst), 1);
+    release.notify_waiters();
+    drop(app);
+    tdb.drop_db().await;
+}
