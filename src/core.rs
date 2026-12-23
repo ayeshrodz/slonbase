@@ -227,10 +227,13 @@ impl Core {
         config: &Config,
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
-        Self::start_with(pool, url, config, hooks, true).await
+        let core = Self::start_with(pool, url, config, hooks, true).await?;
+        crate::queue::spawn_workers(&core, MAIN_JOB_WORKERS);
+        Ok(core)
     }
 
-    /// Like [`Core::start`]; `app_logs` makes this core's logs receive the process's
+    /// [`Core::start`] without the job workers, which the application starts once the
+    /// migrations are applied; `app_logs` makes this core's logs receive the process's
     /// warnings and errors (the main installation's, not a project's).
     pub(crate) async fn start_with(
         pool: Pool,
