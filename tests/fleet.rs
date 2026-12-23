@@ -760,3 +760,43 @@ async fn a_listening_connection_that_is_never_answered_does_not_stop_the_schedul
     let url = format!("postgres://nobody@127.0.0.1:{port}/nowhere");
     runs_its_jobs_and_says_it_cannot_listen(url).await;
 }
+
+/// An instance that can't listen reads the settings before it runs what is due, so a job
+/// switched off through another one doesn't stay on until the once-a-minute refresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_listener_the_schedule_goes_by_the_stored_settings() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first, admin, _dir1) = ready_app(&tdb).await;
+    let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = as_admin(&first, &admin, "POST", "/api/collections", Some(events)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let job = json!({
+        "name": "Nightly", "type": "cleanup", "expression": "0 3 * * *", "enabled": true,
+        "config": { "collection": "events", "filter": "title = 'old'" },
+    });
+    let (status, job) = as_admin(&first, &admin, "POST", "/api/crons", Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+
+    let (dir2, config2) = temp_config();
+    let second = new_app_configured(
+        &config2,
+        Some(tdb.url.clone()),
+        slonbase::Extensions::default(),
+        |o| o.database_listen_url = Some("postgres://nobody@127.0.0.1:1/nowhere".into()),
+    );
+    second.bootstrap().await.unwrap();
+    let core = second.core().unwrap();
+    assert!(core.settings().cron_jobs[0].enabled);
+
+    let uri = format!("/api/crons/{}", job["id"].as_str().unwrap());
+    let off = json!({ "enabled": false });
+    let (status, res) = as_admin(&first, &admin, "PATCH", &uri, Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the schedule is looked at every 20 seconds, the periodic refresh comes after 60
+    assert!(within_seconds(35, async || !core.settings().cron_jobs[0].enabled).await);
+
+    drop((first, second, core, dir2));
+    tdb.drop_db().await;
+}

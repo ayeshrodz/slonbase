@@ -104,7 +104,8 @@ changes, listed in its **Upgrading** section.
   that had waited longest, so light traffic kept them all in use.
 - **Scheduled jobs run without the listening connection (#525).** With a `listen_url` that
   couldn't be reached, an instance ran no scheduled backups, cron jobs or cleanups, and Health
-  showed nothing. They now run regardless, and Health shows a sync error meanwhile.
+  showed nothing. They now run regardless, going by the stored settings, and Health shows a sync
+  error meanwhile.
 - **A retried mail job writes to each address once (#495).** A mail job stopped at the first
   failure and was retried from the start, so the addresses before it got the message again. Each
   address is now tried, those reached are remembered, and an address the server refuses for good
