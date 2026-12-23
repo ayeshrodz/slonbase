@@ -8,73 +8,6 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
-## [2.8.2] - 2026-12-23
-
-**Security fixes, and fixes for data loss.** Nine security fixes in access rules, request handling and JavaScript hooks, and fixes for what a schema change, a backup or a dashboard save could lose. Read the Security section before upgrading: several fixes change behavior.
-
-<!-- site-highlights
-Access rules: Comparisons with a missing or empty value no longer match by accident. Check your rules before upgrading, as some now match differently.
-Server safety: Nested function calls and slow request bodies can no longer exhaust the server.
-JavaScript hooks: Guards that didn't call e.next() now stop the change, and hooks respect hidden fields.
-Schema changes: Importing or saving a collection without field ids keeps its values, and renamed fields keep their indexes and constraints.
-Backups and restores: A collection change can no longer empty a table in a running backup, and a client that disconnects no longer stops a restore part-way.
-Dashboard: Saving from an old page no longer removes fields, number inputs store what you type, and superusers with MFA can sign in.
--->
-
-### Security
-
-Read these before upgrading: several change what a rule, a filter or a hook does.
-
-- **Rules that compare with a missing or empty value (GHSA-5v5f-8hgq-c9v2).** A comparison with a
-  value that isn't there no longer matches, except with `=` and `!=`. `date != ""` and
-  `relation.field != ""` are no longer true for empty values, an empty value from the request is
-  no longer a limit or a level (`amount <= @request.auth.limit` matches nothing when `limit` is
-  empty), and `@request.body.<relation>.<field>` reads the submitted record. `mfa.rule` sees the
-  request's query, headers and body, and asks for the second factor when in doubt: a request
-  value can add the requirement and never waive it.
-  **Check your rules, some now match more:** `multi ~ x` matches when any item contains `x`;
-  `date = ""` and `relation.field = ""` match the empty ones; two values that are both empty
-  are equal, so `team = @request.auth.team.id` now gives a signed-in user without a team the
-  records without one (add `@request.auth.team != ""` where that isn't wanted); a number or bool
-  orders below a text that isn't a number, unless that text is an empty value from the request;
-  `multi = "[]"` matches empty lists; and rules
-  comparing two lists answer instead of failing. Cron cleanup and automation filters follow the
-  same rules, so they may act on different records.
-  **Action may be needed:** a saved rule that compares two whole lists with `~` or an ordering
-  operator, nests a function call inside another, or uses `:isset`, `:length`, `:lower` or
-  `:each` through a submitted relation, no
-  longer matches (`mfa.rule` asks for the second factor), and has to be changed before its
-  collection can be saved or imported (a stored nested call answers 500 until then, to all but
-  superusers). Check constraints keep their old behaviour until they are made again; after
-  that, comparisons with missing values follow the new one.
-- **A record with an empty relation no longer makes an auth collection unreadable
-  (GHSA-85w5-c2xf-6939).** A manage rule through such a relation made the request fail for
-  signed-in users. It now counts as not managing.
-- **Function calls in filters and rules are bounded (GHSA-3m26-w86p-9v47).** A small filter of
-  nested calls could exhaust the server's memory. A function can no longer be nested inside
-  another function.
-- **Slow request bodies no longer hold the server up (GHSA-jwp9-g527-hvc8).** A body that is
-  idle for 30 seconds or arrives slower than 1 KB/s is refused with 408
-  (`server.request_body_timeout_seconds`, `server.request_body_min_bytes_per_second`), upload
-  memory is taken as the bytes arrive, and a write waits for its turn only once its body is here.
-- **Instances no longer keep rules that were changed elsewhere (GHSA-wp3c-qqfw-xj43).** An
-  instance that missed the notification kept applying the old collections and signing secret.
-  Every instance now compares them with the database every 5 seconds.
-- **Deeply nested values in JavaScript hooks no longer crash the server (GHSA-j7h9-jqqq-wwvg).**
-  They raise a `RangeError`.
-- **A project whose hooks fail to load is no longer served without them (GHSA-mh8f-7jw7-jfx6).**
-  It answers 503, and creating or connecting one is refused. Adding the same route twice with
-  `routerAdd` is a load error.
-- **Hooks show what an API response would show (GHSA-2qxc-jxqr-694g).** JSON made by hooks and
-  routes leaves out hidden fields and private emails; use `record.unhide(...)` or
-  `record.ignoreEmailVisibility(true)` where you need them. `hide` and `unhide` apply to
-  responses, what `onRecordEnrich` marks takes precedence, a realtime event that the hook
-  refuses isn't sent, and `e.realIP()` works.
-- **Hooks that guard a change are no longer passed over (GHSA-fggq-3rxg-c552).** A record,
-  model or collection create, update or delete hook that doesn't call `e.next()` now fails the
-  change (validate hooks excepted, as in PocketBase), a view, list, create or update request hook without it sends an empty 200, a returned
-  error or a rejected promise refuses, and hooks see values as they will be written.
-
 ### Changed
 
 - **An empty date is below every date in filters and rules, as in PocketBase.** `<` and `<=` (and
@@ -92,58 +25,6 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 
 ### Fixed
 
-- **Dashboard: saving from a page loaded earlier no longer removes fields and collections added
-  since (#466).** Mail templates and token lifetimes send only the option that changed. The
-  collection editor sends only what was edited, and when the collection changed since it was
-  loaded it says what changed and asks before saving on top of it. An import is planned from
-  the current collections, and an untouched lifetime input saves nothing.
-- **Dashboard: number inputs store what is typed, and comma-separated inputs can be typed into
-  (#467).** Typing `19.99` or `-5` key by key could store `9919` or `5`; check values entered
-  that way, including map coordinates and field limits.
-- **Dashboard: superusers can sign in with MFA on, and with one-time passwords only (#468).** The
-  sign-in page follows the collection's sign-in options, and takes the code and id that
-  `slonbase superuser otp` prints.
-- **A collection saved or imported without its field ids keeps its values (#461).** A field sent
-  without an `id`, or with the id of another installation, was taken for a new field: its column
-  and stored files were deleted and the request answered success. It is now the existing field of
-  the same name and type. After upgrading, an import that gives an existing name another type is
-  refused with a 400; a save still replaces the field, as before.
-- **Indexes, constraints and generated fields follow a field name that moves (#463).** When a
-  save exchanged two field names, or gave a removed or renamed field's name to another, they
-  stayed on the old column or were lost with it, so uniqueness and checks weren't enforced and a
-  backup could not be restored. After upgrading, the start makes the affected ones again; this
-  builds indexes, which takes a while on large tables. One that the records already break is left
-  as it is, with a warning in the log naming it: correct the records and restart. A restore
-  refused for such records names the collection and the constraint. View
-  collections that read a repaired generated column are made again, as a change of a
-  collection's fields already does, so privileges granted or revoked on them outside slonbase
-  have to be set again (default privileges, as the SQL console's role has, are not affected).
-- **A collection change during a backup no longer empties it in the backup (#462).** A change
-  that rewrote a table left it without rows in the archive, one that exchanged field names
-  exchanged their values, and the backup reported success. Collection changes now wait until the
-  backup has copied the database. A hook or migration transaction that changed a collection can
-  no longer call `$app.createBackup()` or `$app.restoreBackup()`, which would wait for itself:
-  it gets an error.
-- A file field sent with a name the record doesn't have (a stale name, a URL) is refused with
-  400 `validation_invalid_file`, as in PocketBase. Before, the request succeeded and removed the
-  files that weren't named. Clients and hooks that relied on unknown names being ignored now get
-  an error. The order of the names sent for a multiple file field is now kept (#465).
-- The `$app` calls of JavaScript model hooks run in the transaction of the write they belong to,
-  for single writes, batches and cascaded deletes, and no longer take a second connection (which
-  could exhaust the pool, or make a cascade wait for itself). Upgrading: what such a hook writes
-  is now undone when the write or its batch fails (an audit row saved in `onRecordCreate` before
-  the hook throws is not kept), and its after-success hooks run once the write has committed.
-  `hooks.db_wait_seconds` doesn't apply to these calls; `database.statement_timeout` does (#464).
-- A client that disconnects (a closed tab, a proxy's time limit) no longer stops a write, a
-  backup or a restore part-way: a restore could be left with the restored database and the old
-  files, a backup unfinished, uploaded files with no record, and a committed write without its
-  after-success hooks. Such work now runs to its end, and a stop waits for it. A request that
-  hasn't begun its work (waiting for its turn) is still dropped with its client (#470).
-- Realtime events are no longer lost without a sign when the database fails briefly or the
-  connection pool is busy: delivery tries again, and when events can't be delivered (or were
-  removed before they could be) the streams concerned are closed, so that clients reconnect and
-  load their data again. A subscription whose filter makes its access check run past
-  `database.statement_timeout` now has its stream ended (#523).
 - Relations stay whole when writes and deletes meet: a record can no longer be saved with a
   relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
   record that was moved to another parent meanwhile, and deleting several records that the same
@@ -371,6 +252,128 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   range are shown and saved as they are, so "Duplicate" copies them unrounded.
 - Dashboard: a password typed as the sign-in page appears no longer lands in the email field,
   which took the focus back.
+
+## [2.8.2] - 2026-12-23
+
+**Security fixes, and fixes for data loss.** Nine security fixes in access rules, request handling and JavaScript hooks, and fixes for what a schema change, a backup or a dashboard save could lose. Read the Security section before upgrading: several fixes change behavior.
+
+<!-- site-highlights
+Access rules: Comparisons with a missing or empty value no longer match by accident. Check your rules before upgrading, as some now match differently.
+Server safety: Nested function calls and slow request bodies can no longer exhaust the server.
+JavaScript hooks: Guards that didn't call e.next() now stop the change, and hooks respect hidden fields.
+Schema changes: Importing or saving a collection without field ids keeps its values, and renamed fields keep their indexes and constraints.
+Backups and restores: A collection change can no longer empty a table in a running backup, and a client that disconnects no longer stops a restore part-way.
+Dashboard: Saving from an old page no longer removes fields, number inputs store what you type, and superusers with MFA can sign in.
+-->
+
+### Security
+
+Read these before upgrading: several change what a rule, a filter or a hook does.
+
+- **Rules that compare with a missing or empty value (GHSA-5v5f-8hgq-c9v2).** A comparison with a
+  value that isn't there no longer matches, except with `=` and `!=`. `date != ""` and
+  `relation.field != ""` are no longer true for empty values, an empty value from the request is
+  no longer a limit or a level (`amount <= @request.auth.limit` matches nothing when `limit` is
+  empty), and `@request.body.<relation>.<field>` reads the submitted record. `mfa.rule` sees the
+  request's query, headers and body, and asks for the second factor when in doubt: a request
+  value can add the requirement and never waive it.
+  **Check your rules, some now match more:** `multi ~ x` matches when any item contains `x`;
+  `date = ""` and `relation.field = ""` match the empty ones; two values that are both empty
+  are equal, so `team = @request.auth.team.id` now gives a signed-in user without a team the
+  records without one (add `@request.auth.team != ""` where that isn't wanted); a number or bool
+  orders below a text that isn't a number, unless that text is an empty value from the request;
+  `multi = "[]"` matches empty lists; and rules
+  comparing two lists answer instead of failing. Cron cleanup and automation filters follow the
+  same rules, so they may act on different records.
+  **Action may be needed:** a saved rule that compares two whole lists with `~` or an ordering
+  operator, nests a function call inside another, or uses `:isset`, `:length`, `:lower` or
+  `:each` through a submitted relation, no
+  longer matches (`mfa.rule` asks for the second factor), and has to be changed before its
+  collection can be saved or imported (a stored nested call answers 500 until then, to all but
+  superusers). Check constraints keep their old behaviour until they are made again; after
+  that, comparisons with missing values follow the new one.
+- **A record with an empty relation no longer makes an auth collection unreadable
+  (GHSA-85w5-c2xf-6939).** A manage rule through such a relation made the request fail for
+  signed-in users. It now counts as not managing.
+- **Function calls in filters and rules are bounded (GHSA-3m26-w86p-9v47).** A small filter of
+  nested calls could exhaust the server's memory. A function can no longer be nested inside
+  another function.
+- **Slow request bodies no longer hold the server up (GHSA-jwp9-g527-hvc8).** A body that is
+  idle for 30 seconds or arrives slower than 1 KB/s is refused with 408
+  (`server.request_body_timeout_seconds`, `server.request_body_min_bytes_per_second`), upload
+  memory is taken as the bytes arrive, and a write waits for its turn only once its body is here.
+- **Instances no longer keep rules that were changed elsewhere (GHSA-wp3c-qqfw-xj43).** An
+  instance that missed the notification kept applying the old collections and signing secret.
+  Every instance now compares them with the database every 5 seconds.
+- **Deeply nested values in JavaScript hooks no longer crash the server (GHSA-j7h9-jqqq-wwvg).**
+  They raise a `RangeError`.
+- **A project whose hooks fail to load is no longer served without them (GHSA-mh8f-7jw7-jfx6).**
+  It answers 503, and creating or connecting one is refused. Adding the same route twice with
+  `routerAdd` is a load error.
+- **Hooks show what an API response would show (GHSA-2qxc-jxqr-694g).** JSON made by hooks and
+  routes leaves out hidden fields and private emails; use `record.unhide(...)` or
+  `record.ignoreEmailVisibility(true)` where you need them. `hide` and `unhide` apply to
+  responses, what `onRecordEnrich` marks takes precedence, a realtime event that the hook
+  refuses isn't sent, and `e.realIP()` works.
+- **Hooks that guard a change are no longer passed over (GHSA-fggq-3rxg-c552).** A record,
+  model or collection create, update or delete hook that doesn't call `e.next()` now fails the
+  change (validate hooks excepted, as in PocketBase), a view, list, create or update request hook without it sends an empty 200, a returned
+  error or a rejected promise refuses, and hooks see values as they will be written.
+
+### Fixed
+
+- **Dashboard: saving from a page loaded earlier no longer removes fields and collections added
+  since (#466).** Mail templates and token lifetimes send only the option that changed. The
+  collection editor sends only what was edited, and when the collection changed since it was
+  loaded it says what changed and asks before saving on top of it. An import is planned from
+  the current collections, and an untouched lifetime input saves nothing.
+- **Dashboard: number inputs store what is typed, and comma-separated inputs can be typed into
+  (#467).** Typing `19.99` or `-5` key by key could store `9919` or `5`; check values entered
+  that way, including map coordinates and field limits.
+- **Dashboard: superusers can sign in with MFA on, and with one-time passwords only (#468).** The
+  sign-in page follows the collection's sign-in options, and takes the code and id that
+  `slonbase superuser otp` prints.
+- **A collection saved or imported without its field ids keeps its values (#461).** A field sent
+  without an `id`, or with the id of another installation, was taken for a new field: its column
+  and stored files were deleted and the request answered success. It is now the existing field of
+  the same name and type. After upgrading, an import that gives an existing name another type is
+  refused with a 400; a save still replaces the field, as before.
+- **Indexes, constraints and generated fields follow a field name that moves (#463).** When a
+  save exchanged two field names, or gave a removed or renamed field's name to another, they
+  stayed on the old column or were lost with it, so uniqueness and checks weren't enforced and a
+  backup could not be restored. After upgrading, the start makes the affected ones again; this
+  builds indexes, which takes a while on large tables. One that the records already break is left
+  as it is, with a warning in the log naming it: correct the records and restart. A restore
+  refused for such records names the collection and the constraint. View
+  collections that read a repaired generated column are made again, as a change of a
+  collection's fields already does, so privileges granted or revoked on them outside slonbase
+  have to be set again (default privileges, as the SQL console's role has, are not affected).
+- **A collection change during a backup no longer empties it in the backup (#462).** A change
+  that rewrote a table left it without rows in the archive, one that exchanged field names
+  exchanged their values, and the backup reported success. Collection changes now wait until the
+  backup has copied the database. A hook or migration transaction that changed a collection can
+  no longer call `$app.createBackup()` or `$app.restoreBackup()`, which would wait for itself:
+  it gets an error.
+- A file field sent with a name the record doesn't have (a stale name, a URL) is refused with
+  400 `validation_invalid_file`, as in PocketBase. Before, the request succeeded and removed the
+  files that weren't named. Clients and hooks that relied on unknown names being ignored now get
+  an error. The order of the names sent for a multiple file field is now kept (#465).
+- The `$app` calls of JavaScript model hooks run in the transaction of the write they belong to,
+  for single writes, batches and cascaded deletes, and no longer take a second connection (which
+  could exhaust the pool, or make a cascade wait for itself). Upgrading: what such a hook writes
+  is now undone when the write or its batch fails (an audit row saved in `onRecordCreate` before
+  the hook throws is not kept), and its after-success hooks run once the write has committed.
+  `hooks.db_wait_seconds` doesn't apply to these calls; `database.statement_timeout` does (#464).
+- A client that disconnects (a closed tab, a proxy's time limit) no longer stops a write, a
+  backup or a restore part-way: a restore could be left with the restored database and the old
+  files, a backup unfinished, uploaded files with no record, and a committed write without its
+  after-success hooks. Such work now runs to its end, and a stop waits for it. A request that
+  hasn't begun its work (waiting for its turn) is still dropped with its client (#470).
+- Realtime events are no longer lost without a sign when the database fails briefly or the
+  connection pool is busy: delivery tries again, and when events can't be delivered (or were
+  removed before they could be) the streams concerned are closed, so that clients reconnect and
+  load their data again. A subscription whose filter makes its access check run past
+  `database.statement_timeout` now has its stream ended (#523).
 
 ## [2.8.1] - 2026-12-21
 
