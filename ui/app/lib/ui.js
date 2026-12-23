@@ -21,8 +21,8 @@ export function Button({ variant = "", size = "", icon, iconRight, loading, clas
   return html`<button
     type="button"
     class=${cx("btn", variant, size, { loading, "icon-only": icon && !children }, cls)}
-    disabled=${rest.disabled || loading}
     ...${rest}
+    disabled=${rest.disabled || loading}
   >
     ${loading && html`<span class="spinner"></span>`}
     ${icon && html`<${Icon} name=${icon} size=${size === "xs" ? 14 : 16} />`}

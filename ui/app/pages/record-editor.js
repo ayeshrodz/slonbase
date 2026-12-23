@@ -1,5 +1,5 @@
 // The record sheet: every field, auth options, and actions.
-import { html, useState, useEffect } from "../lib/core.js";
+import { html, useState, useEffect, useRef } from "../lib/core.js";
 import { api, enc, qs } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Skeleton, Menu, Callout, CopyButton, toast, confirmDialog } from "../lib/ui.js";
@@ -94,6 +94,9 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   const [broken, setBroken] = useState({});
   const invalid = Object.keys(broken).filter((name) => broken[name]);
   const [saving, setSaving] = useState(false);
+  // one save at a time, whatever starts it (a button, Enter or the shortcut); after one that
+  // closes the editor, none
+  const busy = useRef(false);
   const [loadError, setLoadError] = useState(null);
 
   useEffect(() => {
@@ -113,11 +116,13 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   const autodates = c.fields.filter((f) => f.type === "autodate");
 
   const save = async (keepOpen = false) => {
+    if (busy.current) return;
     if (invalid.length) {
       setErrors(Object.fromEntries(invalid.map((name) => [name, "Not valid JSON."])));
       toast.error(`${invalid.join(", ")}: not valid JSON. Nothing was saved.`);
       return;
     }
+    busy.current = true;
     setSaving(true);
     setErrors({});
     try {
@@ -155,8 +160,10 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
         setRecord({ ...saved, expand: record.expand });
         setOriginal({ ...saved, expand: record.expand });
         setSaves((n) => n + 1);
+        busy.current = false;
       }
     } catch (err) {
+      busy.current = false;
       setErrors(err.fieldErrors ? err.fieldErrors() : {});
       toast.error(err);
     } finally {
@@ -219,7 +226,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     const fn = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && record && !readonly) {
         e.preventDefault();
-        save(false);
+        if (!e.repeat) save(false);
       }
     };
     window.addEventListener("keydown", fn);
