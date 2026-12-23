@@ -109,9 +109,18 @@ pub fn field_value(f: &Field, row: &Row, i: usize) -> Result<Value, tokio_postgr
 
 /// Reads normalized values from a row selected with [`select_list`].
 pub fn row_values(fields: &[&Field], row: &Row) -> Result<Values, tokio_postgres::Error> {
+    row_values_at(fields, row, 0)
+}
+
+/// [`row_values`] of the columns starting at `first`.
+pub(crate) fn row_values_at(
+    fields: &[&Field],
+    row: &Row,
+    first: usize,
+) -> Result<Values, tokio_postgres::Error> {
     let mut map = Map::with_capacity(fields.len());
     for (i, f) in fields.iter().enumerate() {
-        map.insert(f.name.clone(), field_value(f, row, i)?);
+        map.insert(f.name.clone(), field_value(f, row, first + i)?);
     }
     Ok(map)
 }

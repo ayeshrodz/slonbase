@@ -921,7 +921,8 @@ pub(crate) struct Change {
     pub collection: Arc<Collection>,
     pub action: crate::realtime::Action,
     pub values: Map<String, Value>,
-    /// The record as stored before an update, where an after-success hook will see it.
+    /// The record as stored before an update (a cascade's too), where an after-success hook
+    /// will see it.
     pub(crate) original: Option<Map<String, Value>>,
 }
 

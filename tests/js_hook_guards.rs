@@ -377,3 +377,80 @@ async fn guards_of_hooks_are_kept() {
     drop(app);
     tdb.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn original_of_a_record_a_cascade_updated() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = r#"
+onRecordAfterUpdateSuccess((e) => {
+  const stored = e.record.original();
+  const what = [stored.getString("title"), stored.get("author"), JSON.stringify(stored.get("readers")),
+    "now", e.record.get("author"), JSON.stringify(e.record.get("readers"))].join(" ");
+  $app.db().newQuery("INSERT INTO public.seen (what) VALUES ({:w})").bind({ w: what }).execute();
+  e.next();
+}, "posts");
+"#;
+    let (app, admin, _hooks) = app_with(hooks, &tdb).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("CREATE TABLE public.seen (what text)")
+        .await
+        .unwrap();
+    collection(&app, &admin, json!({ "name": "authors", "fields": [] })).await;
+    let authors = "/api/collections/authors/records";
+    let (_, author) = request(&app, "POST", authors, &[], Some(json!({}))).await;
+    let (_, other) = request(&app, "POST", authors, &[], Some(json!({}))).await;
+    let (author, other) = (
+        author["id"].as_str().unwrap(),
+        other["id"].as_str().unwrap(),
+    );
+    let auth = [("authorization", admin.as_str())];
+    let (_, res) = request(&app, "GET", "/api/collections/authors", &auth, None).await;
+    let relation = |name: &str, many: u32| json!({ "name": name, "type": "relation", "collectionId": res["id"], "maxSelect": many });
+    let fields =
+        json!([{ "name": "title", "type": "text" }, relation("author", 1), relation("readers", 5)]);
+    collection(&app, &admin, json!({ "name": "posts", "fields": fields })).await;
+    let post = json!({ "title": "one", "author": author, "readers": [author, other] });
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/posts/records",
+        &[],
+        Some(post),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let url = format!("{authors}/{author}");
+    let (status, res) = request(&app, "DELETE", &url, &[], None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // (the hooks run in the background)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let rows = client
+        .query("SELECT what FROM public.seen", &[])
+        .await
+        .unwrap();
+    let mut seen: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    seen.sort();
+    // one change for each relation field, each with what was stored before it
+    let both = json!([author, other]).to_string();
+    let left = json!([other]).to_string();
+    let mut expected = vec![
+        format!("one {author} {both} now  {both}"),
+        format!("one  {both} now  {left}"),
+    ];
+    let other_order = vec![
+        format!("one {author} {left} now  {left}"),
+        format!("one {author} {both} now {author} {left}"),
+    ];
+    expected.sort();
+    let mut other_order = other_order;
+    other_order.sort();
+    assert!(seen == expected || seen == other_order, "{seen:?}");
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}
