@@ -330,8 +330,6 @@ async fn lock_referring(
     except: &[String],
     lock: &str,
 ) -> Result<(), ApiError> {
-    // (it waits for other writers as the statement that follows would)
-    let bound = crate::db::lift_statement_timeout(tx).await?;
     tx.execute(
         &format!(
             "SELECT 1 FROM {table} WHERE {matches} AND NOT (id = ANY($2::text[])) ORDER BY id {lock}"
@@ -339,7 +337,6 @@ async fn lock_referring(
         &[&id, &except],
     )
     .await?;
-    crate::db::restore_statement_timeout(tx, &bound).await?;
     Ok(())
 }
 
@@ -539,7 +536,10 @@ pub(super) fn delete_with_references<'b>(
                 && deleted_in_bulk(core, registry, &other)
             {
                 if ordered {
+                    // (it waits for other writers as the delete that follows would)
+                    let bound = crate::db::lift_statement_timeout(tx).await?;
                     lock_referring(tx, &table, &matches, &id, &[], "FOR UPDATE").await?;
+                    crate::db::restore_statement_timeout(tx, &bound).await?;
                 }
                 // (their ids: the files and the totals of what the walk deleted are settled from them)
                 let ids = delete_in_bulk(tx, &other, &matches, &[&id]).await?;
