@@ -532,7 +532,8 @@ pub(super) async fn transact(
             let run = async {
                 let mut done = Vec::with_capacity(requests.len());
                 for (i, request) in requests.into_iter().enumerate() {
-                    let item = run_request(core, registry, auth, &tx, &writes, request, from_form)
+                    let item = run_request(core, registry, auth, &tx, &writes, request, from_form);
+                    let item = super::marks::with_own_values(item)
                         .await
                         .map_err(|e| Box::new((Some(i), e)))?;
                     done.push(item);
@@ -831,56 +832,69 @@ async fn run_request(
     };
     let (registry, tx, writes) = (registry.clone(), tx.clone(), writes.clone());
     let deleted = matches!(action, Action::Delete(_));
-    let (mut event, ran) = hook
-        .trigger_through(Some(&c), event, move |mut e| async move {
-            let mut body = std::mem::take(&mut e.record);
-            if let Some((mut sent, before)) = sent {
-                // what was sent, with what the hooks changed
-                super::api::apply_hook_changes(&mut sent, &before, body);
-                body = sent;
-            }
-            let (core, auth, request, c) = (
-                e.core.clone(),
-                e.auth.clone(),
-                e.request.clone(),
-                e.collection.clone(),
-            );
-            let record = tx
-                .run(move |tx, effects| {
-                    Box::pin(async move {
-                        let ctx = WriteContext {
-                            core: &core,
-                            registry: &registry,
-                            auth: &auth,
-                            request: &request,
-                        };
-                        let write = async {
-                            match action {
-                                Action::Create => create_in(&ctx, tx, &c, body, uploads, effects)
+    // (what an update or a delete changes, for `original()` in its hooks)
+    let original = current.as_ref().map(|current| {
+        let mut stored = current.clone();
+        for field in c.fields.iter().filter(|f| f.is_secret()) {
+            stored.remove(&field.name);
+        }
+        stored
+    });
+    let hooked = hook.trigger_through(Some(&c), event, move |mut e| async move {
+        let mut body = std::mem::take(&mut e.record);
+        if let Some((mut sent, before)) = sent {
+            // what was sent, with what the hooks changed
+            super::api::apply_hook_changes(&mut sent, &before, body);
+            body = sent;
+        }
+        let (core, auth, request, c) = (
+            e.core.clone(),
+            e.auth.clone(),
+            e.request.clone(),
+            e.collection.clone(),
+        );
+        let record = tx
+            .run(move |tx, effects| {
+                Box::pin(async move {
+                    let ctx = WriteContext {
+                        core: &core,
+                        registry: &registry,
+                        auth: &auth,
+                        request: &request,
+                    };
+                    let write = async {
+                        match action {
+                            Action::Create => create_in(&ctx, tx, &c, body, uploads, effects)
+                                .await
+                                .map(Some),
+                            Action::Update(id) => {
+                                update_in(&ctx, tx, &c, &id, body, uploads, effects)
                                     .await
-                                    .map(Some),
-                                Action::Update(id) => {
-                                    update_in(&ctx, tx, &c, &id, body, uploads, effects)
-                                        .await
-                                        .map(Some)
-                                }
-                                Action::Delete(id) => {
-                                    delete_in(&ctx, tx, &c, &id, effects).await.map(|_| None)
-                                }
-                                Action::Upsert => unreachable!("resolved above"),
+                                    .map(Some)
                             }
-                        };
-                        lend(&core, tx, &writes, write).await
-                    })
+                            Action::Delete(id) => {
+                                delete_in(&ctx, tx, &c, &id, effects).await.map(|_| None)
+                            }
+                            Action::Upsert => unreachable!("resolved above"),
+                        }
+                    };
+                    lend(&core, tx, &writes, write).await
                 })
-                .await?;
-            e.record = match record {
-                Some(record) => super::api::into_map(record),
-                None => current.unwrap_or_default(),
-            };
-            Ok(e)
-        })
-        .await?;
+            })
+            .await?;
+        e.record = match record {
+            Some(record) => super::api::into_map(record),
+            None => current.unwrap_or_default(),
+        };
+        Ok(e)
+    });
+    let (mut event, ran) = super::hook_state::updating(async {
+        if let Some(original) = &original {
+            super::hook_state::set_original(&c, original);
+        }
+        hooked.await
+    })
+    .await?;
     if !deleted {
         super::api::answer_nothing_without_next(&mut event, ran);
     }

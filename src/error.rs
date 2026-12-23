@@ -26,6 +26,8 @@ pub struct ApiError {
 #[derive(Debug, Clone)]
 pub struct ErrorInfo {
     pub message: String,
+    /// The `data` of the answer.
+    pub data: Map<String, Value>,
     pub details: Option<String>,
 }
 
@@ -229,11 +231,12 @@ impl IntoResponse for ApiError {
         let body = json!({
             "status": self.status.as_u16(),
             "message": &self.message,
-            "data": self.data,
+            "data": &self.data,
         });
         let mut response = (self.status, Json(body)).into_response();
         response.extensions_mut().insert(ErrorInfo {
             message: self.message,
+            data: self.data,
             details: self.details.map(|d| *d),
         });
         response

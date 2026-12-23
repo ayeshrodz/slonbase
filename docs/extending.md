@@ -8,7 +8,11 @@ build step. To embed slonbase in your own program with native hooks and routes, 
 
 Put `*.pb.js` files in the hooks directory: `slonbase_hooks` by default, `/data/hooks` in Docker,
 or `/var/lib/slonbase/hooks` for the packages. slonbase loads them on start and restarts when
-they change. The JavaScript API is compatible with PocketBase's, so hooks written for PocketBase
+they change. Changed files are loaded on the side first: if they wouldn't start (a syntax error,
+an invalid cron expression, a route that clashes), the error is logged, the hooks loaded before
+keep running, and the files are watched further. Only what runs while loading is checked: a broken
+module that a handler `require()`s fails that handler. At a start, such a file is an error that stops
+the server (or leaves a [project](projects.md) answering 503). The JavaScript API is compatible with PocketBase's, so hooks written for PocketBase
 mostly work as they are (see [what's different](migrating-from-pocketbase.md#javascript-hooks)). The engine
 is [QuickJS](https://bellard.org/quickjs/) (ES2023); there's no Node.js API or npm.
 
@@ -42,7 +46,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 |---|---|
 | `onRecord{Create,Update,Delete,View}Request`, `onRecordsListRequest` | Around record API requests. `e.record` is the record as it would be written (on create with the fields' defaults), casts and modifiers applied (files of a multipart upload aren't in it yet), and `e.realIP()` the caller's address. A handler can change `e.record`, throw, or answer itself instead of calling `e.next()`. Without `e.next()` and without an answer nothing is written and no records are sent: the response is an empty 200 (204 for a delete). |
 | `onRecord{Create,Update,Delete}` | Model hooks: every write (API, batches, `$app.save`, the Rust record service), inside its transaction, before the record is written. A handler that doesn't call `e.next()` cancels the write, which fails. |
-| `onRecordValidate` | Every create and update, after the built-in validation passed |
+| `onRecordValidate` | Every create and update, after the built-in validation passed. Changes made to `e.record` here aren't stored |
 | `onRecord{Create,Update,Delete}Execute` | The write itself, after validation, inside its transaction: `e.next()` writes the record, and code after it sees it as written. Field changes before `e.next()` are written (checked like the request's; files and passwords can't change here). Throwing, before or after `e.next()`, rolls the write back; a handler that doesn't call `e.next()` cancels it, and the write fails. Cascaded deletes run them too. |
 | `onRecordAfter{Create,Update,Delete}Success` | After the change is committed, in the background |
 | `onRecordAfter{Create,Update,Delete}Error` | After a write failed, in the background: `e.record` (what a create would have written, or the stored record with an update's data), `e.error` (an `ApiError`). Validation and hook errors count, and so do writes a failed transaction undid (the other requests of a failed batch). Requests the rules refuse don't. |
@@ -69,10 +73,20 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `onBatchRequest` | A batch: `e.batch` (the requests, each with `method`, `url`, `headers`, `body`). Change them, throw, or answer yourself; each request still runs its own record hooks. |
 | `onBootstrapClear` | When the server stops, with `onTerminate` |
 | `onTerminate` | When the server stops, after it stopped taking requests: `e.isRestart` (a restart after the hook files changed). Handlers get at most 5 seconds. |
-| `onBootstrap`, `onServe` | Once the app is ready (`onServe` is the same hook) |
+| `onBootstrap`, `onServe` | Once the app is ready, after the pending [migrations](migrations.md) and before it answers requests (`onServe` is the same hook) |
 | `routerAdd(method, path, handler, ...middlewares)` | A custom route. Middlewares: `$apis.requireAuth(...collections)`, `requireSuperuserAuth()`, `requireSuperuserOrOwnerAuth(param)`, `requireGuestOnly()`. A route added twice, or one that clashes with another (`/a/{id}` and `/a/{name}`) or with a built-in one, is an error that stops the files from loading. |
-| `routerUse(handler)` | Middleware around every request; `e.next()` continues |
+| `routerUse(handler)` | Middleware around every request; `e.next()` continues, and throws when the rest of the request fails with an error (catch it, or put what has to run either way in `try`/`finally`) |
 | `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). With both the day of the month and the day of the week set, a day has to match both, as in PocketBase. They run on one instance per minute and show in the dashboard. A job doesn't run twice at once, and jobs of the code take all of an instance's background workers but one. A run that waited more than 10 minutes for a worker, or whose job was still running, is not made: the history shows it as skipped, with the reason. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
+
+As in PocketBase, `e.record` has its id in the create model hooks and `isNew()` is true until the
+record is created. In every hook of a write, `e.record.original()` is the record as stored before
+it (empty for a new one), also after `e.next()` and in after-success and after-error hooks.
+`e.next()` runs the rest of the chain once: a second call returns the first result and logs a
+warning. When a record create, update or delete request hook throws after `e.next()`, the write is
+committed already: the error is logged and the request answered as written, but with only the
+record's `id`, `collectionId` and `collectionName`, as the handler may not have got to what it
+hides or changes. (In a batch it isn't committed yet, and the batch fails. Model hooks roll the
+write back, and view, list and sign-in hooks refuse.)
 
 Record and file hooks take collection names (or ids) after the handler to limit them to
 those collections.
@@ -83,7 +97,7 @@ those collections.
   `findFirstRecordByData`, `findAuthRecordByEmail`, `countRecords`, `findCollectionByNameOrId`,
   `findAllCollections`, `save` and `delete` (of records, collections and, for `save`, the
   settings), `importCollections`, `db()` and `recordQuery(collection)` (see [SQL](#sql)),
-  `settings()`, `newMailClient().send(...)`, `createBackup(name)` and `restoreBackup(name)` (an optional context argument first is
+  `settings()`, `newMailClient().send(...)` (see [mail](#mail-from-hooks)), `createBackup(name)` and `restoreBackup(name)` (an optional context argument first is
   accepted and ignored), `logger()` (the console) and `isBootstrapped()`.
 - `Collection`, `Field` (and `TextField`, `NumberField`, ...), `unmarshal`: collection
   definitions, as in [migrations](migrations.md#whats-available).
@@ -109,9 +123,10 @@ those collections.
   `e.findUploadedFiles(key)` returns a multipart request's files. Files are limited to 32 MiB.
   With `hooks.files_dir` set, `fileFromPath` reads only inside it (or the hooks directory);
   without it any path can be read, as in PocketBase.
-- `$http.send({url, method, headers, body, timeout})`.
+- `$http.send({url, method, headers, body, timeout})`: the timeout is in seconds (120 by
+  default, and at most 300).
 - `$security`: `randomString`, `randomStringWithAlphabet`, `randomStringByRegex`,
-  `pseudorandomString`, `sha256`, `sha512`, `hs256`, `md5`, `equal`, ...
+  `pseudorandomString`, `sha256`, `sha512`, `md5`, `hs256` and `equal`.
 - `$os.readFile(path)`, `$os.dirFS(path)`, `e.fileFS(fs, name)` and `$filepath`
   (`join`, `clean`, `base`, `dir`, `ext`, `toSlash`, `fromSlash`, `isAbs`, `walkDir`, `glob`):
   read-only access to files, **only inside the directory set with `hooks.files_dir`** (off
@@ -127,6 +142,23 @@ those collections.
 - Errors: `BadRequestError`, `NotFoundError`, `ForbiddenError`, `UnauthorizedError` and
   `ApiError(status, message, data)` become API errors with that status. Other errors answer 400
   and are logged.
+
+### Request values and the store
+
+`e.set(key, value)` and `e.get(key)` keep a value for the rest of a request, from a `routerUse`
+middleware to the route and the record hooks, and `$app.store()` (`get`, `set`, `has`, `remove`,
+`removeAll`, `getAll`, `length`, `getOrSet`) for as long as the hooks are loaded. Both keep JSON
+values. Each request of a batch starts from what `routerUse` handlers set, and doesn't see what the
+others set. `e.bindBody(target)` reads the body into an object; a `DynamicModel` takes its declared
+fields.
+
+### Mail from hooks
+
+A mail sent with `$app.newMailClient().send(...)` or changed in `onMailerSend` has recipients, a
+subject and a body. `cc`, `bcc`, `headers`, attachments and a `from` other than the sender of the
+settings can't be sent and are an error, and so is a second recipient added in `onMailerSend`.
+Mail is sent as HTML: a `text` on its own keeps its lines, a `text` beside `html` is an error.
+The send of `newMailClient` sends one mail to each recipient.
 
 ### SQL
 

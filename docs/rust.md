@@ -47,7 +47,8 @@ requests; a hook can change the record, return an error, or set `e.response` ins
 `hooks.on_record_create`/`_update`/`_delete`, `on_record_validate`, `on_collection_*` and
 `on_mailer_send` are the model, validation, collection and mail hooks described in [JavaScript hooks](extending.md#whats-available).
 `hooks.on_request` is middleware around every request (`e.request`, `e.auth`; `next` routes it and
-sets `e.response`). `hooks.on_ready` runs when the app is ready. Cron jobs run on one instance per scheduled minute
+sets `e.response`). `hooks.on_ready` runs when the app is ready, after the pending
+migrations. Cron jobs run on one instance per scheduled minute
 and show up in the dashboard. Hooks, routes and cron jobs can read and write records with
 `core.find_record_by_id`, `find_records_by_filter`, `find_first_record_by_filter`,
 `count_records`, `save_record` and `delete_record` (no API rules; filters take `{:name}`

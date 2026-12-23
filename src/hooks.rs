@@ -404,6 +404,7 @@ impl SettingsForm {
     }
 }
 
+type LoadFn = dyn Fn(&Arc<Core>) + Send + Sync;
 type ReadyFn = dyn Fn(Arc<Core>) -> BoxFuture<()> + Send + Sync;
 pub(crate) type CronFn = dyn Fn(Arc<Core>) -> BoxFuture<Result<(), ApiError>> + Send + Sync;
 /// A function an automation's `script` step runs: it gets the step's input and the run's
@@ -528,6 +529,8 @@ pub struct Hooks {
     pub(crate) steps: std::collections::BTreeMap<String, Arc<StepFn>>,
     pub(crate) settings_forms: Vec<SettingsForm>,
     pub(crate) on_ready: Vec<Arc<ReadyFn>>,
+    /// What needs the core as soon as there is one, before the migrations.
+    pub(crate) on_load: Vec<Arc<LoadFn>>,
 }
 
 impl Hooks {
@@ -665,13 +668,20 @@ impl Hooks {
         &self.crons
     }
 
-    /// Runs `f` once the app is ready (database prepared and set up), on every start.
+    /// Runs `f` once the app is ready (database prepared and set up, migrations applied), on
+    /// every start.
     pub fn on_ready<F, Fut>(&mut self, f: F)
     where
         F: Fn(Arc<Core>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.on_ready.push(Arc::new(move |core| Box::pin(f(core))));
+    }
+
+    pub(crate) fn loaded_core(&self, core: &Arc<Core>) {
+        for f in &self.on_load {
+            f(core);
+        }
     }
 
     pub(crate) async fn ready(&self, core: &Arc<Core>) {
@@ -794,17 +804,24 @@ impl Hooks {
     async fn deliver(core: &Arc<Core>, hooks: &Hooks, mut change: Change) {
         for field in change.collection.fields.iter().filter(|f| f.is_secret()) {
             change.values.remove(&field.name);
+            if let Some(original) = &mut change.original {
+                original.remove(&field.name);
+            }
         }
+        let original = match change.action {
+            crate::realtime::Action::Delete => Some(change.values.clone()),
+            _ => change.original.take(),
+        };
         let e = RecordEvent {
             core: core.clone(),
             collection: change.collection.clone(),
             record: change.values,
         };
         let hook = hooks.after_hook(change.action);
-        if let Err(err) = hook
-            .trigger(Some(&change.collection), e, |e| async { Ok(e) })
-            .await
-        {
+        let run = hook.trigger(Some(&change.collection), e, |e| async { Ok(e) });
+        let run =
+            crate::records::hook_state::after(&change.collection, change.action, original, run);
+        if let Err(err) = run.await {
             tracing::error!(
                 collection = %change.collection.name,
                 error = %err.details.as_deref().unwrap_or(&err.message),
@@ -814,7 +831,8 @@ impl Hooks {
     }
 
     /// Fires the after-error hooks of failed changes, in the background. Updates and deletes
-    /// report the stored record, with an update's data applied.
+    /// report the record as it was before the change (as stored now where that isn't known),
+    /// with an update's data applied.
     pub(crate) fn failed(core: &Arc<Core>, failures: Vec<(Change, ApiError)>) {
         let hooks = core.hooks.clone();
         let failures: Vec<_> = failures
@@ -832,20 +850,25 @@ impl Hooks {
         let running = core.detached.enter();
         tokio::spawn(async move {
             let _running = running;
-            for (change, error) in failures {
+            for (mut change, error) in failures {
                 let c = change.collection.clone();
-                let mut record = Map::new();
-                if change.action != crate::realtime::Action::Create {
-                    let id = change.values.get("id").and_then(Value::as_str);
-                    if let Some(id) = id {
-                        if let Ok(Some(stored)) = core.find_record_by_id(&c.name, id).await {
-                            record = stored;
-                        }
+                let mut original = change.original.take().or_else(|| {
+                    // a delete that was undone carries the whole record, a refused one its id
+                    (change.action == crate::realtime::Action::Delete && change.values.len() > 1)
+                        .then(|| change.values.clone())
+                });
+                if original.is_none() && change.action != crate::realtime::Action::Create {
+                    if let Some(id) = change.values.get("id").and_then(Value::as_str) {
+                        original = core.find_record_by_id(&c.name, id).await.ok().flatten();
                     }
                 }
+                let mut record = original.clone().unwrap_or_default();
                 record.extend(change.values);
                 for field in c.fields.iter().filter(|f| f.is_secret()) {
                     record.remove(&field.name);
+                    if let Some(original) = &mut original {
+                        original.remove(&field.name);
+                    }
                 }
                 let e = RecordErrorEvent {
                     core: core.clone(),
@@ -854,7 +877,9 @@ impl Hooks {
                     error,
                 };
                 let hook = hooks.error_hook(change.action);
-                if let Err(err) = hook.trigger(Some(&c), e, |e| async { Ok(e) }).await {
+                let run = hook.trigger(Some(&c), e, |e| async { Ok(e) });
+                let run = crate::records::hook_state::after(&c, change.action, original, run);
+                if let Err(err) = run.await {
                     tracing::error!(
                         collection = %c.name,
                         error = %err.details.as_deref().unwrap_or(&err.message),
@@ -899,6 +924,9 @@ pub(crate) struct Change {
     pub collection: Arc<Collection>,
     pub action: crate::realtime::Action,
     pub values: Map<String, Value>,
+    /// The record as stored before an update (a cascade's too) or a failed delete, where an
+    /// after-success or after-error hook will see it.
+    pub(crate) original: Option<Map<String, Value>>,
 }
 
 /// Queues the custom cron jobs whose schedule fires this minute. Each is queued once for the

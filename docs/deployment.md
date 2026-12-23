@@ -166,7 +166,8 @@ of your own: don't run `ALTER TABLE` or `TRUNCATE` on collection tables (in the 
 migration) while a backup runs, or the backup can miss those tables' rows.
 
 Test a restore before you need one. Restoring a slonbase backup replaces every collection and
-the settings on every instance, and signs everyone out, since the signing key is restored too.
+the settings on every instance. It also restores the signing key and each record's token key, so
+it is [not a way to sign everyone out](configuration.md#backups).
 
 ### Changes made in SQL
 

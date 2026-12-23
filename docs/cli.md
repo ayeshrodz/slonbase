@@ -246,7 +246,7 @@ Manages [projects](projects.md): further installations, each in its own database
 | Command | What it does |
 |---|---|
 | `list` | Lists the projects |
-| `create <name>` | Creates a project: a new database on the same server, with its first superuser. The name is lowercase letters, digits and dashes; the project is served at `/p/{name}/` |
+| `create <name>` | Creates a project: a new database on the same server, with its first superuser. The name is lowercase letters, digits and dashes, starting with a letter and not ending with a dash; the project is served at `/p/{name}/` |
 | `hosts <name> [hosts...]` | Shows the host names a project is served on besides `/p/{name}/`, or, given host names (for example `shop.example.com`), replaces them |
 | `delete <name>` | Backs the project up, then drops its database |
 

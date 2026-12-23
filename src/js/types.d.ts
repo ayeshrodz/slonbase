@@ -14,6 +14,8 @@ declare class RecordModel<T = { [field: string]: any }> {
   id: string;
   collection(): Collection;
   isNew(): boolean;
+  /** The record as stored, before the changes of an update. */
+  original(): this;
   markAsNew(): void;
   get<K extends keyof T & string>(field: K): T[K];
   set<K extends keyof T & string>(field: K, value: T[K]): void;
@@ -222,7 +224,19 @@ declare namespace slonbase {
     [section: string]: any;
   }
 
+  interface Store {
+    get(key: string): any;
+    set(key: string, value: any): void;
+    has(key: string): boolean;
+    remove(key: string): void;
+    removeAll(): void;
+    getAll(): { [key: string]: any };
+    length(): number;
+    getOrSet(key: string, make: () => any): any;
+  }
   interface App {
+    /** Kept in memory while the hooks are loaded, as JSON values. */
+    store(): Store;
     findCollectionByNameOrId(nameOrId: string): Collection;
     findAllCollections(...types: string[]): Collection[];
     importCollections(collections: any[], deleteMissing?: boolean): void;
@@ -238,6 +252,7 @@ declare namespace slonbase {
     findFirstRecordByData(collection: string | Collection, field: string, value: any): RecordModel;
     findAuthRecordByEmail(collection: string | Collection, email: string): RecordModel;
     countRecords(collection: string | Collection, filter?: string, params?: { [name: string]: any }): number;
+    countRecords(collection: string | Collection, ...expressions: Expression[]): number;
     save(model: RecordModel | Collection | Settings): void;
     /** A select of the collection's rows, read back as records by `all()` and `one()`. */
     recordQuery(collection: string | Collection): SelectQuery;
@@ -277,6 +292,11 @@ declare namespace slonbase {
   }
 
   interface RequestEvent extends Event {
+    /** Keeps a value for the rest of the request. */
+    set(key: string, value: any): void;
+    get(key: string): any;
+    /** Reads the body into an object (a `DynamicModel` takes its declared fields). */
+    bindBody(target: any): void;
     auth: RecordModel | null;
     request: {
       method: string;
@@ -321,7 +341,7 @@ declare namespace slonbase {
   interface CollectionEvent extends Event { collection: Collection; [key: string]: any; }
   interface CollectionErrorEvent extends CollectionEvent { error: ApiError; }
   interface RecordAuthRequestEvent extends RequestEvent { collection: Collection; record: RecordModel; token: string; meta: any; authMethod: string; }
-  interface RecordEnrichEvent extends Event { record: RecordModel; requestInfo: RequestInfo; }
+  interface RecordEnrichEvent extends Event { record: RecordModel; requestInfo: RequestInfo & (() => RequestInfo); }
   interface MailerEvent extends Event { message: MailMessage & { [key: string]: any }; record?: RecordModel; collection?: Collection; meta?: any; }
   interface DataEvent extends RequestEvent {}
   /** A record or a collection (the "_collections" tag). */

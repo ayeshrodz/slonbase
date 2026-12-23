@@ -182,6 +182,9 @@
       Object.defineProperty(this, "_ref", { value: null, writable: true });
       Object.defineProperty(this, "_data", { value: {}, writable: true });
       Object.defineProperty(this, "_original", { value: null, writable: true });
+      // the stored values where `_original` may hold others (the record of a write's hooks):
+      // false for a record being created, null where they aren't known
+      Object.defineProperty(this, "_before", { value: undefined, writable: true });
       Object.defineProperty(this, "_expand", { value: {}, writable: true });
       // fields left out of publicExport() (hide), and hidden ones to send (unhide)
       Object.defineProperty(this, "_hidden", { value: new Set(), writable: true });
@@ -213,6 +216,7 @@
       this._hidden = other._hidden;
       this._unhidden = other._unhidden;
       this._ignoreEmail = other._ignoreEmail;
+      this._before = other._before;
       return this;
     }
     // `data` as what the caller sees of a stored record
@@ -270,6 +274,17 @@
     isNew() {
       return this._original === null;
     }
+    // the record as it is stored: before the changes of an update, and empty for a new one
+    original() {
+      if (this._before === null) {
+        throw new Error("original() isn't available: the stored record isn't known here");
+      }
+      const data = this._before === false ? null : this._before || this._original;
+      const record = new Record(this._c || (this._ref && this._ref.name), clone(data || {}));
+      record._ref = this._ref;
+      record._original = data ? clone(data) : null;
+      return record;
+    }
     markAsNew() {
       this._original = null;
     }
@@ -290,7 +305,18 @@
       }
       const setter = this._modifier(String(key));
       if (setter) setter(value);
-      else this._data[key] = value;
+      else this._data[key] = this._fieldValue(key, value);
+    }
+    // a Date of a date field as PocketBase writes dates
+    _fieldValue(key, value) {
+      if (!(value instanceof Date)) return value;
+      let c = null;
+      try {
+        c = this.collection();
+      } catch (_) {}
+      const field = ((c && c.fields) || []).find((f) => f.name === key);
+      if (!field || (field.type !== "date" && field.type !== "autodate")) return value;
+      return Number.isNaN(value.getTime()) ? "" : value.toISOString().replace("T", " ");
     }
     _modifier(key) {
       if (!(key.startsWith("+") || key.endsWith("+") || key.endsWith("-") || key.endsWith(":autogenerate"))) {
@@ -357,7 +383,7 @@
         if (key === "expand") {
           this._expand = data.expand || {};
         } else if (!NON_FIELDS.includes(key)) {
-          this._data[key] = data[key];
+          this._data[key] = this._fieldValue(key, data[key]);
         }
       }
     }
@@ -533,9 +559,11 @@
       return this.publicExport();
     }
     clone() {
-      const r = new Record(this._c || (this._ref && this._ref.name), this._data);
+      const r = new Record(this._c || (this._ref && this._ref.name), clone(this._data));
+      r._expand = clone(this._expand);
       r._ref = this._ref;
       r._original = clone(this._original);
+      r._before = this._before;
       r._shown = this._shown;
       r._hidden = new Set(this._hidden);
       r._unhidden = new Set(this._unhidden);
@@ -1082,7 +1110,30 @@
     }
   }
 
+  // kept in memory, and shared by the runtimes, for as long as the hooks are loaded (values
+  // are kept as JSON)
+  const appStore = {
+    get: (key) => call("store", "get", String(key)),
+    set: (key, value) => {
+      call("store", "set", String(key), value === undefined ? null : value);
+    },
+    has: (key) => call("store", "has", String(key)),
+    remove: (key) => {
+      call("store", "remove", String(key));
+    },
+    removeAll: () => {
+      call("store", "removeAll");
+    },
+    getAll: () => call("store", "all"),
+    length: () => Object.keys(call("store", "all")).length,
+    getOrSet: (key, make) => {
+      if (!appStore.has(key)) appStore.set(key, make());
+      return appStore.get(key);
+    },
+  };
+
   const $app = {
+    store: () => appStore,
     findCollectionByNameOrId: (nameOrId) => new Collection(call("collection", collectionName(nameOrId))),
     findAllCollections: (...types) =>
       call("collections")
@@ -1120,8 +1171,15 @@
       if (!raw) throw new NotFoundError("sql: no rows in result set");
       return stored(raw);
     },
-    countRecords: (collection, filter, params) =>
-      call("countRecords", collectionName(collection), filter || "", params || {}),
+    // a filter and its params, or $dbx expressions, as PocketBase takes
+    countRecords: (collection, ...by) => {
+      const [filter, params] = by;
+      if (typeof filter === "string" || !by.some((x) => x)) {
+        return call("countRecords", collectionName(collection), filter || "", params || {});
+      }
+      const name = $app.findCollectionByNameOrId(collectionName(collection)).name;
+      return new SelectQuery(["count(*) as n"]).from(name).where($dbx.and(...by)).one().n;
+    },
     save: (model) => {
       if (model instanceof Collection) {
         model._load(call("saveCollection", JSON.parse(JSON.stringify(model))));
@@ -1138,6 +1196,7 @@
       model.load(saved);
       model._ref = { id: saved.collectionId, name: saved.collectionName };
       model._original = clone(model._data);
+      model._before = undefined;
     },
     delete: (model) => {
       if (model instanceof Collection) {
@@ -1189,15 +1248,47 @@
     },
     newMailClient: () => ({
       send: (message) => {
-        const to = (Array.isArray(message.to) ? message.to : [message.to])
-          .map((t) => (typeof t === "string" ? t : t && t.address))
-          .filter(Boolean);
-        call("sendMail", to, message.subject || "", message.html || message.text || "");
+        checkMail(message);
+        call("sendMail", recipients(message), message.subject || "", mailHtml(message));
       },
     }),
     logger: () => g.console,
     isBootstrapped: () => call("isReady"),
   };
+
+  // a mail has recipients, a subject and a body: what would be left out of it is an error
+  function checkMail(message) {
+    const given = (v) => !!v && (typeof v !== "object" || Object.keys(v).length > 0);
+    for (const key of ["cc", "bcc", "headers", "attachments", "inlineAttachments"]) {
+      if (given(message[key])) throw new BadRequestError("Mail sent from hooks can't have " + key + ".");
+    }
+    // (the sender is the one of the settings; naming it is fine)
+    const from = typeof message.from === "string" ? { address: message.from } : message.from;
+    if (from && (from.address || from.name)) {
+      const meta = $app.settings().meta;
+      if ((from.address && from.address !== meta.senderAddress) || (from.name && from.name !== meta.senderName)) {
+        throw new BadRequestError("Mail sent from hooks can't have another sender than the one of the settings (from).");
+      }
+    }
+  }
+
+  // the addresses of `message.to`: an address or {address}, or a list of them
+  function recipients(message) {
+    const to = message.to === undefined || message.to === null ? [] : [].concat(message.to);
+    return to.map((t) => {
+      const address = typeof t === "string" ? t : t && t.address;
+      if (!address) throw new BadRequestError("A recipient of the message has no address.");
+      return address;
+    });
+  }
+  // mail is sent as HTML: a text on its own keeps its lines, one beside the HTML can't be sent
+  function mailHtml(message) {
+    const { html, text } = message;
+    if (!text) return html || "";
+    if (html) throw new BadRequestError("Mail sent from hooks has one body: set html or text, not both.");
+    const escaped = String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return '<div style="white-space: pre-wrap">' + escaped + "</div>";
+  }
 
   function collectionName(c) {
     return typeof c === "string" ? c : c && (c.name || c.id);
@@ -1221,7 +1312,9 @@
     send: (options) => {
       const o = Object.assign({ method: "GET", headers: {}, body: "", timeout: 120 }, options || {});
       const body = typeof o.body === "string" ? o.body : JSON.stringify(o.body);
-      const res = call("http", o.url || "", String(o.method).toUpperCase(), o.headers || {}, body, o.timeout);
+      // (as PocketBase, no timeout given, or 0, is the default one)
+      const timeout = o.timeout > 0 ? o.timeout : 120;
+      const res = call("http", o.url || "", String(o.method).toUpperCase(), o.headers || {}, body, timeout);
       let json = null;
       try {
         json = res.raw === "" ? null : JSON.parse(res.raw);
@@ -1459,8 +1552,15 @@
     if (modules[resolved.path]) return modules[resolved.path].exports;
     const module = { exports: {} };
     modules[resolved.path] = module;
-    const fn = new Function("module", "exports", "require", "__filename", resolved.source);
-    fn(module, module.exports, require, resolved.path);
+    // (a module that failed is loaded again the next time, not handed out half made)
+    try {
+      const fn = new Function("module", "exports", "require", "__filename", resolved.source);
+      fn(module, module.exports, require, resolved.path);
+    } catch (err) {
+      delete modules[resolved.path];
+      throw err;
+    }
+    call("keepModule", resolved.path, resolved.source);
     return module.exports;
   }
 
@@ -1537,6 +1637,22 @@
       auth: e.auth,
       context: info.context || "default",
     });
+    // what is set is there for the request's other handlers too (as JSON: this event's own
+    // handler gets the object it set)
+    const own = new Map();
+    e.set = (key, value) => {
+      const name = String(key);
+      call("requestSet", name, value === undefined ? null : value);
+      // (what was accepted, to tell a later handler's value from changes to the object)
+      own.set(name, [value, JSON.stringify(call("requestGet", name)[0])]);
+    };
+    e.get = (key) => {
+      const [kept] = call("requestGet", String(key));
+      const [mine, accepted] = own.get(String(key)) || [];
+      if (mine !== undefined && (kept === undefined || JSON.stringify(kept) === accepted)) return mine;
+      return kept === undefined ? null : kept;
+    };
+    e.bindBody = (target) => bindBody(target, info.body || {});
     e.hasSuperuserAuth = () => !!(e.auth && e.auth.isSuperuser());
     e.isAuth = () => !!e.auth;
     e.realIP = () => info.realIP || "";
@@ -1565,11 +1681,44 @@
     return e;
   }
 
+  // `e.bindBody`: the body's values into an object. A DynamicModel takes its declared
+  // fields, as values of the kind of their defaults.
+  function bindBody(target, body) {
+    const declared = target instanceof DynamicModel;
+    for (const key of Object.keys(declared ? target : body)) {
+      if (key === "__proto__" || !Object.prototype.hasOwnProperty.call(body, key)) continue;
+      const value = clone(body[key]);
+      // (as in PocketBase, a null leaves a declared field as it is)
+      if (declared && value === null) continue;
+      target[key] = declared ? bound(key, target[key], value) : value;
+    }
+  }
+  function bound(key, kind, value) {
+    const text = typeof value === "string";
+    if (typeof kind === "string") {
+      if (typeof value !== "object") return String(value);
+    } else if (typeof kind === "number") {
+      const n = text || typeof value === "number" ? Number(value) : NaN;
+      if (Number.isFinite(n)) return n;
+    } else if (typeof kind === "boolean") {
+      if (value === true || value === false) return value;
+      if (value === "true" || value === "false") return value === "true";
+    } else if (Array.isArray(kind)) {
+      if (Array.isArray(value)) return value;
+    } else {
+      return value;
+    }
+    throw new BadRequestError("Failed to read the submitted data: " + key + " has the wrong type.");
+  }
+
   function recordRequestEvent(raw) {
     const e = requestEvent(raw);
     e.collection = raw.collection;
     e.record = new Record(raw.collection, raw.record);
     if (raw.stored) e.record._original = clone(e.record._data);
+    // (a new record has nothing stored, also once `next` has written it)
+    if (raw.original) e.record._before = raw.original;
+    else if (!raw.stored) e.record._before = false;
     if (raw.partial) e.record._partial();
     let written = false;
     const state = () => ({
@@ -1612,6 +1761,7 @@
 
   function recordEvent(raw) {
     const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record) };
+    e.record._before = raw.original === undefined ? null : raw.original;
     e.next = () => {
       callNext({});
     };
@@ -1630,6 +1780,7 @@
   function recordModelEvent(raw) {
     const e = { app: $app, collection: raw.collection, record: new Record(raw.collection, raw.record) };
     if (raw.stored) e.record._original = clone(e.record._data);
+    if (raw.original !== null) e.record._before = raw.original;
     e.next = () => {
       const res = callNext({ record: e.record._fields() });
       const original = e.record._original;
@@ -1676,7 +1827,13 @@
       e.record._original = clone(e.record._data);
     }
     e.next = () => {
-      const res = callNext({ message: e.message });
+      checkMail(e.message);
+      const to = recipients(e.message);
+      if (to.length !== 1) {
+        throw new BadRequestError("An email of onMailerSend has one recipient: send another one for the others.");
+      }
+      const message = { to: [{ address: to[0] }], subject: e.message.subject, html: mailHtml(e.message) };
+      const res = callNext({ message });
       e.message = res.message;
     };
     e._state = () => ({});
@@ -1688,7 +1845,7 @@
     const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record)._partial() };
     const info = raw.requestInfo || {};
     const auth = raw.auth ? stored(raw.auth) : null;
-    e.requestInfo = () => ({
+    const requestInfo = () => ({
       method: info.method,
       query: Object.assign({}, info.query || {}),
       headers: Object.assign({}, info.headers || {}),
@@ -1696,6 +1853,8 @@
       auth,
       context: info.context || "default",
     });
+    // (PocketBase's is an object; slonbase's was a function, and still can be called)
+    e.requestInfo = Object.assign(requestInfo, requestInfo());
     const state = () => {
       const marks = e.record._marks();
       return { record: e.record._answer(true), unhide: (marks || { unhide: [] }).unhide, marks };
@@ -1750,7 +1909,13 @@
   function middlewareEvent(raw) {
     const e = requestEvent(raw);
     e.next = () => {
-      callNext({});
+      // (the rest of the request answered with an error: thrown here, and kept to tell it
+      // from the handler's own)
+      const res = callNext({});
+      if (res && res.error) {
+        e._passed = toError(res.error);
+        throw e._passed;
+      }
     };
     e._state = () => ({ response: e._response, headers: e._headers });
     return e;
@@ -2027,6 +2192,24 @@
   g.onBootstrap = (fn) => register("ready", "simple", fn);
   g.onServe = (fn) => register("ready", "simple", fn);
 
+  // `next` runs the rest of the chain once: a second call gives what the first one did
+  function once(next) {
+    let first = null;
+    return () => {
+      if (first) {
+        console.warn("e.next() was called again: the rest of the chain runs only once");
+      } else {
+        try {
+          first = { value: next() };
+        } catch (error) {
+          first = { error };
+        }
+      }
+      if ("error" in first) throw first.error;
+      return first.value;
+    };
+  }
+
   function middlewareChain(handler, middlewares) {
     const list = middlewares.map((m) => (typeof m === "function" ? m : m && m.func)).filter(Boolean);
     return (e) => {
@@ -2038,11 +2221,11 @@
         // what the rest of the chain gave stands for a middleware that returns nothing, so that
         // the error of an async handler isn't lost
         let rest;
-        e.next = () => {
+        e.next = once(() => {
           rest = run(i + 1);
           if (rest instanceof Error) throw rest;
           return rest;
-        };
+        });
         const result = list[i](e);
         return result === undefined ? rest : result;
       };
@@ -2101,12 +2284,14 @@
       return e.next();
     },
     requireSuperuserAuth: () => (e) => {
-      if (!e.hasSuperuserAuth()) throw new UnauthorizedError("The request requires valid superuser authorization token.");
+      if (!e.auth) throw new UnauthorizedError("The request requires valid superuser authorization token.");
+      if (!e.hasSuperuserAuth()) throw new ForbiddenError("The authorized record is not allowed to perform this action.");
       return e.next();
     },
     requireSuperuserOrOwnerAuth: (param) => (e) => {
       const id = e.request.pathValue(param || "id");
-      if (!e.hasSuperuserAuth() && !(e.auth && e.auth.id === id)) {
+      if (!e.auth) throw new UnauthorizedError("The request requires superuser or record authorization token.");
+      if (!e.hasSuperuserAuth() && e.auth.id !== id) {
         throw new ForbiddenError("The authorized record is not allowed to perform this action.");
       }
       return e.next();
@@ -2133,7 +2318,13 @@
     try {
       if (!m) throw new Error("the file doesn't call migrate()");
       const fn = direction === "down" ? m.down : m.up;
-      if (fn) fn($app);
+      // (as in $app.runInTransaction: what follows an await would fail unseen, after the
+      // migration was taken for applied; a plain function that returns a promise is rolled back)
+      const refuse = () => {
+        throw new TypeError("a migration must be synchronous: it can't be an async function or return a promise");
+      };
+      if (fn instanceof AsyncFunction || fn instanceof AsyncGeneratorFunction) refuse();
+      if (fn && isThenable(fn($app))) refuse();
       return JSON.stringify({ ok: null });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -2147,21 +2338,29 @@
   // the {ok}/{err} JSON of a handler that returned `result`: an error it returns counts as
   // thrown
   function outcomeOf(e, result) {
-    if (result instanceof Error) return JSON.stringify({ err: errorJson(result) });
+    if (result instanceof Error) return failureOf(e, result);
     try {
       return JSON.stringify({ ok: e._state() });
     } catch (err) {
       return JSON.stringify({ err: errorJson(err) });
     }
   }
+  // the answer for a handler that threw `error`: the error of `e.next()` let through leaves
+  // the response the rest of the request made
+  function failureOf(e, error) {
+    if (e && error && error === e._passed) return outcomeOf(e, undefined);
+    return JSON.stringify({ err: errorJson(error) });
+  }
   let settle = null;
   // called by the runtime: runs handler `index` with the event JSON, returns {ok}/{err} JSON,
   // or null for an async handler, whose answer __settle gives once the pending jobs ran
   g.__dispatch = (index, json) => {
+    let e = null;
     try {
       collectionRules.clear();
       const handler = handlers[index];
-      const e = builders[handler.event](JSON.parse(json));
+      e = builders[handler.event](JSON.parse(json));
+      if (e.next) e.next = once(e.next);
       const result = handler.fn(e);
       if (!isThenable(result)) return outcomeOf(e, result);
       let settled = null;
@@ -2173,12 +2372,12 @@
         if (!settled) {
           return JSON.stringify({ err: errorJson(new Error("an async handler didn't finish")) });
         }
-        if ("error" in settled) return JSON.stringify({ err: errorJson(settled.error) });
+        if ("error" in settled) return failureOf(e, settled.error);
         return outcomeOf(e, settled.value);
       };
       return null;
     } catch (err) {
-      return JSON.stringify({ err: errorJson(err) });
+      return failureOf(e, err);
     }
   };
   g.__settle = () => {

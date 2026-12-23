@@ -683,6 +683,7 @@ mod tests {
             collection: collection("c"),
             action: crate::realtime::Action::Delete,
             values,
+            original: None,
         }
     }
 

@@ -120,9 +120,49 @@ everything that's available. The differences to watch for:
 - **Outbound calls can be guarded.** With `hooks.guard_http = true`, `$http.send` refuses
   this server and private networks except the hosts in `hooks.allow_hosts`. It is off by
   default, as in PocketBase.
+- **Mail from hooks has recipients, a subject and a body.** `cc`, `bcc`, `headers`,
+  attachments, a `from` other than the configured sender and a `text` beside `html` are an
+  error, as is adding a recipient in `onMailerSend`.
+- **`$http.send` waits 300 seconds at most** (120 by default). The time it waits doesn't
+  count towards the handler's time limit.
+- **`e.requestInfo` in `onRecordEnrich` can also be called** (`e.requestInfo()`), as earlier
+  releases of slonbase had it.
 - **The engine is QuickJS** rather than Goja. It's standard JavaScript (ES2023), with no Go types.
 - Go extensions (`main.go`) can't be carried over. slonbase's equivalent is its
   [Rust library](rust.md).
+
+### What PocketBase has and slonbase hasn't
+
+A hook that uses one of these fails when that line runs, so search your hooks for them.
+
+| PocketBase | In slonbase |
+| --- | --- |
+| Record: `getRaw`, `setRaw`, `setIfFieldExists`, `replaceModifiers` | `get`, `set` (which applies `+` and `-` modifiers), `collection().fields` |
+| Record: `tokenKey`, `setTokenKey`, `refreshTokenKey`, `setRandomPassword` | hooks never see the token key; `setPassword` with `$security.randomString(30)` changes it too |
+| Record: `fresh` | `$app.findRecordById` reads the stored record |
+| Record: `getUploadedFiles`, `getUnsavedFiles`, `findFileFieldByFile`, `baseFilesPath` | `e.findUploadedFiles` in request hooks and routes; `collection().fields` |
+| Record: `getGeoPoint`, `getInt64`, `unmarshalJSONField`, `setExpand`, `mergeExpand` | `get`, `getInt`; read relations with `$app.findRecordsByIds` |
+| Record: `customData`, `fieldsData`, `dbExport`, `pk`, `lastSavedPK`, `markAsNotNew`, `tableName`, `marshalJSON`, `unmarshalJSON`, `postScan`, `hookTags`, `ignoreUnchangedFields` | `id`, `publicExport()`, `toJSON()`, `load()`, `withCustomData`; the others are Go internals |
+| Events: `setCookie`, `status`, `stream`, `xml`, `getAll`, `setAll`, `flush`, `written`, `isTLS`, `e.response` | `e.setHeader` (for a cookie, `Set-Cookie`), `e.json`, `e.string`, `e.html`, `e.blob` with the status, `e.get`/`e.set` |
+| `$app.findAllRecords` | `$app.recordQuery(collection).all(records)`, `findRecordsByFilter` |
+| `$app.findAuthRecordByToken` | `e.auth` of a request with that token |
+| `$app.canAccessRecord`, `expandRecord`, `expandRecords`, `saveNoValidate`, `unsafeWithoutHooks`, `validate` | none: check access in the hook, read relations with `findRecordsByIds`, use `save` |
+| `$app.subscriptionsBroker` | `$app.publish`, `$app.realtime()` |
+| `$app.cron` | `cronAdd`, `cronRemove` |
+| `$app`: collection and table helpers (`truncateCollection`, `saveView`, `deleteView`, `tableColumns`, `tableInfo`, `hasTable`, `syncRecordTableSchema`, `isCollectionNameUnique`, ...) | the collections API and migrations; SQL through `$app.db()` |
+| `$app`: external auths, auth origins, OTPs, MFAs, logs (`findAllExternalAuthsByRecord`, `findOTPById`, `deleteOldLogs`, ...) | the records, logs and settings APIs |
+| `$app`: `dataDir`, `isDev`, `restart`, `bootstrap`, `reloadSettings`, `newFilesystem`, `newBackupsFilesystem`, `auxDB`, `concurrentDB`, `nonconcurrentDB`, `withContext`, `txInfo`, the migration runners | none (`$app.db()` for SQL, `$app.createBackup` for backups) |
+| `$security`: `createJWT`, `parseJWT`, `parseUnverifiedJWT`, `encrypt`, `decrypt`, `hs512`, `pseudorandomStringWithAlphabet` | `$security.hs256` and `equal` to sign and compare; the record's `new...Token` methods; `randomStringWithAlphabet` |
+| `$apis`: `bodyLimit`, `gzip`, `static`, `enrichRecord`, `enrichRecords`, `recordAuthResponse`, `skipSuccessActivityLog` | bodies are limited and JSON answers gzipped already; slonbase serves no `pb_public` directory, so put static files behind a web server or a CDN |
+| `$os`: `exec`, `cmd`, `args`, `exit`, `writeFile`, `remove`, `mkdir`, `readDir`, `stat`, ... (only `getenv`, `readFile`, `dirFS` are there) | none: hooks don't run programs or write files |
+| `$filepath`: `match`, `rel`, `split`, `splitList`, `walk` | `glob`, `walkDir`, `base`, `dir` |
+| `$filesystem`: `fileFromMultipart`, `local`, `s3` | `e.findUploadedFiles`, `fileFromBytes`, `fileFromPath` |
+| `DateTime`, `Timezone` | JavaScript's `Date` (a date field takes one) |
+| `ValidationError` | `new BadRequestError(message, { field: { code, message } })` |
+| `Middleware`, `Cookie`, `FormData`, `Context`, `TimeoutContext`, `Command`, `FieldsList`, `SubscriptionMessage`, the `...Form` types | a plain function for a middleware, an object body for `$http.send`, `collection.fields` |
+
+A value of `e.set` or `$app.store()` is kept as JSON (`e.get` in the handler that set it returns
+the object itself), and `$app.store().getOrSet` isn't atomic.
 
 ## Migrations
 
@@ -149,7 +189,7 @@ A few answers differ on purpose:
 - **Emails are unique without regard to case** in auth collections (`Ann@example.com` and
   `ann@example.com` are the same address); PocketBase compares them as written.
 - **Settings have more sections.** `GET /api/settings` also returns `login`, `security`,
-  `mailLayout`, `files` and `schedule`, which PocketBase doesn't have.
+  `mailLayout`, `files`, `schedule` and `realtime`, which PocketBase doesn't have.
 - **OAuth2 sign-in verifies a record only when its email is the provider's** (compared without
   regard to case). An unverified record that matches is marked verified and, unless you are
   signed in as that record, its password is replaced with a random one and its sessions end. A
@@ -160,6 +200,9 @@ A few answers differ on purpose:
   compares the field's whole JSON text, so there these match nothing (or everything, for `!=`).
   For the same reason a guest's `rooms = @request.auth.rooms` matches records with no rooms
   here, and none in PocketBase.
+- **Expanded back-relations** (`expand=comments_via_post`) are checked against the list rule of
+  their collection, where PocketBase uses the view rule. Records a relation field names are checked
+  against the view rule on both.
 - **A bool field compared with `""`** reads it as false (`active = ""` matches the false
   ones); PocketBase matches none.
 - **Comparing `created` with a date.** An `autodate` set on create has no value on a record

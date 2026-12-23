@@ -310,6 +310,29 @@ impl Args<'_> {
     }
 }
 
+/// An operation on `$app.store()`: the operation, the key and the value.
+fn store(shared: &Shared, a: &Args<'_>) -> Value {
+    let mut store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
+    let key = a.str(1);
+    match a.str(0).as_str() {
+        "get" => store.get(&key).cloned().unwrap_or(Value::Null),
+        "set" => {
+            store.insert(key, a.value(2));
+            Value::Null
+        }
+        "has" => Value::Bool(store.contains_key(&key)),
+        "remove" => {
+            store.remove(&key);
+            Value::Null
+        }
+        "removeAll" => {
+            store.clear();
+            Value::Null
+        }
+        _ => Value::Object(store.clone()),
+    }
+}
+
 fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiError> {
     let a = Args(args);
     let handle = &shared.handle;
@@ -345,6 +368,20 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             return Ok(Value::Null);
         }
         "resolveModule" => return resolve_module(shared, &a.str(0)),
+        "keepModule" => {
+            keep_module(shared, a.str(0).into(), a.str(1));
+            return Ok(Value::Null);
+        }
+        "requestSet" => {
+            crate::records::marks::set_value_on_thread(a.str(0), a.value(1));
+            return Ok(Value::Null);
+        }
+        // (a list of the value, or nothing where none was kept)
+        "requestGet" => {
+            let value = crate::records::marks::value_on_thread(&a.str(0));
+            return Ok(Value::Array(value.into_iter().collect()));
+        }
+        "store" => return Ok(store(shared, &a)),
         "fsRead" => return fs_read(shared, &a.str(0), &a.str(1)),
         "fsList" => return fs_list(shared, &a.str(0)),
         "fsStat" => return fs_stat(shared, &a.str(0), &a.str(1)),
@@ -859,6 +896,15 @@ fn hash(algorithm: &str, text: &str) -> Result<String, ApiError> {
     })
 }
 
+/// Keeps the source of a module that loaded, so that a changed file doesn't reach the running
+/// hooks. One that failed is read from disk again.
+fn keep_module(shared: &Shared, path: std::path::PathBuf, source: String) {
+    if let Some(modules) = &shared.modules {
+        let mut modules = modules.lock().unwrap_or_else(|e| e.into_inner());
+        modules.entry(path).or_insert(source);
+    }
+}
+
 fn resolve_module(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     let candidate = std::path::Path::new(path);
     let candidate = if candidate.is_absolute() {
@@ -871,8 +917,17 @@ fn resolve_module(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     if !inside(&shared.dir, &resolved) {
         return Err(bad("Modules must be inside the hooks directory."));
     }
-    let source = std::fs::read_to_string(&resolved)
-        .map_err(|_| bad(format!("Cannot read module {path:?}.")))?;
+    let read = || {
+        std::fs::read_to_string(&resolved).map_err(|_| bad(format!("Cannot read module {path:?}.")))
+    };
+    let kept = shared.modules.as_ref().and_then(|modules| {
+        let modules = modules.lock().unwrap_or_else(|e| e.into_inner());
+        modules.get(&resolved).cloned()
+    });
+    let source = match kept {
+        Some(source) => source,
+        None => read()?,
+    };
     Ok(json!({ "path": resolved.to_string_lossy(), "source": source }))
 }
 
@@ -1168,7 +1223,7 @@ async fn run_query(
     let result = if let Some(c) = records {
         use crate::records::store::{ALIAS, record_json, row_values, select_list, visible_fields};
         let fields = visible_fields(c, true);
-        let wrapped = format!("SELECT {} FROM ({sql}) {ALIAS}", select_list(&fields));
+        let wrapped = format!("SELECT {} FROM ({sql}\n) {ALIAS}", select_list(&fields));
         let rows = client
             .query(wrapped.as_str(), &[])
             .await
@@ -1198,7 +1253,7 @@ async fn run_query(
     } else {
         // data-modifying statements work in WITH, so this also covers INSERT ... RETURNING
         let wrapped =
-            format!("WITH _q AS ({sql}) SELECT coalesce(json_agg(_q), '[]'::json)::text FROM _q");
+            format!("WITH _q AS ({sql}\n) SELECT coalesce(json_agg(_q), '[]'::json)::text FROM _q");
         let row = client
             .query_one(wrapped.as_str(), &[])
             .await

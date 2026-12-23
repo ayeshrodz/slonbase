@@ -1622,7 +1622,7 @@ async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
     };
     #[cfg(feature = "js")]
     if config.effective.hooks.watch {
-        watch_hooks(root, &row.name, &app, config.effective.hooks.dir.clone());
+        watch_hooks(root, &row.name, &app, config.clone());
     }
     Ok(Project {
         name: row.name,
@@ -1638,7 +1638,7 @@ async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
 
 /// Restarts the project when its hook files change, as long as this app serves it.
 #[cfg(feature = "js")]
-fn watch_hooks(root: &App, name: &str, app: &Arc<App>, dir: std::path::PathBuf) {
+fn watch_hooks(root: &App, name: &str, app: &Arc<App>, config: Loaded) {
     let root = root.projects.root.clone();
     let watched = Arc::downgrade(app);
     let name = name.to_string();
@@ -1651,8 +1651,10 @@ fn watch_hooks(root: &App, name: &str, app: &Arc<App>, dir: std::path::PathBuf) 
                 }
             }
         };
+        let dir = config.effective.hooks.dir.clone();
+        let check = || crate::js::check(&config, axum::Router::new(), Some(&name));
         tokio::select! {
-            _ = crate::js::changed(dir) => {}
+            _ = crate::js::changed_and_loads(dir, check) => {}
             _ = gone => return,
         }
         let Some(root) = root.upgrade() else { return };
@@ -1748,7 +1750,8 @@ pub async fn database_of(core: &Core, name: &str) -> anyhow::Result<Option<Proje
     }))
 }
 
-/// Project names: lowercase letters, digits and dashes, starting with a letter.
+/// Project names: lowercase letters, digits and dashes, starting with a letter and not ending
+/// with a dash.
 pub fn validate_name(name: &str) -> Result<(), &'static str> {
     let valid = (2..=MAX_NAME_LENGTH).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -1759,7 +1762,9 @@ pub fn validate_name(name: &str) -> Result<(), &'static str> {
     if valid {
         Ok(())
     } else {
-        Err("Use 2 to 32 lowercase letters, digits and dashes, starting with a letter.")
+        Err(
+            "Use 2 to 32 lowercase letters, digits and dashes, starting with a letter and not ending with a dash.",
+        )
     }
 }
 

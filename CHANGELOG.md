@@ -237,6 +237,40 @@ changes, listed in its **Upgrading** section.
   checking their checksums, and a run with nothing to do says so (see `MAINTAINING.md`).
 - **An automatic backup is no longer reported as failed, and made again, when only removing old
   ones fails (#493).** The failure to remove them is logged.
+- **Saving a hook file with an error no longer ends the server (#512).** Changed files are loaded
+  on the side before they replace the running hooks. When they don't load, the error is logged,
+  the hooks loaded before keep running and the files are watched further; a start with a broken
+  file still fails.
+- **Documentation and help corrected (#504, #518).** Among other things: expanded back-relations
+  go by the list rule, only an owner revokes another superuser's tokens, a restore doesn't sign
+  everyone out, and `security.hsts` is off by default.
+- **A failed asynchronous migration is no longer recorded as applied (#514).** A migration that is
+  an `async` function or returns a promise is refused, as PocketBase refuses it: remove the
+  `async` from migrations that have not been applied everywhere (a new installation runs them
+  all). `onBootstrap` and `onServe` handlers, and `on_ready` in Rust, now run after the pending
+  migrations.
+- **Record hooks as in PocketBase (#513).** **Hooks behave differently after upgrading:** the
+  create model hooks have the record's id, `isNew()` is true while a record being created is
+  validated, a second `e.next()` returns the first result (with a warning) instead of failing,
+  and a record create, update or delete request hook that throws after `e.next()` is logged and
+  the request answered as written, as the write is committed already (batches still fail, and
+  roll back), with only the record's `id` and collection.
+  `e.requestInfo` in `onRecordEnrich` has PocketBase's properties (and can still be called).
+  `record.original()` is new: the record as stored before the write, in every hook of it (in an
+  after-error hook, as the failed change found it, also in a batch).
+- **Hook APIs that answered differently from PocketBase (#515).** **Hooks and routes behave
+  differently after upgrading:** `$apis.requireSuperuserAuth()` answers 403 (not 401) to a
+  signed-in caller who isn't a superuser, and `requireSuperuserOrOwnerAuth` 401 to a guest; mail
+  with `cc`, `bcc`, `headers`, attachments or another `from`, and a second recipient added in
+  `onMailerSend`, or a `text` beside `html`, is an error instead of being left out; `$http.send` without a `timeout` (or 0)
+  waits 120 seconds, not 1; a repeated query parameter has its first value; `record.clone()`
+  copies nested values; a `Date` set on a date field is stored; `$app.countRecords` takes `$dbx`
+  expressions; a module that failed in `require()` is loaded again; a raw query may end in a
+  `--` comment. In `routerUse`, `e.next()` now throws when the rest of the request fails with an
+  error (before, it returned as for a success), so the code after it is skipped: put what has to
+  run either way, such as an audit log or a count of refused sign-ins, in `try`/`finally`.
+- Hooks have `e.set`/`e.get`, `e.bindBody`, `$app.store()` and `record.original()`, and the
+  migration guide lists what PocketBase's hook API has that slonbase's hasn't (#516).
 
 ## [2.8.2] - 2026-12-23
 

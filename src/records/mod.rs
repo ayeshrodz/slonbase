@@ -10,6 +10,7 @@ pub mod cursor;
 pub mod decimal;
 pub mod expand;
 pub mod files;
+pub(crate) mod hook_state;
 pub(crate) mod marks;
 pub mod oauth2_api;
 pub mod otp;

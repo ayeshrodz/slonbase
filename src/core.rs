@@ -228,13 +228,14 @@ impl Core {
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
         let core = Self::start_with(pool, url, config, hooks, true).await?;
+        core.hooks.ready(&core).await;
         crate::queue::spawn_workers(&core, MAIN_JOB_WORKERS);
         Ok(core)
     }
 
-    /// [`Core::start`] without the job workers, which the application starts once the
-    /// migrations are applied; `app_logs` makes this core's logs receive the process's
-    /// warnings and errors (the main installation's, not a project's).
+    /// [`Core::start`] without the `on_ready` handlers and the job workers, which the
+    /// application runs once the migrations are applied; `app_logs` makes this core's logs
+    /// receive the process's warnings and errors (the main installation's, not a project's).
     pub(crate) async fn start_with(
         pool: Pool,
         url: &str,
@@ -269,7 +270,7 @@ impl Core {
         realtime::spawn_listener(&core, url.to_string(), config.database.clone());
         let swept = core.clone();
         tokio::spawn(async move { crate::backups::remove_leftovers_at_start(&swept).await });
-        core.hooks.ready(&core).await;
+        core.hooks.loaded_core(&core);
         crate::settings::reloaded(&core);
         // the stored templates and automations are checked against today's rules, and what is
         // found is logged (and shown with the other warnings)
@@ -484,8 +485,9 @@ impl Core {
         self.auth_secret.read().expect("secret lock").clone()
     }
 
-    /// Reloads everything a restored backup replaced: the auth secret (so tokens issued
-    /// before the restore stop working), collections and settings. Realtime clients are
+    /// Reloads everything a restored backup replaced: the auth secret, collections and
+    /// settings. (A token issued before the restore stops working only if the backup has
+    /// another secret or token key: a restore is no way to revoke tokens.) Realtime clients are
     /// disconnected, since their auth may no longer exist. (This does not run `onSettingsReload`,
     /// which needs the `Arc` of the core: the restore itself does.)
     pub async fn reload_after_restore(&self) -> Result<()> {

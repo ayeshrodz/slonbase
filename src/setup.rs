@@ -320,6 +320,7 @@ pub async fn complete(
         tokio::spawn(async move { app.migrate_and_ready(core).await });
         return Err(ApiError::bad_request(message));
     }
+    core.hooks.ready(&core).await;
     app.ready(core);
     tracing::info!("setup completed");
 

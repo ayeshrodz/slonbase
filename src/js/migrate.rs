@@ -1205,12 +1205,14 @@ struct MigrationRuntime {
 impl MigrationRuntime {
     fn start(core: &Arc<Core>, hooks_dir: &Path) -> Result<Self> {
         let shared = Arc::new(Shared {
+            store: Default::default(),
             handle: tokio::runtime::Handle::current(),
             core: RwLock::new(Arc::downgrade(core)),
             dir: crate::fsutil::canonicalize(hooks_dir).unwrap_or_else(|_| hooks_dir.to_path_buf()),
             db_wait: None,
             tx_wait: std::time::Duration::from_secs(30),
             files_dir: None,
+            modules: None,
             // (migration files are the operator's, run once on deploy: not guarded)
             http_guard: super::native::HttpGuard {
                 enabled: false,

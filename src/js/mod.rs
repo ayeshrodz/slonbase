@@ -14,9 +14,10 @@ pub(crate) use migrate::{LentState, lend};
 pub mod types;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak, mpsc};
 
 use axum::extract::{FromRequestParts, RawPathParams, Request, State};
@@ -31,9 +32,9 @@ use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::api::to_json as collection_json;
 use crate::collections::model::Collection;
-use crate::config::HooksConfig;
+use crate::config::{HooksConfig, Loaded};
 use crate::core::Core;
-use crate::error::ApiError;
+use crate::error::{ApiError, ErrorInfo};
 use crate::filter::RequestInfo;
 use crate::hooks::{
     AuthRequestEvent, BoxFuture, CollectionErrorEvent, CollectionEvent, DataEvent, HookResult,
@@ -61,6 +62,12 @@ pub(crate) struct Shared {
     tx_wait: std::time::Duration,
     /// `hooks.files_dir`, as a real path: where hooks may read files.
     files_dir: Option<PathBuf>,
+    /// The modules `require()` has loaded, kept while the files are watched: a change restarts
+    /// the hooks, and one that doesn't load leaves them running as they were, so a runtime
+    /// started later must not read it from the disk.
+    modules: Option<Mutex<HashMap<PathBuf, String>>>,
+    /// `$app.store()`: what hooks keep in memory, for as long as they are loaded.
+    store: Mutex<Map<String, Value>>,
 }
 
 impl Shared {
@@ -297,6 +304,16 @@ const STACK_LIMIT: usize = 4 << 20;
 /// The stack of a thread that runs JavaScript: well above [`STACK_LIMIT`], as the engine
 /// measures only its own frames and native code runs on top of them.
 const THREAD_STACK: usize = 2 * STACK_LIMIT;
+
+/// What `record.original()` gives in the hooks of a write: the record as stored before it,
+/// `false` for one being created, or nothing where that isn't known.
+fn original_json(collection: &Collection, record: &Map<String, Value>) -> Value {
+    if crate::records::hook_state::is_create() {
+        return Value::Bool(false);
+    }
+    crate::records::hook_state::original(collection, record)
+        .map_or(Value::Null, |stored| record_json(collection, stored))
+}
 
 /// The runtime threads. Handlers nest (a `routerUse` handler waits in `e.next()` while the
 /// route's handler runs, which may save a record that runs a model hook...), so when every
@@ -878,6 +895,8 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
             .files_dir
             .as_ref()
             .and_then(|dir| crate::fsutil::canonicalize(dir).ok()),
+        modules: config.watch.then(Default::default),
+        store: Default::default(),
         tx_wait: Some(config.timeout_seconds).filter(|s| *s > 0).map_or(
             std::time::Duration::from_secs(30),
             std::time::Duration::from_secs,
@@ -930,11 +949,10 @@ fn register(
     extensions: &mut Extensions,
 ) -> anyhow::Result<()> {
     let hooks = &mut extensions.hooks;
-    // the natives need the core; set before any JavaScript `onBootstrap` handler runs
-    hooks.on_ready(move |core| {
-        *shared.core.write().expect("core lock") = Arc::downgrade(&core);
-        async {}
-    });
+    // the natives need the core: the model hooks run for what the migrations write
+    hooks.on_load.push(Arc::new(move |core| {
+        *shared.core.write().expect("core lock") = Arc::downgrade(core);
+    }));
 
     hooks.loaded.files = pool.workers.files.iter().map(|(n, _)| n.clone()).collect();
     let mut routes: BTreeMap<String, Vec<(String, usize, String)>> = BTreeMap::new();
@@ -986,10 +1004,11 @@ fn register(
             _ => None,
         };
         if let Some((hook, stored)) = model_hook {
+            let validate = reg.kind == "recordValidate";
             hook.add_boxed(
                 reg.collections,
                 Arc::new(move |e, next| {
-                    Box::pin(model_event(pool.clone(), index, e, next, stored))
+                    Box::pin(model_event(pool.clone(), index, e, next, stored, validate))
                 }),
             );
             continue;
@@ -1346,9 +1365,12 @@ async fn record_request(
     // whether the record is what the caller sees of it, not the whole one
     partial: bool,
 ) -> HookResult<RecordRequestEvent> {
+    let original = crate::records::hook_state::original(&e.collection, &e.record)
+        .map(|stored| record_json(&e.collection, stored));
     let event = json!({
         "collection": collection_json(&e.collection),
         "record": e.record,
+        "original": original,
         "stored": stored,
         "partial": partial,
         "auth": auth_json(&e.auth),
@@ -1363,9 +1385,11 @@ async fn record_request(
     let slot = Arc::new(Mutex::new(Some(e)));
     // (kept until the record's id is known: a create's isn't before it's written)
     let marked = Arc::new(Mutex::new(Marks::default()));
+    let committed = Arc::new(AtomicBool::new(false));
     let next_fn: NextFn = {
         let slot = slot.clone();
         let marked = marked.clone();
+        let committed = committed.clone();
         Box::new(move |state: Value| {
             Box::pin(async move {
                 let mut e = slot.lock().expect("event lock").take().expect("event");
@@ -1386,14 +1410,32 @@ async fn record_request(
                     }
                     e.record = record;
                 }
-                let e = next.run(e).await?;
+                let (result, written) = crate::records::hook_state::watching(next.run(e)).await;
+                let e = result?;
+                committed.fetch_or(written, Ordering::SeqCst);
                 let out = json!({ "record": e.record });
                 *slot.lock().expect("event lock") = Some(e);
                 Ok(out)
             })
         })
     };
-    let state = pool.run(index, event, Some(next_fn)).await?;
+    let mut withhold = false;
+    let state = match pool.run(index, event, Some(next_fn)).await {
+        Ok(state) => state,
+        // the write is committed: answering an error would say that it wasn't
+        Err(err) if committed.load(Ordering::SeqCst) => {
+            tracing::error!(
+                status = err.status.as_u16(),
+                error = %err.message,
+                "a record request hook failed after the record was written: the write stands"
+            );
+            // the handler may not have got to what it hides or changes: none of the record
+            // is sent but what names it
+            withhold = true;
+            json!({})
+        }
+        Err(err) => return Err(err),
+    };
     let mut e = slot.lock().expect("event lock").take().unwrap_or_else(|| {
         let (core, collection, auth, request) = rebuild;
         RecordRequestEvent {
@@ -1405,6 +1447,15 @@ async fn record_request(
             response: None,
         }
     });
+    if withhold {
+        e.record
+            .retain(|key, _| matches!(key.as_str(), "id" | "collectionId" | "collectionName"));
+        // answered as it is: an enrich hook may need the fields that are gone, and its error
+        // would be the answer to a write that was made (a delete answers no record)
+        if e.response.is_none() && e.request.method != "DELETE" {
+            e.response = Some(axum::Json(Value::Object(e.record.clone())).into_response());
+        }
+    }
     if let Value::Object(record) = &state["record"] {
         // changes made after `next` reach the response
         for (key, value) in record {
@@ -1695,10 +1746,15 @@ async fn model_event(
     e: RecordEvent,
     next: Next<RecordEvent>,
     stored: bool,
+    validate: bool,
 ) -> HookResult<RecordEvent> {
+    let original = original_json(&e.collection, &e.record);
+    // (a record is validated on create too, and is new then)
+    let stored = stored && !(validate && crate::records::hook_state::is_create());
     let event = json!({
         "collection": collection_json(&e.collection),
         "record": e.record,
+        "original": original,
         "stored": stored,
     });
     let (core, collection) = (e.core.clone(), e.collection.clone());
@@ -1940,6 +1996,7 @@ async fn record_event(
 ) -> HookResult<RecordEvent> {
     let event = json!({
         "collection": collection_json(&e.collection),
+        "original": original_json(&e.collection, &e.record),
         "record": record_json(&e.collection, e.record.clone()),
     });
     let rebuild = (e.core.clone(), e.collection.clone(), e.record.clone());
@@ -1976,6 +2033,7 @@ async fn error_event(
 ) -> HookResult<RecordErrorEvent> {
     let event = json!({
         "collection": collection_json(&e.collection),
+        "original": original_json(&e.collection, &e.record),
         "record": record_json(&e.collection, e.record.clone()),
         "error": { "status": e.error.status.as_u16(), "message": e.error.message, "data": e.error.data },
     });
@@ -2171,6 +2229,7 @@ fn request_event_json(
         .map(|ip| ip.to_string())
         .unwrap_or_default();
     let raw_query = parts.uri.query().unwrap_or_default().to_string();
+    // (a repeated parameter has its first value, as in PocketBase)
     let query: Map<String, Value> = crate::extract::first_values(&raw_query)
         .into_iter()
         .map(|(k, v)| (k, Value::String(v)))
@@ -2266,8 +2325,17 @@ async fn middleware(
             Box::pin(async move {
                 let e = slot.lock().expect("event lock").take().expect("event");
                 let e = next.run(e).await?;
+                // an error the rest of the request answered with is one of `next`
+                let error = e.response.as_ref().and_then(|response| {
+                    let info = response.extensions().get::<ErrorInfo>()?;
+                    Some(json!({
+                        "status": response.status().as_u16(),
+                        "message": info.message,
+                        "data": info.data,
+                    }))
+                });
                 *slot.lock().expect("event lock") = Some(e);
-                Ok(json!({}))
+                Ok(json!({ "error": error }))
             })
         })
     };
@@ -2325,30 +2393,85 @@ fn fingerprint(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)>
     out
 }
 
-/// Resolves once the files in `dir` change (and have stopped changing for a moment).
-pub async fn changed(dir: PathBuf) {
-    let read = |dir: PathBuf| async move {
-        tokio::task::spawn_blocking(move || fingerprint(&dir))
-            .await
-            .unwrap_or_default()
-    };
-    let initial = read(dir.clone()).await;
+type Fingerprint = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
+async fn read_fingerprint(dir: PathBuf) -> Fingerprint {
+    tokio::task::spawn_blocking(move || fingerprint(&dir))
+        .await
+        .unwrap_or_default()
+}
+
+/// The files in `dir` once they differ from `seen` (and have stopped changing for a moment).
+async fn changed_from(dir: &Path, seen: &Fingerprint) -> Fingerprint {
     loop {
         tokio::time::sleep(WATCH_INTERVAL).await;
-        let mut current = read(dir.clone()).await;
-        if current == initial {
+        let mut current = read_fingerprint(dir.to_path_buf()).await;
+        if current == *seen {
             continue;
         }
         // editors write in several steps: wait until it settles
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            let next = read(dir.clone()).await;
+            let next = read_fingerprint(dir.to_path_buf()).await;
             if next == current {
-                return;
+                return current;
             }
             current = next;
         }
     }
+}
+
+/// Resolves once the files in `dir` change (and have stopped changing for a moment).
+pub async fn changed(dir: PathBuf) {
+    let seen = read_fingerprint(dir.clone()).await;
+    changed_from(&dir, &seen).await;
+}
+
+/// Resolves once the files in `dir` have changed into ones `check` accepts. A change it
+/// refuses is logged and the files are watched on, so that what runs stays.
+pub(crate) async fn changed_and_loads<F, Fut>(dir: PathBuf, check: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let mut seen = read_fingerprint(dir.clone()).await;
+    loop {
+        seen = changed_from(&dir, &seen).await;
+        match check().await {
+            // (files written while they were checked are checked too)
+            Ok(()) if read_fingerprint(dir.clone()).await == seen => return,
+            Ok(()) => {}
+            Err(err) => tracing::error!(
+                error = %format!("{err:#}"),
+                "the changed hook files don't load: the hooks loaded before keep running"
+            ),
+        }
+    }
+}
+
+/// Whether the hook files as they are now would start: they are loaded into runtimes and a
+/// router of their own, next to the program's `routes`, which are then dropped.
+pub(crate) async fn check(
+    loaded: &Loaded,
+    routes: axum::Router<Arc<App>>,
+    project: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut extensions = Extensions {
+        routes,
+        ..Default::default()
+    };
+    let hooks = HooksConfig {
+        pool_size: 1,
+        ..loaded.effective.hooks.clone()
+    };
+    load(&hooks, &mut extensions).await?;
+    let app = match project {
+        Some(name) => App::for_project(name, loaded.clone(), extensions, None)?,
+        None => App::with_extensions(loaded.clone(), None, extensions)?,
+    };
+    crate::server::try_router(app)
+        .map(drop)
+        .map_err(|clash| anyhow::anyhow!("routerAdd: {clash}"))
 }
 
 /// Whether `path` is inside the hooks directory.

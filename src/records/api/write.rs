@@ -444,7 +444,7 @@ pub(crate) async fn create_in<C: TextQuery + GenericClient>(
     let result = create_checked(ctx, tx, c, body, uploads, effects).await;
     if let (Err(err), Some(values)) = (&result, attempted) {
         if reported(err) {
-            failed_change(effects, ctx.registry, c, Action::Create, values, err);
+            failed_change(effects, ctx.registry, c, Action::Create, values, None, err);
         }
     }
     result
@@ -471,10 +471,18 @@ pub(crate) async fn update_in(
             base.insert("id".into(), json!(id));
             hook_record(c, base, &body)
         });
-    let result = update_checked(ctx, tx, c, id, body, uploads, effects).await;
+    let (result, original) = update_checked(ctx, tx, c, id, body, uploads, effects).await;
     if let (Err(err), Some(values)) = (&result, attempted) {
         if reported(err) {
-            failed_change(effects, ctx.registry, c, Action::Update, values, err);
+            failed_change(
+                effects,
+                ctx.registry,
+                c,
+                Action::Update,
+                values,
+                original,
+                err,
+            );
         }
     }
     result
@@ -495,7 +503,12 @@ pub(crate) async fn delete_in(
     if c.is_superusers() {
         crate::roles::check_delete_in(ctx.core, tx, id).await?;
     }
-    let result = delete_checked(ctx, tx, c, id, effects).await;
+    // (its own scope: a delete from a hook of a create is not part of that create)
+    let delete = async {
+        let result = delete_checked(ctx, tx, c, id, effects).await;
+        (result, crate::records::hook_state::stored(c, id))
+    };
+    let (result, original) = crate::records::hook_state::updating(delete).await;
     if let Err(err) = &result {
         if reported(err)
             && ctx
@@ -506,7 +519,15 @@ pub(crate) async fn delete_in(
         {
             let mut values = Values::new();
             values.insert("id".into(), json!(id));
-            failed_change(effects, ctx.registry, c, Action::Delete, values, err);
+            failed_change(
+                effects,
+                ctx.registry,
+                c,
+                Action::Delete,
+                values,
+                original,
+                err,
+            );
         }
     }
     result
@@ -518,6 +539,7 @@ pub(super) fn failed_change(
     c: &Collection,
     action: Action,
     mut values: Values,
+    original: Option<Values>,
     err: &ApiError,
 ) {
     values.remove(FIELD_PASSWORD);
@@ -526,6 +548,7 @@ pub(super) fn failed_change(
             collection: collection.clone(),
             action,
             values,
+            original,
         };
         effects.write_failed(change, err.clone());
     }
@@ -533,6 +556,18 @@ pub(super) fn failed_change(
 
 /// Creates a record in `tx` and returns it as the caller sees it.
 pub(super) async fn create_checked<C: TextQuery + GenericClient>(
+    ctx: &WriteContext<'_>,
+    tx: &C,
+    c: &Collection,
+    body: Map<String, Value>,
+    uploads: Vec<files::Upload>,
+    effects: &mut Ledger,
+) -> Result<Value, ApiError> {
+    let write = create_checked_inner(ctx, tx, c, body, uploads, effects);
+    crate::records::hook_state::creating(write).await
+}
+
+async fn create_checked_inner<C: TextQuery + GenericClient>(
     ctx: &WriteContext<'_>,
     tx: &C,
     c: &Collection,
@@ -561,7 +596,28 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
         body.remove(FIELD_VERIFIED);
     }
     let seen = rule_request(c, &values::defaults(c), request, &uploads, true);
-    let record = hook_record(c, values::defaults(c), &body);
+    let mut record = hook_record(c, values::defaults(c), &body);
+    // as in PocketBase, the create hooks have the id
+    if core.hooks.on_record_create.has_handlers(Some(c)) && record_id(&record).is_empty() {
+        // (the one files were already stored for, if any: see `plan_staging`)
+        let staged = uploads.iter().filter_map(|u| u.staged.as_ref());
+        let id = match staged
+            .filter(|s| s.fresh_id)
+            .map(|s| s.record_id.clone())
+            .next()
+        {
+            Some(id) => Some(id),
+            None => {
+                let mut values = values::defaults(c);
+                values::finalize(c, &mut values, true, &request.now, &mut Errors::new());
+                Some(record_id(&values).to_string()).filter(|id| !id.is_empty())
+            }
+        };
+        if let Some(id) = id {
+            body.insert("id".into(), Value::String(id));
+            record = hook_record(c, values::defaults(c), &body);
+        }
+    }
     model_hook(ctx, &core.hooks.on_record_create, c, record, &mut body).await?;
 
     let mut values = values::defaults(c);
@@ -617,7 +673,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
         Ok(((record, values), written))
     })
     .await?;
-    record_change(effects, ctx.registry, c, Action::Create, values);
+    record_change(effects, ctx.registry, c, Action::Create, values, None);
     Ok(record)
 }
 
@@ -730,8 +786,25 @@ pub(super) async fn insert_record<C: TextQuery>(
     Ok(record)
 }
 
-/// Updates a record in `tx` and returns it as the caller sees it.
+/// Updates a record in `tx` and returns it as the caller sees it, with the record as it was
+/// before (`None` where the update failed before reading it).
 pub(super) async fn update_checked(
+    ctx: &WriteContext<'_>,
+    tx: &Transaction<'_>,
+    c: &Collection,
+    id: &str,
+    body: Map<String, Value>,
+    uploads: Vec<files::Upload>,
+    effects: &mut Ledger,
+) -> (Result<Value, ApiError>, Option<Map<String, Value>>) {
+    let write = async {
+        let result = update_checked_inner(ctx, tx, c, id, body, uploads, effects).await;
+        (result, crate::records::hook_state::stored(c, id))
+    };
+    crate::records::hook_state::updating(write).await
+}
+
+async fn update_checked_inner(
     ctx: &WriteContext<'_>,
     tx: &Transaction<'_>,
     c: &Collection,
@@ -762,6 +835,7 @@ pub(super) async fn update_checked(
             false,
         )
         .await?;
+        crate::records::hook_state::set_original(c, &hook_view(c, &current));
         let record = hook_record(c, current, &body);
         model_hook(ctx, &core.hooks.on_record_update, c, record, &mut body).await?;
     }
@@ -778,6 +852,12 @@ pub(super) async fn update_checked(
     )
     .await?;
     let original = values.clone();
+    // for `original()` in the hooks of this update, and in those that follow it
+    let before = hook_view(c, &original);
+    crate::records::hook_state::set_original(c, &before);
+    let read_after = core.hooks.after_hook(Action::Update).has_handlers(Some(c))
+        || core.hooks.error_hook(Action::Update).has_handlers(Some(c));
+    let before = read_after.then_some(before);
     let mut errors = Errors::new();
 
     // auth records: email, verified and passwords need the right to manage the record
@@ -903,7 +983,7 @@ pub(super) async fn update_checked(
         Ok(((record, values), written))
     })
     .await?;
-    record_change(effects, ctx.registry, c, Action::Update, values);
+    record_change(effects, ctx.registry, c, Action::Update, values, before);
     Ok(record)
 }
 
@@ -1001,12 +1081,14 @@ pub(super) fn record_change(
     c: &Collection,
     action: Action,
     values: Values,
+    original: Option<Values>,
 ) {
     if let Some(collection) = registry.by_id(&c.id) {
         effects.changed(Change {
             collection: collection.clone(),
             action,
             values,
+            original,
         });
     }
 }
@@ -1032,6 +1114,7 @@ pub(super) async fn delete_checked(
     let mut current = Map::new();
     if hooks.on_record_delete.has_handlers(Some(c))
         || hooks.on_record_delete_execute.has_handlers(Some(c))
+        || hooks.on_record_after_delete_error.has_handlers(Some(c))
     {
         let stored = all_fields(c);
         let row = tx
@@ -1048,6 +1131,8 @@ pub(super) async fn delete_checked(
         let mut record = row_values(&stored, &row)?;
         record.remove(FIELD_PASSWORD);
         current = hook_view(c, &record);
+        // for `original()`: what one handler changes in its record isn't stored
+        crate::records::hook_state::set_original(c, &current);
         // changes are ignored: the record is deleted
         model_hook(ctx, &hooks.on_record_delete, c, record, &mut Map::new()).await?;
     }

@@ -229,8 +229,8 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_PROJECTS_PATH")]
     projects_path: Option<PathBuf>,
 
-    /// Run `superuser`, `import-pocketbase`, `migrate` or `types` on this project instead of the main
-    /// installation.
+    /// Run `superuser`, `import-pocketbase`, `import-records`, `migrate` or `types` on this project
+    /// instead of the main installation.
     #[arg(long, global = true, env = "SLONBASE_PROJECT")]
     project: Option<String>,
 
@@ -280,7 +280,8 @@ enum ProjectAction {
     List,
     /// Create a project: a new database on the same server, with its first superuser.
     Create {
-        /// The project's name (2 to 32 lowercase letters, digits and dashes, starting with a letter);
+        /// The project's name (2 to 32 lowercase letters, digits and dashes, starting with a letter and
+        /// not ending with a dash);
         /// it's served at /p/{name}/.
         name: String,
         /// Email of the project's first superuser.
@@ -1312,11 +1313,15 @@ async fn serve(
     // the hook workers are built here and keep these limits, so a new installation (no
     // database configured yet) gets its default limits before the setup wizard runs
     crate::setup::apply_new_install_hook_limits(&mut loaded);
+    // the routes of the program, which changed hook files are checked against
+    #[cfg(feature = "js")]
+    let routes = extensions.routes.clone();
     #[cfg(feature = "js")]
     crate::js::load(&loaded.effective.hooks, &mut extensions).await?;
+    #[cfg(feature = "js")]
+    let checked = loaded.clone();
     let bind = loaded.effective.server.bind.clone();
     let metrics_bind = loaded.effective.server.metrics_bind.clone();
-    let hooks = loaded.effective.hooks.clone();
     let dev = loaded.effective.server.dev;
     #[cfg(feature = "js")]
     let types_path = crate::js::types::default_path(&loaded.effective.storage.path);
@@ -1433,13 +1438,17 @@ async fn serve(
         let (fatal, restart, stopping) = (fatal.clone(), restart.clone(), stopping.clone());
         let app = app.clone();
         let mut signals = signals.clone();
+        #[cfg(feature = "js")]
+        let changed = hooks_changed(checked, routes);
+        #[cfg(not(feature = "js"))]
+        let changed = std::future::pending::<()>();
         async move {
             tokio::select! {
                 Ok(_) = signals.wait_for(|count| *count > 0) => {}
                 Ok(err) = fatal_rx => {
                     *fatal.lock().expect("fatal lock") = Some(err);
                 }
-                _ = hooks_changed(&hooks) => {
+                _ = changed => {
                     tracing::info!("the hook files changed, restarting");
                     restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
@@ -1547,14 +1556,17 @@ async fn drain_jobs(cores: &[std::sync::Arc<crate::core::Core>]) {
 /// How long a stop or restart waits for open requests.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Resolves when the hook files change (never, when watching is off or without the
-/// JavaScript engine).
-async fn hooks_changed(hooks: &config::HooksConfig) {
-    #[cfg(feature = "js")]
-    if hooks.watch {
-        return crate::js::changed(hooks.dir.clone()).await;
+/// Resolves when the hook files have changed into ones that load (never, when watching is
+/// off).
+#[cfg(feature = "js")]
+async fn hooks_changed(loaded: config::Loaded, routes: axum::Router<std::sync::Arc<App>>) {
+    if loaded.effective.hooks.watch {
+        let dir = loaded.effective.hooks.dir.clone();
+        return crate::js::changed_and_loads(dir, || {
+            crate::js::check(&loaded, routes.clone(), None)
+        })
+        .await;
     }
-    let _ = hooks;
     std::future::pending::<()>().await
 }
 

@@ -34,6 +34,8 @@ struct LineOut<'a> {
     c: usize,
     a: &'static str,
     v: &'a Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    o: Option<&'a Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +43,8 @@ struct LineIn {
     c: usize,
     a: String,
     v: Map<String, Value>,
+    #[serde(default)]
+    o: Option<Map<String, Value>>,
 }
 
 /// Changes made by a transaction, kept as lines of JSON.
@@ -86,6 +90,9 @@ impl ChangeSpool {
     pub(crate) async fn push(&mut self, mut change: Change) -> io::Result<()> {
         for field in change.collection.fields.iter().filter(|f| f.is_secret()) {
             change.values.remove(&field.name);
+            if let Some(original) = &mut change.original {
+                original.remove(&field.name);
+            }
         }
         let c = match self.index.get(&change.collection.id) {
             Some(&i) => i,
@@ -107,6 +114,7 @@ impl ChangeSpool {
                 c,
                 a,
                 v: &change.values,
+                o: change.original.as_ref(),
             },
         )?;
         self.buffer.push(b'\n');
@@ -218,6 +226,7 @@ impl SpoolReader {
             collection: collection.clone(),
             action,
             values: line.v,
+            original: line.o,
         }))
     }
 }
@@ -252,6 +261,7 @@ mod tests {
             collection: c.clone(),
             action: Action::Delete,
             values,
+            original: None,
         }
     }
 
@@ -339,6 +349,7 @@ mod tests {
                 collection: c,
                 action: Action::Delete,
                 values,
+                original: None,
             })
             .await
             .unwrap();
