@@ -853,6 +853,10 @@ e.g. `@request.body.project.locked != true`. It is missing when the relation isn
 `:length`, `:lower`, `:each`) can't follow a submitted relation: a rule with one is refused.
 
 **Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
+Records without a date come before every date (and last with `-`). Text is sorted with the
+database's collation, but `<` and `>` in filters compare it byte by byte (`COLLATE "C"`), so
+don't page by a filter on the last text seen: use cursors (below), or create the database
+with the `C.UTF-8` collation to have both agree.
 `@rank` orders by [full-text](#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
 relation path to one value (`author.name`, seen through the related collection's list rule as in
 a filter). Records with nothing at the path come first ascending.

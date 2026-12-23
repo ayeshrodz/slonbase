@@ -146,8 +146,9 @@ pub fn sort_keys(
                     let visible = quote_ident(FIELD_EMAIL_VISIBILITY);
                     let sql = format!("(CASE WHEN {alias}.{visible} THEN {column} END)");
                     SortKey::new(sql, desc, true)
-                } else if field.storage() == Storage::Json {
-                    // `null` first ascending, as at a path
+                } else if field.storage() == Storage::Json || collection.sorts_empty_first(field) {
+                    // `null` first ascending, as at a path; an empty date is the smallest, as
+                    // in PocketBase
                     SortKey::new(column, desc, nullable).nulls_smallest()
                 } else {
                     SortKey::new(column, desc, nullable)
