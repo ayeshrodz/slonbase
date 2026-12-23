@@ -208,6 +208,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Unknown URLs get the usual 404 (#500).** On the main installation, a URL that matches no
   route was answered with an empty body and left out of the logs. It now gets the JSON error,
   headers and log entry of any other request.
+- **Requests no longer hang when the database host disappears (#524).** A host that vanished
+  without closing its connections, as in a failover, left requests on pooled connections
+  without an answer. Connections now set `tcp_user_timeout` and keepalives of 10 seconds,
+  unless the database URL sets them.
 
 ## [2.8.1] - 2026-12-21
 
