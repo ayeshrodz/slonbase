@@ -44,6 +44,29 @@ async fn collection(app: &Arc<App>, admin: &str, body: Value) {
     assert_eq!(status, StatusCode::OK, "{res}");
 }
 
+/// Waits until the rows the background hooks write to `public.seen` have stopped coming: there
+/// are some, and no more for a second and a half. (Ten seconds are enough to see that there are
+/// none.)
+async fn settled(client: &tokio_postgres::Client) {
+    let started = std::time::Instant::now();
+    let (mut count, mut since) = (0i64, started);
+    while started.elapsed() < Duration::from_secs(60) {
+        let now: i64 = client
+            .query_one("SELECT count(*) FROM public.seen", &[])
+            .await
+            .unwrap()
+            .get(0);
+        if now != count {
+            (count, since) = (now, std::time::Instant::now());
+        } else if since.elapsed() >= Duration::from_millis(1500)
+            && (count > 0 || started.elapsed() >= Duration::from_secs(10))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The hooks that see `original()`, each the only one of its collection (named after it).
 const ALONE: [(&str, &str); 15] = [
     ("create_request", "onRecordCreateRequest"),
@@ -104,7 +127,7 @@ routerAdd("POST", "/api/js/save/{id}", (e) => {
         .unwrap();
     // (the after-success and after-error hooks run in the background)
     let seen = async || -> BTreeMap<String, Vec<String>> {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        settled(&client).await;
         let rows = client
             .query("SELECT hook, what FROM public.seen ORDER BY n", &[])
             .await
@@ -427,7 +450,7 @@ onRecordAfterUpdateSuccess((e) => {
     let (status, res) = request(&app, "DELETE", &url, &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     // (the hooks run in the background)
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    settled(&client).await;
     let rows = client
         .query("SELECT what FROM public.seen", &[])
         .await
@@ -499,7 +522,7 @@ onRecordAfterUpdateSuccess((e) => {
     let (status, res) = request(&app, "DELETE", &url, &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     // (the hooks run in the background)
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    settled(&client).await;
     let what: String = client
         .query_one("SELECT what FROM public.seen", &[])
         .await
