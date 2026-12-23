@@ -120,10 +120,11 @@ pub fn normalize_name(original: &str, data: &[u8]) -> String {
 
     let mut name = String::new();
     let mut last_underscore = true;
+    let mut after_lower_or_digit = false;
     for c in stem.chars() {
         if c.is_ascii_alphanumeric() {
-            if c.is_ascii_uppercase() && !last_underscore && !name.is_empty() {
-                // camelCase -> snake_case
+            if c.is_ascii_uppercase() && after_lower_or_digit {
+                // camelCase -> snake_case (capitals in a row stay together, as in PocketBase)
                 name.push('_');
             }
             name.push(c.to_ascii_lowercase());
@@ -132,6 +133,7 @@ pub fn normalize_name(original: &str, data: &[u8]) -> String {
             name.push('_');
             last_underscore = true;
         }
+        after_lower_or_digit = c.is_ascii_lowercase() || c.is_ascii_digit();
     }
     let mut name = name.trim_matches('_').to_string();
     name.truncate(100);
@@ -1514,6 +1516,8 @@ fn make_thumb(data: &[u8], size: ThumbSize) -> anyhow::Result<Vec<u8>> {
     let thumb = match (w, h, size.crop) {
         (0, h, _) => img.resize(u32::MAX, h, FilterType::Lanczos3),
         (w, 0, _) => img.resize(w, u32::MAX, FilterType::Lanczos3),
+        // (like PocketBase, a picture that fits already isn't enlarged)
+        (w, h, Crop::Fit) if img.width() <= w && img.height() <= h => img,
         (w, h, Crop::Fit) => img.resize(w, h, FilterType::Lanczos3),
         (w, h, Crop::Center) => img.resize_to_fill(w, h, FilterType::Lanczos3),
         (w, h, crop) => {
@@ -3094,6 +3098,17 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
         assert!(normalize_name("noext", png).ends_with(".png"));
         assert!(normalize_name("camelCaseName.txt", b"").starts_with("camel_case_name_"));
+        // capitals in a row are one word, as in PocketBase
+        for (original, stored) in [
+            ("IMG_2024-01-02.png", "img_2024_01_02_"),
+            ("DSC00123.JPG", "dsc00123_"),
+            ("myPhotoABC.txt", "my_photo_abc_"),
+            ("HTMLParser.txt", "htmlparser_"),
+            ("a1B2C.txt", "a1_b2_c_"),
+        ] {
+            let name = normalize_name(original, b"");
+            assert!(name.starts_with(stored), "{original}: {name}");
+        }
     }
 
     #[test]
@@ -3214,6 +3229,25 @@ mod tests {
         }
         assert!(n > 0.0, "no red in the thumbnail");
         (xs / n / rgb.width() as f64, ys / n / rgb.height() as f64)
+    }
+
+    #[test]
+    fn a_fitted_thumbnail_is_never_larger_than_the_picture() {
+        let size_of = |raw: &str, data: &[u8]| {
+            let out = make_thumb(data, ThumbSize::parse(raw).unwrap()).unwrap();
+            let thumb = image::load_from_memory(&out).unwrap();
+            (thumb.width(), thumb.height())
+        };
+        let small = picture(30, 20, image::ImageFormat::Png, false);
+        assert_eq!(size_of("300x300f", &small), (30, 20));
+        assert_eq!(size_of("300x100f", &small), (30, 20));
+        assert_eq!(size_of("20x20f", &small), (20, 13));
+        // the other sizes enlarge, as in PocketBase
+        assert_eq!(size_of("60x60", &small), (60, 60));
+        assert_eq!(size_of("60x0", &small), (60, 40));
+        // measured as the picture is shown, not as it is stored
+        let jpeg = picture(30, 20, image::ImageFormat::Jpeg, false);
+        assert_eq!(size_of("20x30f", &with_orientation(&jpeg, 6)), (20, 30));
     }
 
     #[test]

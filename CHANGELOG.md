@@ -201,6 +201,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **No stray files from thumbnails and failed writes (#521).** A thumbnail that was being made
   while its file was deleted or replaced stayed in storage, as did the files of a failed write
   when removing them failed too. Such removals are now repeated by the cleanup.
+- **`f` thumbnails don't enlarge, and capitals in file names stay together, as in PocketBase
+  (#522).** A thumbnail size with `f` now leaves a smaller picture at its size (clear the
+  thumbnails to make existing ones again), and `IMG_1.png` is stored as `img_1_….png` instead
+  of `i_m_g_1_….png`. Names already stored don't change.
 
 ## [2.8.1] - 2026-12-21
 
