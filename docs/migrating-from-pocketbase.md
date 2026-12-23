@@ -119,8 +119,8 @@ everything that's available. The differences to watch for:
   this server and private networks except the hosts in `hooks.allow_hosts`. It is off by
   default, as in PocketBase.
 - **Mail from hooks has recipients, a subject and a body.** `cc`, `bcc`, `headers`,
-  attachments and a `from` other than the configured sender are an error, as is adding a
-  recipient in `onMailerSend`.
+  attachments, a `from` other than the configured sender and a `text` beside `html` are an
+  error, as is adding a recipient in `onMailerSend`.
 - **`$http.send` waits 300 seconds at most**, and runs no longer than the handler's own time
   limit.
 - **`e.requestInfo` in `onRecordEnrich` can also be called** (`e.requestInfo()`), as earlier

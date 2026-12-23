@@ -10,7 +10,8 @@ Put `*.pb.js` files in the hooks directory: `slonbase_hooks` by default, `/data/
 or `/var/lib/slonbase/hooks` for the packages. slonbase loads them on start and restarts when
 they change. Changed files are loaded on the side first: if they wouldn't start (a syntax error,
 an invalid cron expression, a route that clashes), the error is logged, the hooks loaded before
-keep running, and the files are watched further. At a start, such a file is an error that stops
+keep running, and the files are watched further. Only what runs while loading is checked: a broken
+module that a handler `require()`s fails that handler. At a start, such a file is an error that stops
 the server (or leaves a [project](projects.md) answering 503). The JavaScript API is compatible with PocketBase's, so hooks written for PocketBase
 mostly work as they are (see [what's different](migrating-from-pocketbase.md#javascript-hooks)). The engine
 is [QuickJS](https://bellard.org/quickjs/) (ES2023); there's no Node.js API or npm.
@@ -78,11 +79,13 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). With both the day of the month and the day of the week set, a day has to match both, as in PocketBase. They run on one instance per minute and show in the dashboard. A job doesn't run twice at once, and jobs of the code take all of an instance's background workers but one. A run that waited more than 10 minutes for a worker, or whose job was still running, is not made: the history shows it as skipped, with the reason. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
 
 As in PocketBase, `e.record` has its id in the create model hooks and `isNew()` is true until the
-record is created, and `e.record.original()` is the record as stored before an update (it isn't
-available in after-success and after-error hooks). `e.next()` runs the rest of the chain once: a
-second call returns the first result and logs a warning. When a record create, update or delete
-request hook throws after `e.next()`, the write is committed already: the error is logged and the
-normal answer sent. (In a batch it isn't committed yet, and the batch fails. Model hooks roll the
+record is created. In every hook of a write, `e.record.original()` is the record as stored before
+it (empty for a new one), also after `e.next()` and in after-success and after-error hooks.
+`e.next()` runs the rest of the chain once: a second call returns the first result and logs a
+warning. When a record create, update or delete request hook throws after `e.next()`, the write is
+committed already: the error is logged and the request answered as written, but with only the
+record's `id`, `collectionId` and `collectionName`, as the handler may not have got to what it
+hides or changes. (In a batch it isn't committed yet, and the batch fails. Model hooks roll the
 write back, and view, list and sign-in hooks refuse.)
 
 Record and file hooks take collection names (or ids) after the handler to limit them to
@@ -145,7 +148,8 @@ those collections.
 `e.set(key, value)` and `e.get(key)` keep a value for the rest of a request, from a `routerUse`
 middleware to the route and the record hooks, and `$app.store()` (`get`, `set`, `has`, `remove`,
 `removeAll`, `getAll`, `length`, `getOrSet`) for as long as the hooks are loaded. Both keep JSON
-values. `e.bindBody(target)` reads the body into an object; a `DynamicModel` takes its declared
+values. Each request of a batch starts from what `routerUse` handlers set, and doesn't see what the
+others set. `e.bindBody(target)` reads the body into an object; a `DynamicModel` takes its declared
 fields.
 
 ### Mail from hooks
@@ -153,6 +157,7 @@ fields.
 A mail sent with `$app.newMailClient().send(...)` or changed in `onMailerSend` has recipients, a
 subject and a body. `cc`, `bcc`, `headers`, attachments and a `from` other than the sender of the
 settings can't be sent and are an error, and so is a second recipient added in `onMailerSend`.
+Mail is sent as HTML: a `text` on its own keeps its lines, a `text` beside `html` is an error.
 The send of `newMailClient` sends one mail to each recipient.
 
 ### SQL

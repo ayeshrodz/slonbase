@@ -320,14 +320,15 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   create model hooks have the record's id, `isNew()` is true while a record being created is
   validated, a second `e.next()` returns the first result (with a warning) instead of failing,
   and a record create, update or delete request hook that throws after `e.next()` is logged and
-  the normal answer sent, as the write is committed already (batches still fail, and roll back).
+  the request answered as written, as the write is committed already (batches still fail, and
+  roll back), with only the record's `id` and collection.
   `e.requestInfo` in `onRecordEnrich` has PocketBase's properties (and can still be called).
-  `record.original()` is new.
+  `record.original()` is new: the record as stored before the write, in every hook of it.
 - **Hook APIs that answered differently from PocketBase (#515).** **Hooks and routes behave
   differently after upgrading:** `$apis.requireSuperuserAuth()` answers 403 (not 401) to a
   signed-in caller who isn't a superuser, and `requireSuperuserOrOwnerAuth` 401 to a guest; mail
   with `cc`, `bcc`, `headers`, attachments or another `from`, and a second recipient added in
-  `onMailerSend`, is an error instead of being left out; `$http.send` without a `timeout` (or 0)
+  `onMailerSend`, or a `text` beside `html`, is an error instead of being left out; `$http.send` without a `timeout` (or 0)
   waits 120 seconds, not 1; a repeated query parameter has its first value; `record.clone()`
   copies nested values; a `Date` set on a date field is stored; `$app.countRecords` takes `$dbx`
   expressions; a module that failed in `require()` is loaded again; `routerUse` can catch the

@@ -1,4 +1,6 @@
-//! What a hook that guards a write can rely on. See `setup_flow.rs` for how to point the tests at a database.
+//! What a hook that guards a write can rely on: `original()` in every kind of hook, redaction
+//! when a hook fails after the write, mail that can't be sent as written, and the values of
+//! one request of a batch. See `setup_flow.rs` for how to point the tests at a database.
 #![cfg(feature = "js")]
 
 mod common;
@@ -13,6 +15,7 @@ use serde_json::{Value, json};
 use common::*;
 use slonbase::app::App;
 use slonbase::config::HooksConfig;
+use slonbase::mail::MemoryMailer;
 
 async fn app_with(hooks: &str, tdb: &TestDb) -> (Arc<App>, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -208,6 +211,164 @@ routerAdd("POST", "/api/js/save/{id}", (e) => {
     assert_eq!(seen().await["validate"], both("three"));
 
     drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+const GUARDS: &str = r#"
+// a redaction after the write that the failure before it never reaches
+const failing = (e) => {
+  e.next();
+  if (e.record.getString("title") === "fail") throw new Error("the audit is down");
+  e.record.hide("note");
+};
+onRecordCreateRequest(failing, "secrets");
+onRecordUpdateRequest(failing, "secrets");
+
+routerUse((e) => {
+  e.set("who", "middleware");
+  e.next();
+});
+onRecordCreateRequest((e) => {
+  const first = !e.get("checked");
+  e.set("checked", true);
+  e.record.set("note", (first ? "checked " : "not checked ") + e.get("who"));
+  e.next();
+}, "notes");
+
+routerAdd("POST", "/api/js/mail", (e) => {
+  $app.newMailClient().send(Object.assign({ to: [{ address: "a@example.com" }] }, e.requestInfo().body));
+  e.noContent(204);
+});
+onMailerSend((e) => {
+  const change = e.message.subject;
+  if (change === "text") e.message.text = "more";
+  if (change === "strings") e.message.to = ["c@example.com"];
+  if (change === "object") e.message.to = { address: "d@example.com" };
+  if (change === "nobody") e.message.to = [];
+  if (change === "only text") {
+    e.message.html = "";
+    e.message.text = "x\ny";
+  }
+  e.next();
+});
+
+routerAdd("POST", "/api/js/bind", (e) => {
+  const shape = new DynamicModel({ name: "a", age: 2, ok: true, tags: ["t"] });
+  e.bindBody(shape);
+  e.json(200, shape);
+});
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guards_of_hooks_are_kept() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _hooks) = app_with(GUARDS, &tdb).await;
+    let auth = [("authorization", admin.as_str())];
+    let mailer = Arc::new(MemoryMailer::default());
+    app.core().unwrap().set_mailer(mailer.clone());
+    let fields = json!([{ "name": "title", "type": "text" }, { "name": "note", "type": "text" }]);
+    for name in ["secrets", "notes"] {
+        collection(&app, &admin, json!({ "name": name, "fields": fields })).await;
+    }
+
+    // nothing but the id of a record a hook failed on after writing it
+    let secrets = "/api/collections/secrets/records";
+    let only_the_id = |res: &Value| {
+        let mut keys: Vec<&String> = res.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["collectionId", "collectionName", "id"], "{res}");
+    };
+    let body = json!({ "title": "fail", "note": "private" });
+    let (status, res) = request(&app, "POST", secrets, &[], Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    only_the_id(&res);
+    let url = format!("{secrets}/{}", res["id"].as_str().unwrap());
+    let (status, res) = request(&app, "PATCH", &url, &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    only_the_id(&res);
+    let body = json!({ "title": "fine", "note": "private" });
+    let (_, res) = request(&app, "POST", secrets, &[], Some(body)).await;
+    assert_eq!(res["title"], "fine");
+    assert_eq!(res.get("note"), None, "{res}");
+
+    // each request of a batch has its own values, from those of the middleware
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        "/api/settings",
+        &auth,
+        Some(json!({ "batch": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let item = json!({ "method": "POST", "url": "/api/collections/notes/records", "body": {} });
+    let batch = json!({ "requests": [item, item] });
+    let (status, res) = request(&app, "POST", "/api/batch", &[], Some(batch)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let notes: Vec<&Value> = res
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["body"]["note"])
+        .collect();
+    assert_eq!(notes, ["checked middleware", "checked middleware"]);
+
+    // mail: sent as written, or not at all
+    let send = async |body: Value| -> (StatusCode, Vec<(String, String)>) {
+        let (status, _) = request(&app, "POST", "/api/js/mail", &[], Some(body)).await;
+        let sent = std::mem::take(&mut *mailer.sent.lock().unwrap());
+        (status, sent.into_iter().map(|m| (m.to, m.html)).collect())
+    };
+    let to = |address: &str, html: &str| {
+        (
+            StatusCode::NO_CONTENT,
+            vec![(address.to_string(), html.to_string())],
+        )
+    };
+    let lines = "<div style=\"white-space: pre-wrap\">1 &lt; 2\nx</div>";
+    assert_eq!(
+        send(json!({ "text": "1 < 2\nx" })).await,
+        to("a@example.com", lines)
+    );
+    assert_eq!(
+        send(json!({ "html": "h", "text": "t" })).await,
+        (StatusCode::BAD_REQUEST, vec![])
+    );
+    assert_eq!(
+        send(json!({ "subject": "strings", "html": "h" })).await,
+        to("c@example.com", "h")
+    );
+    assert_eq!(
+        send(json!({ "subject": "object", "html": "h" })).await,
+        to("d@example.com", "h")
+    );
+    assert_eq!(
+        send(json!({ "subject": "only text", "html": "h" })).await,
+        to(
+            "a@example.com",
+            "<div style=\"white-space: pre-wrap\">x\ny</div>"
+        )
+    );
+    for subject in ["text", "nobody"] {
+        let (status, sent) = send(json!({ "subject": subject, "html": "h" })).await;
+        assert!(
+            !status.is_success() && sent.is_empty(),
+            "{subject}: {status} {sent:?}"
+        );
+    }
+
+    // a null leaves a field of a DynamicModel as it is
+    let nulls = json!({ "name": null, "age": null, "ok": null, "tags": null });
+    let (status, res) = request(&app, "POST", "/api/js/bind", &[], Some(nulls)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(
+        res,
+        json!({ "name": "a", "age": 2, "ok": true, "tags": ["t"] })
+    );
+
     drop(app);
     tdb.drop_db().await;
 }

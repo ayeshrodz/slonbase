@@ -178,7 +178,8 @@ async fn record_hooks_see_the_write_and_errors_after_it_dont_undo_the_answer() {
     // the write stands, and is answered as such, when a request hook fails after it
     let (status, res) = create("after create").await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    assert_eq!(res["title"], "after create");
+    assert_eq!(res.get("title"), None, "{res}");
+    assert_eq!(res["collectionName"], "notes");
     let (status, res) = request(
         &app,
         "PATCH",
@@ -188,7 +189,7 @@ async fn record_hooks_see_the_write_and_errors_after_it_dont_undo_the_answer() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    assert_eq!(res["title"], "after update");
+    assert_eq!(res["id"].as_str(), Some(id.as_str()));
     let (status, res) = request(&app, "DELETE", &url, &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     assert_eq!(count("after update").await, 0);
