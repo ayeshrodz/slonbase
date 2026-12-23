@@ -1211,6 +1211,7 @@ impl MigrationRuntime {
             db_wait: None,
             tx_wait: std::time::Duration::from_secs(30),
             files_dir: None,
+            modules: None,
             // (migration files are the operator's, run once on deploy: not guarded)
             http_guard: super::native::HttpGuard {
                 enabled: false,

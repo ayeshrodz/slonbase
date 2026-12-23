@@ -8,7 +8,10 @@ build step. To embed slonbase in your own program with native hooks and routes, 
 
 Put `*.pb.js` files in the hooks directory: `slonbase_hooks` by default, `/data/hooks` in Docker,
 or `/var/lib/slonbase/hooks` for the packages. slonbase loads them on start and restarts when
-they change. The JavaScript API is compatible with PocketBase's, so hooks written for PocketBase
+they change. Changed files are loaded on the side first: if they wouldn't start (a syntax error,
+an invalid cron expression, a route that clashes), the error is logged, the hooks loaded before
+keep running, and the files are watched further. At a start, such a file is an error that stops
+the server (or leaves a [project](projects.md) answering 503). The JavaScript API is compatible with PocketBase's, so hooks written for PocketBase
 mostly work as they are (see [what's different](migrating-from-pocketbase.md#javascript-hooks)). The engine
 is [QuickJS](https://bellard.org/quickjs/) (ES2023); there's no Node.js API or npm.
 

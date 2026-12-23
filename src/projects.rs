@@ -1353,7 +1353,7 @@ async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
     };
     #[cfg(feature = "js")]
     if config.effective.hooks.watch {
-        watch_hooks(root, &row.name, &app, config.effective.hooks.dir.clone());
+        watch_hooks(root, &row.name, &app, config.clone());
     }
     Ok(Project {
         name: row.name,
@@ -1369,7 +1369,7 @@ async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
 
 /// Restarts the project when its hook files change, as long as this app serves it.
 #[cfg(feature = "js")]
-fn watch_hooks(root: &App, name: &str, app: &Arc<App>, dir: std::path::PathBuf) {
+fn watch_hooks(root: &App, name: &str, app: &Arc<App>, config: Loaded) {
     let root = root.projects.root.clone();
     let watched = Arc::downgrade(app);
     let name = name.to_string();
@@ -1382,8 +1382,10 @@ fn watch_hooks(root: &App, name: &str, app: &Arc<App>, dir: std::path::PathBuf) 
                 }
             }
         };
+        let dir = config.effective.hooks.dir.clone();
+        let check = || crate::js::check(&config, axum::Router::new(), Some(&name));
         tokio::select! {
-            _ = crate::js::changed(dir) => {}
+            _ = crate::js::changed_and_loads(dir, check) => {}
             _ = gone => return,
         }
         let Some(root) = root.upgrade() else { return };

@@ -295,6 +295,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   checking their checksums, and a run with nothing to do says so (see `MAINTAINING.md`).
 - **An automatic backup is no longer reported as failed, and made again, when only removing old
   ones fails (#493).** The failure to remove them is logged.
+- **Saving a hook file with an error no longer ends the server (#512).** Changed files are loaded
+  on the side before they replace the running hooks. When they don't load, the error is logged,
+  the hooks loaded before keep running and the files are watched further; a start with a broken
+  file still fails.
 
 ## [2.8.1] - 2026-12-21
 

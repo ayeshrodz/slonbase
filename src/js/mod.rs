@@ -14,7 +14,7 @@ pub(crate) use migrate::{LentState, lend};
 pub mod types;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock, Weak, mpsc};
@@ -31,7 +31,7 @@ use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::api::to_json as collection_json;
 use crate::collections::model::Collection;
-use crate::config::HooksConfig;
+use crate::config::{HooksConfig, Loaded};
 use crate::core::Core;
 use crate::error::ApiError;
 use crate::filter::RequestInfo;
@@ -61,6 +61,10 @@ pub(crate) struct Shared {
     tx_wait: std::time::Duration,
     /// `hooks.files_dir`, as a real path: where hooks may read files.
     files_dir: Option<PathBuf>,
+    /// The modules `require()` has read, kept while the files are watched: a change restarts
+    /// the hooks, and one that doesn't load leaves them running as they were, so a runtime
+    /// started later must not read it from the disk.
+    modules: Option<Mutex<HashMap<PathBuf, String>>>,
 }
 
 impl Shared {
@@ -878,6 +882,7 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
             .files_dir
             .as_ref()
             .and_then(|dir| crate::fsutil::canonicalize(dir).ok()),
+        modules: config.watch.then(Default::default),
         tx_wait: Some(config.timeout_seconds).filter(|s| *s > 0).map_or(
             std::time::Duration::from_secs(30),
             std::time::Duration::from_secs,
@@ -2325,30 +2330,85 @@ fn fingerprint(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)>
     out
 }
 
-/// Resolves once the files in `dir` change (and have stopped changing for a moment).
-pub async fn changed(dir: PathBuf) {
-    let read = |dir: PathBuf| async move {
-        tokio::task::spawn_blocking(move || fingerprint(&dir))
-            .await
-            .unwrap_or_default()
-    };
-    let initial = read(dir.clone()).await;
+type Fingerprint = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
+async fn read_fingerprint(dir: PathBuf) -> Fingerprint {
+    tokio::task::spawn_blocking(move || fingerprint(&dir))
+        .await
+        .unwrap_or_default()
+}
+
+/// The files in `dir` once they differ from `seen` (and have stopped changing for a moment).
+async fn changed_from(dir: &Path, seen: &Fingerprint) -> Fingerprint {
     loop {
         tokio::time::sleep(WATCH_INTERVAL).await;
-        let mut current = read(dir.clone()).await;
-        if current == initial {
+        let mut current = read_fingerprint(dir.to_path_buf()).await;
+        if current == *seen {
             continue;
         }
         // editors write in several steps: wait until it settles
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            let next = read(dir.clone()).await;
+            let next = read_fingerprint(dir.to_path_buf()).await;
             if next == current {
-                return;
+                return current;
             }
             current = next;
         }
     }
+}
+
+/// Resolves once the files in `dir` change (and have stopped changing for a moment).
+pub async fn changed(dir: PathBuf) {
+    let seen = read_fingerprint(dir.clone()).await;
+    changed_from(&dir, &seen).await;
+}
+
+/// Resolves once the files in `dir` have changed into ones `check` accepts. A change it
+/// refuses is logged and the files are watched on, so that what runs stays.
+pub(crate) async fn changed_and_loads<F, Fut>(dir: PathBuf, check: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let mut seen = read_fingerprint(dir.clone()).await;
+    loop {
+        seen = changed_from(&dir, &seen).await;
+        match check().await {
+            // (files written while they were checked are checked too)
+            Ok(()) if read_fingerprint(dir.clone()).await == seen => return,
+            Ok(()) => {}
+            Err(err) => tracing::error!(
+                error = %format!("{err:#}"),
+                "the changed hook files don't load: the hooks loaded before keep running"
+            ),
+        }
+    }
+}
+
+/// Whether the hook files as they are now would start: they are loaded into runtimes and a
+/// router of their own, next to the program's `routes`, which are then dropped.
+pub(crate) async fn check(
+    loaded: &Loaded,
+    routes: axum::Router<Arc<App>>,
+    project: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut extensions = Extensions {
+        routes,
+        ..Default::default()
+    };
+    let hooks = HooksConfig {
+        pool_size: 1,
+        ..loaded.effective.hooks.clone()
+    };
+    load(&hooks, &mut extensions).await?;
+    let app = match project {
+        Some(name) => App::for_project(name, loaded.clone(), extensions, None)?,
+        None => App::with_extensions(loaded.clone(), None, extensions)?,
+    };
+    crate::server::try_router(app)
+        .map(drop)
+        .map_err(|clash| anyhow::anyhow!("routerAdd: {clash}"))
 }
 
 /// Whether `path` is inside the hooks directory.
