@@ -460,4 +460,52 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await call("DELETE", "/api/projects/uiedits?confirm=uiedits&backup=false");
   }
 
+
+  // ------------------------------------------------------------------ what an import would change
+  await call("POST", "/api/collections", { name: "planned", fields: [{ name: "title", type: "text" }, { name: "extra", type: "text" }, { name: "count", type: "text" }], viewRule: "title != ''" });
+  await call("POST", "/api/collections", { name: "voters", type: "auth" });
+  await open("the import plan", async (page) => {
+    await visit(page, "/settings/transfer");
+    const planned = await call("GET", "/api/collections/planned");
+    const voters = await call("GET", "/api/collections/voters");
+    const box = page.getByLabel("The collections to import, as JSON");
+    const row = (name) => page.locator(".import-plan tr", { has: page.locator("td b", { hasText: new RegExp(`^${name}$`) }) });
+    const plan = async (list) => {
+      await box.fill(JSON.stringify(list));
+      await page.waitForLoadState("networkidle");
+    };
+    // as exported: nothing changes, with or without ids
+    await plan([planned, voters]);
+    expect((await row("planned").innerText()).includes("no change"), `import plan: an export reads as a change: ${await row("planned").innerText()}`);
+    expect((await row("voters").innerText()).includes("no change"), `import plan: an auth export reads as a change: ${await row("voters").innerText()}`);
+    for (const rule of ["listRule", "viewRule", "createRule", "updateRule", "deleteRule", "authRule", "manageRule"]) {
+      const name = ["authRule", "manageRule"].includes(rule) ? "voters" : "planned";
+      await plan([{ name, [rule]: "id = 'new'" }]);
+      const text = await row(name).innerText();
+      expect(text.includes(rule) && text.includes("id = 'new'"), `import plan: a changed ${rule} reads "${text}"`);
+    }
+    await plan([{ name: "planned", viewRule: "" }]);
+    let text = await row("planned").innerText();
+    expect(text.includes("title != ''") && text.includes("everyone"), `import plan: an opened rule doesn't show old and new: "${text}"`);
+    // no ids: fields are matched by name, as the server does; one renamed by id keeps its data
+    const [id, title, extra, count] = planned.fields;
+    await plan([{ name: "planned", fields: [id, { ...title, name: "heading" }, { name: "count", type: "number" }] }]);
+    text = await row("planned").innerText();
+    expect(text.includes("title → heading"), `import plan: a rename by id reads "${text}"`);
+    expect(text.includes("text → number"), `import plan: a change of type reads "${text}"`);
+    expect(/− extra \(with (its|their) data\)/.test(text), `import plan: a removed field reads "${text}"`);
+    await plan([{ id: "pbc_elsewhere", name: "PLANNED", fields: [id, { name: "title", type: "text" }] }]);
+    text = await row("PLANNED").innerText();
+    expect(text.includes("− extra, count"), `import plan: a collection matched by name reads "${text}"`);
+    await button(page, "Import").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor({ timeout: 3000 }).catch(() => failures.push("import plan: removing data isn't confirmed"));
+    expect((await dialog.innerText({ timeout: 1000 }).catch(() => "")).includes("extra"), "import plan: the confirmation doesn't name the removed field");
+    await dialog.getByRole("button", { name: "Cancel" }).click({ timeout: 1000 }).catch(() => {});
+    expect((await call("GET", "/api/collections/planned")).fields.length === 4, "import plan: cancelled, but imported");
+    // everything else a definition says is compared too
+    await plan([{ name: "voters", otp: { ...voters.otp, enabled: true } }]);
+    expect((await row("voters").innerText()).includes("otp"), "import plan: a changed sign-in option reads as no change");
+  });
+
 }

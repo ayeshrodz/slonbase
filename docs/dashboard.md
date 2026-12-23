@@ -172,7 +172,7 @@ something is unsaved, to save or discard it, and the menu marks the pages with u
 | Backups | Create, upload, download, restore and delete backups; the schedule, what to keep, encryption, S3; the history of backup runs; the time zone for schedules | [configuration](configuration.md#backups) |
 | Logs | What the request log keeps | [configuration](configuration.md#logs) |
 | Security & limits | Rate limits, CORS, superuser IPs, the trusted proxy, HTTPS only, batch requests and maintenance mode | [configuration](configuration.md#rate-limits) |
-| Import & export | Collections' schemas as JSON (no records) and the settings (without secrets); an import shows what it would change, collection by collection, before it is applied | [Migrating from PocketBase](migrating-from-pocketbase.md) |
+| Import & export | Collections' schemas as JSON (no records) and the settings (without secrets); an import shows what it would change, collection by collection (rules with their old and new value), before it is applied, and asks to confirm what it deletes | [Migrating from PocketBase](migrating-from-pocketbase.md) |
 | Extensions | What this instance has loaded (hook files and their handlers, routes and cron jobs, step functions, the kinds of background jobs, settings sections), and the settings pages that hook files declare with `settingsAdd()`, which admins and owners edit there | [Extending](extending.md#what-an-instance-has-loaded) |
 
 ![Settings](assets/screenshots/settings-light.png)

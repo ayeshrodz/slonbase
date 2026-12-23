@@ -348,6 +348,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   mode) was put back. Only the changed keys are sent now, lists still whole. The form shows
   imported settings at once, "Discard" clears typed list text, and a previewed accent goes when
   you leave the page.
+- **Dashboard: the import plan shows changed rules and deleted data (#469).** It could say a
+  collection doesn't change while the import changed `authRule` or `manageRule`, or removed a
+  field. It now matches fields by id and then name, as the server does, compares every property,
+  shows each rule's old and new value, and asks to confirm when data would be deleted.
 
 ## [2.8.1] - 2026-12-21
 
