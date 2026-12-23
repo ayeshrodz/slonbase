@@ -1136,6 +1136,32 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
     }
 }
 
+/// [`forget_removals`] for files recorded with a collection change: by name, as they are
+/// removed. (A file that could not be removed keeps its row.)
+async fn forget_removed(core: &Core, files: &[&crate::collections::store::RemovedFile]) {
+    for files in files.chunks(REMOVALS_PER_STATEMENT) {
+        let collections: Vec<&str> = files.iter().map(|f| f.collection_id.as_str()).collect();
+        let records: Vec<&str> = files.iter().map(|f| f.record_id.as_str()).collect();
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        let result = async {
+            let client = core.db().get().await?;
+            client
+                .execute(
+                    "DELETE FROM _slonbase.file_removals
+                     WHERE (collection_id, record_id, name) IN
+                           (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))",
+                    &[&collections, &records, &names],
+                )
+                .await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+        }
+    }
+}
+
 /// Removes the files recorded by writes that did not get to remove them themselves (they were
 /// stopped after their commit, or the storage failed): the rows a minute old. (The age is that
 /// of the insert, not of the commit: a write that runs longer than that may have its rows
@@ -1380,15 +1406,14 @@ async fn remove_record_files(
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.
 pub async fn remove_field_files(core: &Core, files: &[crate::collections::store::RemovedFile]) {
+    let mut removed = Vec::new();
     for file in files {
-        remove_replaced(
-            core,
-            &file.collection_id,
-            &file.record_id,
-            std::slice::from_ref(&file.name),
-        )
-        .await;
+        let names = std::slice::from_ref(&file.name);
+        if remove_replaced(core, &file.collection_id, &file.record_id, names).await {
+            removed.push(file);
+        }
     }
+    forget_removed(core, &removed).await;
     if !files.is_empty() {
         tracing::info!(
             files = files.len(),

@@ -18,6 +18,7 @@ import { chromium } from "playwright";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { flows } from "./flows.mjs";
+import { edits } from "./edits.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const base = (process.argv[2] || "http://127.0.0.1:8090").replace(/\/$/, "");
@@ -214,6 +215,10 @@ for (const theme of ["light", "dark"]) {
   await page.getByRole("button", { name: "Run a hook function" }).click();
   await page.waitForTimeout(800);
   await check(page, "automation editor", { screenshot: false }, theme, failures);
+  // (closed: leaving with it filled in asks first)
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await page.locator(".sheet.drawer").waitFor({ state: "detached" });
   // a record open in the drawer
   await page.goto(`${base}/_/#/data/tasks/records`);
   await page.waitForSelector("tbody tr[data-row]");
@@ -557,6 +562,28 @@ for (const theme of ["light", "dark"]) {
       document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
       if (seen.join() !== "1") out.push(`useClickOutside: an outside click ran the handler of an earlier render (it saw ${seen.join() || "nothing"}, not 1)`);
       unmountProbe();
+
+      // the preview of a stored image asks for a size the server makes (a size the field doesn't
+      // list is answered with the whole original file): 100x100, or 200x140 when it is listed
+      const inputs = await import(new URL("pages/field-inputs.js", main).href);
+      const previewSrc = async (thumbs) => {
+        const unmountFile = mount(
+          html`<${inputs.FileInput}
+            field=${{ name: "photo", maxSelect: 1, thumbs, protected: false }}
+            record=${{ id: "r1", collectionId: "c1", photo: "a.jpg" }}
+            state=${{}}
+            onChange=${() => {}}
+          />`
+        );
+        await wait(20);
+        const src = document.querySelector(".file-tile img.preview")?.getAttribute("src") || "";
+        unmountFile();
+        return src;
+      };
+      const plain = await previewSrc([]);
+      if (!plain.includes("thumb=100x100")) out.push(`FileInput: a field with no listed thumbnail sizes previews with ${plain || "no image"}, not thumb=100x100`);
+      const listed = await previewSrc(["200x140"]);
+      if (!listed.includes("thumb=200x140")) out.push(`FileInput: a field that lists 200x140 previews with ${listed || "no image"}, not thumb=200x140`);
       return out;
     });
     failures.push(...problems);
@@ -566,6 +593,7 @@ for (const theme of ["light", "dark"]) {
   await context.close();
 }
 await flows({ browser, base, api, email, password, viewport: VIEWPORT, failures, errors });
+await edits({ browser, base, api, email, password, viewport: VIEWPORT, failures, errors });
 await browser.close();
 for (const e of errors) failures.push(`page error: ${e}`);
 if (failures.length) {

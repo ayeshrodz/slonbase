@@ -477,7 +477,7 @@ function ruleRows() {
     sm:each ~ "a"|a ; rm.name ~ "a"|a ; r.tags ~ "b"|b ; r.tags !~ "b"|ac
     d < "2025-01-01 00:00:00.000Z"|ace ; d <= ""|ce ; d >= ""|abce ; d < ""|- ; d > ""|ab ; d <= @now|abce
     r.dt < "2025-01-01 00:00:00.000Z"|ac ; r.dt <= ""|c ; rm.dt ?< "2025-01-01 00:00:00.000Z"|abc
-    rm.dt < "2025-01-01 00:00:00.000Z"|ac`;
+    rm.dt < "2025-01-01 00:00:00.000Z"|ac ; rm.name ?< @now|c ; rm.name < @now|c ; r.name:lower < @now|c`;
   for (const row of table.trim().split(/\n|;/)) {
     const [filter, records] = row.trim().split("|");
     rows.push([filter, records]);

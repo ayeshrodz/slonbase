@@ -22,7 +22,9 @@ page:
 Last, `flows.mjs` does what people do, with real key presses and, where it matters, a second
 change made through the API while a page is open: typing into number and list inputs, saving a
 page loaded before something else changed, and signing in as `_superusers` can be set up to (it
-stands in for the mail server to read the codes).
+stands in for the mail server to read the codes). `edits.mjs` then holds requests back and
+revokes sessions, to check that unsaved edits aren't lost, saved twice or saved over another
+record's.
 
 ```sh
 cd ui/test && npm ci && npx playwright install chromium

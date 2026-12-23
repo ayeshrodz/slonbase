@@ -7,7 +7,6 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::*;
@@ -69,8 +68,13 @@ async fn during(
         .batch_execute("BEGIN; LOCK TABLE slonbase.posts IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
+    let pid: i32 = client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
     let request = tokio::spawn(send);
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    until_blocked_by(&tdb.url, pid).await;
     client.batch_execute(change).await.unwrap();
     client.batch_execute("COMMIT").await.unwrap();
     request

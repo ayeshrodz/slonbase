@@ -227,11 +227,10 @@ function TypePicker({ onPick, onClose, auth }) {
   </${Modal}>`;
 }
 
-export function Schema({ draft, setDraft, collection, errors }) {
+export function Schema({ draft, setDraft, collection, errors, removedFields }) {
   const collections = useStore(app, (s) => s.collections);
   const [open, setOpen] = useState(null);
   const [picking, setPicking] = useState(false);
-  const [removed, setRemoved] = useState([]);
   const [dragState, setDragState] = useState({ handle: null, dragging: null, over: null });
   const fields = draft.fields;
 
@@ -253,19 +252,15 @@ export function Schema({ draft, setDraft, collection, errors }) {
       }
     }, 60);
   };
-  // removed fields stay listed (struck through) until saved
   const remove = (i) => {
-    const f = fields[i];
-    if (!f.id) {
-      setDraft({ ...draft, fields: fields.filter((_, j) => j !== i) });
-      return;
-    }
-    setRemoved([...removed, f]);
+    if (fields[i].id) removedFields.set(fields[i].id, fields[i]);
     setDraft({ ...draft, fields: fields.filter((_, j) => j !== i) });
   };
+  // back where it was among the saved ones, with what had been edited in it
   const restore = (f) => {
-    setRemoved(removed.filter((r) => r.id !== f.id));
-    setDraft({ ...draft, fields: [...fields, f] });
+    const next = [...fields];
+    next.splice(collection.fields.indexOf(f), 0, JSON.parse(JSON.stringify(removedFields.get(f.id) || f)));
+    setDraft({ ...draft, fields: next });
   };
 
   const drag = {
@@ -285,11 +280,11 @@ export function Schema({ draft, setDraft, collection, errors }) {
     end: () => setDragState({ handle: null, dragging: null, over: null }),
   };
 
-  // (a new field with the name and type of a removed one takes its place, values and all)
-  const stillRemoved = removed.filter(
-    (r) =>
-      !fields.some((f) => f.id === r.id || (!f.id && f.type === r.type && f.name.toLowerCase() === r.name.toLowerCase())) &&
-      collection.fields.some((f) => f.id === r.id),
+  // The saved fields the draft no longer has stay listed (struck through) until saved. Worked
+  // out from the two, so it holds whatever tab was shown meanwhile. (A new field with the name
+  // and type of a removed one takes its place, values and all.)
+  const stillRemoved = collection.fields.filter(
+    (r) => !fields.some((f) => f.id === r.id || (!f.id && f.type === r.type && f.name.toLowerCase() === r.name.toLowerCase()))
   );
   const fieldErrors = (i) => {
     const prefix = `fields.${i}.`;
