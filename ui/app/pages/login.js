@@ -168,15 +168,17 @@ function signedIn(res) {
   navigate(location.hash.replace(/^#/, "") || "/", true);
 }
 
-function OAuth2Buttons({ providers, mfaId, alone, onError }) {
+// `begin` is called as a sign-in starts, and gives what to do with its outcome
+function OAuth2Buttons({ providers, mfaId, alone, begin }) {
   const [busy, setBusy] = useState("");
   if (!providers.length) return null;
   const go = async (p) => {
     setBusy(p.name);
+    const outcome = begin();
     try {
-      signedIn(await oauth2SignIn(p, mfaId));
+      outcome.signedIn(await oauth2SignIn(p, mfaId));
     } catch (err) {
-      onError(err);
+      outcome.refused(err);
     } finally {
       setBusy("");
     }
@@ -204,8 +206,12 @@ export function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [shake, setShake] = useState(0);
-  // counts the changes of mind: what was asked for before one is no longer acted on
+  // An answer may arrive after the person has moved on. `attempt` counts every new try or change
+  // of step: an error or a next step is acted on only for the latest. `account` counts "Use
+  // another account" and leaving the page: a session is taken only if neither happened since.
   const attempt = useRef(0);
+  const account = useRef(0);
+  useEffect(() => () => account.current++, []);
   const view = step || (methods.password ? "password" : methods.otp ? "email" : "oauth2");
 
   const fail = (err) => {
@@ -216,9 +222,9 @@ export function Login() {
     const asked = attempt.current;
     const sent = await api.post(`${SU}/request-otp`, { email }, { noAuth: true });
     if (asked !== attempt.current) return;
-    setOtpId(sent.otpId);
+    // (an id typed while the email was on its way is for another code: it stays)
+    setOtpId((typed) => typed || sent.otpId);
     setSentTo(email);
-    setCode("");
     setStep("code");
     toast("We emailed you a one-time password.", "info");
   };
@@ -251,28 +257,45 @@ export function Login() {
     else fail(err);
   };
 
+  // a new try, or another step: what was asked for before is no longer waited for
+  const moveOn = () => {
+    setBusy(false);
+    return ++attempt.current;
+  };
+  // what to do with the outcome of a sign-in that starts now
+  const begin = (by) => {
+    const asked = moveOn();
+    const of = account.current;
+    return {
+      signedIn: (res) => of === account.current && signedIn(res),
+      refused: async (err) => asked === attempt.current && (await refused(err, by)),
+      current: () => asked === attempt.current,
+    };
+  };
+
   const submit = async (e) => {
     e.preventDefault();
+    const outcome = begin(view === "code" ? "otp" : "password");
     setBusy(true);
     setError("");
     const mfaId = mfa ? mfa.id : undefined;
-    const asked = attempt.current;
     try {
       if (view === "email") {
         await requestCode();
       } else if (view === "code") {
-        signedIn(await api.post(`${SU}/auth-with-otp`, { otpId: otpId.trim(), password: code.trim(), mfaId }, { noAuth: true }));
+        outcome.signedIn(await api.post(`${SU}/auth-with-otp`, { otpId: otpId.trim(), password: code.trim(), mfaId }, { noAuth: true }));
       } else {
-        signedIn(await api.post(`${SU}/auth-with-password`, { identity: email, password, mfaId }, { noAuth: true }));
+        outcome.signedIn(await api.post(`${SU}/auth-with-password`, { identity: email, password, mfaId }, { noAuth: true }));
       }
     } catch (err) {
-      if (asked === attempt.current) await refused(err, view === "code" ? "otp" : "password");
+      await outcome.refused(err);
     } finally {
-      setBusy(false);
+      if (outcome.current()) setBusy(false);
     }
   };
   const restart = () => {
-    attempt.current++;
+    account.current++;
+    moveOn();
     setMfa(null);
     setStep("");
     setError("");
@@ -316,13 +339,13 @@ export function Login() {
       view !== "code" &&
       (!mfa || mfa.by !== "otp") &&
       html`<${Button} variant="ghost" onClick=${() => {
-        attempt.current++;
+        moveOn();
         setError("");
         setStep("code");
       }}>I have a code from the command line</${Button}>`}
     </form>`}
     ${view === "oauth2" && error && html`<${Callout} kind="danger">${error}</${Callout}>`}
-    ${(!mfa || mfa.by !== "oauth2") && html`<${OAuth2Buttons} providers=${methods.providers} mfaId=${mfa ? mfa.id : undefined} alone=${view === "oauth2"} onError=${(err) => refused(err, "oauth2")} />`}
+    ${(!mfa || mfa.by !== "oauth2") && html`<${OAuth2Buttons} key=${account.current} providers=${methods.providers} mfaId=${mfa ? mfa.id : undefined} alone=${view === "oauth2"} begin=${() => begin("oauth2")} />`}
     ${(mfa || step) && html`<${Button} variant="ghost" onClick=${restart}>Use another account</${Button}>`}
   </${AuthFrame}>`;
 }

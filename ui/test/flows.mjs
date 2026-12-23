@@ -357,8 +357,11 @@ export async function flows({ browser, base, api, email, password, viewport, fai
 
   // ------------------------------------------------------------------ signing in
 
-  // a provider that answers at once, and a server slow to trade its code (both stood in for)
-  await open("sign-in with OAuth2, then MFA", async (page) => {
+  // a provider that answers at once, and a server that trades its code when told to (both
+  // stood in for)
+  const fakeProvider = async (page, status, json) => {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
     const provider = { name: "fake", displayName: "Fake", authURL: `${base}/api/health?redirect=`, codeVerifier: "verifier" };
     const answer = (status, json) => (route) => route.fulfill({ status, json });
     await page.route("**/_superusers/auth-methods", answer(200, { password: { enabled: true }, otp: { enabled: true }, oauth2: { enabled: true, providers: [provider] } }));
@@ -368,12 +371,34 @@ export async function flows({ browser, base, api, email, password, viewport, fai
         : route.fulfill({ contentType: "text/event-stream", body: 'event: PB_CONNECT\ndata: {"clientId":"c"}\n\nevent: @oauth2\ndata: {"code":"x"}\n\n' })
     );
     await page.route("**/_superusers/auth-with-oauth2", async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      await route.fulfill({ status: 401, json: { mfaId: "mfa" } });
+      await held;
+      await route.fulfill({ status, json });
     });
     await page.reload();
+    // answers, and waits until the page has had time to act on it
+    return async () => {
+      const answered = page.waitForResponse("**/_superusers/auth-with-oauth2");
+      release();
+      await answered;
+      await page.waitForTimeout(300);
+    };
+  };
+  await open("sign-in with OAuth2, then MFA", async (page) => {
+    const answer = await fakeProvider(page, 401, { mfaId: "mfa" });
     await page.getByRole("button", { name: "Continue with Fake" }).click();
+    // (longer than the check for a closed window takes to notice)
+    await page.waitForTimeout(1500);
+    await answer();
     await page.getByRole("button", { name: "Email me a code" }).waitFor();
+  });
+  await open("sign-in with OAuth2 given up for a code", async (page) => {
+    const answer = await fakeProvider(page, 401, { mfaId: "mfa" });
+    await page.getByRole("button", { name: "Continue with Fake" }).click();
+    await page.getByRole("button", { name: "I have a code from the command line" }).click();
+    await page.getByLabel("One-time password").fill("12345678");
+    await answer();
+    const kept = await page.getByLabel("One-time password").inputValue({ timeout: 1000 }).catch(() => "");
+    expect(kept === "12345678", "sign-in given up: a late refusal of the provider replaced the code being entered");
   });
 
   const mail = await mailbox();
@@ -384,7 +409,7 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await call("POST", "/api/collections/_superusers/records", { email: address, password, passwordConfirm: password });
     return address;
   };
-  const users = [await superuser("mfa"), await superuser("codes"), await superuser("cli"), await superuser("back")];
+  const users = [await superuser("mfa"), await superuser("codes"), await superuser("cli"), await superuser("back"), await superuser("late"), await superuser("second")];
   const signInOptions = (patch) => call("PATCH", "/api/collections/_superusers", patch);
   const otp = { enabled: true, duration: 300, length: 8 };
   // the code and its id of the newest email to `address`
@@ -438,6 +463,21 @@ export async function flows({ browser, base, api, email, password, viewport, fai
       expect((await page.locator("input[type=password]").count()) === 1, "sign-in given up: the abandoned code step comes back");
     });
 
+    // the first factor, then a provider as the second, given up while its code is traded
+    await open("sign-in with OAuth2 as the second step, given up", async (page) => {
+      // (a session that works, so that taking it would show)
+      const answer = await fakeProvider(page, 200, { token, record: { id: "late", email } });
+      await page.fill("input[type=email]", users[5]);
+      await page.fill("input[type=password]", password);
+      await page.click("button[type=submit]");
+      // (on the second step: the provider's button is on the first screen too)
+      await page.getByRole("button", { name: "Use another account" }).waitFor();
+      await page.getByRole("button", { name: "Continue with Fake" }).click();
+      await page.getByRole("button", { name: "Use another account" }).click();
+      await answer();
+      expect((await page.locator(".sidebar").count()) === 0, "sign-in given up: the provider's late answer signs in");
+    });
+
     await signInOptions({ mfa: { enabled: false }, passwordAuth: { enabled: false, identityFields: ["email"] } });
     await open("sign-in with codes only", async (page) => {
       await page.getByRole("button", { name: "Email me a code" }).waitFor();
@@ -450,8 +490,31 @@ export async function flows({ browser, base, api, email, password, viewport, fai
       await page.waitForSelector(".sidebar");
     });
 
-    // as `slonbase superuser otp` makes one: a code this page didn't ask for, with its own id
     await signInOptions({ passwordAuth: { enabled: true, identityFields: ["email"] } });
+    await open("sign-in with a code, given up", async (page) => {
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      await page.route("**/_superusers/auth-with-otp", async (route) => {
+        await held;
+        await route.continue();
+      });
+      const before = mail.messages.length;
+      const made = await api("POST", "/api/collections/_superusers/request-otp", { email: users[4] });
+      const code = codeIn(await received(page, users[4], before));
+      await page.getByRole("button", { name: "I have a code from the command line" }).click();
+      await page.getByLabel("Code id").fill(made.json.otpId);
+      await page.getByLabel("One-time password").fill(code);
+      await page.getByRole("button", { name: "Verify and sign in" }).click();
+      await page.getByRole("button", { name: "Use another account" }).click();
+      expect(await page.getByRole("button", { name: "Sign in", exact: true }).isEnabled(), "sign-in given up: the form stays busy with the abandoned request");
+      const answered = page.waitForResponse("**/_superusers/auth-with-otp");
+      release();
+      expect((await answered).status() === 200, "sign-in given up: the code wasn't good");
+      await page.waitForTimeout(300);
+      expect((await page.locator(".sidebar").count()) === 0, "sign-in given up: the late answer signs in");
+    });
+
+    // as `slonbase superuser otp` makes one: a code this page didn't ask for, with its own id
     await open("sign-in with a code from the command line", async (page) => {
       const before = mail.messages.length;
       const made = await api("POST", "/api/collections/_superusers/request-otp", { email: users[2] });
