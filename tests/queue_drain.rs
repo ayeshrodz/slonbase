@@ -465,15 +465,8 @@ async fn a_core_started_from_the_library_runs_jobs() {
     };
     let (app, _token, _dir) = ready_app(&tdb).await;
     drop(app);
-    let config = slonbase::config::Config::default();
-    let core = slonbase::core::Core::start(
-        tdb.pool(),
-        &tdb.url,
-        &config,
-        Arc::new(slonbase::hooks::Hooks::default()),
-    )
-    .await
-    .unwrap();
+    // (queued before the workers start: a row written by SQL wakes none of them, so they would
+    // only see it at their next look)
     let client = tdb.pool().get().await.unwrap();
     client
         .execute(
@@ -483,6 +476,15 @@ async fn a_core_started_from_the_library_runs_jobs() {
         )
         .await
         .unwrap();
+    let config = slonbase::config::Config::default();
+    let core = slonbase::core::Core::start(
+        tdb.pool(),
+        &tdb.url,
+        &config,
+        Arc::new(slonbase::hooks::Hooks::default()),
+    )
+    .await
+    .unwrap();
     assert!(eventually(async || state(&tdb, "library").await.as_deref() != Some("queued")).await);
     drop(core);
     drop(client);
