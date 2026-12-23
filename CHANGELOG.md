@@ -157,6 +157,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   stored before stay as they are (#478).
 - Records that lose a reference because its target was deleted now have their `onUpdate`
   autodate fields set, so that clients that sync by `updated` see the change (#502).
+- Upserts (`PUT`) of the same new id that arrive together all succeed: one creates the record,
+  the others update it. Before, they were answered `validation_not_unique` (#486).
 
 ## [2.8.1] - 2026-12-21
 

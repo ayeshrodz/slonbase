@@ -561,3 +561,26 @@ async fn upserts_match_on_an_auth_collections_email() {
     assert_eq!(res["name"], "e");
     tdb.drop_db().await;
 }
+
+/// Upserts of one new id wait for each other: one creates the record, the others update it.
+#[tokio::test]
+async fn parallel_upserts_of_a_new_id_all_succeed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    seed(&app, &token).await;
+    for round in 0..5 {
+        let id = format!("parallel000000{round}");
+        let requests = (0..6).map(|price| {
+            let (app, body) = (app.clone(), json!({ "id": id, "price": price }));
+            tokio::spawn(async move { put(&app, "", body).await })
+        });
+        for request in requests.collect::<Vec<_>>() {
+            let (status, res) = request.await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{res}");
+        }
+    }
+    assert_eq!(count(&app, &token).await, 5);
+    tdb.drop_db().await;
+}
