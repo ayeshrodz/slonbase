@@ -266,7 +266,7 @@ pub async fn lift_decompression_limit(
 }
 
 /// Whether `c` is a time series that TimescaleDB compresses.
-fn compressed(c: &Collection) -> bool {
+pub(crate) fn compressed(c: &Collection) -> bool {
     c.time_series
         .as_ref()
         .is_some_and(|o| o.engine == Engine::Timescaledb && o.compress_after_days > 0)
