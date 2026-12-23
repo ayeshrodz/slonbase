@@ -113,6 +113,9 @@ function oauth2SignIn(provider, mfaId) {
       }
     });
     source.addEventListener("@oauth2", async (e) => {
+      // the provider has answered: closing its window, or the connection, is no failure now
+      clearInterval(watch);
+      source.close();
       try {
         const msg = JSON.parse(e.data);
         popup.close();

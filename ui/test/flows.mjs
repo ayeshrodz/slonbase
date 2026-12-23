@@ -290,6 +290,25 @@ export async function flows({ browser, base, api, email, password, viewport, fai
 
   // ------------------------------------------------------------------ signing in
 
+  // a provider that answers at once, and a server slow to trade its code (both stood in for)
+  await open("sign-in with OAuth2, then MFA", async (page) => {
+    const provider = { name: "fake", displayName: "Fake", authURL: `${base}/api/health?redirect=`, codeVerifier: "verifier" };
+    const answer = (status, json) => (route) => route.fulfill({ status, json });
+    await page.route("**/_superusers/auth-methods", answer(200, { password: { enabled: true }, otp: { enabled: true }, oauth2: { enabled: true, providers: [provider] } }));
+    await page.route("**/api/realtime", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 204 })
+        : route.fulfill({ contentType: "text/event-stream", body: 'event: PB_CONNECT\ndata: {"clientId":"c"}\n\nevent: @oauth2\ndata: {"code":"x"}\n\n' })
+    );
+    await page.route("**/_superusers/auth-with-oauth2", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.fulfill({ status: 401, json: { mfaId: "mfa" } });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Continue with Fake" }).click();
+    await page.getByRole("button", { name: "Email me a code" }).waitFor();
+  });
+
   const mail = await mailbox();
   const { smtp, security } = await call("GET", "/api/settings");
   await call("PATCH", "/api/settings", { smtp: { ...smtp, enabled: true, host: "127.0.0.1", port: mail.port, tls: false }, security: { ...security, authEmailInterval: 5 } });
