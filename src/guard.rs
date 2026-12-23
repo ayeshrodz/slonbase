@@ -18,7 +18,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
-use crate::auth::{RequestAuth, authenticate, token_from_header};
+use crate::auth::{RequestAuth, token_from_header, try_authenticate};
 use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::error::ApiError;
@@ -65,20 +65,22 @@ pub(crate) async fn resolve_credentials(
     ip: Option<IpAddr>,
 ) -> Result<RequestAuth, ApiError> {
     if !crate::roles::is_api_key(token) {
-        return authenticate(core, token).await;
+        return try_authenticate(core, token).await;
     }
-    Ok(match crate::roles::authenticate_key(core, token, ip).await? {
-        Some((record, role, key)) => RequestAuth {
-            superuser: Some(record),
-            record: None,
-            role: Some(role),
-            credential: crate::auth::Credential {
-                token_expires: None,
-                api_key: Some(key),
+    Ok(
+        match crate::roles::authenticate_key(core, token, ip).await? {
+            Some((record, role, key)) => RequestAuth {
+                superuser: Some(record),
+                record: None,
+                role: Some(role),
+                credential: crate::auth::Credential {
+                    token_expires: None,
+                    api_key: Some(key),
+                },
             },
+            None => RequestAuth::default(),
         },
-        None => RequestAuth::default(),
-    })
+    )
 }
 
 /// Whether a superuser may act from `ip` (always, when the allowlist is empty).

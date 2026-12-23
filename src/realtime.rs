@@ -1455,10 +1455,7 @@ struct Target {
 
 /// A connection for a step of the delivery.
 async fn delivery_connection(core: &Core) -> anyhow::Result<deadpool_postgres::Object> {
-    core.db()
-        .get()
-        .await
-        .map_err(db::describe_pool_error)
+    core.db().get().await.map_err(db::describe_pool_error)
 }
 
 /// Whether a step failed for want of the database or its resources (so that it may work later),
@@ -2966,7 +2963,13 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
             client,
         } => handle_forward(core, id, &instance, client),
         ClusterMessage::Holding { id } => {
-            if let Some(waiting) = core.realtime.forwards.lock().expect("forwards lock").get(&id) {
+            if let Some(waiting) = core
+                .realtime
+                .forwards
+                .lock()
+                .expect("forwards lock")
+                .get(&id)
+            {
                 let _ = waiting.send(Answer::Holding);
             }
         }
@@ -3128,9 +3131,7 @@ mod tests {
     async fn a_later_failure_is_retried_after_an_earlier_one_gave_up() {
         use super::{retried, unreachable_database};
         let retry_for = std::time::Duration::from_millis(300);
-        let refused = || {
-            crate::db::describe_pool_error(deadpool_postgres::PoolError::Closed)
-        };
+        let refused = || crate::db::describe_pool_error(deadpool_postgres::PoolError::Closed);
         retried(retry_for, "a step", unreachable_database, || async {
             Err::<(), _>(refused())
         })

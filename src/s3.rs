@@ -1594,13 +1594,15 @@ mod tests {
         std::fs::write(&path, vec![7u8; 1100]).unwrap();
 
         let mock = MockS3::default();
-        mock.drop_parts.store(1, std::sync::atomic::Ordering::SeqCst);
+        mock.drop_parts
+            .store(1, std::sync::atomic::Ordering::SeqCst);
         let client = start_mock(mock.clone()).await;
         client.put_file("dir/f.bin", &path).await.unwrap();
         assert_eq!(mock.objects.lock().unwrap().len(), 1);
 
         // and no more often than before
-        mock.drop_parts.store(2, std::sync::atomic::Ordering::SeqCst);
+        mock.drop_parts
+            .store(2, std::sync::atomic::Ordering::SeqCst);
         assert!(client.put_file("dir/g.bin", &path).await.is_err());
         assert_eq!(*mock.aborted.lock().unwrap(), vec!["up-1".to_string()]);
     }
@@ -1651,7 +1653,10 @@ mod tests {
         std::fs::write(&path, b"backup").unwrap();
         let client = client_of(slow_server(Some(Duration::from_secs(90))).await);
         client.put_file("f.bin", &path).await.unwrap();
-        client.put("f.bin", Bytes::from_static(b"file")).await.unwrap();
+        client
+            .put("f.bin", Bytes::from_static(b"file"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

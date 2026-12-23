@@ -840,7 +840,10 @@ async fn a_thumbnail_of_a_removed_file_is_not_kept() {
             let url = format!("/api/files/docs/{id}/{name}?thumb=100x100");
             async move { raw_request(&app, "GET", &url, &[], vec![]).await.0 }
         });
-        assert!(s.s3.arrived(puts + 1).await, "the thumbnail is being stored");
+        assert!(
+            s.s3.arrived(puts + 1).await,
+            "the thumbnail is being stored"
+        );
         let record = format!("{DOCS}/{id}");
         let (status, body) = if replace {
             s.json("PATCH", &record, &s.token, json!({ "file": null }))
@@ -864,7 +867,9 @@ async fn files_of_a_failed_write_are_removed_once_the_storage_allows_it() {
         return;
     };
     let index = json!({ "indexes": ["CREATE UNIQUE INDEX one_title ON docs (title)"] });
-    let (status, body) = s.json("PATCH", "/api/collections/docs", &s.token, index).await;
+    let (status, body) = s
+        .json("PATCH", "/api/collections/docs", &s.token, index)
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let create = || {
         let fields = vec![("title", "t".to_string())];

@@ -232,9 +232,21 @@ pub(crate) fn found<T>(looked_up: Result<Option<T>, anyhow::Error>) -> Result<Op
     }
 }
 
-/// Verifies a record token of the given type and returns its record and claims. `None` is a
-/// token that isn't valid; an error says that it couldn't be checked.
+/// Verifies a record token of the given type and returns its record and claims: `None` for one
+/// that isn't good, or that can't be checked now.
 pub async fn verify_record_token(
+    core: &Core,
+    token: &str,
+    kind: TokenType,
+) -> Option<(AuthRecord, Map<String, Value>)> {
+    try_verify_record_token(core, token, kind)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// [`verify_record_token`], with an error for a token that couldn't be checked.
+pub(crate) async fn try_verify_record_token(
     core: &Core,
     token: &str,
     kind: TokenType,
@@ -260,7 +272,8 @@ pub async fn verify_record_token(
         store::find_by_id(&client, &collection, id)
             .await
             .map_err(Into::into),
-    )? else {
+    )?
+    else {
         return Ok(None);
     };
     let refreshable = claims
@@ -375,18 +388,31 @@ impl RequestAuth {
     }
 }
 
-/// Resolves an auth token of a superuser or of an auth collection record.
-pub async fn authenticate(core: &Core, token: &str) -> Result<RequestAuth, ApiError> {
+/// Resolves an auth token of a superuser or of an auth collection record. A token that can't
+/// be checked (the database is out of reach) is as one that isn't good.
+pub async fn authenticate(core: &Core, token: &str) -> RequestAuth {
     authenticate_as(core, token, TokenType::Auth).await
 }
 
 /// Resolves a token of the given type (`auth` or `file`) of a superuser or a record.
-pub async fn authenticate_as(
+pub async fn authenticate_as(core: &Core, token: &str, kind: TokenType) -> RequestAuth {
+    try_authenticate_as(core, token, kind)
+        .await
+        .unwrap_or_else(|_| RequestAuth::from_record(None, None))
+}
+
+/// [`authenticate`], telling a token that isn't good from one that can't be checked now.
+pub(crate) async fn try_authenticate(core: &Core, token: &str) -> Result<RequestAuth, ApiError> {
+    try_authenticate_as(core, token, TokenType::Auth).await
+}
+
+/// [`authenticate_as`], telling a token that isn't good from one that can't be checked now.
+pub(crate) async fn try_authenticate_as(
     core: &Core,
     token: &str,
     kind: TokenType,
 ) -> Result<RequestAuth, ApiError> {
-    Ok(match verify_record_token(core, token, kind).await? {
+    Ok(match try_verify_record_token(core, token, kind).await? {
         Some((record, claims)) => {
             let expires = claims.get("exp").and_then(Value::as_i64);
             RequestAuth::from_record(Some(record), expires)
@@ -432,7 +458,7 @@ impl FromRequestParts<Arc<App>> for RequestAuth {
         let Ok(core) = app.core() else {
             return Ok(Self::default());
         };
-        let auth = authenticate(&core, token).await?;
+        let auth = try_authenticate(&core, token).await?;
         if let Some(context) = parts.extensions.get::<crate::logs::LogContext>() {
             context.set_auth(&auth);
         }

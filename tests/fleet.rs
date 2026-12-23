@@ -702,11 +702,10 @@ async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
         return;
     };
     // (the pool works; the address to listen on answers nobody)
-    let (app, token, _dir) =
-        ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
-            o.database_listen_url = Some("postgres://nobody@127.0.0.1:1/nowhere".into())
-        })
-        .await;
+    let (app, token, _dir) = ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
+        o.database_listen_url = Some("postgres://nobody@127.0.0.1:1/nowhere".into())
+    })
+    .await;
     let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
     let (status, res) = as_admin(&app, &token, "POST", "/api/collections", Some(events)).await;
     assert_eq!(status, StatusCode::OK, "{res}");
@@ -716,7 +715,10 @@ async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
     });
     let (status, job) = as_admin(&app, &token, "POST", "/api/crons", Some(job)).await;
     assert_eq!(status, StatusCode::OK, "{job}");
-    let runs = format!("/api/jobs/runs?kind=cron&job={}", job["id"].as_str().unwrap());
+    let runs = format!(
+        "/api/jobs/runs?kind=cron&job={}",
+        job["id"].as_str().unwrap()
+    );
     let mut ran = false;
     for _ in 0..450 {
         let (_, res) = as_admin(&app, &token, "GET", &runs, None).await;

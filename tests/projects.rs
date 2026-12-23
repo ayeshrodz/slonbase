@@ -1984,9 +1984,16 @@ async fn an_unknown_url_gets_the_json_error_like_any_other() {
     let (app, token, _dir) = ready_app(&tdb).await;
     let bearer = format!("Bearer {token}");
     let admin = [("authorization", bearer.as_str())];
-    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(json!({
-        "name": "blog", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
-    }))).await;
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "blog", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{res}");
 
     for uri in ["/nowhere", "/api/nowhere", "/p/blog/api/nowhere"] {

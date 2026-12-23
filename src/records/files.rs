@@ -29,7 +29,7 @@ use super::access::rule_sql;
 use super::store::{self, ALIAS};
 use super::values::{self, Values};
 use crate::app::App;
-use crate::auth::{RequestAuth, TokenType, authenticate_as};
+use crate::auth::{RequestAuth, TokenType, try_authenticate_as};
 use crate::collections::model::{Collection, Field, FieldKind, RuleAction};
 use crate::collections::schema::table_ref;
 use crate::core::Core;
@@ -1668,7 +1668,7 @@ async fn serve_file(
         let mut auth = if token.is_empty() {
             RequestAuth::default()
         } else {
-            authenticate_as(&core, token, TokenType::File).await?
+            try_authenticate_as(&core, token, TokenType::File).await?
         };
         // a superuser's file token from outside the superuser IPs counts as a guest's
         let ip = client_ip.and_then(|e| e.0.0);
@@ -2495,14 +2495,14 @@ async fn client_auth(
     headers: &axum::http::HeaderMap,
 ) -> Result<RequestAuth, ApiError> {
     if let Some(token) = query.get("token").filter(|t| !t.is_empty()) {
-        return authenticate_as(core, token, TokenType::File).await;
+        return try_authenticate_as(core, token, TokenType::File).await;
     }
     match headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(crate::auth::token_from_header)
     {
-        Some(token) => crate::auth::authenticate(core, token).await,
+        Some(token) => crate::auth::try_authenticate(core, token).await,
         None => Ok(RequestAuth::default()),
     }
 }

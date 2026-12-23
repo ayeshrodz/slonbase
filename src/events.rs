@@ -438,73 +438,74 @@ pub(crate) async fn pass(core: &Arc<Core>) -> anyhow::Result<Pass> {
                 crate::records::values::parse_recorded(c, record);
             }
             let event = &event;
-        let at = event["at"].as_str().unwrap_or_default();
-        if during_pause(&pauses, at) {
-            continue;
-        }
-        let (collection, action) = (
-            event["collection_id"].as_str().unwrap_or_default(),
-            event["action"].as_str().unwrap_or_default(),
-        );
-        let origin = event["origin"].as_str();
-        let trigger = trigger_json(event);
-        for job in watching.iter().filter(|job| {
-            job.trigger.collection == collection && job.trigger.actions.iter().any(|a| a == action)
-        }) {
-            if !crate::origin::may_start(origin, &job.id) {
+            let at = event["at"].as_str().unwrap_or_default();
+            if during_pause(&pauses, at) {
                 continue;
             }
-            // (a change from before the automation began to watch is not its own)
-            if watchers
-                .get(&job.id)
-                .is_none_or(|since| at < since.as_str())
-            {
-                continue;
-            }
-            let condition = job.trigger.condition.trim();
-            if !condition.is_empty() {
-                match crate::templating::holds(condition, &json!({ "trigger": trigger })) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(err) => {
-                        tracing::warn!(job = %job.id, error = %err, "an automation's trigger condition failed: not run");
-                        continue;
+            let (collection, action) = (
+                event["collection_id"].as_str().unwrap_or_default(),
+                event["action"].as_str().unwrap_or_default(),
+            );
+            let origin = event["origin"].as_str();
+            let trigger = trigger_json(event);
+            for job in watching.iter().filter(|job| {
+                job.trigger.collection == collection
+                    && job.trigger.actions.iter().any(|a| a == action)
+            }) {
+                if !crate::origin::may_start(origin, &job.id) {
+                    continue;
+                }
+                // (a change from before the automation began to watch is not its own)
+                if watchers
+                    .get(&job.id)
+                    .is_none_or(|since| at < since.as_str())
+                {
+                    continue;
+                }
+                let condition = job.trigger.condition.trim();
+                if !condition.is_empty() {
+                    match crate::templating::holds(condition, &json!({ "trigger": trigger })) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(err) => {
+                            tracing::warn!(job = %job.id, error = %err, "an automation's trigger condition failed: not run");
+                            continue;
+                        }
                     }
                 }
-            }
-            let count = match waiting.get(job.id.as_str()) {
-                Some(count) => *count,
-                None => tx
-                    .query_one(
-                        "SELECT count(*) FROM _slonbase.jobs
+                let count = match waiting.get(job.id.as_str()) {
+                    Some(count) => *count,
+                    None => tx
+                        .query_one(
+                            "SELECT count(*) FROM _slonbase.jobs
                          WHERE kind = $1 AND ref = $2 AND state = 'queued'
                            AND payload->>'trigger' = 'record'",
-                        &[&crate::cron_jobs::QUEUE_KIND, &job.id],
-                    )
-                    .await?
-                    .get(0),
-            };
-            if count >= MAX_WAITING {
-                waiting.insert(&job.id, count);
-                *out.dropped.entry(job.id.clone()).or_default() += 1;
-                continue;
-            }
-            let added = tx
-                .execute(
-                    "INSERT INTO _slonbase.jobs (kind, ref, payload, dedupe, max_attempts)
+                            &[&crate::cron_jobs::QUEUE_KIND, &job.id],
+                        )
+                        .await?
+                        .get(0),
+                };
+                if count >= MAX_WAITING {
+                    waiting.insert(&job.id, count);
+                    *out.dropped.entry(job.id.clone()).or_default() += 1;
+                    continue;
+                }
+                let added = tx
+                    .execute(
+                        "INSERT INTO _slonbase.jobs (kind, ref, payload, dedupe, max_attempts)
                      VALUES ($1, $2, $3, $4, $5) ON CONFLICT (dedupe) DO NOTHING",
-                    &[
-                        &crate::cron_jobs::QUEUE_KIND,
-                        &job.id,
-                        &json!({ "trigger": "record", "event": trigger, "origin": origin }),
-                        &format!("event:{}:{}", event["id"], job.id),
-                        &crate::cron_jobs::attempts(job),
-                    ],
-                )
-                .await?;
-            waiting.insert(&job.id, count + added as i64);
-            out.queued += added as usize;
-        }
+                        &[
+                            &crate::cron_jobs::QUEUE_KIND,
+                            &job.id,
+                            &json!({ "trigger": "record", "event": trigger, "origin": origin }),
+                            &format!("event:{}:{}", event["id"], job.id),
+                            &crate::cron_jobs::attempts(job),
+                        ],
+                    )
+                    .await?;
+                waiting.insert(&job.id, count + added as i64);
+                out.queued += added as usize;
+            }
         }
     }
     let next = next.ok_or_else(|| anyhow::anyhow!("the changes couldn't be read"))?;

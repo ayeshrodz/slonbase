@@ -82,9 +82,8 @@ async fn send_mail_recorded(
     }
     if !refused.is_empty() {
         // (refused on an earlier attempt: that attempt's note said why)
-        return Err(refusal.unwrap_or_else(|| {
-            Failure::permanent(format!("Refused: {}.", refused.join(", ")))
-        }));
+        return Err(refusal
+            .unwrap_or_else(|| Failure::permanent(format!("Refused: {}.", refused.join(", ")))));
     }
     Ok(json!({ "sent": reached.len() }))
 }
@@ -224,7 +223,8 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
             let scheduled_for = job.payload["minute"].as_str().unwrap_or_default();
             if !manual && !by_record && stale(scheduled_for, chrono::Utc::now()) {
                 tracing::warn!(job = %def.id, scheduled_for, "a cron job's run waited too long: dropped");
-                crate::jobs::skipped(&core, crate::jobs::CRON, &def.id, trigger, job.id, STALE).await;
+                crate::jobs::skipped(&core, crate::jobs::CRON, &def.id, trigger, job.id, STALE)
+                    .await;
                 return Ok(());
             }
             // (a run whose instance stopped doesn't count as going)
@@ -244,7 +244,15 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
                 Some(record) => record,
                 None => {
                     tracing::warn!(job = %def.id, "a cron job is still running, or this run was already recorded: not started");
-                    crate::jobs::skipped(&core, crate::jobs::CRON, &def.id, trigger, job.id, STILL_RUNNING).await;
+                    crate::jobs::skipped(
+                        &core,
+                        crate::jobs::CRON,
+                        &def.id,
+                        trigger,
+                        job.id,
+                        STILL_RUNNING,
+                    )
+                    .await;
                     return Ok(());
                 }
             }
