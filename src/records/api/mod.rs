@@ -17,6 +17,8 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use deadpool_postgres::{GenericClient, Transaction};
 use serde_json::{Map, Value, json};
+
+use super::hook_state;
 use tokio_postgres::types::ToSql;
 
 use super::access::{
@@ -498,6 +500,7 @@ pub(crate) async fn create_request(
                         })
                         .await?
                 };
+            hook_state::committed();
             e.record = into_map(record);
             Ok(e)
         })
@@ -583,6 +586,7 @@ pub async fn update(
     ));
     let hook = &core.hooks.on_record_update_request;
     // hooks see the current record with the submitted data applied
+    let mut original = None;
     let (record, current) = if hook.has_handlers(Some(&c)) {
         ensure_allowed(&c, RuleAction::Update, &auth)?;
         let current = current_for_hook(
@@ -595,6 +599,7 @@ pub async fn update(
             &input.uploads,
         )
         .await?;
+        original = Some(hook_view(&c, &current));
         let record = request_record(&c, current, &input.data);
         (record.clone(), Some((input.data, record)))
     } else {
@@ -609,44 +614,48 @@ pub async fn update(
         response: None,
     };
     let uploads = input.uploads;
-    let (mut e, ran) = hook
-        .trigger_through(Some(&c), e, move |mut e| async move {
-            let mut body = std::mem::take(&mut e.record);
-            if let Some((mut sent, before)) = current {
-                // what was sent, with what the hooks changed
-                apply_hook_changes(&mut sent, &before, body);
-                body = sent;
-            }
-            let ctx = WriteContext {
-                core: &e.core,
-                registry: &registry,
-                auth: &e.auth,
-                request: &e.request,
-            };
-            let mut uploads = uploads;
-            // (the files are stored before the write takes its connection, and removed if the
-            // request is dropped before its transaction has begun)
-            let staged = stage_uploads(
-                &ctx,
-                &e.collection,
-                &body,
-                &mut uploads,
-                Staging::Update(&id),
-            )
-            .await;
-            let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
-            let (ctx, c, id) = (&ctx, &e.collection, &id);
-            let record = unit::RecordWrite::new(ctx.core)
-                .sets_password(turn)
-                .holding(staged)
-                .run(move |tx, effects, _| {
-                    Box::pin(update_in(ctx, tx, c, id, body, uploads, effects))
-                })
-                .await?;
-            e.record = into_map(record);
-            Ok(e)
-        })
-        .await?;
+    let hooked = hook.trigger_through(Some(&c), e, move |mut e| async move {
+        let mut body = std::mem::take(&mut e.record);
+        if let Some((mut sent, before)) = current {
+            // what was sent, with what the hooks changed
+            apply_hook_changes(&mut sent, &before, body);
+            body = sent;
+        }
+        let ctx = WriteContext {
+            core: &e.core,
+            registry: &registry,
+            auth: &e.auth,
+            request: &e.request,
+        };
+        let mut uploads = uploads;
+        // (the files are stored before the write takes its connection, and removed if the
+        // request is dropped before its transaction has begun)
+        let staged = stage_uploads(
+            &ctx,
+            &e.collection,
+            &body,
+            &mut uploads,
+            Staging::Update(&id),
+        )
+        .await;
+        let turn = may_set_password(ctx.core, &e.collection, &body, false, false);
+        let (ctx, c, id) = (&ctx, &e.collection, &id);
+        let record = unit::RecordWrite::new(ctx.core)
+            .sets_password(turn)
+            .holding(staged)
+            .run(move |tx, effects, _| Box::pin(update_in(ctx, tx, c, id, body, uploads, effects)))
+            .await?;
+        hook_state::committed();
+        e.record = into_map(record);
+        Ok(e)
+    });
+    let (mut e, ran) = hook_state::updating(async {
+        if let Some(original) = &original {
+            hook_state::set_original(&c, original);
+        }
+        hooked.await
+    })
+    .await?;
     answer_nothing_without_next(&mut e, ran);
     record_response(&core, e, &query, true).await
 }
@@ -693,6 +702,7 @@ pub async fn delete(
             unit::RecordWrite::new(ctx.core)
                 .run(move |tx, effects, _| Box::pin(delete_in(ctx, tx, c, id, effects)))
                 .await?;
+            hook_state::committed();
             Ok(e)
         })
         .await?;

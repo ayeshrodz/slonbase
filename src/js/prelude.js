@@ -182,6 +182,9 @@
       Object.defineProperty(this, "_ref", { value: null, writable: true });
       Object.defineProperty(this, "_data", { value: {}, writable: true });
       Object.defineProperty(this, "_original", { value: null, writable: true });
+      // the stored values where `_original` holds others (a hook's record of an update);
+      // null where they aren't known
+      Object.defineProperty(this, "_before", { value: undefined, writable: true });
       Object.defineProperty(this, "_expand", { value: {}, writable: true });
       // fields left out of publicExport() (hide), and hidden ones to send (unhide)
       Object.defineProperty(this, "_hidden", { value: new Set(), writable: true });
@@ -213,6 +216,7 @@
       this._hidden = other._hidden;
       this._unhidden = other._unhidden;
       this._ignoreEmail = other._ignoreEmail;
+      this._before = other._before;
       return this;
     }
     // `data` as what the caller sees of a stored record
@@ -269,6 +273,17 @@
     }
     isNew() {
       return this._original === null;
+    }
+    // the record as it is stored: before the changes of an update, and empty for a new one
+    original() {
+      if (this._before === null) {
+        throw new Error("original() isn't available in after-success and after-error hooks");
+      }
+      const data = this._before || this._original;
+      const record = new Record(this._c || (this._ref && this._ref.name), clone(data || {}));
+      record._ref = this._ref;
+      record._original = data ? clone(data) : null;
+      return record;
     }
     markAsNew() {
       this._original = null;
@@ -536,6 +551,7 @@
       const r = new Record(this._c || (this._ref && this._ref.name), this._data);
       r._ref = this._ref;
       r._original = clone(this._original);
+      r._before = this._before;
       r._shown = this._shown;
       r._hidden = new Set(this._hidden);
       r._unhidden = new Set(this._unhidden);
@@ -1138,6 +1154,7 @@
       model.load(saved);
       model._ref = { id: saved.collectionId, name: saved.collectionName };
       model._original = clone(model._data);
+      model._before = undefined;
     },
     delete: (model) => {
       if (model instanceof Collection) {
@@ -1570,6 +1587,7 @@
     e.collection = raw.collection;
     e.record = new Record(raw.collection, raw.record);
     if (raw.stored) e.record._original = clone(e.record._data);
+    if (raw.original) e.record._before = raw.original;
     if (raw.partial) e.record._partial();
     let written = false;
     const state = () => ({
@@ -1612,6 +1630,8 @@
 
   function recordEvent(raw) {
     const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record) };
+    // (what was stored before isn't kept for these)
+    e.record._before = null;
     e.next = () => {
       callNext({});
     };
@@ -1630,6 +1650,7 @@
   function recordModelEvent(raw) {
     const e = { app: $app, collection: raw.collection, record: new Record(raw.collection, raw.record) };
     if (raw.stored) e.record._original = clone(e.record._data);
+    if (raw.original) e.record._before = raw.original;
     e.next = () => {
       const res = callNext({ record: e.record._fields() });
       const original = e.record._original;
@@ -1688,7 +1709,7 @@
     const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record)._partial() };
     const info = raw.requestInfo || {};
     const auth = raw.auth ? stored(raw.auth) : null;
-    e.requestInfo = () => ({
+    const requestInfo = () => ({
       method: info.method,
       query: Object.assign({}, info.query || {}),
       headers: Object.assign({}, info.headers || {}),
@@ -1696,6 +1717,8 @@
       auth,
       context: info.context || "default",
     });
+    // (PocketBase's is an object; slonbase's was a function, and still can be called)
+    e.requestInfo = Object.assign(requestInfo, requestInfo());
     const state = () => {
       const marks = e.record._marks();
       return { record: e.record._answer(true), unhide: (marks || { unhide: [] }).unhide, marks };
@@ -2027,6 +2050,24 @@
   g.onBootstrap = (fn) => register("ready", "simple", fn);
   g.onServe = (fn) => register("ready", "simple", fn);
 
+  // `next` runs the rest of the chain once: a second call gives what the first one did
+  function once(next) {
+    let first = null;
+    return () => {
+      if (first) {
+        console.warn("e.next() was called again: the rest of the chain runs only once");
+      } else {
+        try {
+          first = { value: next() };
+        } catch (error) {
+          first = { error };
+        }
+      }
+      if ("error" in first) throw first.error;
+      return first.value;
+    };
+  }
+
   function middlewareChain(handler, middlewares) {
     const list = middlewares.map((m) => (typeof m === "function" ? m : m && m.func)).filter(Boolean);
     return (e) => {
@@ -2038,11 +2079,11 @@
         // what the rest of the chain gave stands for a middleware that returns nothing, so that
         // the error of an async handler isn't lost
         let rest;
-        e.next = () => {
+        e.next = once(() => {
           rest = run(i + 1);
           if (rest instanceof Error) throw rest;
           return rest;
-        };
+        });
         const result = list[i](e);
         return result === undefined ? rest : result;
       };
@@ -2168,6 +2209,7 @@
       collectionRules.clear();
       const handler = handlers[index];
       const e = builders[handler.event](JSON.parse(json));
+      if (e.next) e.next = once(e.next);
       const result = handler.fn(e);
       if (!isThenable(result)) return outcomeOf(e, result);
       let settled = null;

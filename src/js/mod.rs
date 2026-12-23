@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak, mpsc};
 
 use axum::extract::{FromRequestParts, RawPathParams, Request, State};
@@ -990,10 +991,11 @@ fn register(
             _ => None,
         };
         if let Some((hook, stored)) = model_hook {
+            let validate = reg.kind == "recordValidate";
             hook.add_boxed(
                 reg.collections,
                 Arc::new(move |e, next| {
-                    Box::pin(model_event(pool.clone(), index, e, next, stored))
+                    Box::pin(model_event(pool.clone(), index, e, next, stored, validate))
                 }),
             );
             continue;
@@ -1350,9 +1352,12 @@ async fn record_request(
     // whether the record is what the caller sees of it, not the whole one
     partial: bool,
 ) -> HookResult<RecordRequestEvent> {
+    let original = crate::records::hook_state::original(&e.collection, &e.record)
+        .map(|stored| record_json(&e.collection, stored));
     let event = json!({
         "collection": collection_json(&e.collection),
         "record": e.record,
+        "original": original,
         "stored": stored,
         "partial": partial,
         "auth": auth_json(&e.auth),
@@ -1367,9 +1372,11 @@ async fn record_request(
     let slot = Arc::new(Mutex::new(Some(e)));
     // (kept until the record's id is known: a create's isn't before it's written)
     let marked = Arc::new(Mutex::new(Marks::default()));
+    let committed = Arc::new(AtomicBool::new(false));
     let next_fn: NextFn = {
         let slot = slot.clone();
         let marked = marked.clone();
+        let committed = committed.clone();
         Box::new(move |state: Value| {
             Box::pin(async move {
                 let mut e = slot.lock().expect("event lock").take().expect("event");
@@ -1390,14 +1397,28 @@ async fn record_request(
                     }
                     e.record = record;
                 }
-                let e = next.run(e).await?;
+                let (result, written) = crate::records::hook_state::watching(next.run(e)).await;
+                let e = result?;
+                committed.fetch_or(written, Ordering::SeqCst);
                 let out = json!({ "record": e.record });
                 *slot.lock().expect("event lock") = Some(e);
                 Ok(out)
             })
         })
     };
-    let state = pool.run(index, event, Some(next_fn)).await?;
+    let state = match pool.run(index, event, Some(next_fn)).await {
+        Ok(state) => state,
+        // the write is committed: answering an error would say that it wasn't
+        Err(err) if committed.load(Ordering::SeqCst) => {
+            tracing::error!(
+                status = err.status.as_u16(),
+                error = %err.message,
+                "a record request hook failed after the record was written: the write stands"
+            );
+            json!({})
+        }
+        Err(err) => return Err(err),
+    };
     let mut e = slot.lock().expect("event lock").take().unwrap_or_else(|| {
         let (core, collection, auth, request) = rebuild;
         RecordRequestEvent {
@@ -1699,10 +1720,16 @@ async fn model_event(
     e: RecordEvent,
     next: Next<RecordEvent>,
     stored: bool,
+    validate: bool,
 ) -> HookResult<RecordEvent> {
+    let original = crate::records::hook_state::original(&e.collection, &e.record)
+        .map(|stored| record_json(&e.collection, stored));
+    // (a record is validated on create too, and is new then)
+    let stored = stored && !(validate && crate::records::hook_state::is_create());
     let event = json!({
         "collection": collection_json(&e.collection),
         "record": e.record,
+        "original": original,
         "stored": stored,
     });
     let (core, collection) = (e.core.clone(), e.collection.clone());
