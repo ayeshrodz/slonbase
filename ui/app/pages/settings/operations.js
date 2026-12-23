@@ -37,7 +37,7 @@ export const ms = (n) => (n == null ? "—" : n < 1000 ? `${n} ms` : n < 60000 ?
 
 export function StatusChip({ status }) {
   const kind = status === "ok" ? "ok" : status === "error" ? "danger" : "warn";
-  const label = status === "ok" ? "Succeeded" : status === "error" ? "Failed" : "Running";
+  const label = { ok: "Succeeded", error: "Failed", skipped: "Skipped" }[status] || "Running";
   return html`<span class=${"chip " + kind}>${label}</span>`;
 }
 
@@ -90,7 +90,7 @@ export function JobHistory({ kind, job, refreshKey, names = {}, empty = "Nothing
                 <td class="small">
                   ${runSummary(r.meta) && html`<span>${runSummary(r.meta)}</span>`}
                   ${r.meta && r.meta.key && html`<span class="mono">${r.meta.key}</span> · ${bytes(r.meta.size || 0)} ${r.meta.encrypted ? html`· <${Icon} name="lock" size=${12} /> encrypted` : r.meta.encrypted === false ? "· not encrypted" : ""}`}
-                  ${r.status === "error" && html`<div class=${cx("run-detail", { open: open === r.id })}>${r.detail}</div>`}
+                  ${(r.status === "error" || r.status === "skipped") && html`<div class=${cx("run-detail", { open: open === r.id })}>${r.detail}</div>`}
                 </td>
               </tr>`
             )}

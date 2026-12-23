@@ -40,6 +40,13 @@ async fn db(tdb: &TestDb) -> tokio_postgres::Client {
     client
 }
 
+/// The statuses of runs, sorted.
+fn statuses(runs: &[Value]) -> Vec<&str> {
+    let mut statuses: Vec<&str> = runs.iter().filter_map(|r| r["status"].as_str()).collect();
+    statuses.sort_unstable();
+    statuses
+}
+
 async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
     for _ in 0..200 {
         if check().await {
@@ -172,8 +179,7 @@ async fn a_job_started_twice_at_once_runs_once() {
     tokio::join!(run_now(&app, &token, &id), run_now(&app, &token, &id));
     assert!(queue_idle(&client, &id).await);
     let runs = history(&app, &token, &id).await;
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(runs[0]["status"], "ok", "{runs:?}");
+    assert_eq!(statuses(&runs), ["ok", "skipped"], "{runs:?}");
     tdb.drop_db().await;
 }
 
@@ -310,8 +316,7 @@ async fn a_run_that_is_going_still_holds_up_the_next() {
         .await
     );
     let runs = history(&app, &token, &id).await;
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(runs[0]["status"], "running", "{runs:?}");
+    assert_eq!(statuses(&runs), ["running", "skipped"], "{runs:?}");
     tdb.drop_db().await;
 }
 

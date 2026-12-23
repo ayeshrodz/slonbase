@@ -513,6 +513,9 @@ pub(crate) async fn pass(core: &Arc<Core>) -> anyhow::Result<Pass> {
         &[&next],
     )
     .await?;
+    if out.queued > 0 {
+        crate::cluster::send(&tx, &crate::cluster::Message::Queued).await?;
+    }
     tx.commit().await?;
     // (given back before the history is written: the pool may have this one connection)
     drop(client);

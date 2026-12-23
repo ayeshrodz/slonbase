@@ -131,6 +131,37 @@ pub(crate) async fn start_once(
     }))
 }
 
+/// Records that the run the queued job `queue_job` was for didn't happen, and why, unless that
+/// job has a run already. Not a failure: it isn't counted as one, and nobody is told.
+pub(crate) async fn skipped(
+    core: &Core,
+    kind: &str,
+    job: &str,
+    trigger: &str,
+    queue_job: i64,
+    why: &str,
+) {
+    let record = async {
+        let client = core
+            .db()
+            .get()
+            .await
+            .map_err(crate::db::describe_pool_error)?;
+        client
+            .execute(
+                "INSERT INTO _slonbase.job_runs (kind, job, trigger, queue_job, status, detail, finished)
+                 SELECT $1, $2, $3, $4, 'skipped', $5, now()
+                 WHERE NOT EXISTS (SELECT 1 FROM _slonbase.job_runs WHERE queue_job = $4)",
+                &[&kind, &job, &trigger, &queue_job, &why],
+            )
+            .await?;
+        anyhow::Ok(())
+    };
+    if let Err(err) = record.await {
+        tracing::warn!(job = %job, error = %format!("{err:#}"), "failed to record a skipped run");
+    }
+}
+
 /// [`start`] for a run that belongs to a queued job, so a later attempt can [`resume`] it.
 pub(crate) async fn start_queued(
     core: &Arc<Core>,
