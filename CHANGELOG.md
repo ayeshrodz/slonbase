@@ -267,6 +267,13 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **A PostgreSQL server with translated messages (`lc_messages`) behaves like an English one
   (#481).** Console scripts failed, reads could answer 500 after a table was altered outside
   slonbase, and a record breaking an exclude constraint's range answered 500.
+- **`import-pocketbase` imports what it can and names the rest (#476).** A rule slonbase can't
+  evaluate, or a field name beginning with an underscore, ended the whole import without saying
+  which collection. Such a rule is now left so that it grants the least (`null`, superusers
+  only), such a field is left out, as is an index PostgreSQL refuses, and the report names each.
+- **`import-pocketbase` works in the container image and with a read-only `pb_data` (#477).** It
+  extracts a backup zip beside slonbase's backups and no longer needs a temporary directory, and
+  reads a copy of a database it can't open where it is.
 
 ## [2.8.1] - 2026-12-21
 
