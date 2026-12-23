@@ -695,3 +695,45 @@ async fn a_silent_listener_is_replaced() {
     drop((first, second, core, dir2));
     tdb.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // (the pool works; the address to listen on answers nobody)
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
+            o.database_listen_url = Some("postgres://nobody@127.0.0.1:1/nowhere".into())
+        })
+        .await;
+    let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = as_admin(&app, &token, "POST", "/api/collections", Some(events)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let job = json!({
+        "name": "Every minute", "type": "cleanup", "expression": "* * * * *", "enabled": true,
+        "config": { "collection": "events", "filter": "title = 'old'" },
+    });
+    let (status, job) = as_admin(&app, &token, "POST", "/api/crons", Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let runs = format!("/api/jobs/runs?kind=cron&job={}", job["id"].as_str().unwrap());
+    let mut ran = false;
+    for _ in 0..450 {
+        let (_, res) = as_admin(&app, &token, "GET", &runs, None).await;
+        ran = res["total"].as_i64().unwrap_or(0) >= 1;
+        if ran {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ran, "the job didn't run without a listener");
+    let (status, body) = as_admin(&app, &token, "GET", "/api/system/status", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sync = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "sync")
+        .expect("a sync check");
+    assert_eq!(sync["status"], "error", "{sync}");
+}

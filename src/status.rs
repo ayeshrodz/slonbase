@@ -341,6 +341,13 @@ pub async fn status(
         .filter(|i| i["live"] == true && i["current"] == false && i["sync"] == "broken")
         .collect();
     match core.realtime.sync_state() {
+        SyncState::Broken if core.realtime.disconnected() => checks.push(check(
+            "sync",
+            "error",
+            "This instance can't listen for changes",
+            "The connection that listens for PostgreSQL's notifications isn't open, so changes made through other instances don't arrive and realtime events may be late; scheduled jobs and cleanups still run. Check database.listen_url (--database-listen-url, SLONBASE_DATABASE_LISTEN_URL) if it is set, the database's connection limit and the logs.",
+            "",
+        )),
         SyncState::Broken => checks.push(check(
             "sync",
             "error",

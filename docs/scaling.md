@@ -176,6 +176,8 @@ Without `listen_url`, behind a transaction-mode pooler, slonbase starts and answ
 the instances stop hearing each other: schema changes, settings, realtime events and rate limits
 are no longer shared. slonbase detects this: each instance sends itself a notification every
 minute, and Health shows a **sync** error that names the likely cause and the fix.
+An instance whose listening connection can't be opened at all (a wrong or unreachable
+`listen_url`) shows the same error; its scheduled backups, cron jobs and cleanups keep running.
 
 A project's own database is never routed through the main installation's pooler: a project
 connected with its own `databaseUrl` uses that URL, and a project on the main server uses the main

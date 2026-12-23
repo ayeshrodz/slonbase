@@ -214,6 +214,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   unless the database URL sets them.
 - **Connections opened by a burst are closed again (#529).** The pool handed out the connection
   that had waited longest, so light traffic kept them all in use.
+- **Scheduled jobs run without the listening connection (#525).** With a `listen_url` that
+  couldn't be reached, an instance ran no scheduled backups, cron jobs or cleanups, and Health
+  showed nothing. They now run regardless, and Health shows a sync error meanwhile.
 
 ## [2.8.1] - 2026-12-21
 
