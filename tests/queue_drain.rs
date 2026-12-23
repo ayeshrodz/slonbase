@@ -417,6 +417,38 @@ async fn jobs_start_when_the_application_is_ready() {
     tdb.drop_db().await;
 }
 
+/// A core started by a program that uses the crate runs its queued jobs.
+#[tokio::test]
+async fn a_core_started_from_the_library_runs_jobs() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app(&tdb).await;
+    drop(app);
+    let config = slonbase::config::Config::default();
+    let core = slonbase::core::Core::start(
+        tdb.pool(),
+        &tdb.url,
+        &config,
+        Arc::new(slonbase::hooks::Hooks::default()),
+    )
+    .await
+    .unwrap();
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts)
+             VALUES ('nothing', 'library', '{}', 1)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(eventually(async || state(&tdb, "library").await.as_deref() != Some("queued")).await);
+    drop(core);
+    drop(client);
+    tdb.drop_db().await;
+}
+
 /// A second signal ends the stop at once, also while the open requests are still waited for.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
