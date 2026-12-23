@@ -527,8 +527,9 @@ struct Compiler<'a, 'p> {
     dates_as_text: bool,
     /// Whether an empty date is below every date, as in PocketBase. Not for a job's filter.
     empty_dates_below: bool,
-    /// The values whose SQL doesn't tell whether the record they are read from exists (items
-    /// of lists, lowercased values), each with the condition that does.
+    /// The values read from a record that may not be there (of relation paths and
+    /// `@collection` lookups, and what is made of them), each by its SQL with the condition
+    /// that the record is. Noted where the value is made: see [`Compiler::read_from`].
     presence: Vec<(String, String)>,
     /// The date values that are compared without the case of an empty one: of fields filled
     /// for every record.
@@ -1497,18 +1498,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let Val::Scalar { sql, .. } = value else {
             return None;
         };
-        // a relation path
-        if sql.starts_with("(SELECT ") {
-            return Some(format!("EXISTS (SELECT 1 FROM {sql} AS __r)"));
-        }
-        if let Some((_, there)) = self.presence.iter().find(|(item, _)| item == sql) {
-            return Some(there.clone());
-        }
-        // a `@collection` lookup
-        self.lookups
+        self.presence
             .iter()
-            .find(|l| sql.starts_with(&format!("{}.", l.1)))
-            .map(|l| format!("{}.\"id\" IS NOT NULL", l.1))
+            .find(|(read, _)| read == sql)
+            .map(|(_, there)| there.clone())
+    }
+
+    /// Notes that `val` is read from a record that is only there when `there` holds, `None` for
+    /// one that always is.
+    fn read_from(&mut self, val: Val, there: Option<String>) -> Val {
+        if let (Val::Scalar { sql, .. }, Some(there)) = (&val, there) {
+            self.presence.push((sql.clone(), there));
+        }
+        val
     }
 
     /// `~` and `!~`. Neither matches a NULL: a related record or JSON key that isn't there.
@@ -1683,17 +1685,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return fail("geoDistance() takes 4 arguments: lonA, latA, lonB, latB");
                 };
                 let mut n = Vec::with_capacity(4);
+                let mut there = Vec::new();
                 for arg in [lon1, lat1, lon2, lat2] {
                     let val = self.operand(arg)?;
+                    there.extend(self.there(&val));
                     n.push(self.number_arg(val, name)?);
                 }
                 let sql = geo::distance_sql(&n[0], &n[1], &n[2], &n[3]);
                 // (NULL for a missing place: an empty relation, or a view's outer join)
-                Ok(Val::Scalar {
+                let val = Val::Scalar {
                     sql,
                     ty: Ty::Number,
                     nullable: true,
-                })
+                };
+                let there = (!there.is_empty()).then(|| there.join(" AND "));
+                Ok(self.read_from(val, there))
             }
             "fts" => {
                 let (vector, query) = self.search(args)?;
@@ -1834,6 +1840,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 _ => slow,
             }
         };
+        // (of a record that may not be there, neither is what is made of it)
+        let mut there = None;
         let (sql, ty) = match args.get(1) {
             None => (self.params.push("now"), Ty::Text),
             Some(Operand::Call { .. }) => {
@@ -1846,13 +1854,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 // booleans are 1 and 0 to SQLite
                 Val::Lit(Lit::Bool(b)) => (self.params.push(if b { "1" } else { "0" }), Ty::Text),
                 Val::Lit(lit) => (self.params.push(lit_text(&lit)), Ty::Text),
-                Val::Scalar {
-                    sql, ty: Ty::Bool, ..
-                } => (
-                    format!("(CASE WHEN {sql} THEN '1' WHEN NOT {sql} THEN '0' END)"),
-                    Ty::Text,
-                ),
-                Val::Scalar { sql, ty, .. } => (sql, ty),
+                val @ Val::Scalar { .. } => {
+                    there = self.there(&val);
+                    match val {
+                        Val::Scalar {
+                            sql, ty: Ty::Bool, ..
+                        } => (
+                            format!("(CASE WHEN {sql} THEN '1' WHEN NOT {sql} THEN '0' END)"),
+                            Ty::Text,
+                        ),
+                        Val::Scalar { sql, ty, .. } => (sql, ty),
+                        _ => unreachable!("a scalar"),
+                    }
+                }
                 // multi-valued: each value, as a multi-valued result
                 Val::Set {
                     rows, ty, request, ..
@@ -1893,11 +1907,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             },
         };
-        Ok(Val::Scalar {
+        let val = Val::Scalar {
             sql: call(self, &sql, ty),
             ty: Ty::Text,
             nullable: false,
-        })
+        };
+        Ok(self.read_from(val, there))
     }
 
     /// `strftime()` of a date column with `to_char()`. Every intermediate time must be within
@@ -2134,6 +2149,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let column = self.visible_column(collection, base_alias, field, column);
         self.read_text(collection, field, &column);
         self.note_filled_date(collection, field, &column);
+        // a `@collection` lookup may be without a row
+        let row = self
+            .lookups
+            .iter()
+            .any(|l| l.1 == base_alias)
+            .then(|| format!("{base_alias}.\"id\" IS NOT NULL"));
 
         if !rest.is_empty() {
             return match field.kind {
@@ -2146,28 +2167,28 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         json_text(&column, &rest)
                     };
-                    self.apply_modifier(
-                        Val::Scalar {
-                            sql,
-                            ty: Ty::Dyn,
-                            nullable: true,
-                        },
-                        modifier,
-                    )
+                    let val = Val::Scalar {
+                        sql,
+                        ty: Ty::Dyn,
+                        nullable: true,
+                    };
+                    let val = self.read_from(val, row);
+                    self.apply_modifier(val, modifier)
                 }
                 FieldKind::Relation(_) => {
                     let column = format!("{base_alias}.{}", quote_ident(&field.name));
                     self.relation_path(field, column, &rest, modifier)
                 }
                 FieldKind::GeoPoint(_) => match rest.as_slice() {
-                    [key @ ("lon" | "lat")] => self.apply_modifier(
-                        Val::Scalar {
+                    [key @ ("lon" | "lat")] => {
+                        let val = Val::Scalar {
                             sql: format!("(({column} ->> '{key}')::double precision)"),
                             ty: Ty::Number,
                             nullable: false,
-                        },
-                        modifier,
-                    ),
+                        };
+                        let val = self.read_from(val, row);
+                        self.apply_modifier(val, modifier)
+                    }
                     _ => fail(format!("{name:?} only has lon and lat")),
                 },
                 _ => fail(format!("{name:?} has no nested fields")),
@@ -2182,11 +2203,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         nullable: self.lookups.iter().any(|l| l.1 == base_alias),
                         bare: modifier.is_none(),
                     }),
-                    Some("length") => Ok(Val::Scalar {
-                        sql: format!("jsonb_array_length({column})"),
-                        ty: Ty::Number,
-                        nullable: false,
-                    }),
+                    Some("length") => {
+                        let val = Val::Scalar {
+                            sql: format!("jsonb_array_length({column})"),
+                            ty: Ty::Number,
+                            nullable: false,
+                        };
+                        Ok(self.read_from(val, row))
+                    }
                     Some(m) => fail(format!("the :{m} modifier is not supported for {name:?}")),
                 };
             }
@@ -2246,6 +2270,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "the :each modifier requires a multi-valued field ({name:?})"
             ));
         }
+        let val = self.read_from(val, row);
         self.apply_modifier(val, modifier)
     }
 
@@ -2434,15 +2459,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if filled {
             self.filled_dates.push(sql.clone());
         }
+        let there = format!("EXISTS (SELECT 1 FROM {sql} AS __r)");
         let val = Val::Scalar {
             sql,
             ty,
             nullable: true,
         };
+        let val = self.read_from(val, Some(there));
         self.apply_modifier(val, modifier)
     }
 
     fn apply_modifier(&mut self, val: Val, modifier: Option<&str>) -> Result<Val, CompileError> {
+        // what may not be there may not be there modified either
+        let there = self.there(&val);
+        let modified = self.modified(val, modifier)?;
+        Ok(self.read_from(modified, there))
+    }
+
+    fn modified(&mut self, val: Val, modifier: Option<&str>) -> Result<Val, CompileError> {
         match (modifier, val) {
             (None, v) => Ok(v),
             // a value that isn't there stays so
@@ -2454,23 +2488,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ty: Ty::Text | Ty::Dyn,
                     nullable,
                 },
-            ) => {
-                let lowered = format!("lower({sql})");
-                // what may not be there may not be there lowercased either
-                let read = Val::Scalar {
-                    sql,
-                    ty: Ty::Text,
-                    nullable,
-                };
-                if let Some(there) = self.there(&read) {
-                    self.presence.push((lowered.clone(), there));
-                }
-                Ok(Val::Scalar {
-                    sql: lowered,
-                    ty: Ty::Text,
-                    nullable,
-                })
-            }
+            ) => Ok(Val::Scalar {
+                sql: format!("lower({sql})"),
+                ty: Ty::Text,
+                nullable,
+            }),
             (Some("lower"), Val::Lit(Lit::Text(s))) => Ok(Val::Lit(Lit::Text(s.to_lowercase()))),
             (
                 Some("length"),
