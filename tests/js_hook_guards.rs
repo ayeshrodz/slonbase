@@ -511,3 +511,53 @@ onRecordAfterUpdateSuccess((e) => {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// A hook of a Rust program deletes on the task of the create it is part of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn original_of_a_record_deleted_from_a_create_hook() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let guard = r#"
+onRecordDelete((e) => {
+  if (e.record.original().getBool("locked")) throw new BadRequestError("locked");
+  e.next();
+}, "things");
+"#;
+    std::fs::write(dir.path().join("main.pb.js"), guard).unwrap();
+    let mut ext = slonbase::Extensions::default();
+    let config = HooksConfig {
+        dir: dir.path().to_path_buf(),
+        pool_size: 2,
+        watch: false,
+        ..Default::default()
+    };
+    slonbase::js::load(&config, &mut ext).await.unwrap();
+    ext.hooks
+        .on_record_create
+        .add(&["orders"], |e, next| async move {
+            let target = e.record["target"].as_str().unwrap_or_default().to_string();
+            e.core.delete_record("things", &target).await?;
+            next.run(e).await
+        });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let admin = format!("Bearer {token}");
+    let locked = json!([{ "name": "locked", "type": "bool" }]);
+    collection(&app, &admin, json!({ "name": "things", "fields": locked })).await;
+    let target = json!([{ "name": "target", "type": "text" }]);
+    collection(&app, &admin, json!({ "name": "orders", "fields": target })).await;
+
+    let things = "/api/collections/things/records";
+    let (_, thing) = request(&app, "POST", things, &[], Some(json!({ "locked": true }))).await;
+    let id = thing["id"].as_str().unwrap();
+    let orders = "/api/collections/orders/records";
+    let order = Some(json!({ "target": id }));
+    let (status, res) = request(&app, "POST", orders, &[], order).await;
+    assert_eq!(res["message"], "locked", "{status} {res}");
+    let (status, res) = request(&app, "GET", &format!("{things}/{id}"), &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    drop(app);
+    tdb.drop_db().await;
+}

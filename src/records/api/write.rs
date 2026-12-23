@@ -495,7 +495,9 @@ pub(crate) async fn delete_in(
     if c.is_superusers() {
         crate::roles::check_delete_in(ctx.core, tx, id).await?;
     }
-    let result = delete_checked(ctx, tx, c, id, effects).await;
+    // (its own scope: a delete from a hook of a create is not part of that create)
+    let delete = delete_checked(ctx, tx, c, id, effects);
+    let result = crate::records::hook_state::updating(delete).await;
     if let Err(err) = &result {
         if reported(err)
             && ctx
