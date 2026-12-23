@@ -61,6 +61,18 @@ pub fn to_sql(input: &str, scope: &Scope, params: &mut Params) -> Result<String,
     compile(&expr, scope, params)
 }
 
+/// Like [`to_sql_with_params`], for the filter of a stored job (see
+/// [`compile::compile_job`]).
+pub(crate) fn to_sql_for_job(
+    input: &str,
+    values: &serde_json::Map<String, serde_json::Value>,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let expr = parse_with_params(input, values).map_err(|e| CompileError(e.0))?;
+    compile::compile_job(&expr, scope, params)
+}
+
 /// Like [`to_sql`], with `{:name}` placeholders replaced by `values`.
 pub fn to_sql_with_params(
     input: &str,

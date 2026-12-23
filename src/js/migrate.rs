@@ -610,7 +610,15 @@ pub(super) fn call_in_tx(
             ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
                     let records = service::find_by_filter_in(
-                        tx, registry, &c, &filter, &sort, limit, offset, &params,
+                        service::FilterOf::Code,
+                        tx,
+                        registry,
+                        &c,
+                        &filter,
+                        &sort,
+                        limit,
+                        offset,
+                        &params,
                     )
                     .await?;
                     Ok(Value::Array(
@@ -626,7 +634,15 @@ pub(super) fn call_in_tx(
             ctx.run(handle, move |tx, _| {
                 Box::pin(async move {
                     Ok(json!(
-                        service::count_in(tx, registry, &c, &filter, &params).await?
+                        service::count_in(
+                            service::FilterOf::Code,
+                            tx,
+                            registry,
+                            &c,
+                            &filter,
+                            &params
+                        )
+                        .await?
                     ))
                 })
             })

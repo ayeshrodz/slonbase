@@ -277,7 +277,10 @@ async fn validate_step(core: &Arc<Core>, step: &Step, errors: &mut Errors) {
                     .and_then(Value::as_object)
                     .map(|p| p.keys().map(|k| (k.clone(), json!(""))).collect())
                     .unwrap_or_default();
-                if let Err(err) = core.count_records(name, text(c, "filter"), &filled).await {
+                if let Err(err) = core
+                    .count_records_for_job(name, text(c, "filter"), &filled)
+                    .await
+                {
                     errors.invalid("config.filter", err.message);
                 }
                 // and the sort, as the step will run it
@@ -903,7 +906,7 @@ async fn run_step(
                 .unwrap_or(100)
                 .clamp(1, MAX_ROWS);
             let records = core
-                .find_records_by_filter(name, text(c, "filter"), text(c, "sort"), limit, 0, &params)
+                .find_records_for_job(name, text(c, "filter"), text(c, "sort"), limit, 0, &params)
                 .await
                 .map_err(api_failure)?;
             let rows: Vec<Value> = records

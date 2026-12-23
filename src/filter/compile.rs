@@ -245,6 +245,22 @@ fn compile_as(
     Ok(compiler.finish(sql))
 }
 
+/// Compiles the filter of a stored job, which changes or deletes what it matches: a record
+/// without a date isn't before any, so that an upgrade doesn't make a job delete records it
+/// kept.
+pub(crate) fn compile_job(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        empty_dates_below: false,
+        ..Compiler::new(scope, params)
+    };
+    let sql = compiler.expr(expr)?;
+    Ok(compiler.finish(sql))
+}
+
 /// Compiles a check constraint's expression.
 pub(crate) fn compile_check(
     expr: &Expr,
@@ -509,6 +525,11 @@ struct Compiler<'a, 'p> {
     from_request: (bool, bool),
     /// Read dates as the text the API returns, empty for an empty one: for `~` and `!~`.
     dates_as_text: bool,
+    /// Whether an empty date is below every date, as in PocketBase. Not for a job's filter.
+    empty_dates_below: bool,
+    /// The items of lists of dates reached through a relation, which have a `there` column:
+    /// false for the placeholder of a list without related records.
+    date_items: Vec<(String, String)>,
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
@@ -524,6 +545,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             plain_equality: false,
             from_request: (false, false),
             dates_as_text: false,
+            empty_dates_below: true,
+            date_items: Vec::new(),
             ignoring_case: Vec::new(),
             loose_text: false,
         }
@@ -1132,10 +1155,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.aliases += 1;
                 let alias = format!("__e{}", self.aliases);
                 // no related records behave like a single NULL value
-                let from = format!(
-                    "(SELECT v FROM ({rows}) AS __x UNION ALL SELECT NULL WHERE NOT EXISTS ({rows})) AS {alias}(v)"
-                );
                 let sql = format!("{alias}.v");
+                let from = if *ty == Ty::Date {
+                    self.date_items
+                        .push((sql.clone(), format!("{alias}.there")));
+                    format!(
+                        "(SELECT v, TRUE FROM ({rows}) AS __x UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS ({rows})) AS {alias}(v, there)"
+                    )
+                } else {
+                    format!(
+                        "(SELECT v FROM ({rows}) AS __x UNION ALL SELECT NULL WHERE NOT EXISTS ({rows})) AS {alias}(v)"
+                    )
+                };
                 // each item compares as the case-insensitive field it reads
                 if self
                     .ignoring_case
@@ -1306,6 +1337,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             _ => None,
         };
+        let empty_date = self.empty_date_below(&left, op, &right);
         let (mut l, mut r, ty) = self.unify(left, right)?;
         if let Some((x, y)) = may_be_null
             && l != NO_NUMBER
@@ -1346,7 +1378,69 @@ impl<'a, 'p> Compiler<'a, 'p> {
         } else {
             ""
         };
-        Ok(format!("({l}{collate} {sql_op} {r})"))
+        let compared = format!("({l}{collate} {sql_op} {r})");
+        Ok(match empty_date {
+            Some(empty) => format!("({empty} OR {compared})"),
+            None => compared,
+        })
+    }
+
+    /// The condition under which an ordering comparison with a date holds because one side is
+    /// empty: an empty date is below every date, as PocketBase's `""` is. `None` where it
+    /// can't be, and in check constraints, which an empty date doesn't break anyway.
+    fn empty_date_below(&mut self, left: &Val, op: Op, right: &Val) -> Option<String> {
+        let date = |v: &Val| matches!(v, Val::Scalar { ty: Ty::Date, .. } | Val::Lit(Lit::Date(_)));
+        if !self.empty_dates_below
+            || matches!(self.reading, Reading::Check | Reading::Previous)
+            || !(date(left) || date(right))
+        {
+            return None;
+        }
+        let (of_left, of_right) = self.from_request;
+        let (lesser, greater, lesser_of_request, greater_of_request, or_equal) = match op {
+            Op::Lt => (left, right, of_left, of_right, false),
+            Op::Lte => (left, right, of_left, of_right, true),
+            Op::Gt => (right, left, of_right, of_left, false),
+            Op::Gte => (right, left, of_right, of_left, true),
+            Op::Eq | Op::Neq | Op::Like | Op::NotLike => return None,
+        };
+        // (an empty value of the request is no limit)
+        if lesser_of_request {
+            return None;
+        }
+        let empty = self.is_empty(lesser);
+        if empty == "FALSE" {
+            return None;
+        }
+        let mut parts = vec![empty];
+        if !or_equal || greater_of_request {
+            let empty = self.is_empty(greater);
+            if empty != "FALSE" {
+                parts.push(format!("NOT {empty}"));
+            }
+        }
+        // a related record that isn't there has no date, not an empty one
+        parts.extend([lesser, greater].into_iter().filter_map(|v| self.there(v)));
+        Some(format!("({})", parts.join(" AND ")))
+    }
+
+    /// Whether the record `value` is read from exists, for one that may not.
+    fn there(&self, value: &Val) -> Option<String> {
+        let Val::Scalar { sql, .. } = value else {
+            return None;
+        };
+        // a relation path
+        if sql.starts_with("(SELECT ") {
+            return Some(format!("EXISTS (SELECT 1 FROM {sql} AS __r)"));
+        }
+        if let Some((_, there)) = self.date_items.iter().find(|(item, _)| item == sql) {
+            return Some(there.clone());
+        }
+        // a `@collection` lookup
+        self.lookups
+            .iter()
+            .find(|l| sql.starts_with(&format!("{}.", l.1)))
+            .map(|l| format!("{}.\"id\" IS NOT NULL", l.1))
     }
 
     /// `~` and `!~`. Neither matches a NULL: a related record or JSON key that isn't there.

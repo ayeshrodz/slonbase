@@ -474,7 +474,10 @@ function ruleRows() {
     r.num > ""|- ; r.num < ""|abc ; j.k = ""|c ; j.k != ""|abe ; j.k !~ "a"|bc ; j !~ "a"|bc
     r.name = t|abce ; r.name != t|- ; d = r.dt|abce ; d = t|ce ; d != t|ab ; j.k = t|abc ; j.k != t|e
     sm ~ "a"|ab ; sm !~ "a"|ce ; sm ?~ "a"|ab ; sm ?!~ "a"|ce ; sm = "[]"|ce ; sm != "[]"|ab ; sm:length = 2|b
-    sm:each ~ "a"|a ; rm.name ~ "a"|a ; r.tags ~ "b"|b ; r.tags !~ "b"|ac`;
+    sm:each ~ "a"|a ; rm.name ~ "a"|a ; r.tags ~ "b"|b ; r.tags !~ "b"|ac
+    d < "2025-01-01 00:00:00.000Z"|ace ; d <= ""|ce ; d >= ""|abce ; d < ""|- ; d > ""|ab ; d <= @now|abce
+    r.dt < "2025-01-01 00:00:00.000Z"|ac ; r.dt <= ""|c ; rm.dt ?< "2025-01-01 00:00:00.000Z"|abc
+    rm.dt < "2025-01-01 00:00:00.000Z"|ac`;
   for (const row of table.trim().split(/\n|;/)) {
     const [filter, records] = row.trim().split("|");
     rows.push([filter, records]);
@@ -482,13 +485,12 @@ function ruleRows() {
   return rows;
 }
 
-// [filter, PocketBase's records, slonbase's]: differences that are meant (or, for the ordering
-// of empty dates, known), see docs/migrating-from-pocketbase.md
+// [filter, PocketBase's records, slonbase's]: differences that are meant, see
+// docs/migrating-from-pocketbase.md
 const RULE_DIFFERENCES = [
   ['sm = "a"', "-", "a"], ['sm ?= "a"', "-", "ab"], ['sm != "a"', "abce", "ce"], ['sm ?!= "a"', "abce", "bce"],
   ['sm = ""', "-", "ce"], ['sm != ""', "abce", "ab"],
   ['b = ""', "-", "bce"], ['b != ""', "abce", "a"],
-  ['d < "2025-01-01 00:00:00.000Z"', "ace", "a"], ['d <= ""', "ce", "-"], ['d >= ""', "abce", "ab"],
   ["j.k = null", "e", "ce"], ["j.k != null", "abc", "ab"],
 ];
 
