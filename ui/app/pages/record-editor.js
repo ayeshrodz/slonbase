@@ -97,6 +97,9 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   // one save at a time, whatever starts it (a button, Enter or the shortcut); after one that
   // closes the editor, none
   const busy = useRef(false);
+  // whether this editor is still the open one: the end of a request doesn't close another
+  const shown = useRef(true);
+  useEffect(() => () => (shown.current = false), []);
   const [loadError, setLoadError] = useState(null);
 
   useEffect(() => {
@@ -123,6 +126,8 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
       return;
     }
     busy.current = true;
+    // (the form is locked while it saves, so that nothing typed is replaced by what comes back)
+    const focused = document.activeElement;
     setSaving(true);
     setErrors({});
     try {
@@ -155,7 +160,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
       setFiles({});
       setPassword("");
       setPasswordConfirm("");
-      onSaved(saved, keepOpen);
+      onSaved(saved, keepOpen, shown.current);
       if (keepOpen && !isNew) {
         setRecord({ ...saved, expand: record.expand });
         setOriginal({ ...saved, expand: record.expand });
@@ -168,6 +173,8 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
       toast.error(err);
     } finally {
       setSaving(false);
+      // back to where the person was, once the form is unlocked
+      if (focused && focused.closest(".record-fields")) setTimeout(() => focused.isConnected && focused.focus());
     }
   };
 
@@ -177,7 +184,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     try {
       await api.delete(`/api/collections/${enc(c.name)}/records/${enc(recordId)}`);
       toast("Record deleted.");
-      onDeleted();
+      onDeleted(shown.current);
     } catch (err) {
       toast.error(err);
     }
@@ -274,7 +281,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
         ? html`<div class="sheet-body"><${Callout} kind="danger">${loadError.message}</${Callout}></div>`
         : !record
         ? html`<div class="sheet-body stack">${[0, 1, 2, 3].map(() => html`<${Skeleton} height=${58} />`)}</div>`
-        : html`<div class="record-layout">
+        : html`<div class="record-layout" inert=${saving}>
             <form class="record-fields stack loose" onSubmit=${(e) => {
               e.preventDefault();
               save();
