@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use common::*;
@@ -60,25 +60,10 @@ async fn a_job_that_panics_fails_its_run_and_leaves_the_worker_running() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    // the queue runs jobs on two workers: one is held busy for the whole test, so that the job
-    // after the panic can only run on the worker that had the panic
-    let holding = Arc::new(AtomicBool::new(false));
-    let release = Arc::new(Notify::new());
+    // the queue runs jobs on two workers, of which jobs of the code may take one: the other is
+    // held for the whole test by a cleanup job waiting for a lock, so that the job after the
+    // panic can only run on the worker that had the panic
     let mut extensions = slonbase::Extensions::default();
-    {
-        let (holding, release) = (holding.clone(), release.clone());
-        extensions
-            .hooks
-            .cron("holds", "15 4 1 1 *", move |_| {
-                let (holding, release) = (holding.clone(), release.clone());
-                async move {
-                    holding.store(true, Ordering::SeqCst);
-                    release.notified().await;
-                    Ok(())
-                }
-            })
-            .unwrap();
-    }
     extensions
         .hooks
         .cron("explodes", "15 4 1 1 *", |_| async {
@@ -93,10 +78,27 @@ async fn a_job_that_panics_fails_its_run_and_leaves_the_worker_running() {
         .unwrap();
     let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
 
-    let (status, res) = admin(&app, &token, "POST", "/api/crons/holds", None).await;
+    let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(events)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let job = json!({ "name": "Holds", "type": "cleanup", "expression": "0 0 29 2 *",
+        "config": { "collection": "events", "filter": "title = 'old'" } });
+    let (status, job) = admin(&app, &token, "POST", "/api/crons", Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let holds = job["id"].as_str().unwrap().to_string();
+    let blocker = tdb.pool().get().await.unwrap();
+    blocker
+        .batch_execute("BEGIN; LOCK TABLE slonbase.events IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let uri = format!("/api/crons/{holds}");
+    let (status, res) = admin(&app, &token, "POST", &uri, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     assert!(
-        eventually(async || holding.load(Ordering::SeqCst)).await,
+        eventually(async || queued(&tdb, &holds)
+            .await
+            .is_some_and(|(state, _)| state == "running"))
+        .await,
         "one worker is held"
     );
 
@@ -143,7 +145,7 @@ async fn a_job_that_panics_fails_its_run_and_leaves_the_worker_running() {
         "the panicking job is not claimed again"
     );
 
-    release.notify_one();
+    blocker.batch_execute("ROLLBACK").await.unwrap();
     tdb.drop_db().await;
 }
 
