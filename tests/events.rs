@@ -624,3 +624,45 @@ async fn a_webhook_is_signed_with_a_secret_made_here() {
     assert_eq!(notify.previous_secret, notice);
     assert!(!notify.previous_until.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changes_too_large_to_hold_at_once_dont_stop_the_automations() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    collection(&app, &token, "orders", json!([{ "name": "title", "type": "text" }])).await;
+    collection(&app, &token, "audit", json!([{ "name": "note", "type": "text" }])).await;
+    let mut job = noting("small ones", "orders", &["create"], "audit", "seen");
+    job["trigger"]["condition"] = "trigger.record.title == 'small'".into();
+    ok(&app, &token, "POST", "/api/crons", job).await;
+    settle().await;
+    let orders = app.core().unwrap().collection("orders").unwrap().id.clone();
+    // more in one transaction than a single JSON value can hold
+    tdb.pool()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO _slonbase.events (collection_id, action, record)
+             SELECT $1, 'create', jsonb_build_object('id', 'large' || g, 'title', repeat('x', 1000000))
+             FROM generate_series(1, 270) g",
+            &[&orders],
+        )
+        .await
+        .unwrap();
+    let small = json!({ "title": "small" });
+    ok(&app, &token, "POST", "/api/collections/orders/records", small).await;
+    let mut seen = Vec::new();
+    for _ in 0..600 {
+        seen = notes(&app, &token, "audit").await;
+        if !seen.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(seen, ["seen"]);
+
+    drop(app);
+    tdb.drop_db().await;
+}
