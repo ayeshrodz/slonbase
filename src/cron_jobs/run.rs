@@ -41,6 +41,54 @@ pub(super) async fn send_mail(core: &Arc<Core>, config: &Value) -> Result<Value,
     Ok(json!({ "sent": sent }))
 }
 
+/// One attempt of a mail job in a recorded run: every address is tried, and those reached or
+/// refused for good are kept with the run, so an attempt that follows writes only to the rest.
+async fn send_mail_recorded(
+    core: &Arc<Core>,
+    config: &Value,
+    record: &crate::jobs::Run,
+    kept: &Value,
+) -> Result<Value, Failure> {
+    let list = |key: &str| -> Vec<String> {
+        serde_json::from_value(kept[key].clone()).unwrap_or_default()
+    };
+    let (mut reached, mut refused) = (list("reached"), list("refused"));
+    let to = mail::recipients(config.get("to"));
+    let subject = text(config, "subject").trim();
+    let mut failed = None;
+    let mut refusal = None;
+    for address in &to {
+        if reached.contains(address) || refused.contains(address) {
+            continue;
+        }
+        match mail::send_text_to(core, address, subject, text(config, "body")).await {
+            Ok(()) => reached.push(address.clone()),
+            Err(fail) if !fail.retry => {
+                refused.push(address.clone());
+                refusal = Some(fail);
+            }
+            Err(fail) => {
+                failed = Some(fail);
+                continue;
+            }
+        }
+        record
+            .keep_patch(&json!({ "reached": reached, "refused": refused }))
+            .await
+            .map_err(|e| Failure::transient(format!("{e:#}")))?;
+    }
+    if let Some(fail) = failed {
+        return Err(fail);
+    }
+    if !refused.is_empty() {
+        // (refused on an earlier attempt: that attempt's note said why)
+        return Err(refusal.unwrap_or_else(|| {
+            Failure::permanent(format!("Refused: {}.", refused.join(", ")))
+        }));
+    }
+    Ok(json!({ "sent": reached.len() }))
+}
+
 pub(super) async fn run_sql(core: &Arc<Core>, config: &Value) -> Result<Value, Failure> {
     // (a scheduled job: an owner set it up, the server runs it)
     let outcome = services::sql::run(core, Access::System, text(config, "statement"), 100).await?;
@@ -217,6 +265,9 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
         };
         match def.kind == crate::automations::KIND {
             true => crate::automations::run(&core, &def, &record, &started_by).await,
+            false if def.kind == "mail" => {
+                send_mail_recorded(&core, &def.config, &record, &kept).await
+            }
             false => attempt(&core, &def).await,
         }
     };

@@ -88,7 +88,17 @@ pub async fn send_text_to(
         html: text_to_html(text),
     })
     .await
-    .map_err(|e| Failure::transient(format!("Sending to {to} failed: {e}")))
+    .map_err(|e| {
+        let message = format!("Sending to {to} failed: {e}");
+        // (an SMTP 5xx answer: the server won't take it however often it is sent)
+        match e
+            .downcast_ref::<lettre::transport::smtp::Error>()
+            .is_some_and(lettre::transport::smtp::Error::is_permanent)
+        {
+            true => Failure::permanent(message),
+            false => Failure::transient(message),
+        }
+    })
 }
 
 /// Sends a plain-text email to each address in turn, stopping at the first that fails. Returns

@@ -207,7 +207,8 @@ and noting it: then that one email can be sent again). Retries survive a restart
 a retry waits is not continued: that run is recorded as failed.
 
 A failure that trying again can't fix (a missing template, an address that isn't one, a record
-that isn't there) is not retried.
+that isn't there, an address the mail server refuses for good) is not retried. A plain mail job
+tries every address, and a retry writes only to those it hasn't reached.
 
 You can be told when an automation starts failing and when it works again, by email or by a
 webhook.

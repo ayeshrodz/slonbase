@@ -217,6 +217,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Scheduled jobs run without the listening connection (#525).** With a `listen_url` that
   couldn't be reached, an instance ran no scheduled backups, cron jobs or cleanups, and Health
   showed nothing. They now run regardless, and Health shows a sync error meanwhile.
+- **A retried mail job writes to each address once (#495).** A mail job stopped at the first
+  failure and was retried from the start, so the addresses before it got the message again. Each
+  address is now tried, those reached are remembered, and an address the server refuses for good
+  (an SMTP 5xx answer) is not retried, for mail jobs and for the email steps of automations.
 
 ## [2.8.1] - 2026-12-21
 
