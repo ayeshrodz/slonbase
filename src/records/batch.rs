@@ -622,8 +622,9 @@ async fn plan_request(
         // (the request's own uploads: run_request leaves the others as they are)
         crate::records::access::drop_hidden_input(c, &mut body, &mut request.uploads);
     }
-    if from_form {
-        form_values(c, &mut body);
+    // (an upsert's was decoded with its request)
+    if request.context == RequestContext::Batch {
+        super::files::decode_json_strings(c, &mut body, from_form);
     }
     let mut info = super::api::request_info(
         &request.method,
@@ -680,9 +681,9 @@ async fn run_request(
     if !auth.is_superuser() {
         crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
     }
-    if from_form {
-        // multipart batches carry JSON field values as text
-        form_values(&c, &mut body);
+    // (an upsert's was decoded with its request)
+    if context == RequestContext::Batch {
+        super::files::decode_json_strings(&c, &mut body, from_form);
     }
     // (asked before an id is generated; an upsert may still turn out to update that record)
     let chosen_id = chosen_id.unwrap_or_else(|| super::api::refuse_chosen_id(&c, &body));
@@ -893,19 +894,6 @@ async fn response_json(response: axum::response::Response) -> Value {
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
     };
     json!({ "status": status, "body": body })
-}
-
-/// Parses JSON fields sent as text (multipart batches), like single requests do.
-fn form_values(c: &Collection, body: &mut Map<String, Value>) {
-    for field in &c.fields {
-        if let crate::collections::model::FieldKind::Json(_) = field.kind {
-            if let Some(Value::String(s)) = body.get(&field.name) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                    body.insert(field.name.clone(), parsed);
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

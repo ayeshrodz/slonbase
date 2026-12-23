@@ -151,6 +151,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   instance deletes it: the later of the two answers 409 (#489).
 - Saving a table collection no longer runs the query of every materialized view again (and makes
   its readers wait) unless a table is deleted or renamed, or its fields change (#482).
+- A JSON field sent as a string of JSON in a JSON body (`"{\"a\":1}"`, `"[1]"`, `"1"`,
+  `"true"`, `"null"`, a quoted string) is decoded, as in forms and in PocketBase. Upgrading: a
+  client that sends such a string to store the text itself now stores the decoded value; values
+  stored before stay as they are (#478).
 
 ## [2.8.1] - 2026-12-21
 
