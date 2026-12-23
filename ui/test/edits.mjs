@@ -704,6 +704,8 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     };
     // as exported: nothing changes, with or without ids
     await plan([planned, voters]);
+    // (the dashboard may still be loading its collections: until then each reads as new)
+    await row("voters").filter({ hasText: "no change" }).waitFor().catch(() => {});
     expect((await row("planned").innerText()).includes("no change"), `import plan: an export reads as a change: ${await row("planned").innerText()}`);
     expect((await row("voters").innerText()).includes("no change"), `import plan: an auth export reads as a change: ${await row("voters").innerText()}`);
     for (const rule of ["listRule", "viewRule", "createRule", "updateRule", "deleteRule", "authRule", "manageRule"]) {

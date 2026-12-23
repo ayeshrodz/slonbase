@@ -18,6 +18,7 @@ use serde_json::json;
 use tower_http::trace::TraceLayer;
 
 use crate::app::{App, Mode};
+use crate::error::ApiError;
 use crate::setup;
 
 const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(3);
@@ -57,7 +58,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/p/{project}/{*rest}", any(crate::projects::dispatch))
         .with_state(app.clone())
         .merge(main)
-        .fallback(|| async { StatusCode::NOT_FOUND })
         // a project's own host names take precedence over every route
         .layer(axum::middleware::from_fn_with_state(
             app,
@@ -258,7 +258,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/realtime",
-            get(realtime::connect).post(realtime::subscribe),
+            get(realtime::connect).post(realtime::subscribe_from),
         )
         .route(
             "/api/collections/{collection}/auth-with-password",
@@ -402,6 +402,8 @@ fn app_router(app: Arc<App>) -> Router {
         .route("/api/logs/{id}", get(logs::view))
         .merge(project_api(&app))
         .merge(app.extra_routes())
+        // an unknown URL goes through the layers below like any other request
+        .fallback(|| async { ApiError::not_found() })
         // global middleware from extensions (`routerUse`), after the guard's checks
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -665,7 +667,9 @@ impl HealthProbe {
             .map(|(_, health)| health)
     }
 
-    pub(crate) async fn check(&self, pool: &deadpool_postgres::Pool) -> Health {
+    /// The connection is taken as a request takes one ([`crate::core::Core::db`], the reserve
+    /// included), so the check fails when requests would.
+    pub(crate) async fn check(&self, pool: &crate::connections::Connections) -> Health {
         if let Some(health) = self.fresh() {
             return health;
         }
@@ -744,7 +748,7 @@ async fn health(
                     data.insert("dev".into(), true.into());
                 }
             }
-            match core.health.check(&core.pool).await {
+            match core.health.check(core.db()).await {
                 Health::Up => Json(json!({
                     "code": 200,
                     "message": "API is healthy.",
@@ -888,6 +892,7 @@ mod tests {
             &Default::default(),
         )
         .unwrap();
+        let pool = crate::connections::Connections::new(pool);
         let probe = HealthProbe::default();
         assert_eq!(probe.check(&pool).await, Health::Down);
         let stamped = probe.last.lock().unwrap().unwrap().0;

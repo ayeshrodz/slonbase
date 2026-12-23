@@ -21,7 +21,7 @@ use super::store::{self, ALIAS, record_json, visible_fields};
 use super::unit::RecordWrite;
 use super::values::{self, Values};
 use crate::app::App;
-use crate::auth::{AuthRecord, TokenType, verify_record_token};
+use crate::auth::{AuthRecord, TokenType, try_verify_record_token};
 use crate::collections::indexes::Index;
 use crate::collections::model::{
     Collection, EmailTemplate, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED,
@@ -957,8 +957,8 @@ pub async fn confirm_verification(
     let invalid = || invalid_token(body_str(&body, "token"));
 
     let (record, claims) =
-        verify_record_token(&core, body_str(&body, "token"), TokenType::Verification)
-            .await
+        try_verify_record_token(&core, body_str(&body, "token"), TokenType::Verification)
+            .await?
             .filter(|(r, _)| r.collection.id == c.id)
             .ok_or_else(invalid)?;
     let claimed = claims
@@ -1076,8 +1076,8 @@ pub async fn confirm_password_reset(
         errors.invalid("passwordConfirm", "Values don't match.");
     }
     let token_result =
-        verify_record_token(&core, body_str(&body, "token"), TokenType::PasswordReset)
-            .await
+        try_verify_record_token(&core, body_str(&body, "token"), TokenType::PasswordReset)
+            .await?
             .filter(|(r, _)| r.collection.id == c.id)
             .filter(|(r, claims)| {
                 claims
@@ -1265,15 +1265,16 @@ pub async fn confirm_email_change(
     let c = auth_collection(&core, &collection)?;
     let mut errors = Errors::new();
 
-    let token_result = verify_record_token(&core, body_str(&body, "token"), TokenType::EmailChange)
-        .await
-        .filter(|(r, _)| r.collection.id == c.id)
-        .filter(|(r, claims)| {
-            claims
-                .get("email")
-                .and_then(Value::as_str)
-                .is_some_and(|e| e.eq_ignore_ascii_case(r.email()))
-        });
+    let token_result =
+        try_verify_record_token(&core, body_str(&body, "token"), TokenType::EmailChange)
+            .await?
+            .filter(|(r, _)| r.collection.id == c.id)
+            .filter(|(r, claims)| {
+                claims
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .is_some_and(|e| e.eq_ignore_ascii_case(r.email()))
+            });
     let Some((record, claims)) = token_result else {
         errors.add(
             "token",

@@ -41,6 +41,53 @@ pub(super) async fn send_mail(core: &Arc<Core>, config: &Value) -> Result<Value,
     Ok(json!({ "sent": sent }))
 }
 
+/// One attempt of a mail job in a recorded run: every address is tried, and those reached or
+/// refused for good are kept with the run, so an attempt that follows writes only to the rest.
+async fn send_mail_recorded(
+    core: &Arc<Core>,
+    config: &Value,
+    record: &crate::jobs::Run,
+    kept: &Value,
+) -> Result<Value, Failure> {
+    let list = |key: &str| -> Vec<String> {
+        serde_json::from_value(kept[key].clone()).unwrap_or_default()
+    };
+    let (mut reached, mut refused) = (list("reached"), list("refused"));
+    let to = mail::recipients(config.get("to"));
+    let subject = text(config, "subject").trim();
+    let mut failed = None;
+    let mut refusal = None;
+    for address in &to {
+        if reached.contains(address) || refused.contains(address) {
+            continue;
+        }
+        match mail::send_text_to(core, address, subject, text(config, "body")).await {
+            Ok(()) => reached.push(address.clone()),
+            Err(fail) if !fail.retry => {
+                refused.push(address.clone());
+                refusal = Some(fail);
+            }
+            Err(fail) => {
+                failed = Some(fail);
+                continue;
+            }
+        }
+        record
+            .keep_patch(&json!({ "reached": reached, "refused": refused }))
+            .await
+            .map_err(|e| Failure::transient(format!("{e:#}")))?;
+    }
+    if let Some(fail) = failed {
+        return Err(fail);
+    }
+    if !refused.is_empty() {
+        // (refused on an earlier attempt: that attempt's note said why)
+        return Err(refusal
+            .unwrap_or_else(|| Failure::permanent(format!("Refused: {}.", refused.join(", ")))));
+    }
+    Ok(json!({ "sent": reached.len() }))
+}
+
 pub(super) async fn run_sql(core: &Arc<Core>, config: &Value) -> Result<Value, Failure> {
     // (a scheduled job: an owner set it up, the server runs it)
     let outcome = services::sql::run(core, Access::System, text(config, "statement"), 100).await?;
@@ -121,6 +168,11 @@ pub(crate) async fn cleanup(core: &Arc<Core>, config: &Value) -> Result<Value, S
 /// after the other helps nobody.
 pub(super) const STALE_AFTER_MINUTES: i64 = 10;
 
+/// What the history says of a run that was not made.
+pub(crate) const STALE: &str =
+    "Not run: it waited more than 10 minutes, while the workers were busy or no instance was up.";
+pub(crate) const STILL_RUNNING: &str = "Not run: the previous run of this job was still going.";
+
 pub(crate) fn stale(scheduled_for: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
     chrono::NaiveDateTime::parse_from_str(scheduled_for, "%Y-%m-%dT%H:%M")
         .is_ok_and(|at| (now.naive_utc() - at).num_minutes() >= STALE_AFTER_MINUTES)
@@ -171,6 +223,8 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
             let scheduled_for = job.payload["minute"].as_str().unwrap_or_default();
             if !manual && !by_record && stale(scheduled_for, chrono::Utc::now()) {
                 tracing::warn!(job = %def.id, scheduled_for, "a cron job's run waited too long: dropped");
+                crate::jobs::skipped(&core, crate::jobs::CRON, &def.id, trigger, job.id, STALE)
+                    .await;
                 return Ok(());
             }
             // (a run whose instance stopped doesn't count as going)
@@ -190,6 +244,15 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
                 Some(record) => record,
                 None => {
                     tracing::warn!(job = %def.id, "a cron job is still running, or this run was already recorded: not started");
+                    crate::jobs::skipped(
+                        &core,
+                        crate::jobs::CRON,
+                        &def.id,
+                        trigger,
+                        job.id,
+                        STILL_RUNNING,
+                    )
+                    .await;
                     return Ok(());
                 }
             }
@@ -217,6 +280,9 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
         };
         match def.kind == crate::automations::KIND {
             true => crate::automations::run(&core, &def, &record, &started_by).await,
+            false if def.kind == "mail" => {
+                send_mail_recorded(&core, &def.config, &record, &kept).await
+            }
             false => attempt(&core, &def).await,
         }
     };

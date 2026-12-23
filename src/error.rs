@@ -150,17 +150,34 @@ impl ApiError {
             tracing::warn!(error = %details, "concurrent change");
             return Self::concurrent_change(details);
         }
-        // no connection came free in time, reported by a caller that kept the pool error
-        if err.chain().any(|e| {
-            matches!(
-                e.downcast_ref::<deadpool_postgres::PoolError>(),
-                Some(deadpool_postgres::PoolError::Timeout(
-                    deadpool_postgres::TimeoutType::Wait
-                ))
-            )
-        }) {
+        // no connection came free in time: the server is busy, not broken
+        let busy = err.chain().any(|e| {
+            e.downcast_ref::<crate::db::NoConnection>()
+                .is_some_and(|c| c.busy)
+                || matches!(
+                    e.downcast_ref::<deadpool_postgres::PoolError>(),
+                    Some(deadpool_postgres::PoolError::Timeout(
+                        deadpool_postgres::TimeoutType::Wait
+                    ))
+                )
+        });
+        if busy {
             tracing::warn!(error = %details, "no database connection came free");
             let mut error = Self::unavailable("The database is busy; try again.");
+            error.details = Some(Box::new(details));
+            error.retryable = true;
+            return error;
+        }
+        // the database can't be reached, or the connection to it was lost
+        let unreachable = err.chain().any(|e| {
+            e.is::<crate::db::NoConnection>()
+                || e.is::<deadpool_postgres::PoolError>()
+                || e.downcast_ref::<tokio_postgres::Error>()
+                    .is_some_and(crate::db::connection_failed)
+        });
+        if unreachable {
+            tracing::error!(error = %details, "the database is unavailable");
+            let mut error = Self::unavailable("The database is unavailable; try again.");
             error.details = Some(Box::new(details));
             error.retryable = true;
             return error;
@@ -196,19 +213,6 @@ impl From<tokio_postgres::Error> for ApiError {
 
 impl From<deadpool_postgres::PoolError> for ApiError {
     fn from(err: deadpool_postgres::PoolError) -> Self {
-        // no connection came free in time: the server is busy, not broken (a connection that
-        // couldn't be made or checked is another matter, and stays an internal error)
-        if matches!(
-            err,
-            deadpool_postgres::PoolError::Timeout(deadpool_postgres::TimeoutType::Wait)
-        ) {
-            let details = format!("{:#}", crate::db::describe_pool_error(err));
-            tracing::warn!(error = %details, "no database connection came free");
-            let mut error = Self::unavailable("The database is busy; try again.");
-            error.details = Some(Box::new(details));
-            error.retryable = true;
-            return error;
-        }
         Self::internal(crate::db::describe_pool_error(err))
     }
 }

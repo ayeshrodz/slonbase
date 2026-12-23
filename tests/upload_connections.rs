@@ -30,6 +30,8 @@ struct FakeS3 {
     gate: Arc<std::sync::Mutex<Option<Arc<Semaphore>>>>,
     /// Uploads fail when set.
     failing: Arc<std::sync::atomic::AtomicBool>,
+    /// Deletions fail when set.
+    refusing_deletes: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FakeS3 {
@@ -128,6 +130,9 @@ async fn serve(State(s3): State<FakeS3>, request: Request) -> Response {
             Some(data) => (StatusCode::OK, data).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
         },
+        Method::DELETE if s3.refusing_deletes.load(Ordering::SeqCst) => {
+            StatusCode::FORBIDDEN.into_response()
+        }
         Method::DELETE => {
             s3.objects.lock().unwrap().remove(&key);
             StatusCode::NO_CONTENT.into_response()
@@ -779,5 +784,119 @@ async fn a_batch_create_with_a_generated_id_stores_its_file_once() {
         1,
         "the file was stored again inside the transaction"
     );
+    s.tdb.drop_db().await;
+}
+
+/// A file that couldn't be stored before the write isn't transferred again while the write holds
+/// its connection: the write fails as it is.
+#[tokio::test]
+async fn a_failed_upload_is_not_repeated_inside_the_write() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    s.s3.failing.store(true, Ordering::SeqCst);
+    let fields = vec![("title", "t".to_string())];
+    let file = vec![("file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s
+        .send("POST", DOCS.into(), &s.token, fields, file)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    // the one transfer and its retry
+    assert_eq!(s.s3.puts(), 2);
+    s.tdb.drop_db().await;
+}
+
+/// A thumbnail that is being made while its file is deleted or replaced doesn't stay.
+#[tokio::test]
+async fn a_thumbnail_of_a_removed_file_is_not_kept() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    // a small PNG
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    for replace in [false, true] {
+        let fields = vec![("title", "t".to_string())];
+        let file = vec![("file", "a.png", PNG.to_vec())];
+        let (status, record) = s
+            .send("POST", DOCS.into(), &s.token, fields, file)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{record}");
+        let (id, name) = (
+            record["id"].as_str().unwrap().to_string(),
+            record["file"].as_str().unwrap().to_string(),
+        );
+        let gate = s.s3.hold();
+        let puts = s.s3.puts();
+        let request = tokio::spawn({
+            let app = s.app.clone();
+            let url = format!("/api/files/docs/{id}/{name}?thumb=100x100");
+            async move { raw_request(&app, "GET", &url, &[], vec![]).await.0 }
+        });
+        assert!(
+            s.s3.arrived(puts + 1).await,
+            "the thumbnail is being stored"
+        );
+        let record = format!("{DOCS}/{id}");
+        let (status, body) = if replace {
+            s.json("PATCH", &record, &s.token, json!({ "file": null }))
+                .await
+        } else {
+            s.json("DELETE", &record, &s.token, Value::Null).await
+        };
+        assert!(status.is_success(), "{body}");
+        gate.add_permits(1);
+        request.await.unwrap();
+        *s.s3.gate.lock().unwrap() = None;
+        assert!(s.s3.keys().is_empty(), "left behind: {:?}", s.s3.keys());
+    }
+    s.tdb.drop_db().await;
+}
+
+/// Files of a failed write that can't be removed then are removed by a later cleanup.
+#[tokio::test]
+async fn files_of_a_failed_write_are_removed_once_the_storage_allows_it() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    let index = json!({ "indexes": ["CREATE UNIQUE INDEX one_title ON docs (title)"] });
+    let (status, body) = s
+        .json("PATCH", "/api/collections/docs", &s.token, index)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let create = || {
+        let fields = vec![("title", "t".to_string())];
+        let file = vec![("file", "a.txt", b"some text".to_vec())];
+        s.send("POST", DOCS.into(), &s.token, fields, file)
+    };
+    let (status, body) = create().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kept = s.s3.keys();
+    s.s3.refusing_deletes.store(true, Ordering::SeqCst);
+    let (status, body) = create().await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(s.s3.keys().len(), 2, "the delete was refused");
+    s.s3.refusing_deletes.store(false, Ordering::SeqCst);
+
+    let core = s.app.core().unwrap();
+    slonbase::records::files::remove_pending(&core).await;
+    // (a recorded removal is left to its write for a minute)
+    let client = core.db().get().await.unwrap();
+    client
+        .execute(
+            "UPDATE _slonbase.file_removals SET created = now() - interval '2 minutes'",
+            &[],
+        )
+        .await
+        .unwrap();
+    slonbase::records::files::remove_pending(&core).await;
+    assert_eq!(s.s3.keys(), kept);
     s.tdb.drop_db().await;
 }

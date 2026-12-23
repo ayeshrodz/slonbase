@@ -1687,3 +1687,113 @@ async fn copying_a_sql_job_is_for_owners_and_answers_show_the_stored_job() {
     }
     tdb.drop_db().await;
 }
+
+/// An SMTP server that answers `refuse` to one recipient the first `times` times it is asked,
+/// and notes who each message it took was for.
+async fn smtp_server(
+    bad: &'static str,
+    refuse: &'static str,
+    times: usize,
+) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let messages = taken.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (messages, asked) = (messages.clone(), asked.clone());
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let _ = write.write_all(b"220 test\r\n").await;
+                let (mut to, mut data) = (String::new(), false);
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let reply = if data {
+                        if line != "." {
+                            continue;
+                        }
+                        data = false;
+                        messages.lock().unwrap().push(to.clone());
+                        "250 ok"
+                    } else if let Some(address) = line.strip_prefix("RCPT TO:<") {
+                        to = address.trim_end_matches('>').to_string();
+                        let again = std::sync::atomic::Ordering::SeqCst;
+                        match to == bad && asked.fetch_add(1, again) < times {
+                            true => refuse,
+                            false => "250 ok",
+                        }
+                    } else if line.starts_with("DATA") {
+                        data = true;
+                        "354 go on"
+                    } else if line.starts_with("QUIT") {
+                        "221 bye"
+                    } else {
+                        "250 ok"
+                    };
+                    let _ = write.write_all(format!("{reply}\r\n").as_bytes()).await;
+                }
+            });
+        }
+    });
+    (port, taken)
+}
+
+async fn mail_run(refuse: &'static str) -> Option<(Vec<String>, Value)> {
+    let tdb = TestDb::create().await?;
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (port, taken) = smtp_server("b@x.test", refuse, 1).await;
+    let smtp = json!({ "smtp": { "enabled": true, "host": "127.0.0.1", "port": port } });
+    let (status, res) = call(&app, &token, "PATCH", "/api/settings", Some(smtp)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let body = json!({
+        "name": "Three", "type": "mail", "expression": "0 0 29 2 *",
+        "config": { "to": "a@x.test, b@x.test, c@x.test", "subject": "Hello", "body": "Hi" },
+        "retries": 2, "retryDelaySeconds": 1,
+    });
+    let (status, job) = call(&app, &token, "POST", "/api/crons", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let id = job["id"].as_str().unwrap().to_string();
+    let (status, res) = call(&app, &token, "POST", &format!("/api/crons/{id}"), None).await;
+    assert!(status.is_success(), "{res}");
+    let query = format!("/api/jobs/runs?kind=cron&job={id}");
+    let mut run = Value::Null;
+    for _ in 0..200 {
+        let (_, res) = call(&app, &token, "GET", &query, None).await;
+        run = res["items"][0].clone();
+        if run["status"] == "ok" || run["status"] == "error" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let mut taken = taken.lock().unwrap().clone();
+    taken.sort();
+    drop(app);
+    tdb.drop_db().await;
+    Some((taken, run))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_mail_job_writes_to_each_address_once() {
+    let Some((taken, run)) = mail_run("450 try later").await else {
+        return;
+    };
+    assert_eq!(taken, ["a@x.test", "b@x.test", "c@x.test"], "{run}");
+    assert_eq!(run["status"], "ok", "{run}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_address_is_not_tried_again() {
+    // (refused once only: a second attempt would be taken)
+    let Some((taken, run)) = mail_run("550 no such user").await else {
+        return;
+    };
+    assert_eq!(taken, ["a@x.test", "c@x.test"], "{run}");
+    assert_eq!(run["status"], "error", "{run}");
+    assert!(
+        run["detail"].as_str().unwrap().contains("b@x.test"),
+        "{run}"
+    );
+}

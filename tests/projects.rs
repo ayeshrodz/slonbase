@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use common::*;
 use slonbase::app::App;
@@ -1974,4 +1974,49 @@ async fn a_project_change_nobody_announced_is_followed() {
 
     drop(app);
     tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_url_gets_the_json_error_like_any_other() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "blog", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    for uri in ["/nowhere", "/api/nowhere", "/p/blog/api/nowhere"] {
+        let origin = [("origin", "https://app.example.com")];
+        let (status, headers, body) = raw_request(&app, "GET", uri, &origin, Vec::new()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        let body: Value = serde_json::from_slice(&body)
+            .unwrap_or_else(|_| panic!("{uri}: the answer isn't JSON"));
+        assert_eq!(body["status"], 404, "{uri}: {body}");
+        // (CORS is the API's)
+        assert_eq!(
+            headers.contains_key("access-control-allow-origin"),
+            uri.contains("/api/"),
+            "{uri}"
+        );
+        assert!(headers.contains_key("x-content-type-options"), "{uri}");
+    }
+
+    delete_blog(&app, &admin).await;
+}
+
+async fn delete_blog(app: &std::sync::Arc<slonbase::app::App>, admin: &[(&str, &str)]) {
+    let uri = "/api/projects/blog?confirm=blog&backup=false";
+    let (status, res) = request(app, "DELETE", uri, admin, None).await;
+    assert!(status.is_success(), "{res}");
 }

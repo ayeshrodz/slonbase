@@ -21,7 +21,8 @@ use tokio::sync::watch;
 
 use crate::app::App;
 
-/// How many requests are running that would go on without their client.
+/// How much is running that a stop waits for: requests that go on without their client, and
+/// the hooks and emails that run after an answer.
 #[derive(Clone, Default)]
 pub(crate) struct Running(Arc<AtomicUsize>);
 

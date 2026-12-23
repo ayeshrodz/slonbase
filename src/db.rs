@@ -17,6 +17,9 @@ pub const MIN_SERVER_VERSION_NUM: i32 = 150_000;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const POOL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection may stay without a sign of life from the server (data unacknowledged,
+/// or idle between keepalive probes) before it is taken as lost, unless the URL says otherwise.
+const DEAD_AFTER: Duration = Duration::from_secs(10);
 
 fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> {
     let mut pg: tokio_postgres::Config = url
@@ -35,8 +38,42 @@ fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> 
     if pg.get_connect_timeout().is_none() {
         pg.connect_timeout(CONNECT_TIMEOUT);
     }
+    // a host that vanishes closes no connection: without these, a request on one waits for
+    // as long as the operating system retries (in code: the unit of these in a URL differs
+    // between versions of the driver)
+    if pg.get_tcp_user_timeout().is_none() {
+        pg.tcp_user_timeout(DEAD_AFTER);
+    }
+    if !sets_keepalives_idle(url) {
+        pg.keepalives_idle(DEAD_AFTER);
+    }
+    if pg.get_keepalives_interval().is_none() {
+        pg.keepalives_interval(DEAD_AFTER / 2);
+    }
     require_post_quantum(&mut pg, crate::tls::mode())?;
     Ok(pg)
+}
+
+/// Whether the URL sets `keepalives_idle` itself (what the driver parsed doesn't say: its
+/// default is a value too).
+fn sets_keepalives_idle(url: &str) -> bool {
+    let after_scheme = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"));
+    if let Some(rest) = after_scheme {
+        // (as the driver reads it: the user and password end at the first `@`)
+        let rest = rest.split_once('@').map_or(rest, |(_, after)| after);
+        return rest.split_once('?').is_some_and(|(_, query)| {
+            form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "keepalives_idle")
+        });
+    }
+    // `key=value` pairs: a setting put before them is replaced by one of theirs
+    let after = |first: u8| {
+        format!("keepalives_idle={first} {url}")
+            .parse::<tokio_postgres::Config>()
+            .map(|pg| pg.get_keepalives_idle())
+    };
+    matches!((after(1), after(2)), (Ok(one), Ok(two)) if one == two)
 }
 
 /// Whether every connection of `pg` stays on this machine: a Unix socket or a loopback
@@ -165,6 +202,9 @@ pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
     Pool::builder(manager(url, cfg)?)
         .max_size(cfg.max_connections)
         .runtime(Runtime::Tokio1)
+        // the connection returned last goes out first, so those a burst opened stay idle
+        // and can be closed
+        .queue_mode(deadpool::managed::QueueMode::Lifo)
         .create_timeout(Some(CONNECT_TIMEOUT))
         .wait_timeout(Some(POOL_TIMEOUT))
         .recycle_timeout(Some(POOL_TIMEOUT))
@@ -597,13 +637,46 @@ pub async fn check_server(pool: &Pool) -> Result<ServerInfo> {
     })
 }
 
+/// No connection could be had from the pool: it couldn't be made or checked, or (`busy`) none
+/// came free in time.
+#[derive(Debug)]
+pub struct NoConnection {
+    pub busy: bool,
+    message: String,
+}
+
+impl std::fmt::Display for NoConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NoConnection {}
+
 /// Turns pool errors into messages a person can act on.
 pub fn describe_pool_error(err: deadpool_postgres::PoolError) -> anyhow::Error {
-    use deadpool_postgres::PoolError;
-    match err {
-        PoolError::Backend(e) => anyhow::anyhow!(describe_pg_error(&e)),
-        PoolError::Timeout(_) => anyhow::anyhow!("timed out connecting to the database"),
-        other => anyhow::anyhow!("database connection failed: {other}"),
+    use deadpool_postgres::{PoolError, TimeoutType};
+    let busy = matches!(err, PoolError::Timeout(TimeoutType::Wait));
+    let message = match err {
+        PoolError::Backend(e) => describe_pg_error(&e),
+        PoolError::Timeout(_) => "timed out connecting to the database".to_string(),
+        other => format!("database connection failed: {other}"),
+    };
+    anyhow::Error::new(NoConnection { busy, message })
+}
+
+/// Whether a statement failed because its connection did: it was lost, the server is stopping,
+/// starting or has no connection to spare.
+pub fn connection_failed(err: &tokio_postgres::Error) -> bool {
+    match err.code() {
+        Some(code) => {
+            let code = code.code();
+            code.starts_with("08") || code.starts_with("57P") || code == "53300"
+        }
+        None => {
+            err.is_closed()
+                || std::error::Error::source(err).is_some_and(|s| s.is::<std::io::Error>())
+        }
     }
 }
 
@@ -858,6 +931,36 @@ mod tests {
         assert!(MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(&mut make, "").is_ok());
         // a new host attempt clears what an abandoned one negotiated
         assert_eq!(*seen.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn a_vanished_database_host_is_noticed_unless_the_url_says_how() {
+        let cfg = DatabaseConfig::default();
+        let pg = parse_url("postgres://u:p@db.example/app", &cfg).unwrap();
+        assert_eq!(pg.get_tcp_user_timeout(), Some(&DEAD_AFTER));
+        assert_eq!(pg.get_keepalives_idle(), DEAD_AFTER);
+        assert_eq!(pg.get_keepalives_interval(), Some(DEAD_AFTER / 2));
+        let own = "postgres://u:p@db.example/app?keepalives_idle=60&keepalives_interval=20&tcp_user_timeout=30";
+        let pg = parse_url(own, &cfg).unwrap();
+        assert!(pg.get_tcp_user_timeout().is_some_and(|t| *t != DEAD_AFTER));
+        assert_eq!(pg.get_keepalives_idle(), Duration::from_secs(60));
+        assert_eq!(pg.get_keepalives_interval(), Some(Duration::from_secs(20)));
+        // a parameter's name may be percent-encoded, and the text may appear elsewhere
+        for own in [
+            "postgres://u:p@db.example/app?keepalives%5fidle=60",
+            "host=db.example user=u keepalives_idle = 60",
+        ] {
+            let pg = parse_url(own, &cfg).unwrap();
+            assert_eq!(pg.get_keepalives_idle(), Duration::from_secs(60), "{own}");
+        }
+        for other in [
+            "postgres://u:p@db.example/app?application_name=keepalives_idle_monitor",
+            "postgres://u:keepalives_idle@db.example/app",
+            "host=db.example user=u application_name='keepalives_idle=60'",
+        ] {
+            let pg = parse_url(other, &cfg).unwrap();
+            assert_eq!(pg.get_keepalives_idle(), DEAD_AFTER, "{other}");
+        }
     }
 
     fn mode_after(url: &str, mode: KeyExchange) -> Result<SslMode> {

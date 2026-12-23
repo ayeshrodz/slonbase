@@ -4,7 +4,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -172,5 +172,278 @@ async fn stopping_counts_a_heavy_write_waiting_for_its_turn() {
     drop(turn);
     assert_eq!(write.await.unwrap(), StatusCode::OK);
     assert!(slonbase::queue::drain(&core, Duration::from_secs(5)).await);
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_waits_for_the_hooks_of_a_request_already_answered() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let finished = Arc::new(AtomicBool::new(false));
+    let mut extensions = slonbase::Extensions::default();
+    {
+        let finished = finished.clone();
+        extensions
+            .hooks
+            .on_record_after_create_success
+            .add(&["posts"], move |e, next| {
+                let finished = finished.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    finished.store(true, Ordering::SeqCst);
+                    next.run(e).await
+                }
+            });
+    }
+    let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let body = json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let core = app.core().unwrap();
+    let uri = "/api/collections/posts/records";
+    let body = json!({ "title": "one" });
+    let (status, res) = request(&app, "POST", uri, &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(30)).await);
+    assert!(finished.load(Ordering::SeqCst), "the hook was waited for");
+
+    drop((app, core));
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_waits_for_a_one_time_password_being_made() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let users = json!({
+        "name": "users", "type": "auth", "fields": [],
+        "otp": { "enabled": true, "length": 6, "duration": 300 },
+    });
+    let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(users)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let user = json!({
+        "email": "one@example.com", "password": "password123", "passwordConfirm": "password123",
+    });
+    let uri = "/api/collections/users/records";
+    let (status, res) = request(&app, "POST", uri, &headers, Some(user)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let uri = "/api/collections/users/request-otp";
+    let body = json!({ "email": "one@example.com" });
+    let (status, res) = request(&app, "POST", uri, &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(30)).await);
+    let client = tdb.pool().get().await.unwrap();
+    let saved: i64 = client
+        .query_one("SELECT count(*) FROM _slonbase.otps", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(saved, 1, "the code was waited for");
+
+    drop((app, core, client));
+    tdb.drop_db().await;
+}
+
+/// Cron jobs of the code that stay running until told, and count their runs.
+fn held_jobs(ids: &[&str], release: &Arc<Notify>) -> (slonbase::Extensions, Vec<Arc<AtomicUsize>>) {
+    let mut extensions = slonbase::Extensions::default();
+    let runs = ids
+        .iter()
+        .map(|id| {
+            let runs = Arc::new(AtomicUsize::new(0));
+            let (count, release) = (runs.clone(), release.clone());
+            extensions
+                .hooks
+                .cron(id, "15 4 1 1 *", move |_| {
+                    let (count, release) = (count.clone(), release.clone());
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        release.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            runs
+        })
+        .collect();
+    (extensions, runs)
+}
+
+async fn run_now(app: &Arc<App>, token: &str, id: &str) {
+    let (status, res) = admin(app, token, "POST", &format!("/api/crons/{id}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+}
+
+async fn history(app: &Arc<App>, token: &str, id: &str) -> Value {
+    let uri = format!("/api/jobs/runs?kind=cron&job={id}");
+    admin(app, token, "GET", &uri).await.1
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_job_is_not_run_twice_at_once_and_leaves_a_worker_free() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let release = Arc::new(Notify::new());
+    let (extensions, runs) = held_jobs(&["slow", "other"], &release);
+    let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
+    run_now(&app, &token, "slow").await;
+    assert!(eventually(async || runs[0].load(Ordering::SeqCst) == 1).await);
+    run_now(&app, &token, "slow").await;
+    run_now(&app, &token, "other").await;
+    // the free worker takes neither: code jobs have all but one
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(runs[0].load(Ordering::SeqCst), 1);
+    assert_eq!(
+        runs[1].load(Ordering::SeqCst),
+        0,
+        "one code job at a time of two workers"
+    );
+    // a job that isn't code is run meanwhile
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
+    request(&app, "POST", "/api/collections", &headers, Some(events)).await;
+    let job = json!({ "name": "Cleanup", "type": "cleanup", "expression": "0 0 29 2 *",
+        "config": { "collection": "events", "filter": "title = 'old'" } });
+    let (status, job) = request(&app, "POST", "/api/crons", &headers, Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let id = job["id"].as_str().unwrap().to_string();
+    run_now(&app, &token, &id).await;
+    assert!(
+        eventually(async || history(&app, &token, &id).await["items"][0]["status"] == "ok").await
+    );
+
+    // the first run ends: the second of the job starts, or the other job
+    assert!(
+        eventually(async || {
+            release.notify_waiters();
+            runs[1].load(Ordering::SeqCst) == 1
+        })
+        .await
+    );
+    release.notify_waiters();
+    drop(app);
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_job_is_taken_by_an_idle_instance_at_once() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let release = Arc::new(Notify::new());
+    let (first, _) = held_jobs(&["mark"], &release);
+    let (second, runs) = held_jobs(&["mark"], &release);
+    let (app, token, _dir) = ready_app_configured(&tdb, first, |_| {}).await;
+    let (_dir2, config) = temp_config();
+    let other = new_app_configured(&config, Some(tdb.url.clone()), second, |_| {});
+    other.bootstrap().await.unwrap();
+    // (listening, and its workers asleep)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(slonbase::queue::drain(&app.core().unwrap(), Duration::from_secs(5)).await);
+    run_now(&app, &token, "mark").await;
+    assert!(eventually(async || runs[0].load(Ordering::SeqCst) == 1).await);
+    release.notify_waiters();
+    drop((app, other));
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_is_not_made_is_in_the_history() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let release = Arc::new(Notify::new());
+    let (extensions, runs) = held_jobs(&["slow"], &release);
+    let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
+    // another instance's run of the job is going (a row of the queue with its lease)
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "WITH j AS (INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts, state,
+                            attempt, locked_until, locked_by)
+                        VALUES ('cron.hook', 'slow', '{}', 1, 'running', 1,
+                            now() + interval '1 hour', 'elsewhere') RETURNING id)
+             INSERT INTO _slonbase.job_runs (kind, job, trigger, queue_job)
+             SELECT 'cron', 'slow', 'schedule', id FROM j",
+        )
+        .await
+        .unwrap();
+    run_now(&app, &token, "slow").await;
+    assert!(
+        eventually(async || {
+            history(&app, &token, "slow").await["items"][0]["status"] == "skipped"
+        })
+        .await
+    );
+    let res = history(&app, &token, "slow").await;
+    assert!(
+        res["items"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("still going"),
+        "{res}"
+    );
+    assert_eq!(runs[0].load(Ordering::SeqCst), 0);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_that_cant_be_read_delays_a_code_job_and_doesnt_drop_it() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let release = Arc::new(Notify::new());
+    let (extensions, runs) = held_jobs(&["mark"], &release);
+    let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("ALTER TABLE _slonbase.job_runs RENAME TO job_runs_away")
+        .await
+        .unwrap();
+    run_now(&app, &token, "mark").await;
+    // tried, and left in the queue to try again
+    assert!(
+        eventually(async || {
+            client
+                .query_one(
+                    "SELECT count(*) FROM _slonbase.jobs
+                     WHERE ref = 'mark' AND attempt = 1 AND state = 'queued'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 1
+        })
+        .await,
+        "{:?}",
+        state(&tdb, "mark").await
+    );
+    client
+        .batch_execute("ALTER TABLE _slonbase.job_runs_away RENAME TO job_runs")
+        .await
+        .unwrap();
+    for _ in 0..300 {
+        if runs[0].load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(runs[0].load(Ordering::SeqCst), 1);
+    release.notify_waiters();
+    drop(app);
     tdb.drop_db().await;
 }

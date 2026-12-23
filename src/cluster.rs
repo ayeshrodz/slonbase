@@ -44,6 +44,9 @@ pub enum Message {
     Ping { instance: String, n: u64 },
     /// An instance started: count it.
     Instance,
+    /// A job was queued: an idle instance looks at the queue. Instances before 2.8.3 ignore
+    /// it.
+    Queued,
     /// A subscribe request for `client`, forwarded by `instance` (its row `id` in
     /// `_slonbase.realtime_forwards`) to the instance that holds the client.
     Forward {
@@ -51,6 +54,9 @@ pub enum Message {
         instance: String,
         client: String,
     },
+    /// This instance holds the client of [`Message::Forward`] `id` and is running the request:
+    /// its sender waits the full time for the answer. Instances before 2.8.3 ignore it.
+    Holding { id: i64 },
     /// The answer to [`Message::Forward`] `id`: whether this instance held the client (and ran
     /// the request).
     Forwarded { id: i64, held: bool },
@@ -69,11 +75,13 @@ impl Message {
             Message::OAuth2(data) => format!("oauth2:{data}"),
             Message::Ping { instance, n } => format!("ping:{instance}:{n}"),
             Message::Instance => "instance".into(),
+            Message::Queued => "queued".into(),
             Message::Forward {
                 id,
                 instance,
                 client,
             } => format!("forward:{id}:{instance}:{client}"),
+            Message::Holding { id } => format!("holding:{id}"),
             Message::Forwarded { id, held } => format!("forwarded:{id}:{}", u8::from(*held)),
         }
     }
@@ -88,6 +96,7 @@ impl Message {
             "settings" => Message::Settings,
             "restored" => Message::Restored,
             "instance" => Message::Instance,
+            "queued" => Message::Queued,
             _ => {
                 let (kind, rest) = payload.split_once(':')?;
                 match kind {
@@ -109,6 +118,9 @@ impl Message {
                             client: parts.next()?.to_string(),
                         }
                     }
+                    "holding" => Message::Holding {
+                        id: rest.parse().ok()?,
+                    },
                     "forwarded" => {
                         let (id, held) = rest.split_once(':')?;
                         Message::Forwarded {
@@ -180,6 +192,7 @@ mod tests {
             (Message::Collections, "collections"),
             (Message::Settings, "settings"),
             (Message::Restored, "restored"),
+            (Message::Queued, "queued"),
             (
                 Message::OAuth2(r#"{"state":"abc","code":"x:y","error":""}"#.into()),
                 r#"oauth2:{"state":"abc","code":"x:y","error":""}"#,
@@ -200,6 +213,7 @@ mod tests {
                 },
                 "forward:17:i9k2m4n6p8q0r1s:c1:with:colons",
             ),
+            (Message::Holding { id: 17 }, "holding:17"),
             (Message::Forwarded { id: 17, held: true }, "forwarded:17:1"),
             (
                 Message::Forwarded {

@@ -729,7 +729,10 @@ impl Hooks {
             return;
         }
         let core = core.clone();
+        // (a stop waits for the hooks of changes already answered)
+        let running = core.detached.enter();
         tokio::spawn(async move {
+            let _running = running;
             let hooks = core.hooks.clone();
             let mut changes = changes.into_iter();
             let mut taken = 0;
@@ -826,7 +829,9 @@ impl Hooks {
             return;
         }
         let core = core.clone();
+        let running = core.detached.enter();
         tokio::spawn(async move {
+            let _running = running;
             for (change, error) in failures {
                 let c = change.collection.clone();
                 let mut record = Map::new();
@@ -968,6 +973,15 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
         let scheduled_for = job.payload["minute"].as_str().unwrap_or_default();
         if trigger == "schedule" && crate::cron_jobs::stale(scheduled_for, chrono::Utc::now()) {
             tracing::warn!(job = %job.reference, scheduled_for, "a cron job's run waited too long: dropped");
+            crate::jobs::skipped(
+                &core,
+                crate::jobs::CRON,
+                &job.reference,
+                trigger,
+                job.id,
+                crate::cron_jobs::STALE,
+            )
+            .await;
             return Ok(());
         }
         let Some(run) = core
@@ -990,23 +1004,41 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
             ))
             .after(CRON_MISSING_RETRY));
         };
-        run_cron_recorded(core, job.reference, job.id, run, trigger)
-            .await
-            .map_err(crate::services::Failure::permanent)
+        run_cron_recorded(core, job.reference, job.id, run, trigger).await
     });
 }
 
 /// Runs a cron job for the queued job `queue_job`, recorded in the jobs' history. Returns why
-/// it failed, if it did.
+/// it failed, if it did: a history that can't be read is tried again, a function that ran and
+/// failed isn't.
 async fn run_cron_recorded(
     core: Arc<Core>,
     id: String,
     queue_job: i64,
     run: Arc<CronFn>,
     trigger: &'static str,
-) -> Result<(), String> {
-    let record =
-        crate::jobs::start_queued(&core, crate::jobs::CRON, &id, trigger, Some(queue_job)).await;
+) -> Result<(), crate::services::Failure> {
+    use crate::services::Failure;
+    let later = |e: anyhow::Error| Failure::transient(format!("{e:#}")).after(CRON_MISSING_RETRY);
+    // one run of a job at a time; a run an instance left unfinished goes on as the same run
+    let resumed = crate::jobs::resume(&core, queue_job).await.map_err(later)?;
+    let record = match resumed {
+        Some(record) => record,
+        None => {
+            let _ = crate::jobs::close_orphans(&core, crate::jobs::CRON, Some(&id)).await;
+            let started =
+                crate::jobs::start_exclusive(&core, crate::jobs::CRON, &id, trigger, queue_job)
+                    .await
+                    .map_err(later)?;
+            let Some(record) = started else {
+                tracing::warn!(job = %id, "a cron job is still running: not started");
+                let why = crate::cron_jobs::STILL_RUNNING;
+                crate::jobs::skipped(&core, crate::jobs::CRON, &id, trigger, queue_job, why).await;
+                return Ok(());
+            };
+            record
+        }
+    };
     let outcome = match tokio::time::timeout(CRON_RUN_LIMIT, run(core)).await {
         Ok(outcome) => outcome,
         Err(_) => Err(ApiError::internal(anyhow::anyhow!(
@@ -1023,7 +1055,7 @@ async fn run_cron_recorded(
             let detail = err.details.as_deref().unwrap_or(&err.message).to_string();
             tracing::error!(job = %id, error = %detail, "a cron job failed");
             record.finish(Err(detail.clone())).await;
-            Err(detail)
+            Err(Failure::permanent(detail))
         }
     }
 }

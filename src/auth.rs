@@ -214,22 +214,68 @@ impl AuthRecord {
     }
 }
 
-/// Verifies a record token of the given type and returns its record and claims.
+/// A lookup that may name no row: the values in it come from the caller, so one the database
+/// can't read (class 22) finds nothing, while any other failure is the server's.
+pub(crate) fn found<T>(looked_up: Result<Option<T>, anyhow::Error>) -> Result<Option<T>, ApiError> {
+    match looked_up {
+        Ok(found) => Ok(found),
+        Err(err)
+            if err.chain().any(|e| {
+                e.downcast_ref::<tokio_postgres::Error>()
+                    .and_then(tokio_postgres::Error::as_db_error)
+                    .is_some_and(crate::db::is_data_error)
+            }) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(ApiError::internal(err)),
+    }
+}
+
+/// Verifies a record token of the given type and returns its record and claims: `None` for one
+/// that isn't good, or that can't be checked now.
 pub async fn verify_record_token(
     core: &Core,
     token: &str,
     kind: TokenType,
 ) -> Option<(AuthRecord, Map<String, Value>)> {
-    let claims = unverified_claims(token, kind)?;
-    let collection_id = claims.get("collectionId")?.as_str()?;
-    let id = claims.get("id")?.as_str()?;
+    try_verify_record_token(core, token, kind)
+        .await
+        .ok()
+        .flatten()
+}
 
-    let collection = core.registry().by_id(collection_id).cloned()?;
+/// [`verify_record_token`], with an error for a token that couldn't be checked.
+pub(crate) async fn try_verify_record_token(
+    core: &Core,
+    token: &str,
+    kind: TokenType,
+) -> Result<Option<(AuthRecord, Map<String, Value>)>, ApiError> {
+    let Some(claims) = unverified_claims(token, kind) else {
+        return Ok(None);
+    };
+    let (Some(collection_id), Some(id)) = (
+        claims.get("collectionId").and_then(Value::as_str),
+        claims.get("id").and_then(Value::as_str),
+    ) else {
+        return Ok(None);
+    };
+
+    let Some(collection) = core.registry().by_id(collection_id).cloned() else {
+        return Ok(None);
+    };
     if !collection.is_auth() {
-        return None;
+        return Ok(None);
     }
-    let client = core.db().get().await.ok()?;
-    let values = store::find_by_id(&client, &collection, id).await.ok()??;
+    let client = core.db().get().await?;
+    let Some(values) = found(
+        store::find_by_id(&client, &collection, id)
+            .await
+            .map_err(Into::into),
+    )?
+    else {
+        return Ok(None);
+    };
     let refreshable = claims
         .get("refreshable")
         .and_then(Value::as_bool)
@@ -240,9 +286,9 @@ pub async fn verify_record_token(
         refreshable,
     };
     if !verify_signature(core, token, collection_id, kind, record.token_key()) {
-        return None;
+        return Ok(None);
     }
-    Some((record, claims))
+    Ok(Some((record, claims)))
 }
 
 // ---------------------------------------------------------------------------
@@ -342,20 +388,37 @@ impl RequestAuth {
     }
 }
 
-/// Resolves an auth token of a superuser or of an auth collection record.
+/// Resolves an auth token of a superuser or of an auth collection record. A token that can't
+/// be checked (the database is out of reach) is as one that isn't good.
 pub async fn authenticate(core: &Core, token: &str) -> RequestAuth {
     authenticate_as(core, token, TokenType::Auth).await
 }
 
 /// Resolves a token of the given type (`auth` or `file`) of a superuser or a record.
 pub async fn authenticate_as(core: &Core, token: &str, kind: TokenType) -> RequestAuth {
-    match verify_record_token(core, token, kind).await {
+    try_authenticate_as(core, token, kind)
+        .await
+        .unwrap_or_else(|_| RequestAuth::from_record(None, None))
+}
+
+/// [`authenticate`], telling a token that isn't good from one that can't be checked now.
+pub(crate) async fn try_authenticate(core: &Core, token: &str) -> Result<RequestAuth, ApiError> {
+    try_authenticate_as(core, token, TokenType::Auth).await
+}
+
+/// [`authenticate_as`], telling a token that isn't good from one that can't be checked now.
+pub(crate) async fn try_authenticate_as(
+    core: &Core,
+    token: &str,
+    kind: TokenType,
+) -> Result<RequestAuth, ApiError> {
+    Ok(match try_verify_record_token(core, token, kind).await? {
         Some((record, claims)) => {
             let expires = claims.get("exp").and_then(Value::as_i64);
             RequestAuth::from_record(Some(record), expires)
         }
         None => RequestAuth::from_record(None, None),
-    }
+    })
 }
 
 /// Extracts the token from an `Authorization` header value (`Bearer` prefix optional).
@@ -395,7 +458,7 @@ impl FromRequestParts<Arc<App>> for RequestAuth {
         let Ok(core) = app.core() else {
             return Ok(Self::default());
         };
-        let auth = authenticate(&core, token).await;
+        let auth = try_authenticate(&core, token).await?;
         if let Some(context) = parts.extensions.get::<crate::logs::LogContext>() {
             context.set_auth(&auth);
         }

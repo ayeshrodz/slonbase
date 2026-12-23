@@ -56,6 +56,10 @@ const CHECK_CHUNK: usize = 50;
 /// the subscribers concerned are disconnected. Well below the time events are kept, as the
 /// events behind it wait meanwhile.
 const DELIVERY_RETRY_FOR: Duration = Duration::from_secs(30);
+/// How long the checks of one client alone may take for one event before its stream is ended.
+/// Each is bounded by the statement timeout, but a client with many subscriptions has many, made
+/// one after another: without this, its filters could hold delivery until events are pruned.
+const CLIENT_CHECK_LIMIT: Duration = Duration::from_secs(30);
 /// The topic of OAuth2 redirects (the SDKs' popup sign-in flow).
 pub const OAUTH2_TOPIC: &str = "@oauth2";
 
@@ -292,7 +296,7 @@ pub struct Hub {
     instance: String,
     /// Subscribe requests forwarded to the other instances, waiting for their answers: `true`
     /// from the one holding the client, `false` from each one that doesn't.
-    forwards: Mutex<HashMap<i64, mpsc::UnboundedSender<bool>>>,
+    forwards: Mutex<HashMap<i64, mpsc::UnboundedSender<Answer>>>,
     /// The other live instances, as of the last heartbeat.
     others: std::sync::atomic::AtomicUsize,
     /// Whether this instance told the others it started (so they count it right away).
@@ -301,6 +305,8 @@ pub struct Hub {
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
     /// [`DELIVERY_RETRY_FOR`], in milliseconds (shortened by tests).
     retry_for_ms: std::sync::atomic::AtomicU64,
+    /// [`CLIENT_CHECK_LIMIT`], in milliseconds (shortened by tests).
+    check_limit_ms: std::sync::atomic::AtomicU64,
     /// Held to keep subscriptions from being set once their snapshot is taken (tests, see
     /// [`Hub::hold_subscribing`]).
     subscribe_gate: Arc<tokio::sync::Mutex<()>>,
@@ -322,6 +328,8 @@ pub struct Hub {
     settings_retry: Retry,
     ping_seen: std::sync::atomic::AtomicU64,
     sync: std::sync::atomic::AtomicU8,
+    /// Set while the listener has no connection.
+    disconnected: std::sync::atomic::AtomicBool,
     /// Self-tests failed in a row, how often that replaced the listener's connection without
     /// helping, and what asks for that.
     failed_tests: std::sync::atomic::AtomicU32,
@@ -351,6 +359,7 @@ impl Default for Hub {
             announced: Default::default(),
             delivery_gate: Default::default(),
             retry_for_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_FOR.as_millis() as u64),
+            check_limit_ms: std::sync::atomic::AtomicU64::new(CLIENT_CHECK_LIMIT.as_millis() as u64),
             subscribe_gate: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
@@ -361,6 +370,7 @@ impl Default for Hub {
             settings_retry: Default::default(),
             ping_seen: Default::default(),
             sync: Default::default(),
+            disconnected: Default::default(),
             failed_tests: Default::default(),
             patience: Default::default(),
             silent: Default::default(),
@@ -539,6 +549,32 @@ impl Hub {
         Duration::from_millis(self.retry_for_ms.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Counts the time a check made for this target's client alone took, and ends the
+    /// client's stream once its checks of this event have taken [`CLIENT_CHECK_LIMIT`].
+    fn charge(&self, target: &Target, took: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let took = took.as_millis() as u64;
+        let spent = target.spent.fetch_add(took, Relaxed) + took;
+        if spent > self.check_limit_ms.load(Relaxed) && self.get(&target.client_id).is_some() {
+            // (not the whole topic: its options may carry credentials)
+            tracing::warn!(
+                client_id = %target.client_id,
+                collection = %target.topic.collection,
+                "a client's realtime checks took too long: its stream is ended"
+            );
+            self.remove(&target.client_id);
+        }
+    }
+
+    /// Shortens [`CLIENT_CHECK_LIMIT`]. Public for the integration tests.
+    #[doc(hidden)]
+    pub fn set_client_check_limit(&self, limit: Duration) {
+        self.check_limit_ms.store(
+            limit.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
     /// Shortens [`DELIVERY_RETRY_FOR`]. Public for the integration tests.
     #[doc(hidden)]
     pub fn set_delivery_retry(&self, retry_for: Duration) {
@@ -582,8 +618,22 @@ impl Hub {
         self.others.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Whether this instance gets back the notifications it sends (see [`check_sync`]).
+    pub(crate) fn set_listening(&self, listening: bool) {
+        self.disconnected
+            .store(!listening, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the listener has no connection (never, before its first attempt has ended).
+    pub(crate) fn disconnected(&self) -> bool {
+        self.disconnected.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether this instance gets back the notifications it sends (see [`check_sync`]):
+    /// broken too while it can't listen at all.
     pub fn sync_state(&self) -> SyncState {
+        if self.disconnected() {
+            return SyncState::Broken;
+        }
         match self.sync.load(std::sync::atomic::Ordering::Relaxed) {
             1 => SyncState::Working,
             2 => SyncState::Broken,
@@ -887,8 +937,19 @@ fn same_auth(a: &RequestAuth, b: &RequestAuth) -> bool {
 /// can't change to another one. A client whose stream is on another instance is handled
 /// there (see `forward`), so no client affinity is needed.
 pub async fn subscribe(
+    app: State<Arc<App>>,
+    auth: RequestAuth,
+    headers: HeaderMap,
+    body: JsonObject,
+) -> Result<Response, ApiError> {
+    subscribe_from(app, auth, None, headers, body).await
+}
+
+/// [`subscribe`] as the server's route runs it: a forwarded request keeps the caller's address.
+pub(crate) async fn subscribe_from(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
+    client_ip: Option<axum::Extension<crate::guard::ClientIp>>,
     headers: HeaderMap,
     JsonObject(body): JsonObject,
 ) -> Result<Response, ApiError> {
@@ -905,7 +966,8 @@ pub async fn subscribe(
             .iter()
             .filter_map(|k| Some((k.to_string(), body.get(*k)?.clone())))
             .collect();
-        if let Some(response) = forward(&core, client_id, &headers, &sent).await? {
+        let ip = client_ip.and_then(|e| e.0.0);
+        if let Some(response) = forward(&core, client_id, &headers, ip, &sent).await? {
             return Ok(response);
         }
     }
@@ -926,14 +988,24 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the other instances are waited for after one has answered "not mine".
 const FORWARD_OVERDUE: Duration = Duration::from_secs(2);
 
+/// What an instance says about a forwarded request.
+enum Answer {
+    /// It holds the client, and is running the request.
+    Holding,
+    /// Whether it held the client (and has run the request).
+    Done(bool),
+}
+
 /// Forwards a subscribe request for a client this instance doesn't hold to the other live
 /// instances, through the database: the request goes to `_slonbase.realtime_forwards` and is
-/// announced; the instance holding the client runs it (authenticating its `Authorization`
-/// itself) and writes the response back. `None` when no instance holds the client.
+/// announced; the instance holding the client says so, runs it (authenticating its
+/// `Authorization` itself, for the caller's address `ip`) and writes the response back. `None`
+/// when no instance holds the client.
 async fn forward(
     core: &Arc<Core>,
     client_id: &str,
     headers: &HeaderMap,
+    ip: Option<std::net::IpAddr>,
     body: &serde_json::Map<String, Value>,
 ) -> Result<Option<Response>, ApiError> {
     if client_id.is_empty() {
@@ -953,7 +1025,7 @@ async fn forward(
             ))
         })
         .collect();
-    let request = json!({ "headers": headers, "body": body });
+    let request = json!({ "headers": headers, "body": body, "ip": ip });
     let (id, others) = {
         let client = core.db().get().await?;
         let others: i64 = client
@@ -995,19 +1067,23 @@ async fn forward(
         },
     )
     .await;
+    // set once the instance that holds the client has said so
+    let mut holder = false;
     let held = match announced {
         Ok(()) => tokio::time::timeout(FORWARD_TIMEOUT, async {
             let mut missing = 0;
             // once some instance has said the client isn't its own, the others are given
             // only a little longer: an instance that died still counts as live for a minute,
-            // and must not make every request wait the full time
+            // and must not make every request wait the full time. (The one that holds the
+            // client has said so by then, and is waited for.)
             let overdue = tokio::time::sleep(FORWARD_OVERDUE);
             tokio::pin!(overdue);
             loop {
                 tokio::select! {
-                    held = answers.recv() => match held {
-                        Some(true) => return true,
-                        Some(false) => {
+                    answer = answers.recv() => match answer {
+                        Some(Answer::Holding) => holder = true,
+                        Some(Answer::Done(true)) => return true,
+                        Some(Answer::Done(false)) => {
                             missing += 1;
                             if missing >= others {
                                 return false;
@@ -1015,7 +1091,7 @@ async fn forward(
                         }
                         None => return false,
                     },
-                    _ = &mut overdue, if missing > 0 => return false,
+                    _ = &mut overdue, if missing > 0 && !holder => return false,
                 }
             }
         })
@@ -1023,6 +1099,7 @@ async fn forward(
         .unwrap_or(false),
         Err(_) => false,
     };
+    let held = held || holder;
     let client = core.db().get().await?;
     let response: Option<Value> = client
         .query_opt(
@@ -1091,6 +1168,9 @@ fn handle_forward(core: &Arc<Core>, id: i64, instance: &str, client_id: String) 
     tokio::spawn(async move {
         let held = core.realtime.get(&client_id).is_some();
         if held {
+            if let Err(err) = send_from_pool(&core, &ClusterMessage::Holding { id }).await {
+                tracing::error!(error = %format!("{err:#}"), "failed to answer a forwarded realtime request");
+            }
             if let Err(err) = run_forwarded(&core, id).await {
                 tracing::error!(error = %format!("{err:#}"), "failed to run a forwarded realtime request");
             }
@@ -1123,17 +1203,32 @@ async fn run_forwarded(core: &Arc<Core>, id: i64) -> anyhow::Result<()> {
             headers.insert(name, value);
         }
     }
-    // the original request's auth, checked here
+    // the original request's auth, checked here as the request handlers check it
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(crate::auth::token_from_header);
+    let ip = request["ip"].as_str().and_then(|ip| ip.parse().ok());
     let auth = match token {
-        Some(token) => crate::auth::authenticate(core, token).await,
-        None => RequestAuth::default(),
-    };
+        Some(token) => crate::guard::resolve_credentials(core, token, ip).await,
+        None => Ok(RequestAuth::default()),
+    }
+    .map(|mut auth| {
+        if let Some(superuser) = &auth.superuser {
+            let role = auth
+                .role
+                .unwrap_or_else(|| crate::roles::role_of(core, superuser.id()));
+            if role != crate::roles::Role::Owner {
+                auth.role = Some(role);
+            }
+        }
+        auth
+    });
     let body = request["body"].as_object().cloned().unwrap_or_default();
-    let response = match subscribe_here(core, auth, &headers, body).await {
+    let response = match match auth {
+        Ok(auth) => subscribe_here(core, auth, &headers, body).await,
+        Err(err) => Err(err),
+    } {
         Ok(response) => response,
         Err(err) => err.into_response(),
     };
@@ -1313,6 +1408,12 @@ fn parse_topics(value: &Value) -> Result<Vec<Topic>, ApiError> {
     if raw.len() > MAX_SUBSCRIPTIONS || raw.iter().any(|t| t.len() > MAX_TOPIC_LENGTH) {
         return Err(ApiError::bad_request("Too many or too long subscriptions."));
     }
+    // a topic names the events sent for it, and a line break would end the client's stream
+    if raw.iter().any(|t| t.contains(['\r', '\n'])) {
+        return Err(ApiError::bad_request(
+            "Subscriptions can't contain line breaks.",
+        ));
+    }
     // a topic sent again is the same subscription (one event for it, not one per copy: a client
     // sending one a thousand times would cost a thousand checks of every write)
     let mut seen = std::collections::HashSet::new();
@@ -1359,26 +1460,14 @@ struct Target {
     /// Whether its account was read for this event (so its values are those of every target
     /// signed in with the same account).
     account_read: bool,
+    /// The milliseconds spent on checks of its client alone for this event, shared by the
+    /// client's targets (see [`Hub::charge`]).
+    spent: Arc<std::sync::atomic::AtomicU64>,
 }
-
-/// No connection could be had from the pool.
-#[derive(Debug)]
-struct NoConnection(anyhow::Error);
-
-impl std::fmt::Display for NoConnection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:#}", self.0)
-    }
-}
-
-impl std::error::Error for NoConnection {}
 
 /// A connection for a step of the delivery.
 async fn delivery_connection(core: &Core) -> anyhow::Result<deadpool_postgres::Object> {
-    core.db()
-        .get()
-        .await
-        .map_err(|e| anyhow::Error::new(NoConnection(db::describe_pool_error(e))))
+    core.db().get().await.map_err(db::describe_pool_error)
 }
 
 /// Whether a step failed for want of the database or its resources (so that it may work later),
@@ -1401,23 +1490,10 @@ fn unavailable(err: &anyhow::Error) -> bool {
 /// out, waited for a lock or was refused for its values says nothing of that: it may be one
 /// subscriber's own doing.
 fn unreachable_database(err: &anyhow::Error) -> bool {
-    if err.is::<NoConnection>() {
-        return true;
-    }
-    let Some(err) = err.downcast_ref::<tokio_postgres::Error>() else {
-        return false;
-    };
-    match err.code() {
-        // connection lost, too many connections, the server stopping or starting
-        Some(code) => {
-            let code = code.code();
-            code.starts_with("08") || code.starts_with("57P") || code == "53300"
-        }
-        None => {
-            err.is_closed()
-                || std::error::Error::source(err).is_some_and(|s| s.is::<std::io::Error>())
-        }
-    }
+    err.is::<db::NoConnection>()
+        || err
+            .downcast_ref::<tokio_postgres::Error>()
+            .is_some_and(db::connection_failed)
 }
 
 /// Runs a step of the delivery, again while `again` says its failure may pass, for up to
@@ -1464,6 +1540,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
     for (client_id, client) in core.realtime.subscribed_to(&[crate::topics::COLLECTION]) {
         client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        let spent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         for topic in &subscriptions.topics {
             if topic.collection == crate::topics::COLLECTION
                 && topic.record_id.as_deref() == Some(name)
@@ -1475,6 +1552,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
                     account_read: false,
+                    spent: spent.clone(),
                 });
             }
         }
@@ -1559,10 +1637,12 @@ async fn may_receive(
         return Ok(false);
     }
     let client = delivery_connection(core).await?;
+    let started = tokio::time::Instant::now();
     let row = client
         .query_text_opt(&format!("SELECT 1 WHERE {condition}"), &params)
-        .await?;
-    Ok(row.is_some())
+        .await;
+    core.realtime.charge(target, started.elapsed());
+    Ok(row?.is_some())
 }
 
 /// The messages of a change for every subscriber allowed to see it (sent with [`send`]).
@@ -1599,6 +1679,7 @@ async fn prepare(
     for (client_id, client) in core.realtime.subscribed_to(&[&c.id, &c.name]) {
         client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        let spent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         for topic in &subscriptions.topics {
             let matches_collection = registry
                 .get(&topic.collection)
@@ -1611,6 +1692,7 @@ async fn prepare(
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
                     account_read: false,
+                    spent: spent.clone(),
                 });
             }
         }
@@ -1948,7 +2030,15 @@ async fn check_access(
         columns.join(", ")
     );
     let client = delivery_connection(core).await?;
-    let row = client.query_text_one(&sql, &params).await?;
+    let started = tokio::time::Instant::now();
+    let row = client.query_text_one(&sql, &params).await;
+    // (a statement for one client is that client's time; a shared one is nobody's)
+    if let Some(first) = targets.first()
+        && targets.iter().all(|t| t.client_id == first.client_id)
+    {
+        core.realtime.charge(first, started.elapsed());
+    }
+    let row = row?;
 
     Ok((0..targets.len())
         .map(|i| {
@@ -2845,6 +2935,7 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
             core.realtime.poll.notify_one();
             core.realtime.dispatch.notify_one();
         }
+        ClusterMessage::Queued => core.queue.wake(),
         // data changed where no event says (a TRUNCATE): every total
         ClusterMessage::CountsStale => core.counts.changed(),
         ClusterMessage::CountsStaleIn(collection) => core.counts.changed_in(&collection),
@@ -2883,6 +2974,17 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
             instance,
             client,
         } => handle_forward(core, id, &instance, client),
+        ClusterMessage::Holding { id } => {
+            if let Some(waiting) = core
+                .realtime
+                .forwards
+                .lock()
+                .expect("forwards lock")
+                .get(&id)
+            {
+                let _ = waiting.send(Answer::Holding);
+            }
+        }
         ClusterMessage::Forwarded { id, held } => {
             let waiting = core
                 .realtime
@@ -2892,14 +2994,14 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
                 .get(&id)
                 .cloned();
             if let Some(waiting) = waiting {
-                let _ = waiting.send(held);
+                let _ = waiting.send(Answer::Done(held));
             }
         }
     }
 }
 
 /// Runs the listener until the core is dropped: delivers events, reloads collections and
-/// settings changed by other instances, runs the [scheduler]'s clocks while connected, and
+/// settings changed by other instances, runs the [scheduler]'s clocks, and
 /// reconnects with backoff (catching up on events and changes it may have missed).
 pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     let weak = Arc::downgrade(core);
@@ -2919,72 +3021,128 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
         // never reach it)
         let mut disconnected_at: Option<chrono::DateTime<chrono::Utc>> = Some(chrono::Utc::now());
         let mut first_connection = true;
+        // one attempt to connect, after a wait
+        let connect = |wait: Duration| {
+            let (url, cfg) = (url.clone(), cfg.clone());
+            Box::pin(async move {
+                tokio::time::sleep(wait).await;
+                // (the driver's own limit covers opening the socket only: a server or pooler
+                // that then says nothing would keep the attempt, and the clocks, waiting)
+                tokio::time::timeout(LISTEN_TIMEOUT, cluster::subscribe(&url, &cfg))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer to the attempt to listen")))
+            })
+        };
+        let mut connecting = Some(connect(Duration::ZERO));
+        let mut messages: Option<cluster::Subscription> = None;
+        // the clocks run whether or not this instance can listen: the schedule and the
+        // cleanups only need the pool. They start once the first attempt has ended, so what
+        // is due is run with what was read after listening
+        let mut clocks: Option<scheduler::Clocks> = None;
 
         loop {
             if weak.strong_count() == 0 {
                 return;
             }
-            let mut messages = match cluster::subscribe(&url, &cfg).await {
-                Ok(subscription) => subscription,
-                Err(err) => {
-                    tracing::warn!(error = %format!("{err:#}"), retry_in = ?delay, "realtime listener failed to connect");
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(30));
-                    continue;
-                }
-            };
-            delay = Duration::from_secs(1);
-
-            // catch up on what happened while not listening (read after LISTEN is active, so
-            // nothing falls between the reading and the first notification)
-            if let (Some(_), Some(core)) = (disconnected_at.take(), weak.upgrade()) {
-                if std::mem::take(&mut first_connection) {
-                    tracing::debug!(
-                        "realtime listener connected, reading what changed before it listened"
-                    );
-                } else {
-                    tracing::info!("realtime listener reconnected, catching up");
-                }
-                reload_collections(&core).await;
-                if !reload_settings(&core).await {
-                    keep_reloading_settings(&core);
-                }
-                // (missed events: the poller reads them by snapshot, whatever happened)
-                core.realtime.poll.notify_one();
-                core.realtime.dispatch.notify_one();
-            }
-
-            let mut clocks = scheduler::Clocks::start();
-            loop {
-                tokio::select! {
-                    _ = stop.notified() => return,
-                    // nothing arrives on this connection (see [`check_sync`])
-                    _ = silent.notified() => break,
-                    message = messages.recv() => {
-                        let Some(message) = message else { break };
-                        let Some(core) = weak.upgrade() else { return };
-                        handle(&core, message).await;
-                    }
-                    _ = clocks.schedule.tick() => {
-                        let Some(core) = weak.upgrade() else { return };
-                        heartbeat(&core).await;
-                        // (off the listener's task: the answer comes back through it)
-                        let tester = weak.clone();
-                        tokio::spawn(async move {
-                            if let Some(core) = tester.upgrade() {
-                                check_sync(&core).await;
+            tokio::select! {
+                _ = stop.notified() => return,
+                subscribed = async { connecting.as_mut().expect("connecting").await },
+                    if connecting.is_some() =>
+                {
+                    clocks.get_or_insert_with(scheduler::Clocks::start);
+                    let subscription = match subscribed {
+                        Ok(subscription) => subscription,
+                        Err(err) => {
+                            tracing::warn!(error = %format!("{err:#}"), retry_in = ?delay, "realtime listener failed to connect");
+                            if let Some(core) = weak.upgrade() {
+                                core.realtime.set_listening(false);
                             }
-                        });
-                        scheduler::run_due(&core).await;
+                            connecting = Some(connect(delay));
+                            delay = (delay * 2).min(Duration::from_secs(30));
+                            continue;
+                        }
+                    };
+                    connecting = None;
+                    messages = Some(subscription);
+                    delay = Duration::from_secs(1);
+
+                    // catch up on what happened while not listening (read after LISTEN is
+                    // active, so nothing falls between the reading and the first notification)
+                    if let (Some(_), Some(core)) = (disconnected_at.take(), weak.upgrade()) {
+                        core.realtime.set_listening(true);
+                        if std::mem::take(&mut first_connection) {
+                            tracing::debug!(
+                                "realtime listener connected, reading what changed before it listened"
+                            );
+                        } else {
+                            tracing::info!("realtime listener reconnected, catching up");
+                        }
+                        reload_collections(&core).await;
+                        if !reload_settings(&core).await {
+                            keep_reloading_settings(&core);
+                        }
+                        // (missed events: the poller reads them by snapshot, whatever happened)
+                        core.realtime.poll.notify_one();
+                        core.realtime.dispatch.notify_one();
+                        spawn_check(weak.clone());
                     }
-                    _ = clocks.clean_up.tick() => {
-                        let Some(core) = weak.upgrade() else { return };
-                        cleaner.run(&core);
+                }
+                // nothing arrives on this connection (see [`check_sync`])
+                _ = silent.notified(), if messages.is_some() => {
+                    messages = None;
+                }
+                message = async { messages.as_mut().expect("listening").recv().await },
+                    if messages.is_some() =>
+                {
+                    match message {
+                        Some(message) => {
+                            let Some(core) = weak.upgrade() else { return };
+                            handle(&core, message).await;
+                        }
+                        None => messages = None,
+                    }
+                }
+                tick = async { clocks.as_mut().expect("started").tick().await },
+                    if clocks.is_some() =>
+                {
+                    let Some(core) = weak.upgrade() else { return };
+                    match tick {
+                        scheduler::Tick::Schedule => {
+                            heartbeat(&core).await;
+                            if messages.is_some() {
+                                spawn_check(weak.clone());
+                            }
+                            // without the listener, a job switched off or paused elsewhere is
+                            // only seen by reading: what is due is decided from the stored
+                            // settings, and nothing runs while they can't be read
+                            if messages.is_some() || reload_settings(&core).await {
+                                scheduler::run_due(&core).await;
+                            }
+                        }
+                        scheduler::Tick::CleanUp => cleaner.run(&core),
                     }
                 }
             }
-            disconnected_at = Some(chrono::Utc::now());
-            tracing::warn!("realtime listener disconnected, reconnecting");
+            if messages.is_none() && connecting.is_none() {
+                disconnected_at = Some(chrono::Utc::now());
+                if let Some(core) = weak.upgrade() {
+                    core.realtime.set_listening(false);
+                }
+                tracing::warn!("realtime listener disconnected, reconnecting");
+                connecting = Some(connect(Duration::ZERO));
+            }
+        }
+    });
+}
+
+/// How long one attempt to listen may take.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Runs [`check_sync`] in a task of its own: the answer comes back through the listener.
+fn spawn_check(core: std::sync::Weak<Core>) {
+    tokio::spawn(async move {
+        if let Some(core) = core.upgrade() {
+            check_sync(&core).await;
         }
     });
 }
@@ -2995,9 +3153,9 @@ mod tests {
     /// leaves the next all of its own.
     #[tokio::test]
     async fn a_later_failure_is_retried_after_an_earlier_one_gave_up() {
-        use super::{NoConnection, retried, unreachable_database};
+        use super::{retried, unreachable_database};
         let retry_for = std::time::Duration::from_millis(300);
-        let refused = || anyhow::Error::new(NoConnection(anyhow::anyhow!("none")));
+        let refused = || crate::db::describe_pool_error(deadpool_postgres::PoolError::Closed);
         retried(retry_for, "a step", unreachable_database, || async {
             Err::<(), _>(refused())
         })

@@ -176,6 +176,8 @@ Without `listen_url`, behind a transaction-mode pooler, slonbase starts and answ
 the instances stop hearing each other: schema changes, settings, realtime events and rate limits
 are no longer shared. slonbase detects this: each instance sends itself a notification every
 minute, and Health shows a **sync** error that names the likely cause and the fix.
+An instance whose listening connection can't be opened at all (a wrong or unreachable
+`listen_url`) shows the same error; its scheduled backups, cron jobs and cleanups keep running.
 
 A project's own database is never routed through the main installation's pooler: a project
 connected with its own `databaseUrl` uses that URL, and a project on the main server uses the main
@@ -192,7 +194,12 @@ still matters (see below).
 
 Managed services (RDS, Cloud SQL, Neon, Supabase, Crunchy and others) fail over by moving a DNS
 name or a proxy to a standby. slonbase's pools drop broken connections and open new ones;
-while the database is unreachable, requests fail with an error response rather than hanging, and
+while the database is unreachable, requests are answered `503` rather
+than hanging, and nobody signed in is taken for a guest meanwhile. A read can be repeated; check
+whether a write was made before sending it again, since the connection may have been lost while
+it committed. A host that vanishes without
+closing its connections is noticed within about ten seconds (`tcp_user_timeout` and TCP
+keepalives, which parameters in the database URL override), and
 the listeners reconnect with backoff, after which the instances catch up on what they missed from
 the event outbox. Use the provider's **writer endpoint** (the one that follows
 the primary), `sslmode=require` and `--database-ca-file` if the provider has its own CA. A pooler
@@ -249,7 +256,8 @@ Within the API's connections, batches, uploads and upserts hold at most all of t
 writes that set a password (sign-ups, password changes, a batch that imports users) at most half of
 them, as hashing waits for a free CPU; the others wait for their turn without a connection, so
 reads always find one. A write with files uploads them to the storage before it takes its
-connection, so a slow transfer to S3 holds none; if the write then fails (a relation that isn't
+connection, so a slow transfer to S3 holds none (when the files can't be stored, the write fails
+without transferring them again); if the write then fails (a relation that isn't
 there, a hook that refuses it, a batch that is rolled back), the files are deleted again.
 
 The levers, in the order to reach for them:

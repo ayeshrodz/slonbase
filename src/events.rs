@@ -44,6 +44,8 @@ pub const MAX_WAITING: i64 = 1000;
 const MAX_PER_PASS: usize = 5000;
 /// A change not dispatched stays in the outbox this long at most.
 const KEEP_HOURS: i64 = 24;
+/// How many changes are held in memory at once.
+const READ_AT_ONCE: i32 = 50;
 const LOCK_KEY: i64 = crate::migrations::SCHEMA_LOCK_KEY + 3;
 /// Passes are at least this far apart, so a burst of writes is one pass.
 const SETTLE: Duration = Duration::from_millis(20);
@@ -367,48 +369,38 @@ pub(crate) async fn pass(core: &Arc<Core>) -> anyhow::Result<Pass> {
         .map(|row| (row.get(0), row.get(1)))
         .collect();
     let collections = watched_collections(&settings.cron_jobs);
-    let row = tx
-        .query_one(
-            &format!(
-                "SELECT pg_current_snapshot()::text, coalesce((
-                 SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM (
-                     SELECT e.id, e.collection_id, e.action, e.record, e.changed, e.origin,
-                            {} AS at
-                     FROM _slonbase.events e
-                     WHERE e.collection_id = ANY($2)
-                       -- (older than a day: past what is kept, pauses included; not run)
-                       -- (the statement's time, after the lock: no older than the pauses read)
-                       AND e.created >= statement_timestamp() - interval '{KEEP_HOURS} hours'
-                       AND (e.xid >= pg_snapshot_xmax($1::text::pg_snapshot)
-                            OR e.xid = ANY(ARRAY(SELECT pg_snapshot_xip($1::text::pg_snapshot))))
-                     ORDER BY e.id LIMIT $3
-                 ) n
-             ), '[]'::jsonb)",
-                time_sql("e.created")
-            ),
+    // read as rows, a batch at a time through a portal: the records of one large change don't
+    // fit in a single value, nor comfortably in memory. Every row carries the snapshot of the
+    // statement, one row also when nothing changed
+    let statement = tx
+        .prepare(&format!(
+            "SELECT s.snapshot, CASE WHEN n.id IS NOT NULL THEN to_jsonb(n) END
+             FROM (SELECT pg_current_snapshot()::text AS snapshot) s
+             LEFT JOIN (
+                 SELECT e.id, e.collection_id, e.action, e.record, e.changed, e.origin,
+                        {} AS at
+                 FROM _slonbase.events e
+                 WHERE e.collection_id = ANY($2)
+                   -- (older than a day: past what is kept, pauses included; not run)
+                   -- (the statement's time, after the lock: no older than the pauses read)
+                   AND e.created >= statement_timestamp() - interval '{KEEP_HOURS} hours'
+                   AND (e.xid >= pg_snapshot_xmax($1::text::pg_snapshot)
+                        OR e.xid = ANY(ARRAY(SELECT pg_snapshot_xip($1::text::pg_snapshot))))
+                 ORDER BY e.id LIMIT $3
+             ) n ON true
+             ORDER BY n.id",
+            time_sql("e.created")
+        ))
+        .await?;
+    let portal = tx
+        .bind(
+            &statement,
             &[&since, &collections, &(MAX_PER_PASS as i64 + 1)],
         )
         .await?;
-    let next: String = row.get(0);
-    let events: Value = row.get(1);
-    let mut events = events.as_array().cloned().unwrap_or_default();
     let registry = core.registry();
-    for event in &mut events {
-        let c = event["collection_id"]
-            .as_str()
-            .and_then(|id| registry.by_id(id));
-        if let Some(c) = c
-            && let Some(record) = event["record"].as_object_mut()
-        {
-            crate::records::values::parse_recorded(c, record);
-        }
-    }
-    if events.len() > MAX_PER_PASS {
-        tracing::warn!(
-            limit = MAX_PER_PASS,
-            "more record changes at once than automations are started for: the rest were not run"
-        );
-    }
+    let mut next = None;
+    let mut read = 0;
     let mut out = Pass::default();
     let mut waiting: HashMap<&str, i64> = HashMap::new();
     // while automations are paused nothing is queued, and the place still moves: what changed
@@ -416,80 +408,115 @@ pub(crate) async fn pass(core: &Arc<Core>) -> anyhow::Result<Pass> {
     let paused = settings.schedule.pause_jobs;
     // (and what changed during a pause is not run however late it is read: after they went on,
     // or after more pauses)
-    for event in events.iter().take(MAX_PER_PASS).filter(|_| !paused) {
-        let at = event["at"].as_str().unwrap_or_default();
-        if during_pause(&pauses, at) {
-            continue;
+    loop {
+        let rows = tx.query_portal(&portal, READ_AT_ONCE).await?;
+        if rows.is_empty() {
+            break;
         }
-        let (collection, action) = (
-            event["collection_id"].as_str().unwrap_or_default(),
-            event["action"].as_str().unwrap_or_default(),
-        );
-        let origin = event["origin"].as_str();
-        let trigger = trigger_json(event);
-        for job in watching.iter().filter(|job| {
-            job.trigger.collection == collection && job.trigger.actions.iter().any(|a| a == action)
-        }) {
-            if !crate::origin::may_start(origin, &job.id) {
+        for row in rows {
+            next.get_or_insert_with(|| row.get::<_, String>(0));
+            let Some(mut event) = row.get::<_, Option<Value>>(1) else {
+                continue;
+            };
+            read += 1;
+            if read > MAX_PER_PASS {
+                tracing::warn!(
+                    limit = MAX_PER_PASS,
+                    "more record changes at once than automations are started for: the rest were not run"
+                );
+                break;
+            }
+            if paused {
                 continue;
             }
-            // (a change from before the automation began to watch is not its own)
-            if watchers
-                .get(&job.id)
-                .is_none_or(|since| at < since.as_str())
+            let c = event["collection_id"]
+                .as_str()
+                .and_then(|id| registry.by_id(id));
+            if let Some(c) = c
+                && let Some(record) = event["record"].as_object_mut()
             {
+                crate::records::values::parse_recorded(c, record);
+            }
+            let event = &event;
+            let at = event["at"].as_str().unwrap_or_default();
+            if during_pause(&pauses, at) {
                 continue;
             }
-            let condition = job.trigger.condition.trim();
-            if !condition.is_empty() {
-                match crate::templating::holds(condition, &json!({ "trigger": trigger })) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(err) => {
-                        tracing::warn!(job = %job.id, error = %err, "an automation's trigger condition failed: not run");
-                        continue;
+            let (collection, action) = (
+                event["collection_id"].as_str().unwrap_or_default(),
+                event["action"].as_str().unwrap_or_default(),
+            );
+            let origin = event["origin"].as_str();
+            let trigger = trigger_json(event);
+            for job in watching.iter().filter(|job| {
+                job.trigger.collection == collection
+                    && job.trigger.actions.iter().any(|a| a == action)
+            }) {
+                if !crate::origin::may_start(origin, &job.id) {
+                    continue;
+                }
+                // (a change from before the automation began to watch is not its own)
+                if watchers
+                    .get(&job.id)
+                    .is_none_or(|since| at < since.as_str())
+                {
+                    continue;
+                }
+                let condition = job.trigger.condition.trim();
+                if !condition.is_empty() {
+                    match crate::templating::holds(condition, &json!({ "trigger": trigger })) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(err) => {
+                            tracing::warn!(job = %job.id, error = %err, "an automation's trigger condition failed: not run");
+                            continue;
+                        }
                     }
                 }
-            }
-            let count = match waiting.get(job.id.as_str()) {
-                Some(count) => *count,
-                None => tx
-                    .query_one(
-                        "SELECT count(*) FROM _slonbase.jobs
+                let count = match waiting.get(job.id.as_str()) {
+                    Some(count) => *count,
+                    None => tx
+                        .query_one(
+                            "SELECT count(*) FROM _slonbase.jobs
                          WHERE kind = $1 AND ref = $2 AND state = 'queued'
                            AND payload->>'trigger' = 'record'",
-                        &[&crate::cron_jobs::QUEUE_KIND, &job.id],
-                    )
-                    .await?
-                    .get(0),
-            };
-            if count >= MAX_WAITING {
-                waiting.insert(&job.id, count);
-                *out.dropped.entry(job.id.clone()).or_default() += 1;
-                continue;
-            }
-            let added = tx
-                .execute(
-                    "INSERT INTO _slonbase.jobs (kind, ref, payload, dedupe, max_attempts)
+                            &[&crate::cron_jobs::QUEUE_KIND, &job.id],
+                        )
+                        .await?
+                        .get(0),
+                };
+                if count >= MAX_WAITING {
+                    waiting.insert(&job.id, count);
+                    *out.dropped.entry(job.id.clone()).or_default() += 1;
+                    continue;
+                }
+                let added = tx
+                    .execute(
+                        "INSERT INTO _slonbase.jobs (kind, ref, payload, dedupe, max_attempts)
                      VALUES ($1, $2, $3, $4, $5) ON CONFLICT (dedupe) DO NOTHING",
-                    &[
-                        &crate::cron_jobs::QUEUE_KIND,
-                        &job.id,
-                        &json!({ "trigger": "record", "event": trigger, "origin": origin }),
-                        &format!("event:{}:{}", event["id"], job.id),
-                        &crate::cron_jobs::attempts(job),
-                    ],
-                )
-                .await?;
-            waiting.insert(&job.id, count + added as i64);
-            out.queued += added as usize;
+                        &[
+                            &crate::cron_jobs::QUEUE_KIND,
+                            &job.id,
+                            &json!({ "trigger": "record", "event": trigger, "origin": origin }),
+                            &format!("event:{}:{}", event["id"], job.id),
+                            &crate::cron_jobs::attempts(job),
+                        ],
+                    )
+                    .await?;
+                waiting.insert(&job.id, count + added as i64);
+                out.queued += added as usize;
+            }
         }
     }
+    let next = next.ok_or_else(|| anyhow::anyhow!("the changes couldn't be read"))?;
     tx.execute(
         "UPDATE _slonbase.event_cursor SET snapshot = $1, updated = now()",
         &[&next],
     )
     .await?;
+    if out.queued > 0 {
+        crate::cluster::send(&tx, &crate::cluster::Message::Queued).await?;
+    }
     tx.commit().await?;
     // (given back before the history is written: the pool may have this one connection)
     drop(client);
@@ -558,7 +585,7 @@ pub(crate) fn spawn(core: Weak<Core>) {
                     Some(every)
                 }
                 Err(err) => {
-                    tracing::debug!(error = %format!("{err:#}"), "failed to dispatch record changes");
+                    tracing::warn!(error = %format!("{err:#}"), "failed to dispatch record changes");
                     Some(POLL_IDLE)
                 }
             };

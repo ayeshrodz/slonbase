@@ -39,8 +39,8 @@ pub fn trust(ca_file: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// A shared client. It has connect and read timeouts but no total timeout, so large
-/// downloads can stream; set a total timeout per request where it fits.
+/// A shared client. It has a connect timeout but none for the whole request: each caller sets
+/// the one that fits its request.
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> =
         LazyLock::new(|| builder().build().expect("valid HTTP client configuration"));
@@ -86,7 +86,6 @@ pub fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(60))
         .user_agent(concat!("slonbase/", env!("CARGO_PKG_VERSION")))
 }
 
@@ -541,5 +540,31 @@ mod redirect_tests {
             .send()
             .await;
         assert!(strict.is_err(), "a redirect to plain HTTP is refused");
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+
+    /// A request with a total timeout of its own waits that long for its answer (`$http.send`).
+    #[tokio::test]
+    async fn a_request_waits_as_long_as_its_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = axum::Router::new().fallback(|| async {
+            tokio::time::pause();
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            tokio::time::resume();
+            ""
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let response = client()
+            .get(format!("http://{addr}/"))
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
     }
 }

@@ -29,7 +29,7 @@ use super::access::rule_sql;
 use super::store::{self, ALIAS};
 use super::values::{self, Values};
 use crate::app::App;
-use crate::auth::{RequestAuth, TokenType, authenticate_as};
+use crate::auth::{RequestAuth, TokenType, try_authenticate_as};
 use crate::collections::model::{Collection, Field, FieldKind, RuleAction};
 use crate::collections::schema::table_ref;
 use crate::core::Core;
@@ -120,10 +120,11 @@ pub fn normalize_name(original: &str, data: &[u8]) -> String {
 
     let mut name = String::new();
     let mut last_underscore = true;
+    let mut after_lower_or_digit = false;
     for c in stem.chars() {
         if c.is_ascii_alphanumeric() {
-            if c.is_ascii_uppercase() && !last_underscore && !name.is_empty() {
-                // camelCase -> snake_case
+            if c.is_ascii_uppercase() && after_lower_or_digit {
+                // camelCase -> snake_case (capitals in a row stay together, as in PocketBase)
                 name.push('_');
             }
             name.push(c.to_ascii_lowercase());
@@ -132,6 +133,7 @@ pub fn normalize_name(original: &str, data: &[u8]) -> String {
             name.push('_');
             last_underscore = true;
         }
+        after_lower_or_digit = c.is_ascii_lowercase() || c.is_ascii_digit();
     }
     let mut name = name.trim_matches('_').to_string();
     name.truncate(100);
@@ -218,6 +220,9 @@ pub struct Staged {
     /// The record id was made for this write, and nothing knows it before the write commits: no
     /// removal of the record's files (see `remove_deleted`) can have taken the file meanwhile.
     pub fresh_id: bool,
+    /// Why the file couldn't be stored then: the write fails with it rather than transfer the
+    /// file again while it holds its connection.
+    pub failed: Option<Box<ApiError>>,
 }
 
 /// A record request body: JSON, or multipart form data with uploads.
@@ -725,7 +730,9 @@ pub fn apply(
                 }
                 // (a file stored for this record before the write keeps its name; one stored for
                 // another, when a hook changed the id, is stored again under this one)
-                let staged = upload.staged.filter(|s| s.record_id == record_id);
+                let staged = upload
+                    .staged
+                    .filter(|s| s.record_id == record_id || s.failed.is_some());
                 let stored = match &staged {
                     Some(staged) => staged.name.clone(),
                     None => normalize_name(&upload.original_name, &upload.data),
@@ -840,6 +847,11 @@ pub async fn write(
             // `Ledger::claim_staged`). The record's file lock is held now: a removal of the
             // record's files that ran before it was taken may have taken this one (the record was
             // deleted, and made again with the same id), and it is stored again
+            if let Some(err) = &staged.failed {
+                let err = (**err).clone();
+                discard_from(storage, written, start).await;
+                return Err(err);
+            }
             if staged.fresh_id {
                 continue;
             }
@@ -945,11 +957,76 @@ pub async fn discard_from(storage: &Storage, written: &mut Vec<NewFile>, len: us
     while written.len() > len {
         if let Some(file) = written.last() {
             let storage = file.storage.as_deref().unwrap_or(storage);
-            if let Err(err) = storage.delete(&file.key).await {
-                tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
-            }
+            remove_or_note(storage, &file.key).await;
         }
         written.pop();
+    }
+}
+
+/// Removes a file no record names. One that can't be removed is noted, for the cleanup to
+/// record and try again (see [`record_unremoved`]).
+async fn remove_or_note(storage: &Storage, key: &str) {
+    if let Err(err) = storage.delete(key).await {
+        tracing::warn!(key, error = %format!("{err:#}"), "failed to remove a file");
+        note(&mut unremoved(), [(storage.describe(), key.to_string())]);
+    }
+}
+
+/// The files that couldn't be removed, not yet recorded: (the storage, as
+/// [`Storage::describe`] names it, and the key). The database may be what is failing, so they
+/// are kept here until the next cleanup, [`MAX_UNREMOVED`] at most.
+static UNREMOVED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+const MAX_UNREMOVED: usize = 10_000;
+
+fn unremoved() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    UNREMOVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Adds `files` to the noted ones, as far as [`MAX_UNREMOVED`] goes.
+fn note(noted: &mut Vec<(String, String)>, files: impl IntoIterator<Item = (String, String)>) {
+    let room = MAX_UNREMOVED.saturating_sub(noted.len());
+    noted.extend(files.into_iter().take(room));
+}
+
+/// Records the noted files of this installation among the removals the cleanup repeats (see
+/// [`remove_pending`]).
+async fn record_unremoved(core: &Core) {
+    let place = core.storage().describe();
+    let registry = core.registry();
+    let ours: Vec<(String, String)> = {
+        let mut all = unremoved();
+        let (ours, others) = std::mem::take(&mut *all)
+            .into_iter()
+            // (the collections tell the installations sharing a process apart)
+            .partition(|(storage, key)| {
+                *storage == place
+                    && key
+                        .split('/')
+                        .next()
+                        .is_some_and(|c| registry.get(c).is_some())
+            });
+        *all = others;
+        ours
+    };
+    if ours.is_empty() {
+        return;
+    }
+    let removals: Vec<(&str, &str, Option<&str>)> = ours
+        .iter()
+        .filter_map(|(_, key)| {
+            let mut parts = key.splitn(3, '/');
+            Some((parts.next()?, parts.next()?, Some(parts.next()?)))
+        })
+        .collect();
+    let recorded = async {
+        let client = core.db().get().await?;
+        note_removals(&client, &crate::ids::random_id(15), &removals).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(err) = recorded {
+        tracing::warn!(error = %format!("{err:#}"), "failed to record the files left to remove");
+        note(&mut unremoved(), ours);
     }
 }
 
@@ -964,9 +1041,7 @@ pub async fn discard(core: &Core, files: &[NewFile]) {
                 &current
             }
         };
-        if let Err(err) = storage.delete(&file.key).await {
-            tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
-        }
+        remove_or_note(storage, &file.key).await;
     }
 }
 
@@ -1102,6 +1177,7 @@ async fn forget_removed(core: &Core, files: &[&crate::collections::store::Remove
 /// held while the storage is waited for, but by the removal from a record that has file
 /// fields, which reads the record under its lock.
 pub async fn remove_pending(core: &Core) {
+    record_unremoved(core).await;
     let mut after = 0_i64;
     let (mut failed, mut unknown) = (0_usize, 0_usize);
     let mut first_error = None;
@@ -1468,6 +1544,8 @@ fn make_thumb(data: &[u8], size: ThumbSize) -> anyhow::Result<Vec<u8>> {
     let thumb = match (w, h, size.crop) {
         (0, h, _) => img.resize(u32::MAX, h, FilterType::Lanczos3),
         (w, 0, _) => img.resize(w, u32::MAX, FilterType::Lanczos3),
+        // (like PocketBase, a picture that fits already isn't enlarged)
+        (w, h, Crop::Fit) if img.width() <= w && img.height() <= h => img,
         (w, h, Crop::Fit) => img.resize(w, h, FilterType::Lanczos3),
         (w, h, Crop::Center) => img.resize_to_fill(w, h, FilterType::Lanczos3),
         (w, h, crop) => {
@@ -1618,7 +1696,7 @@ async fn serve_file(
         let mut auth = if token.is_empty() {
             RequestAuth::default()
         } else {
-            authenticate_as(&core, token, TokenType::File).await
+            try_authenticate_as(&core, token, TokenType::File).await?
         };
         // a superuser's file token from outside the superuser IPs counts as a guest's
         let ip = client_ip.and_then(|e| e.0.0);
@@ -1724,7 +1802,7 @@ async fn serve_file(
 
     let hook = &core.hooks.on_file_download_request;
     if hook.has_handlers(Some(&c)) {
-        let auth = client_auth(&core, &query, &headers).await;
+        let auth = client_auth(&core, &query, &headers).await?;
         let mut public = record.clone();
         for f in c.fields.iter().filter(|f| f.is_secret()) {
             public.remove(&f.name);
@@ -2221,6 +2299,26 @@ fn remember_not_thumbable(key: &str, reason: String) -> String {
     reason
 }
 
+/// Whether a record's file is still there, looked at under the record's file lock: a removal of
+/// the record's files that is under way (see [`remove_deleted`]) has ended then.
+async fn still_stored(
+    core: &Core,
+    collection_id: &str,
+    record_id: &str,
+    key: &str,
+) -> Result<bool, ApiError> {
+    let mut client = core.db().get().await?;
+    let tx = client.transaction().await?;
+    lock_record_files(&tx, collection_id, record_id).await?;
+    let stored = core
+        .storage()
+        .exists(key)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await?;
+    Ok(stored)
+}
+
 async fn make_missing_thumb(
     core: &Core,
     collection_id: &str,
@@ -2329,6 +2427,14 @@ async fn make_missing_thumb(
                 .put(key, Bytes::from(data))
                 .await
                 .map_err(ApiError::internal)?;
+            // the file may have been deleted or replaced meanwhile, its thumbnails with it:
+            // this one would stay for good
+            if !still_stored(core, collection_id, record_id, &original_key).await? {
+                if let Err(err) = core.storage().delete(key).await {
+                    tracing::warn!(key, error = %format!("{err:#}"), "failed to remove a file");
+                }
+                return Ok(Err("the file was not found".into()));
+            }
             Ok(Ok(key.to_string()))
         }
         Err(err) => {
@@ -2415,23 +2521,32 @@ async fn client_auth(
     core: &Core,
     query: &HashMap<String, String>,
     headers: &axum::http::HeaderMap,
-) -> RequestAuth {
+) -> Result<RequestAuth, ApiError> {
     if let Some(token) = query.get("token").filter(|t| !t.is_empty()) {
-        return authenticate_as(core, token, TokenType::File).await;
+        return try_authenticate_as(core, token, TokenType::File).await;
     }
     match headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(crate::auth::token_from_header)
     {
-        Some(token) => crate::auth::authenticate(core, token).await,
-        None => RequestAuth::default(),
+        Some(token) => crate::auth::try_authenticate(core, token).await,
+        None => Ok(RequestAuth::default()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_noted_files_stay_within_their_limit() {
+        let file = ("s".to_string(), "k".to_string());
+        // some were noted while the drained ones couldn't be recorded
+        let mut noted = vec![file.clone()];
+        note(&mut noted, vec![file; MAX_UNREMOVED]);
+        assert_eq!(noted.len(), MAX_UNREMOVED);
+    }
 
     /// The names of the stored files under `dir` (without the temporary ones).
     fn on_disk(dir: &std::path::Path) -> Vec<String> {
@@ -2651,6 +2766,7 @@ mod tests {
         let mut files = new_files(folder, count);
         for (i, file) in files.iter_mut().enumerate() {
             file.staged = Some(Staged {
+                failed: None,
                 record_id: folder.into(),
                 name: format!("f{i}.bin"),
                 fresh_id,
@@ -3019,6 +3135,17 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
         assert!(normalize_name("noext", png).ends_with(".png"));
         assert!(normalize_name("camelCaseName.txt", b"").starts_with("camel_case_name_"));
+        // capitals in a row are one word, as in PocketBase
+        for (original, stored) in [
+            ("IMG_2024-01-02.png", "img_2024_01_02_"),
+            ("DSC00123.JPG", "dsc00123_"),
+            ("myPhotoABC.txt", "my_photo_abc_"),
+            ("HTMLParser.txt", "htmlparser_"),
+            ("a1B2C.txt", "a1_b2_c_"),
+        ] {
+            let name = normalize_name(original, b"");
+            assert!(name.starts_with(stored), "{original}: {name}");
+        }
     }
 
     #[test]
@@ -3139,6 +3266,25 @@ mod tests {
         }
         assert!(n > 0.0, "no red in the thumbnail");
         (xs / n / rgb.width() as f64, ys / n / rgb.height() as f64)
+    }
+
+    #[test]
+    fn a_fitted_thumbnail_is_never_larger_than_the_picture() {
+        let size_of = |raw: &str, data: &[u8]| {
+            let out = make_thumb(data, ThumbSize::parse(raw).unwrap()).unwrap();
+            let thumb = image::load_from_memory(&out).unwrap();
+            (thumb.width(), thumb.height())
+        };
+        let small = picture(30, 20, image::ImageFormat::Png, false);
+        assert_eq!(size_of("300x300f", &small), (30, 20));
+        assert_eq!(size_of("300x100f", &small), (30, 20));
+        assert_eq!(size_of("20x20f", &small), (20, 13));
+        // the other sizes enlarge, as in PocketBase
+        assert_eq!(size_of("60x60", &small), (60, 60));
+        assert_eq!(size_of("60x0", &small), (60, 40));
+        // measured as the picture is shown, not as it is stored
+        let jpeg = picture(30, 20, image::ImageFormat::Jpeg, false);
+        assert_eq!(size_of("20x30f", &with_orientation(&jpeg, 6)), (20, 30));
     }
 
     #[test]

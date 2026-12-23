@@ -3337,6 +3337,52 @@ async fn a_slow_filter_ends_only_its_own_stream() {
     tdb.drop_db().await;
 }
 
+/// What a test's subscriber wrote.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Checks of one client that stay under the statement timeout still have a limit for an event.
+#[tokio::test]
+async fn checks_that_take_too_long_end_that_clients_stream() {
+    let Some((tdb, app, admin, mut stream, locks, _dir)) = delivery_setup_with(30).await else {
+        return;
+    };
+    app.core()
+        .unwrap()
+        .realtime
+        .set_client_check_limit(Duration::from_secs(1));
+    // (the options of a subscription may carry credentials)
+    let topic = "posts/*?options=%7B%22headers%22%3A%7B%22x-token%22%3A%22hunter2%22%7D%7D";
+    subscribe(&app, None, &stream.client_id, &[topic]).await;
+    let log = Captured::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    // (the test's runtime has one thread, the delivery's tasks run on it too)
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let longer = Duration::from_millis(2500);
+    post_delivered_while_locked(&app, &admin, &locks, "slonbase.members", "slow", longer).await;
+    assert!(stream.ends(Duration::from_secs(10)).await);
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("took too long"), "{log}");
+    assert!(!log.contains("hunter2"), "{log}");
+
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// A token that expires while its subscriber's check waits gets nothing.
 #[tokio::test]
 async fn a_token_that_expires_during_a_check_receives_nothing() {
@@ -3482,5 +3528,107 @@ async fn many_costly_subscriptions_of_one_client_cost_the_others_little() {
     locks.batch_execute("COMMIT").await.unwrap();
 
     drop(app);
+    tdb.drop_db().await;
+}
+
+/// A request forwarded to the instance holding the stream resolves its credentials there as a
+/// direct one does (API keys, those limited to addresses too), and is waited for while that
+/// instance runs it, however many instances say the client isn't theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_subscriptions_keep_credentials_and_are_waited_for() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_realtime_subscribe_request
+        .add(&[], |e, next| async move {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            next.run(e).await
+        });
+    let (first, admin, _dir1) = ready_app_with(&tdb, ext).await;
+    as_admin(
+        &first,
+        &admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "trustedProxy": { "headers": ["X-Forwarded-For"] } })),
+    )
+    .await;
+    as_admin(
+        &first,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "items", "fields": [{ "name": "n", "type": "number" }] })),
+    )
+    .await;
+    let key = as_admin(
+        &first,
+        &admin,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "office", "role": "admin", "allowedIPs": ["10.0.0.0/8"] })),
+    )
+    .await["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        let (dir, config) = temp_config();
+        let app = new_app(&config, Some(tdb.url.clone()));
+        app.bootstrap().await.unwrap();
+        others.push((app, dir));
+    }
+    let pool = tdb.pool();
+    let client = pool.get().await.unwrap();
+    for _ in 0..200 {
+        let live: i64 = client
+            .query_one("SELECT count(*) FROM _slonbase.instances", &[])
+            .await
+            .unwrap()
+            .get(0);
+        if live == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let mut stream = Stream::open(&first).await;
+    let body = json!({ "clientId": stream.client_id, "subscriptions": ["items/*"] });
+    let auth = format!("Bearer {key}");
+    let (status, res) = request(
+        &others[0].0,
+        "POST",
+        "/api/realtime",
+        &[
+            ("authorization", auth.as_str()),
+            ("x-forwarded-for", "10.1.2.3"),
+        ],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // the key is the client's auth: a superuser's, so it sees records of a locked collection
+    as_admin(
+        &first,
+        &admin,
+        "POST",
+        "/api/collections/items/records",
+        Some(json!({ "n": 3 })),
+    )
+    .await;
+    let (_, data) = stream.expect().await;
+    assert_eq!(data["record"]["n"], 3);
+
+    // a line break would end the stream at the first event sent for the topic
+    for topic in ["items/*\n", "items/*?x=\r"] {
+        assert_eq!(
+            subscribe(&first, Some(&admin), &stream.client_id, &[topic]).await,
+            StatusCode::BAD_REQUEST,
+            "{topic:?}"
+        );
+    }
     tdb.drop_db().await;
 }

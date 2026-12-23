@@ -268,14 +268,26 @@ async fn health_says_whether_notifications_arrive() {
     let deaf_core = deaf.core().unwrap();
     check_sync(&deaf_core).await;
     assert_eq!(deaf_core.realtime.sync_state(), SyncState::Broken);
-    let (status, body) = as_admin(&deaf, &admin, "GET", "/api/system/status", None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let sync = body["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "sync")
-        .expect("a sync check");
+    // (after two pings in a row are lost the listener is replaced, and while the new connection
+    // is being opened Health says that there is none)
+    let started = std::time::Instant::now();
+    let sync = loop {
+        let (status, body) = as_admin(&deaf, &admin, "GET", "/api/system/status", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sync = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "sync")
+            .expect("a sync check")
+            .clone();
+        let detail = sync["detail"].as_str().unwrap();
+        if !detail.contains("isn't open") || started.elapsed() > std::time::Duration::from_secs(30)
+        {
+            break sync;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     assert_eq!(sync["status"], "error");
     let detail = sync["detail"].as_str().unwrap();
     assert!(
@@ -691,6 +703,111 @@ async fn a_silent_listener_is_replaced() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(within_seconds(10, async || core.settings().meta.app_name == "Heard").await);
+
+    drop((first, second, core, dir2));
+    tdb.drop_db().await;
+}
+
+/// The pool works and the address to listen on doesn't: a job due every minute runs all the
+/// same, and Health says that the instance can't listen.
+async fn runs_its_jobs_and_says_it_cannot_listen(listen_url: String) {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
+        o.database_listen_url = Some(listen_url)
+    })
+    .await;
+    let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = as_admin(&app, &token, "POST", "/api/collections", Some(events)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let job = json!({
+        "name": "Every minute", "type": "cleanup", "expression": "* * * * *", "enabled": true,
+        "config": { "collection": "events", "filter": "title = 'old'" },
+    });
+    let (status, job) = as_admin(&app, &token, "POST", "/api/crons", Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let runs = format!(
+        "/api/jobs/runs?kind=cron&job={}",
+        job["id"].as_str().unwrap()
+    );
+    let mut ran = false;
+    for _ in 0..450 {
+        let (_, res) = as_admin(&app, &token, "GET", &runs, None).await;
+        ran = res["total"].as_i64().unwrap_or(0) >= 1;
+        if ran {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ran, "the job didn't run without a listener");
+    let (status, body) = as_admin(&app, &token, "GET", "/api/system/status", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sync = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "sync")
+        .expect("a sync check");
+    assert_eq!(sync["status"], "error", "{sync}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
+    let refused = "postgres://nobody@127.0.0.1:1/nowhere".to_string();
+    runs_its_jobs_and_says_it_cannot_listen(refused).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listening_connection_that_is_never_answered_does_not_stop_the_schedule() {
+    // (accepts the connection and says nothing)
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            held.push(silent.accept().await.unwrap().0);
+        }
+    });
+    let url = format!("postgres://nobody@127.0.0.1:{port}/nowhere");
+    runs_its_jobs_and_says_it_cannot_listen(url).await;
+}
+
+/// An instance that can't listen reads the settings before it runs what is due, so a job
+/// switched off through another one doesn't stay on until the once-a-minute refresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_listener_the_schedule_goes_by_the_stored_settings() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first, admin, _dir1) = ready_app(&tdb).await;
+    let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = as_admin(&first, &admin, "POST", "/api/collections", Some(events)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let job = json!({
+        "name": "Nightly", "type": "cleanup", "expression": "0 3 * * *", "enabled": true,
+        "config": { "collection": "events", "filter": "title = 'old'" },
+    });
+    let (status, job) = as_admin(&first, &admin, "POST", "/api/crons", Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+
+    let (dir2, config2) = temp_config();
+    let second = new_app_configured(
+        &config2,
+        Some(tdb.url.clone()),
+        slonbase::Extensions::default(),
+        |o| o.database_listen_url = Some("postgres://nobody@127.0.0.1:1/nowhere".into()),
+    );
+    second.bootstrap().await.unwrap();
+    let core = second.core().unwrap();
+    assert!(core.settings().cron_jobs[0].enabled);
+
+    let uri = format!("/api/crons/{}", job["id"].as_str().unwrap());
+    let off = json!({ "enabled": false });
+    let (status, res) = as_admin(&first, &admin, "PATCH", &uri, Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // the schedule is looked at every 20 seconds, the periodic refresh comes after 60
+    assert!(within_seconds(35, async || !core.settings().cron_jobs[0].enabled).await);
 
     drop((first, second, core, dir2));
     tdb.drop_db().await;

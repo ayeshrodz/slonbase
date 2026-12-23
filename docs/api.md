@@ -68,7 +68,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | SB | `GET /api/templates`, `POST /api/templates`, `PATCH /api/templates/{id}`, `DELETE /api/templates/{id}` | Email templates: `{name, description, subject, body, sample}` (Jinja syntax; `sample` is data to preview with). Everyone on the team reads them; admins and owners change them. One that an automation sends can't be deleted |
 | SB | `POST /api/templates/preview`, `POST /api/templates/{id}/test` | The first renders `{subject, body, data}` to `{subject, html}` without saving or sending (developers and up); the second sends the saved template to `{email}` with `{data}` or its sample (admins and owners) |
 | SB | `POST /api/templates/{id}/send` | Sends the template to `{to}` (one address or up to 10) rendered with `{data}` (at most 64 KB). Checked at once, sent in the background (each address up to 3 tries): `202` with `{id, queued, duplicate}`. An `Idempotency-Key` header queues nothing the second time (7 days); a key is the caller's own, and the same key with other addresses or data is refused with `422`. At most 100 emails a minute per caller (`429` beyond). Developers, admins and owners |
-| SB | `GET /api/jobs/runs` | What backups, cron jobs and automations did, newest first: filter by `kind` (`backup`, or `cron` for cron jobs and automations), `job` (its id), `status`, and `limit` (50, at most 200); each run has its `trigger` and, for an automation, the `meta` of its steps. Superusers |
+| SB | `GET /api/jobs/runs` | What backups, cron jobs and automations did, newest first: filter by `kind` (`backup`, or `cron` for cron jobs and automations), `job` (its id), `status` (`running`, `ok`, `error` or `skipped`), and `limit` (50, at most 200); each run has its `trigger` and, for an automation, the `meta` of its steps. Superusers |
 | SB | `GET /api/extensions` | What the instance has loaded: `hooks` (`files`, `handlers` with their `event` and `collections`, `routes` with `method` and `path`), `cronJobs` registered by code, `jobKinds` (the kinds of background jobs its workers run) `settingsSections`, `stepFunctions` (what `automationStep` registered) and `settingsPages`. Developers, admins and owners |
 | SB | `GET /api/extensions/settings`, `PATCH /api/extensions/settings/{name}` | The settings pages hook files declared with `settingsAdd`: `[{name, title, fields, values}]` (developers and up), and saving `{values}` of one (admins and owners). A `secret` field comes back as `••••••••`, and the mask keeps the saved value |
 | SB | `GET /api/settings/storage`, `POST /api/settings/storage/clear-thumbs` | Where files are, the free space and what uploads take; delete generated thumbnails |
@@ -935,7 +935,8 @@ Files are uploaded with `multipart/form-data` on create and update:
 - Other fields are sent as form values, or as JSON in `@jsonPayload`.
 - Types are detected from the content (never the name) and checked against `mimeTypes`.
 - Thumbnails (`?thumb=100x100`, `0x300`, `200x100t`/`b`/`f`) are generated on first request and kept;
-  see [thumbnails](#thumbnails) for what a client app should know.
+  see [thumbnails](#thumbnails) for what a client app should know. An `f` (fit) size never
+  enlarges a picture.
 - Downloads support byte ranges (`Range`), so audio and video can be streamed.
 - Protected files need a file token (`POST /api/files/token`, `?token=`).
 - Deleting a record deletes its files, and removing a file field from a collection deletes that
@@ -986,7 +987,8 @@ JPEG, GIF or WebP image. For a client app:
 Realtime is a Server-Sent Events stream (`GET /api/realtime`) whose subscriptions a client sets
 with `POST /api/realtime`; with the SDK, `pb.collection("posts").subscribe("*", ...)`.
 Topics are `posts/*` and `posts/{id}`, optionally with `filter`, `expand` and `fields` options.
-A client may hold at most 1000 subscriptions, each topic at most 2500 characters. Each
+A client may hold at most 1000 subscriptions, each topic at most 2500 characters and without
+line breaks. Each
 subscriber only receives events its list or view rule allows. Changes are announced through
 PostgreSQL `LISTEN/NOTIFY`, so they reach the subscribers of every instance sharing the database
 (see [several instances](deployment.md#several-instances)). A server can also cap open streams
@@ -1013,6 +1015,10 @@ statement timeouts, since a client's own checks are made one at a time and none 
 ends its stream. Several such clients, or one that keeps reconnecting, add to the delay. Events are
 kept for five minutes: should delivery fall further behind than that, every stream that may have
 missed one is ended.
+
+The checks made for one client alone also have 30 seconds for an event, all together, so that many
+subscriptions that each stay under the statement timeout can't hold delivery for minutes. A client
+whose checks take longer has its stream ended.
 
 ## Upsert
 

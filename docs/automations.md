@@ -195,6 +195,13 @@ sending limit: an unusual expression can still bring two runs closer later on, a
 apply to runs started by hand or by a record change, nor to how many emails a step sends once
 for each item. Each step run sends to at most ten addresses.
 
+## Runs that are skipped
+
+A scheduled run, or one started by hand, doesn't start while the previous run of the job is
+still going (runs started by record changes can overlap, see above), and a scheduled run that
+waited more than 10 minutes for a worker (they were busy, or no instance was up) is dropped. Both
+show in the history as **Skipped**, with the reason.
+
 ## When a step fails
 
 The run stops at the step and is recorded as failed, with the step's name in the message. With
@@ -207,7 +214,8 @@ and noting it: then that one email can be sent again). Retries survive a restart
 a retry waits is not continued: that run is recorded as failed.
 
 A failure that trying again can't fix (a missing template, an address that isn't one, a record
-that isn't there) is not retried.
+that isn't there, an address the mail server refuses for good) is not retried. A plain mail job
+tries every address, and a retry writes only to those it hasn't reached.
 
 You can be told when an automation starts failing and when it works again, by email or by a
 webhook.
