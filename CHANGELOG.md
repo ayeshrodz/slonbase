@@ -155,6 +155,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   `"true"`, `"null"`, a quoted string) is decoded, as in forms and in PocketBase. Upgrading: a
   client that sends such a string to store the text itself now stores the decoded value; values
   stored before stay as they are (#478).
+- Records that lose a reference because its target was deleted now have their `onUpdate`
+  autodate fields set, so that clients that sync by `updated` see the change (#502).
 
 ## [2.8.1] - 2026-12-21
 
