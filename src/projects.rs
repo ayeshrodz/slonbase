@@ -100,6 +100,10 @@ pub struct Projects {
     pub restart_wait_ms: std::sync::atomic::AtomicU64,
 }
 
+/// With a project's name, the `_slonbase.params` key that marks it as being deleted: it isn't
+/// served, and its row goes once its database is dropped.
+const DELETING_PARAM: &str = "project_deleting:";
+
 /// A row of `_slonbase.projects`.
 #[derive(Clone)]
 struct Row {
@@ -700,8 +704,19 @@ impl Projects {
             tracing::info!(project = %name, backup = %backup_name, "backed up the project before deleting it");
         }
 
+        // the row stays until the database is gone, so that a deletion that fails can be
+        // repeated; meanwhile the mark has every instance stop the project
+        let mark = format!("{DELETING_PARAM}{name}");
+        let statement = if url.is_none() {
+            "INSERT INTO _slonbase.params (key, value) VALUES ($1, 'true')
+             ON CONFLICT (key) DO NOTHING"
+        } else {
+            // (a connected database is kept: nothing can fail after the row is gone)
+            "DELETE FROM _slonbase.projects WHERE name = $1"
+        };
+        let target = if url.is_none() { mark.as_str() } else { name };
         client
-            .execute("DELETE FROM _slonbase.projects WHERE name = $1", &[&name])
+            .execute(statement, &[&target])
             .await
             .map_err(|e| ApiError::internal(e.into()))?;
         self.stop(name);
@@ -727,17 +742,45 @@ impl Projects {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            client
+            let dropped = client
                 .batch_execute(&format!(
                     "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                     quote_ident(&database)
                 ))
+                .await;
+            if let Err(err) = dropped {
+                // the project is served again, and the deletion can be repeated
+                client
+                    .execute("DELETE FROM _slonbase.params WHERE key = $1", &[&mark])
+                    .await
+                    .map_err(|e| ApiError::internal(e.into()))?;
+                let _ = client
+                    .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &name])
+                    .await;
+                drop(_guard);
+                // (not from the command line, which serves no projects)
+                if self.active.load(Ordering::SeqCst)
+                    && let Err(err) = self.reload().await
+                {
+                    tracing::error!(error = %format!("{err:#}"), "failed to reload the projects");
+                }
+                let reason = err
+                    .as_db_error()
+                    .map_or_else(|| err.to_string(), |db| db.message().to_string());
+                tracing::warn!(project = %name, %database, %reason, "failed to drop a project's database");
+                return Err(ApiError::bad_request(format!(
+                    "The project wasn't deleted: its database couldn't be dropped ({reason}). \
+                     Delete it again once that is solved."
+                )));
+            }
+            client
+                .execute(
+                    "WITH mark AS (DELETE FROM _slonbase.params WHERE key = $2)
+                     DELETE FROM _slonbase.projects WHERE name = $1",
+                    &[&name, &mark],
+                )
                 .await
-                .map_err(|e| {
-                    ApiError::internal(
-                        anyhow::anyhow!(e).context("failed to drop the project's database"),
-                    )
-                })?;
+                .map_err(|e| ApiError::internal(e.into()))?;
         } else {
             tracing::info!(project = %name, %database, "kept the connected database of a deleted project");
         }
@@ -1154,8 +1197,10 @@ async fn load_rows(core: &Core) -> anyhow::Result<Vec<Row>> {
             "SELECT name, database, hosts,
                     to_char(created AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS\"Z\"'),
                     role, role_password, url
-             FROM _slonbase.projects ORDER BY name",
-            &[],
+             FROM _slonbase.projects p
+             WHERE NOT EXISTS (SELECT 1 FROM _slonbase.params WHERE key = $1 || p.name)
+             ORDER BY name",
+            &[&DELETING_PARAM],
         )
         .await?;
     rows.iter()

@@ -2020,3 +2020,74 @@ async fn delete_blog(app: &std::sync::Arc<slonbase::app::App>, admin: &[(&str, &
     let (status, res) = request(app, "DELETE", uri, admin, None).await;
     assert!(status.is_success(), "{res}");
 }
+
+/// A project whose database can't be dropped stays, is served again, and can be deleted once
+/// the database can be dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_whose_database_cannot_be_dropped_is_kept() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "stuck", "superuserEmail": "p@example.com",
+                     "superuserPassword": "project-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let database = format!("{}_stuck", tdb.name);
+    let answers = async || {
+        request(&app, "GET", "/p/stuck/api/health", &[], None)
+            .await
+            .0
+            == StatusCode::OK
+    };
+    assert!(eventually(answers).await);
+
+    // (PostgreSQL doesn't drop a template database)
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {database} IS_TEMPLATE true"),
+    )
+    .await;
+    let delete = "/api/projects/stuck?confirm=stuck&backup=false";
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"].as_str().unwrap().contains("template"),
+        "{res}"
+    );
+    assert!(database_exists(&tdb, &database).await);
+    let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
+    assert!(list.to_string().contains("\"stuck\""), "{list}");
+    assert!(eventually(answers).await, "the project is served again");
+
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {database} IS_TEMPLATE false"),
+    )
+    .await;
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!database_exists(&tdb, &database).await);
+    let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
+    assert!(!list.to_string().contains("\"stuck\""), "{list}");
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A request with a superuser's token.
+async fn admin(
+    app: &std::sync::Arc<slonbase::app::App>,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let auth = format!("Bearer {token}");
+    request(app, method, uri, &[("authorization", auth.as_str())], body).await
+}

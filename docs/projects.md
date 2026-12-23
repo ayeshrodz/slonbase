@@ -298,7 +298,9 @@ while they are broken, and it can still be backed up and deleted.
 that, slonbase backs the project up (`pre-delete-<time>.zip`). If the backup fails, nothing is
 deleted. The project's files and backups are kept, renamed to `<name>.deleted-<time>` in the
 projects directory, so the backup survives the delete. If the project's backups go to S3, the
-backup is kept there. To restore a deleted project:
+backup is kept there. If the database can't be dropped (another program's connection that
+slonbase may not end, say), the answer gives PostgreSQL's reason, the project is served again,
+and deleting it can be repeated. To restore a deleted project:
 1. create a new project;
 2. upload the backup to it (`/p/<name>/api/backups/upload`, or its dashboard's Backups page);
 3. restore it.

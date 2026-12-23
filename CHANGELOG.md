@@ -251,6 +251,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **"Clear thumbnails" keeps the files of ids that begin with `thumbs_` (#485).** A collection or
   record with such an id, which a client can choose, was taken for a thumbnail folder and its
   files were deleted. They no longer count as thumbnails in the storage figures either.
+- **A project whose database can't be dropped is no longer lost (#501).** It was removed from the
+  list first, so a failed drop left a database that slonbase couldn't remove and a name that
+  couldn't be used again. The project is now kept and served again, the answer (400) gives
+  PostgreSQL's reason, and the deletion can be repeated.
 
 ## [2.8.1] - 2026-12-21
 
