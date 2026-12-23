@@ -332,13 +332,35 @@ export async function edits({ browser, base, api, email, password, viewport, fai
   const other = "leaver@example.com";
   const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });
   const revoke = () => call("POST", `/api/collections/_superusers/records/${leaver.id}/revoke-tokens`, {});
-  await open("session ended", async (page) => {
+  await open("session ended", async (page, context) => {
     await visit(page, "/data/kept/records");
     await rows(page).first().click();
     await input(page, "title").fill("typed before the end");
     await revoke();
     // (the status bar asks every 30 seconds, and is the first to hear)
     await page.getByText("Your session ended").waitFor({ timeout: 35000 });
+    // the pages behind don't hear the shortcuts
+    const sent = [];
+    page.on("request", (r) => r.method() !== "GET" && r.url().includes("/kept/records") && sent.push(`${r.method()} ${r.headers().authorization ? "signed in" : "as a guest"}`));
+    const shortcuts = async (where) => {
+      await page.keyboard.press("Control+Enter");
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Control+k");
+      await page.waitForTimeout(500);
+      expect(!sent.length, `session ended: a shortcut ${where} sends ${sent}`);
+      expect((await button(page, "Keep editing").count()) === 0 && (await page.locator(".palette").count()) === 0, `session ended: a shortcut ${where} reaches the pages`);
+    };
+    await page.mouse.click(5, 5);
+    await shortcuts("on the sign-in form");
+    // another account signs in, in another tab
+    const second = await context.newPage();
+    await second.goto(base + "/_/");
+    await signIn(second);
+    await second.waitForSelector(".sidebar");
+    await page.getByText("made with another account").waitFor({ timeout: 4000 });
+    await shortcuts("under another account");
+    await button(page, "Sign in with the other account").click();
+    await second.close();
     await page.fill("input[type=email]", other);
     await page.fill("input[type=password]", password);
     await button(page, "Sign in").click();
