@@ -235,6 +235,38 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await hasField(page, "nickname");
   });
 
+  await call("POST", "/api/collections", { name: "drafts", fields: ["a", "b", "c"].map((name) => ({ name, type: "text" })) });
+  await open("saving from a stale page: the order of the fields and their errors", async (page) => {
+    await signIn(page);
+    await visit(page, "/data/drafts/schema");
+    const options = async (name) => (await fieldCard(page, name)).getByRole("button", { name: "Options" }).click();
+    const save = page.getByRole("button", { name: "Save changes" });
+    const saveMine = async () => {
+      await save.click();
+      await page.getByRole("dialog").getByRole("button", { name: "Save my changes" }).click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+    };
+    const own = async () => (await fieldNames("drafts")).filter((name) => ["a", "b", "c"].includes(name)).join();
+    await options("a");
+    // reordered elsewhere: an edit of one field here keeps that order
+    const { fields } = await collection("drafts");
+    const field = (name) => fields.find((f) => f.name === name);
+    await call("PATCH", "/api/collections/drafts", { fields: [field("id"), field("c"), field("a"), field("b")] });
+    await page.getByLabel("Help text").fill("The first");
+    await saveMine();
+    await save.waitFor({ state: "hidden" });
+    expect((await own()) === "c,a,b", `stale editor: saving an edit put the fields in the order ${await own()}`);
+    // a field removed elsewhere shifts the numbers of those sent: the error stays on its field
+    await page.waitForFunction(() => [...document.querySelectorAll(".field-name-input")].map((i) => i.value).join() === "id,c,a,b");
+    await options("b");
+    const stored = await collection("drafts");
+    await call("PATCH", "/api/collections/drafts", { fields: stored.fields.filter((f) => f.name !== "c") });
+    await page.getByLabel("Pattern").fill("(");
+    await saveMine();
+    await page.locator(".field-card .chip.danger").waitFor();
+    expect((await (await fieldCard(page, "b")).locator(".chip.danger").count()) === 1, "stale editor: a refused field's error is shown on another field");
+  });
+
   await open("import with Replace after a collection was added", async (page) => {
     await signIn(page);
     await visit(page, "/settings/transfer");

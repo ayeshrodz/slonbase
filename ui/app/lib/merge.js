@@ -40,30 +40,55 @@ function merge(base, mine, theirs, path, conflicts) {
 }
 
 // Fields are matched by id: those added since stay, those removed since stay removed unless they
-// were edited here.
+// were edited here. The order is the stored one, unless the fields were reordered here.
 function mergeFields(base, mine, theirs, conflicts) {
   const was = new Map(base.map((f) => [f.id, f]));
   const now = new Map(theirs.map((f) => [f.id, f]));
-  const out = [];
+  // what each field of `mine` and `theirs` becomes, by id (a field new here by itself)
+  const results = new Map();
+  const keyOf = (field) => field.id || field;
   for (const field of mine) {
     const before = field.id ? was.get(field.id) : undefined;
     const current = field.id ? now.get(field.id) : undefined;
     if (before && current) {
-      out.push(merge(before, field, current, `field "${field.name}"`, conflicts));
+      results.set(keyOf(field), merge(before, field, current, `field "${field.name}"`, conflicts));
     } else if (before && same(before, field)) {
       continue;
     } else {
       if (before) conflicts.push(`field "${field.name}"`);
-      out.push(current || field);
+      results.set(keyOf(field), current || field);
     }
   }
   const kept = new Set(mine.map((f) => f.id));
   for (const field of theirs) {
     if (kept.has(field.id)) continue;
     const before = was.get(field.id);
-    if (!before) out.push(field);
+    if (!before) results.set(keyOf(field), field);
     else if (!same(before, field)) conflicts.push(`field "${before.name}" (removed here)`);
   }
+  const here = reordered(base, mine);
+  if (here && reordered(base, theirs) && reordered(mine, theirs)) conflicts.push("the order of the fields");
+  const [first, second] = here ? [mine, theirs] : [theirs, mine];
+  return weave(first.map(keyOf), second.map(keyOf), results).map((key) => results.get(key));
+}
+
+// whether the fields that `from` and `to` both have are in another order in `to`
+function reordered(from, to) {
+  const ids = (list, other) => list.map((f) => f.id).filter((id) => id && other.some((f) => f.id === id));
+  return !same(ids(from, to), ids(to, from));
+}
+
+// The kept keys in the order of `first`, with those only `second` has put after the one they
+// follow there, or at the end when nothing of `first` comes after them.
+function weave(first, second, kept) {
+  const out = first.filter((key) => kept.has(key));
+  const inFirst = new Set(out);
+  second.forEach((key, i) => {
+    if (!kept.has(key) || inFirst.has(key)) return;
+    const atEnd = !second.slice(i + 1).some((k) => inFirst.has(k));
+    const after = second.slice(0, i).reverse().find((k) => out.includes(k));
+    out.splice(atEnd ? out.length : out.indexOf(after) + 1, 0, key);
+  });
   return out;
 }
 

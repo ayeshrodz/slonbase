@@ -417,6 +417,20 @@ function confirmChanged(collection, theirs, conflicts) {
   });
 }
 
+// The server numbers `fields.N.` errors by the list that was sent, which after a merge is not the
+// draft's: they are renumbered for the editor's cards (-1: a field the draft doesn't have).
+function draftErrors(errors, sent, draft) {
+  return Object.fromEntries(
+    Object.entries(errors).map(([key, message]) => [
+      key.replace(/^fields\.(\d+)\./, (_, n) => {
+        const field = sent[n] || {};
+        return `fields.${draft.findIndex((f) => (field.id ? f.id === field.id : f.name === field.name))}.`;
+      }),
+      message,
+    ])
+  );
+}
+
 function CollectionView({ collection, tab, recordId }) {
   const [draft, setDraft] = useState(() => clone(collection));
   const [saving, setSaving] = useState(false);
@@ -453,7 +467,7 @@ function CollectionView({ collection, tab, recordId }) {
       if (saved.name !== collection.name) navigate(`/data/${enc(saved.name)}/${active}`, true);
     } catch (err) {
       const fields = err.fieldErrors ? err.fieldErrors() : {};
-      setErrors(fields);
+      setErrors(draftErrors(fields, sent.fields, draft.fields));
       const key = Object.keys(fields)[0];
       if (key) {
         const m = /^fields\.(\d+)\.(.+)$/.exec(key);
