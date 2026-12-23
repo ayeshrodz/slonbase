@@ -42,6 +42,9 @@ migrate((app) => {
 `slonbase migrate create create_posts` writes an empty one with the right name. Files run in
 the order of their names, which start with a Unix timestamp, so new ones go last.
 
+A migration is synchronous: an `async` function, or one that returns a promise, is refused and
+nothing it did is kept.
+
 **Each migration runs in a transaction of its own.** Everything it does applies together, or,
 if it throws, not at all, and the migrations after it wait. That covers collection changes,
 records and raw SQL alike. A call that fails inside a `try` doesn't spoil the transaction: the

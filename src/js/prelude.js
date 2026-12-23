@@ -2133,7 +2133,13 @@
     try {
       if (!m) throw new Error("the file doesn't call migrate()");
       const fn = direction === "down" ? m.down : m.up;
-      if (fn) fn($app);
+      // (as in $app.runInTransaction: what follows an await would fail unseen, after the
+      // migration was taken for applied; a plain function that returns a promise is rolled back)
+      const refuse = () => {
+        throw new TypeError("a migration must be synchronous: it can't be an async function or return a promise");
+      };
+      if (fn instanceof AsyncFunction || fn instanceof AsyncGeneratorFunction) refuse();
+      if (fn && isThenable(fn($app))) refuse();
       return JSON.stringify({ ok: null });
     } catch (err) {
       if (err instanceof ApiError) {

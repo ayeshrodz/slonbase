@@ -304,9 +304,10 @@ pub async fn complete(
     }
     let config = app.config();
     let url = config.effective.database.url.clone().unwrap_or_default();
-    let core = crate::core::Core::start(pool, &url, &config.effective, app.hooks.clone())
-        .await
-        .map_err(ApiError::internal)?;
+    let core =
+        crate::core::Core::start_with(pool, &url, &config.effective, app.hooks.clone(), true)
+            .await
+            .map_err(ApiError::internal)?;
     if let Err(err) = app.migrate(&core).await {
         // the setup itself is done: keep trying the migrations in the background
         let message = format!("Setup completed, but a migration failed: {err:#}");
@@ -319,6 +320,7 @@ pub async fn complete(
         tokio::spawn(async move { app.migrate_and_ready(core).await });
         return Err(ApiError::bad_request(message));
     }
+    core.hooks.ready(&core).await;
     app.ready(core);
     tracing::info!("setup completed");
 

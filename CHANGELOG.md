@@ -302,6 +302,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Documentation and help corrected (#504, #518).** Among other things: expanded back-relations
   go by the list rule, only an owner revokes another superuser's tokens, a restore doesn't sign
   everyone out, and `security.hsts` is off by default.
+- **A failed asynchronous migration is no longer recorded as applied (#514).** A migration that is
+  an `async` function or returns a promise is refused, as PocketBase refuses it: remove the
+  `async` from migrations that have not been applied everywhere (a new installation runs them
+  all). `onBootstrap` and `onServe` handlers, and `on_ready` in Rust, now run after the pending
+  migrations.
 
 ## [2.8.1] - 2026-12-21
 
