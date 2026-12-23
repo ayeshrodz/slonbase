@@ -85,6 +85,17 @@ impl ApiError {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
     }
 
+    /// The 409 of a request that a concurrent change stopped: sending it again may well work.
+    pub(crate) fn concurrent_change(details: String) -> Self {
+        let mut error = Self::new(
+            StatusCode::CONFLICT,
+            "The database could not complete this request because of a concurrent change; try again.",
+        );
+        error.details = Some(Box::new(details));
+        error.retryable = true;
+        error
+    }
+
     pub fn internal(err: anyhow::Error) -> Self {
         let details = format!("{err:#}");
         // a statement `database.statement_timeout` ended: a heavy request, or one that waited
@@ -105,23 +116,21 @@ impl ApiError {
         }
         // a deadlock or a serialization failure: PostgreSQL ended the transaction because of a
         // concurrent one, and the same request may well succeed when it is sent again
+        // (the same for a column that isn't of its field's type any more, and a prepared
+        // statement whose columns changed: the collection was changed while it was in use)
         let conflict = err.chain().any(|e| {
-            matches!(
-                e.downcast_ref::<tokio_postgres::Error>()
-                    .and_then(tokio_postgres::Error::code),
-                Some(code) if *code == SqlState::T_R_DEADLOCK_DETECTED
-                    || *code == SqlState::T_R_SERIALIZATION_FAILURE
-            )
+            e.is::<tokio_postgres::types::WrongType>()
+                || e.downcast_ref::<tokio_postgres::Error>().is_some_and(|e| {
+                    matches!(
+                        e.code(),
+                        Some(code) if *code == SqlState::T_R_DEADLOCK_DETECTED
+                            || *code == SqlState::T_R_SERIALIZATION_FAILURE
+                    ) || crate::db::is_stale_plan(e)
+                })
         });
         if conflict {
             tracing::warn!(error = %details, "concurrent change");
-            let mut error = Self::new(
-                StatusCode::CONFLICT,
-                "The database could not complete this request because of a concurrent change; try again.",
-            );
-            error.details = Some(Box::new(details));
-            error.retryable = true;
-            return error;
+            return Self::concurrent_change(details);
         }
         // no connection came free in time, reported by a caller that kept the pool error
         if err.chain().any(|e| {

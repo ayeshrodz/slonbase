@@ -1242,7 +1242,7 @@ async fn remove_record_files(
         .await?;
     let mut keep = Vec::new();
     if let Some(row) = &row {
-        let values = store::row_values(&wanted, row);
+        let values = store::row_values(&wanted, row)?;
         for field in &wanted {
             let names: Vec<&str> = match values.get(&field.name) {
                 Some(Value::String(name)) => vec![name.as_str()],

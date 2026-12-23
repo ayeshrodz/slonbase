@@ -729,6 +729,11 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
     let Some(db) = err.as_db_error() else {
         return ApiError::from(err);
     };
+    // a column that isn't what the field was: the collection changed since the write began
+    if [SqlState::DATATYPE_MISMATCH, SqlState::UNDEFINED_COLUMN].contains(db.code()) {
+        tracing::warn!(error = %db, "the collection changed during a write");
+        return ApiError::concurrent_change(db.to_string());
+    }
     // a generated expression that can't take these values (written values are checked before)
     if [
         SqlState::NUMERIC_VALUE_OUT_OF_RANGE,

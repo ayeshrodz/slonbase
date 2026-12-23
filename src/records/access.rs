@@ -130,13 +130,13 @@ pub fn output_record(
     fields: &[&Field],
     row: &Row,
     email_visible: &Option<String>,
-) -> Value {
-    let mut values = row_values(fields, row);
+) -> Result<Value, tokio_postgres::Error> {
+    let mut values = row_values(fields, row)?;
     if email_hidden(fields, row, email_visible) {
         // keeping the other fields' order
         values.shift_remove(FIELD_EMAIL);
     }
-    record_json(c, values)
+    Ok(record_json(c, values))
 }
 
 fn email_hidden(fields: &[&Field], row: &Row, email_visible: &Option<String>) -> bool {
@@ -169,6 +169,14 @@ impl<'a> RecordRow<'a> {
     }
 }
 
+impl RecordRow<'_> {
+    /// Fails as [`field_value`] would while the row is serialized, which can't tell why: the
+    /// columns of one row are those of all the rows of a query.
+    pub fn check(&self) -> Result<(), tokio_postgres::Error> {
+        row_values(self.fields, self.row).map(drop)
+    }
+}
+
 impl serde::Serialize for RecordRow<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -179,7 +187,8 @@ impl serde::Serialize for RecordRow<'_> {
             if self.hide_email && f.name == FIELD_EMAIL {
                 continue;
             }
-            map.serialize_entry(&f.name, &field_value(f, self.row, i))?;
+            let value = field_value(f, self.row, i).map_err(serde::ser::Error::custom)?;
+            map.serialize_entry(&f.name, &value)?;
         }
         map.end()
     }

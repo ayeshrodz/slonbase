@@ -1157,8 +1157,9 @@ async fn run_query(
             .map_err(query_error)?;
         Value::Array(
             rows.iter()
-                .map(|row| record_json(c, row_values(&fields, row)))
-                .collect(),
+                .map(|row| row_values(&fields, row).map(|values| record_json(c, values)))
+                .collect::<Result<_, _>>()
+                .map_err(query_error)?,
         )
     } else if mode == "execute" {
         let affected = client

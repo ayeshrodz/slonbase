@@ -81,7 +81,10 @@ pub(crate) async fn find_by_id_in(
             &[&id],
         )
         .await?;
-    Ok(row.map(|row| into_record(record_json(c, row_values(&fields, &row)))))
+    Ok(row
+        .map(|row| row_values(&fields, &row))
+        .transpose()?
+        .map(|values| into_record(record_json(c, values))))
 }
 
 /// Records matching a filter, read with `client` (see [`Core::find_records_by_filter`]).
@@ -128,8 +131,8 @@ pub(crate) async fn find_by_filter_in(
     }?;
     Ok(rows
         .iter()
-        .map(|row| into_record(record_json(c, row_values(&fields, row))))
-        .collect())
+        .map(|row| Ok(into_record(record_json(c, row_values(&fields, row)?))))
+        .collect::<Result<_, tokio_postgres::Error>>()?)
 }
 
 /// The number of records matching a filter, read with `client`.

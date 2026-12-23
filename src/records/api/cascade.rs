@@ -95,7 +95,7 @@ impl Kept {
         &mut self,
         c: &Arc<Collection>,
         action: Action,
-        values: impl FnOnce() -> Values,
+        values: impl FnOnce() -> Result<Values, tokio_postgres::Error>,
     ) -> Result<(), ApiError> {
         self.touched.insert(c.id.clone());
         self.auth_deleted |= action == Action::Delete && c.is_auth();
@@ -107,7 +107,7 @@ impl Kept {
         let change = Change {
             collection: c.clone(),
             action,
-            values: values(),
+            values: values()?,
         };
         match &mut self.spool {
             Some(spool) => spool.push(change).await.map_err(spool_error)?,
@@ -565,7 +565,7 @@ pub(super) fn delete_with_references<'b>(
                             )
                             .await?;
                         if let Some(found) = found {
-                            let mut record = row_values(&stored, &found);
+                            let mut record = row_values(&stored, &found)?;
                             record.remove(FIELD_PASSWORD);
                             for key in SECRET_FIELDS {
                                 record.remove(key);
