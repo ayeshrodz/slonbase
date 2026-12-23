@@ -176,8 +176,8 @@ fn storage_for(settings: &Settings, local: &std::path::Path) -> Storage {
 }
 
 /// Job workers, and their connections, for the main installation and for each project.
-const MAIN_JOB_WORKERS: usize = 2;
-const PROJECT_JOB_WORKERS: usize = 2;
+pub(crate) const MAIN_JOB_WORKERS: usize = 2;
+pub(crate) const PROJECT_JOB_WORKERS: usize = 2;
 
 /// Which settings [`Core::publish`] takes.
 #[derive(Debug, Clone, Copy)]
@@ -240,11 +240,6 @@ impl Core {
         app_logs: bool,
     ) -> Result<Arc<Self>> {
         let core = Self::load(pool, config, hooks).await?;
-        let workers = if app_logs {
-            MAIN_JOB_WORKERS
-        } else {
-            PROJECT_JOB_WORKERS
-        };
         // the connections reserved for background jobs: what `max_connections` leaves beside
         // the API's pool (none when the pool was made with all of them, as by an embedder's
         // own `db::connect`)
@@ -265,7 +260,6 @@ impl Core {
         }
         // an interrupted restore is finished before anything serves or runs
         crate::backups::recover_at_start(&core).await;
-        crate::queue::spawn_workers(&core, workers);
         if app_logs {
             crate::logs::capture_app_logs(&core.logs);
         }

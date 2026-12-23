@@ -420,13 +420,14 @@ nssm install slonbase C:\slonbase\slonbase.exe serve
 nssm set slonbase AppDirectory C:\slonbase
 nssm set slonbase AppStdout C:\slonbase\slonbase.log
 nssm set slonbase AppStderr C:\slonbase\slonbase.log
-nssm set slonbase AppStopMethodConsole 10000          # wait up to 10 s after Ctrl+C
+nssm set slonbase AppStopMethodConsole 40000          # wait up to 40 s after Ctrl+C
 nssm set slonbase DependOnService postgresql-x64-16   # the name of your PostgreSQL service
 nssm start slonbase
 ```
 
 NSSM stops it with Ctrl+C. slonbase then stops accepting connections and gives open requests
-up to five seconds to finish; the 10 seconds above let it do that before NSSM ends the process. The
+up to five seconds to finish, then running jobs, backups and restores up to 30 seconds; the 40
+seconds above let it do that before NSSM ends the process. The
 service runs as LocalSystem unless you choose an account (`nssm set slonbase ObjectName`); that
 account needs to read and write the folder. `sc.exe create` alone does not work, because it
 expects a program written as a service.

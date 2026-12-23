@@ -216,9 +216,15 @@ impl App {
 
     /// Switches to `Ready`, and for the main installation starts its projects.
     pub(crate) fn ready(&self, core: Arc<Core>) {
-        if self.project.is_none() {
+        // the queued jobs run from here on: none while the start is still under way, when a
+        // stop wouldn't know to wait for them
+        let workers = if self.project.is_none() {
             self.projects.activate();
-        }
+            crate::core::MAIN_JOB_WORKERS
+        } else {
+            crate::core::PROJECT_JOB_WORKERS
+        };
+        crate::queue::spawn_workers(&core, workers);
         self.set_mode(Mode::Ready { core });
     }
 
