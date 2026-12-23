@@ -530,7 +530,8 @@ pub(super) async fn transact(
             let run = async {
                 let mut done = Vec::with_capacity(requests.len());
                 for (i, request) in requests.into_iter().enumerate() {
-                    let item = run_request(core, registry, auth, &tx, &writes, request, from_form)
+                    let item = run_request(core, registry, auth, &tx, &writes, request, from_form);
+                    let item = super::marks::with_own_values(item)
                         .await
                         .map_err(|e| Box::new((Some(i), e)))?;
                     done.push(item);

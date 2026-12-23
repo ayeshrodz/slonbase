@@ -100,6 +100,20 @@ pub(crate) fn value_on_thread(key: &str) -> Option<Value> {
     THREAD.with(|thread| lock(thread.borrow().as_ref()?).values.get(key).cloned())
 }
 
+/// Runs one request of a batch with values of its own: it starts from those the request
+/// has, and what it sets is gone when it is done.
+pub(crate) async fn with_own_values<F: Future>(work: F) -> F::Output {
+    let kept = current().map(|seen| {
+        let values = lock(&seen).values.clone();
+        (seen, values)
+    });
+    let output = work.await;
+    if let Some((seen, values)) = kept {
+        lock(&seen).values = values;
+    }
+    output
+}
+
 /// Keeps what hooks hid and unhid of a record of the running request.
 pub(crate) fn add(collection: &str, record: &str, mut marks: Marks) {
     if record.is_empty() {

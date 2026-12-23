@@ -1249,10 +1249,7 @@
     newMailClient: () => ({
       send: (message) => {
         checkMail(message);
-        const to = (Array.isArray(message.to) ? message.to : [message.to])
-          .map((t) => (typeof t === "string" ? t : t && t.address))
-          .filter(Boolean);
-        call("sendMail", to, message.subject || "", message.html || message.text || "");
+        call("sendMail", recipients(message), message.subject || "", mailHtml(message));
       },
     }),
     logger: () => g.console,
@@ -1273,6 +1270,24 @@
         throw new BadRequestError("Mail sent from hooks can't have another sender than the one of the settings (from).");
       }
     }
+  }
+
+  // the addresses of `message.to`: an address or {address}, or a list of them
+  function recipients(message) {
+    const to = message.to === undefined || message.to === null ? [] : [].concat(message.to);
+    return to.map((t) => {
+      const address = typeof t === "string" ? t : t && t.address;
+      if (!address) throw new BadRequestError("A recipient of the message has no address.");
+      return address;
+    });
+  }
+  // mail is sent as HTML: a text on its own keeps its lines, one beside the HTML can't be sent
+  function mailHtml(message) {
+    const { html, text } = message;
+    if (!text) return html || "";
+    if (html) throw new BadRequestError("Mail sent from hooks has one body: set html or text, not both.");
+    const escaped = String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return '<div style="white-space: pre-wrap">' + escaped + "</div>";
   }
 
   function collectionName(c) {
@@ -1670,6 +1685,8 @@
     for (const key of Object.keys(declared ? target : body)) {
       if (key === "__proto__" || !Object.prototype.hasOwnProperty.call(body, key)) continue;
       const value = clone(body[key]);
+      // (as in PocketBase, a null leaves a declared field as it is)
+      if (declared && value === null) continue;
       target[key] = declared ? bound(key, target[key], value) : value;
     }
   }
@@ -1808,10 +1825,12 @@
     }
     e.next = () => {
       checkMail(e.message);
-      if (Array.isArray(e.message.to) && e.message.to.length > 1) {
+      const to = recipients(e.message);
+      if (to.length !== 1) {
         throw new BadRequestError("An email of onMailerSend has one recipient: send another one for the others.");
       }
-      const res = callNext({ message: e.message });
+      const message = { to: [{ address: to[0] }], subject: e.message.subject, html: mailHtml(e.message) };
+      const res = callNext({ message });
       e.message = res.message;
     };
     e._state = () => ({});

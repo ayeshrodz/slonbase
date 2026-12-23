@@ -1419,6 +1419,7 @@ async fn record_request(
             })
         })
     };
+    let mut withhold = false;
     let state = match pool.run(index, event, Some(next_fn)).await {
         Ok(state) => state,
         // the write is committed: answering an error would say that it wasn't
@@ -1428,6 +1429,9 @@ async fn record_request(
                 error = %err.message,
                 "a record request hook failed after the record was written: the write stands"
             );
+            // the handler may not have got to what it hides or changes: none of the record
+            // is sent but what names it
+            withhold = true;
             json!({})
         }
         Err(err) => return Err(err),
@@ -1443,6 +1447,10 @@ async fn record_request(
             response: None,
         }
     });
+    if withhold {
+        e.record
+            .retain(|key, _| matches!(key.as_str(), "id" | "collectionId" | "collectionName"));
+    }
     if let Value::Object(record) = &state["record"] {
         // changes made after `next` reach the response
         for (key, value) in record {
