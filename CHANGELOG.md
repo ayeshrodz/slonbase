@@ -283,6 +283,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **A malformed `database.listen_url` or a database from a newer slonbase are no longer reported
   as unreachable (#490).** The first ends the start with an error naming the setting (it was
   retried for ever); the second has its own message in the log and the service status.
+- **A file deleted while a backup runs no longer fails it (#491).** The backup answered 500; the
+  file is now left out and the number of such files logged. The docs say when files are read.
 
 ## [2.8.1] - 2026-12-21
 

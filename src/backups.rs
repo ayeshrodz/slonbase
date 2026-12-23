@@ -659,6 +659,7 @@ fn write_zip(path: &Path, manifest: &Manifest, dir: &Path, files: Option<&Path>)
         zip.start_file(&table.file, options)?;
         std::io::copy(&mut std::fs::File::open(dir.join(&table.file))?, &mut zip)?;
     }
+    let mut gone = 0u64;
     if let Some(root) = files {
         let mut stack = vec![root.to_path_buf()];
         while let Some(current) = stack.pop() {
@@ -692,10 +693,26 @@ fn write_zip(path: &Path, manifest: &Manifest, dir: &Path, files: Option<&Path>)
                 } else {
                     options
                 };
+                // opened before the entry is started: a file deleted or replaced since it was
+                // listed is left out, not archived empty
+                let mut file = match std::fs::File::open(&path) {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        gone += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
                 zip.start_file(format!("storage/{relative}"), entry_options)?;
-                std::io::copy(&mut std::fs::File::open(&path)?, &mut zip)?;
+                std::io::copy(&mut file, &mut zip)?;
             }
         }
+    }
+    if gone > 0 {
+        tracing::warn!(
+            files = gone,
+            "files were deleted while the backup was made, and aren't in it"
+        );
     }
     zip.finish()?;
     Ok(())

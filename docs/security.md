@@ -244,9 +244,10 @@ Found by reviews, and what they mean in practice:
   signature and issuer. Use a provider with a key set.
 - **Backups aren't encrypted unless you set a recipient or a key** (Health warns;
   `security.require_backup_encryption` refuses them instead). Their files are read from the
-  storage while the database snapshot is taken, so a file uploaded or deleted during a backup can
-  be missing from it or extra in it; the database is consistent, the file set is that of a moment
-  just after.
+  storage after all the tables have been copied, so a file uploaded or deleted during a backup can
+  be missing from it or extra in it (deleted ones are counted in the log); the database is
+  consistent, the file set is that of a later moment, which can be minutes later for a large
+  database. A restored record can then name a file that isn't there.
 - **A restore commits the database, then swaps the files in.** The files are staged beside the
   storage first, so only two renames on one file system follow the commit; a crash in between
   leaves the new database with the old files, and the backup can be restored again.
