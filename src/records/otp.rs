@@ -158,7 +158,9 @@ async fn create_otp(
     // hashing, saving and sending happen in the background, so the answer takes as long
     // as for an unknown email
     let otp_id = id.clone();
+    let running = core.detached.enter();
     tokio::spawn(async move {
+        let _running = running;
         let plain = password.clone();
         let saved = async {
             let hash = tokio::task::spawn_blocking(move || bcrypt::hash(plain, OTP_COST)).await??;

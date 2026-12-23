@@ -122,9 +122,10 @@ changes, listed in its **Upgrading** section.
 - **One very large change no longer stops the record automations (#526).** The pending changes
   were read as one JSON value, which failed past 256 MB until they were removed a day later.
   They are now read a batch at a time, and a failure to dispatch is logged as a warning.
-- **A stop waits for after-success hooks and emails (#528).** Those still running for requests
-  already answered were cut off without a log line. A stop or restart now waits for them within
-  the same time as for jobs, and logs what is left.
+- **A stop waits for after-success hooks, emails and one-time passwords (#528).** Hooks and
+  emails still being run or sent for requests already answered, and one-time passwords still
+  being made, were cut off without a log line. A stop or restart now waits for them within the
+  same time as for jobs, and logs what is left.
 - **Slow jobs no longer hold up all background work (#527).** A cron job of the code doesn't run
   twice at once, and such jobs take all of an instance's background workers but one. A queued job
   wakes the other instances. A run that isn't made, because the previous one is still going or
