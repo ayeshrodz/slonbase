@@ -529,7 +529,7 @@ struct Compiler<'a, 'p> {
     empty_dates_below: bool,
     /// The items of lists of dates reached through a relation, which have a `there` column:
     /// false for the placeholder of a list without related records.
-    date_items: Vec<(String, String)>,
+    set_items: Vec<(String, String)>,
     /// The date values that are compared without the case of an empty one: of fields filled
     /// for every record.
     filled_dates: Vec<String>,
@@ -552,7 +552,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             from_request: (false, false),
             dates_as_text: false,
             empty_dates_below: true,
-            date_items: Vec::new(),
+            set_items: Vec::new(),
             filled_dates: Vec::new(),
             asked_dates: Vec::new(),
             ignoring_case: Vec::new(),
@@ -1224,17 +1224,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if self.filled_dates.contains(rows) {
                     self.filled_dates.push(sql.clone());
                 }
-                let from = if *ty == Ty::Date {
-                    self.date_items
-                        .push((sql.clone(), format!("{alias}.there")));
-                    format!(
-                        "(SELECT v, TRUE FROM ({rows}) AS __x UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS ({rows})) AS {alias}(v, there)"
-                    )
-                } else {
-                    format!(
-                        "(SELECT v FROM ({rows}) AS __x UNION ALL SELECT NULL WHERE NOT EXISTS ({rows})) AS {alias}(v)"
-                    )
-                };
+                // (`there` tells the placeholder from a related record's empty value)
+                self.set_items.push((sql.clone(), format!("{alias}.there")));
+                let from = format!(
+                    "(SELECT v, TRUE FROM ({rows}) AS __x UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS ({rows})) AS {alias}(v, there)"
+                );
                 // each item compares as the case-insensitive field it reads
                 if self
                     .ignoring_case
@@ -1507,7 +1501,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if sql.starts_with("(SELECT ") {
             return Some(format!("EXISTS (SELECT 1 FROM {sql} AS __r)"));
         }
-        if let Some((_, there)) = self.date_items.iter().find(|(item, _)| item == sql) {
+        if let Some((_, there)) = self.set_items.iter().find(|(item, _)| item == sql) {
             return Some(there.clone());
         }
         // a `@collection` lookup

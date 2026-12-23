@@ -125,6 +125,9 @@ async fn an_empty_date_is_below_every_date_in_a_filter() {
         ("ev.d <= \"\"".to_string(), "p"),
         (format!("evs.d ?{BEFORE_2025}"), "pq"),
         (format!("evs.d {BEFORE_2025}"), "p"),
+        // nor has it any other value
+        (format!("ev.name {BEFORE_2025}"), ""),
+        ("evs.name ?< @now".to_string(), ""),
         (
             format!("@collection.events.id ?= ev && @collection.events.d ?{BEFORE_2025}"),
             "pq",
