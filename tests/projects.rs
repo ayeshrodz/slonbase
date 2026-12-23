@@ -2080,6 +2080,84 @@ async fn a_project_whose_database_cannot_be_dropped_is_kept() {
     tdb.drop_db().await;
 }
 
+/// A deletion that stopped part-way (its mark is left) can be completed, and a running server
+/// settles it: without the database the project goes, with it the project is served again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_deletion_is_settled() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    for name in ["again", "gone", "kept"] {
+        let (status, res) = admin(
+            &app,
+            &token,
+            "POST",
+            "/api/projects",
+            Some(json!({ "name": name, "superuserEmail": "p@example.com",
+                         "superuserPassword": "project-password-1" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let client = tdb.pool().get().await.unwrap();
+    let mark = async |name: &str| {
+        client
+            .execute(
+                "INSERT INTO _slonbase.params (key, value) VALUES ($1, 'true')",
+                &[&format!("project_deleting:{name}")],
+            )
+            .await
+            .unwrap();
+    };
+    let drop_database = async |name: &str| {
+        let sql = format!("DROP DATABASE {}_{name} WITH (FORCE)", tdb.name);
+        admin_exec(&tdb.admin_url, &sql).await;
+    };
+    let registered = async |name: &str| {
+        client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM _slonbase.projects WHERE name = $1)",
+                &[&name],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    };
+
+    // deleting again completes it, with the backup that is asked for by default
+    mark("again").await;
+    drop_database("again").await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "DELETE",
+        "/api/projects/again?confirm=again",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!registered("again").await);
+
+    mark("gone").await;
+    drop_database("gone").await;
+    mark("kept").await;
+    client
+        .execute("SELECT pg_notify('slonbase_projects', 'gone')", &[])
+        .await
+        .unwrap();
+    assert!(eventually(async || !registered("gone").await).await);
+    let listed = async || {
+        let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
+        list.to_string().contains("\"kept\"")
+    };
+    assert!(eventually(listed).await);
+    assert!(registered("kept").await);
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// A request with a superuser's token.
 async fn admin(
     app: &std::sync::Arc<slonbase::app::App>,

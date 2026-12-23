@@ -955,6 +955,18 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
     for row in &projects {
         let name: String = row.get(0);
         let context = || format!("{UNCHANGED}: project {name}");
+        // a deletion that didn't finish can leave the row of a database that is gone
+        if row.get::<_, Option<String>>(4).is_none()
+            && crate::projects::is_left_by_deletion(&main, &name, &row.get::<_, String>(1))
+                .await
+                .with_context(context)?
+        {
+            eprintln!(
+                "project {name}: skipped, its deletion didn't finish and its database can't be \
+                 used; delete it again"
+            );
+            continue;
+        }
         let role = match (
             row.get::<_, Option<String>>(2),
             open(row.get(3), "project role passwords", &name, "role_password")
@@ -972,25 +984,20 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
             .url
             .clone()
             .expect("a project has a database");
-        let mut client = async {
-            db::connect(&url, &project.effective.database)?
-                .get()
-                .await
-                .map_err(db::describe_pool_error)
-        }
-        .await
-        .with_context(context)?;
-        check_rekey(&mut client, from, to)
+        let database = project.effective.database;
+        // closed again before the next: a server has a limit on connections
+        check_at(&url, &database, from, to)
             .await
             .with_context(context)?;
-        targets.push((name, client));
+        targets.push((name, url, database));
     }
 
+    let count = targets.len();
     // the projects first: the main installation, where their passwords are read from, last
     let mut changed: Vec<String> = Vec::new();
     let mut left: Vec<String> = targets
         .iter()
-        .map(|(name, _)| format!("project {name}"))
+        .map(|(name, ..)| format!("project {name}"))
         .chain(["the main installation".into()])
         .collect();
     let failed = |changed: &[String], left: &[String]| {
@@ -1005,8 +1012,8 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
             left.join(", ")
         )
     };
-    for (_, mut client) in targets {
-        rekey(&mut client, from, to)
+    for (_, url, database) in targets {
+        rekey_at(&url, &database, from, to)
             .await
             .with_context(|| failed(&changed, &left))?;
         changed.push(left.remove(0));
@@ -1014,7 +1021,7 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
     rekey(&mut main, from, to)
         .await
         .with_context(|| failed(&changed, &left))?;
-    let projects = match projects.len() {
+    let projects = match count {
         0 => String::new(),
         1 => " and 1 project".into(),
         n => format!(" and {n} projects"),
@@ -1029,6 +1036,36 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         );
     }
     Ok(())
+}
+
+/// [`secrets::check_rekey`](crate::secrets::check_rekey) on a connection of its own.
+async fn check_at(
+    url: &str,
+    config: &config::DatabaseConfig,
+    from: Option<&crate::secrets::SecretsKey>,
+    to: Option<&crate::secrets::SecretsKey>,
+) -> Result<()> {
+    let pool = db::connect(url, config)?;
+    let mut client = pool.get().await.map_err(db::describe_pool_error)?;
+    let checked = crate::secrets::check_rekey(&mut client, from, to).await;
+    drop(client);
+    pool.close();
+    checked
+}
+
+/// [`secrets::rekey`](crate::secrets::rekey) on a connection of its own.
+async fn rekey_at(
+    url: &str,
+    config: &config::DatabaseConfig,
+    from: Option<&crate::secrets::SecretsKey>,
+    to: Option<&crate::secrets::SecretsKey>,
+) -> Result<()> {
+    let pool = db::connect(url, config)?;
+    let mut client = pool.get().await.map_err(db::describe_pool_error)?;
+    let changed = crate::secrets::rekey(&mut client, from, to).await;
+    drop(client);
+    pool.close();
+    changed.map(|_| ())
 }
 
 async fn core_for(cfg: &config::Config) -> Result<std::sync::Arc<crate::core::Core>> {

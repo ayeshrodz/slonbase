@@ -104,6 +104,118 @@ pub struct Projects {
 /// served, and its row goes once its database is dropped.
 const DELETING_PARAM: &str = "project_deleting:";
 
+/// What is left of a project's database.
+#[derive(PartialEq)]
+enum DatabaseState {
+    Usable,
+    /// Dropped part of the way: PostgreSQL only lets it be dropped again.
+    Invalid,
+    Missing,
+}
+
+async fn database_state(
+    client: &tokio_postgres::Client,
+    database: &str,
+) -> Result<DatabaseState, tokio_postgres::Error> {
+    let row = client
+        .query_opt(
+            "SELECT datconnlimit = -2 FROM pg_database WHERE datname = $1",
+            &[&database],
+        )
+        .await?;
+    Ok(match row.map(|r| r.get::<_, bool>(0)) {
+        Some(false) => DatabaseState::Usable,
+        Some(true) => DatabaseState::Invalid,
+        None => DatabaseState::Missing,
+    })
+}
+
+/// Whether an unfinished deletion left this project without a database to connect to.
+pub(crate) async fn is_left_by_deletion(
+    client: &tokio_postgres::Client,
+    name: &str,
+    database: &str,
+) -> Result<bool, tokio_postgres::Error> {
+    Ok(match database_state(client, database).await? {
+        DatabaseState::Usable => false,
+        DatabaseState::Invalid => true,
+        DatabaseState::Missing => client
+            .query_opt(
+                "SELECT 1 FROM _slonbase.params WHERE key = $1",
+                &[&format!("{DELETING_PARAM}{name}")],
+            )
+            .await?
+            .is_some(),
+    })
+}
+
+/// Held by a deletion from its mark to its end, so that a mark nobody holds is known to be left
+/// over. A transaction's lock: it goes with the connection, also behind a pooler.
+const DELETION_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+const TRY_DELETION_LOCK: &str = "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))";
+
+/// Settles the deletions that stopped part-way (the process ended, or its connection did): a
+/// project whose database is gone loses its row, and any other is listed and served again, to
+/// be deleted again.
+async fn recover_deletions(core: &Core) -> anyhow::Result<()> {
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let marks = client
+        .query(
+            "SELECT key FROM _slonbase.params WHERE starts_with(key, $1)",
+            &[&DELETING_PARAM],
+        )
+        .await?;
+    for mark in marks {
+        let mark: String = mark.get(0);
+        let name = mark.strip_prefix(DELETING_PARAM).unwrap_or_default();
+        let tx = client.transaction().await?;
+        // (held: the deletion is under way)
+        if !tx
+            .query_one(TRY_DELETION_LOCK, &[&mark])
+            .await?
+            .get::<_, bool>(0)
+        {
+            continue;
+        }
+        // read again under the lock: the deletion may have ended meanwhile
+        let row = tx
+            .query_opt(
+                "SELECT p.database, p.role FROM _slonbase.params m
+                 JOIN _slonbase.projects p ON p.name = $2 WHERE m.key = $1",
+                &[&mark, &name],
+            )
+            .await?;
+        let gone = match &row {
+            Some(row) => database_state(tx.client(), row.get(0)).await? == DatabaseState::Missing,
+            None => false,
+        };
+        tx.execute("DELETE FROM _slonbase.params WHERE key = $1", &[&mark])
+            .await?;
+        if gone {
+            tx.execute("DELETE FROM _slonbase.projects WHERE name = $1", &[&name])
+                .await?;
+        }
+        tx.commit().await?;
+        if gone {
+            if let Some(role) = row.and_then(|r| r.get::<_, Option<String>>(1))
+                && let Err(err) = client
+                    .batch_execute(&format!("DROP ROLE IF EXISTS {}", quote_ident(&role)))
+                    .await
+            {
+                tracing::warn!(%role, error = %err, "failed to drop the project's role");
+            }
+            tracing::warn!(project = %name, "finished a deletion that was interrupted");
+        } else {
+            tracing::warn!(project = %name, "a deletion was interrupted: the project is kept, delete it again");
+        }
+    }
+    Ok(())
+}
+
 /// A row of `_slonbase.projects`.
 #[derive(Clone)]
 struct Row {
@@ -254,6 +366,9 @@ impl Projects {
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("stopped"))?;
         let core = root.core().map_err(|e| anyhow::anyhow!(e.message))?;
+        if let Err(err) = recover_deletions(&core).await {
+            tracing::warn!(error = %format!("{err:#}"), "failed to settle an interrupted deletion");
+        }
         let rows = load_rows(&core).await?;
 
         let current: Vec<String> = self
@@ -661,6 +776,14 @@ impl Projects {
         let url = url_of(&core, name, row.get(3)).map_err(ApiError::internal)?;
         let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
 
+        // after an interrupted deletion there may be nothing left to back up
+        let backup = backup
+            && (url.is_some()
+                || database_state(&client, &database)
+                    .await
+                    .map_err(|e| ApiError::internal(e.into()))?
+                    == DatabaseState::Usable);
+
         // the backup comes first: no backup, no delete
         let mut backup_in_s3 = false;
         let backup_name = format!("pre-delete-{stamp}.zip");
@@ -677,6 +800,22 @@ impl Projects {
                         role: role.clone(),
                         url: url.clone(),
                     };
+                    // a start retries until the database answers, with the lock held
+                    let config =
+                        project_config(&root.config(), name, &database, role.clone(), url.clone());
+                    let reached = async {
+                        let url = config.effective.database.url.as_deref().unwrap_or_default();
+                        let pool = crate::db::connect(url, &config.effective.database)?;
+                        let reached = pool.get().await.map(drop);
+                        pool.close();
+                        reached.map_err(crate::db::describe_pool_error)
+                    };
+                    reached.await.map_err(|err| {
+                        ApiError::bad_request(format!(
+                            "The project can't be backed up: its database can't be reached \
+                             ({err:#}). Delete it without a backup to go ahead anyway."
+                        ))
+                    })?;
                     let project = start(&root, row).await.map_err(ApiError::internal)?;
                     // (it serves nobody: broken hooks don't stand in the way of the backup)
                     project
@@ -715,6 +854,17 @@ impl Projects {
             "DELETE FROM _slonbase.projects WHERE name = $1"
         };
         let target = if url.is_none() { mark.as_str() } else { name };
+        let mut lock_client = core.db().get().await?;
+        let lock = lock_client
+            .transaction()
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
+        lock.batch_execute("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
+        lock.execute(DELETION_LOCK, &[&mark])
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
         client
             .execute(statement, &[&target])
             .await
@@ -757,6 +907,7 @@ impl Projects {
                 let _ = client
                     .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &name])
                     .await;
+                drop(lock);
                 drop(_guard);
                 // (not from the command line, which serves no projects)
                 if self.active.load(Ordering::SeqCst)

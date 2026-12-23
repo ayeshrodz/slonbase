@@ -233,6 +233,11 @@ slonbase project hosts shop shop.example.com www.shop.example.com   # --clear re
 slonbase project hosts shop                 # lists them
 ```
 
+If a deletion is interrupted (the process stops, or the database connection is lost), delete the
+project again; a project whose database is already gone is removed without a backup. A running
+server also settles such deletions itself: it removes a project whose database is gone, and
+serves and lists any other one again.
+
 Use the same `--config` (or environment) as the server. For the packages, run them as the
 service user and pass the folders the service gets from its flags, because the configuration file
 doesn't repeat them:

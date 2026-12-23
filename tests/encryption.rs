@@ -666,3 +666,98 @@ async fn rekey_of_several_databases_can_be_run_again() {
     drop(client);
     tdb.drop_db().await;
 }
+
+/// `slonbase rekey` connects to one project at a time, so a limit on connections doesn't stop it,
+/// and passes over a project whose interrupted deletion dropped its database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rekey_keeps_to_a_connection_limit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let role = format!("{}_limited", tdb.name);
+    let main = format!("{}_main", tdb.name);
+    let names = ["one", "two", "three", "four"];
+    for sql in [
+        format!("CREATE ROLE {role} LOGIN CREATEDB PASSWORD 'limited'"),
+        format!("CREATE DATABASE {main} OWNER {role}"),
+    ] {
+        admin_exec(&tdb.admin_url, &sql).await;
+    }
+    let host = tdb.url.split_once('@').expect("a user in the URL").1;
+    let url = format!(
+        "postgres://{role}:limited@{}",
+        host.replace(&tdb.name, &main)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+            .args(args)
+            .arg("--config")
+            .arg(dir.path().join("slonbase.toml"))
+            .arg("--projects-path")
+            .arg(dir.path().join("projects"))
+            .env("SLONBASE_DATABASE_URL", &url)
+            .env("SLONBASE_ENCRYPTION_KEY", KEY)
+            .env("RUST_LOG", "error")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+    let (email, password) = (ADMIN_EMAIL, ADMIN_PASSWORD);
+    let (ok, out) = run(&["setup", "--email", email, "--password", password]);
+    assert!(ok, "{out}");
+    for name in names {
+        let args = [
+            "project",
+            "create",
+            name,
+            "--email",
+            email,
+            "--password",
+            password,
+        ];
+        let (ok, out) = run(&args);
+        assert!(ok, "{out}");
+    }
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(
+            "INSERT INTO _slonbase.params (key, value) VALUES ('project_deleting:four', 'true')",
+        )
+        .await
+        .unwrap();
+    drop(client);
+    for sql in [
+        format!("DROP DATABASE {main}_four WITH (FORCE)"),
+        format!("ALTER ROLE {role} CONNECTION LIMIT 3"),
+    ] {
+        admin_exec(&tdb.admin_url, &sql).await;
+    }
+
+    let (ok, out) = run(&["rekey", "--to", OTHER_KEY]);
+    assert!(ok && out.contains("project four: skipped"), "{out}");
+    assert!(out.contains("and 3 projects"), "{out}");
+
+    for name in ["one", "two", "three"] {
+        admin_exec(
+            &tdb.admin_url,
+            &format!("DROP DATABASE {main}_{name} WITH (FORCE)"),
+        )
+        .await;
+    }
+    for sql in [
+        format!("DROP DATABASE {main} WITH (FORCE)"),
+        format!("DROP ROLE {role}"),
+    ] {
+        admin_exec(&tdb.admin_url, &sql).await;
+    }
+    tdb.drop_db().await;
+}
