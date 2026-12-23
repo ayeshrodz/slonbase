@@ -70,6 +70,9 @@ build step. See [ui/README.md](ui/README.md).
   DATABASE_URL='postgres://...' ui/test/run.sh  # when you change the dashboard (ui/); see the script
   ```
 
+  Run in parallel, the tests open more connections than PostgreSQL's default allows: give the test
+  server `max_connections = 400`, as CI does.
+
   CI also runs the compatibility suites in `compat/` against PocketBase, shellcheck on the
   shell scripts and the installer and upgrade tests; see `.github/workflows/ci.yml`. A change to
   documentation or the project page runs only the checks for those; a change to code runs the tests
