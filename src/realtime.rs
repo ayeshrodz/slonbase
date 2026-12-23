@@ -56,6 +56,10 @@ const CHECK_CHUNK: usize = 50;
 /// the subscribers concerned are disconnected. Well below the time events are kept, as the
 /// events behind it wait meanwhile.
 const DELIVERY_RETRY_FOR: Duration = Duration::from_secs(30);
+/// How long the checks of one client alone may take for one event before its stream is ended.
+/// Each is bounded by the statement timeout, but a client with many subscriptions has many, made
+/// one after another: without this, its filters could hold delivery until events are pruned.
+const CLIENT_CHECK_LIMIT: Duration = Duration::from_secs(30);
 /// The topic of OAuth2 redirects (the SDKs' popup sign-in flow).
 pub const OAUTH2_TOPIC: &str = "@oauth2";
 
@@ -301,6 +305,8 @@ pub struct Hub {
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
     /// [`DELIVERY_RETRY_FOR`], in milliseconds (shortened by tests).
     retry_for_ms: std::sync::atomic::AtomicU64,
+    /// [`CLIENT_CHECK_LIMIT`], in milliseconds (shortened by tests).
+    check_limit_ms: std::sync::atomic::AtomicU64,
     /// Held to keep subscriptions from being set once their snapshot is taken (tests, see
     /// [`Hub::hold_subscribing`]).
     subscribe_gate: Arc<tokio::sync::Mutex<()>>,
@@ -353,6 +359,7 @@ impl Default for Hub {
             announced: Default::default(),
             delivery_gate: Default::default(),
             retry_for_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_FOR.as_millis() as u64),
+            check_limit_ms: std::sync::atomic::AtomicU64::new(CLIENT_CHECK_LIMIT.as_millis() as u64),
             subscribe_gate: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
@@ -540,6 +547,30 @@ impl Hub {
     /// [`DELIVERY_RETRY_FOR`], unless a test shortened it.
     fn retry_for(&self) -> Duration {
         Duration::from_millis(self.retry_for_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Counts the time a check made for this target's client alone took, and ends the
+    /// client's stream once its checks of this event have taken [`CLIENT_CHECK_LIMIT`].
+    fn charge(&self, target: &Target, took: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let took = took.as_millis() as u64;
+        let spent = target.spent.fetch_add(took, Relaxed) + took;
+        if spent > self.check_limit_ms.load(Relaxed) && self.get(&target.client_id).is_some() {
+            tracing::warn!(
+                topic = %target.topic.raw,
+                "a client's realtime checks took too long: its stream is ended"
+            );
+            self.remove(&target.client_id);
+        }
+    }
+
+    /// Shortens [`CLIENT_CHECK_LIMIT`]. Public for the integration tests.
+    #[doc(hidden)]
+    pub fn set_client_check_limit(&self, limit: Duration) {
+        self.check_limit_ms.store(
+            limit.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Shortens [`DELIVERY_RETRY_FOR`]. Public for the integration tests.
@@ -1417,6 +1448,9 @@ struct Target {
     /// Whether its account was read for this event (so its values are those of every target
     /// signed in with the same account).
     account_read: bool,
+    /// The milliseconds spent on checks of its client alone for this event, shared by the
+    /// client's targets (see [`Hub::charge`]).
+    spent: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// A connection for a step of the delivery.
@@ -1497,6 +1531,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
     for (client_id, client) in core.realtime.subscribed_to(&[crate::topics::COLLECTION]) {
         client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        let spent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         for topic in &subscriptions.topics {
             if topic.collection == crate::topics::COLLECTION
                 && topic.record_id.as_deref() == Some(name)
@@ -1508,6 +1543,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
                     account_read: false,
+                    spent: spent.clone(),
                 });
             }
         }
@@ -1592,10 +1628,12 @@ async fn may_receive(
         return Ok(false);
     }
     let client = delivery_connection(core).await?;
+    let started = tokio::time::Instant::now();
     let row = client
         .query_text_opt(&format!("SELECT 1 WHERE {condition}"), &params)
-        .await?;
-    Ok(row.is_some())
+        .await;
+    core.realtime.charge(target, started.elapsed());
+    Ok(row?.is_some())
 }
 
 /// The messages of a change for every subscriber allowed to see it (sent with [`send`]).
@@ -1632,6 +1670,7 @@ async fn prepare(
     for (client_id, client) in core.realtime.subscribed_to(&[&c.id, &c.name]) {
         client.settled().await;
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
+        let spent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         for topic in &subscriptions.topics {
             let matches_collection = registry
                 .get(&topic.collection)
@@ -1644,6 +1683,7 @@ async fn prepare(
                     auth: subscriptions.auth.clone().unwrap_or_default(),
                     topic: topic.clone(),
                     account_read: false,
+                    spent: spent.clone(),
                 });
             }
         }
@@ -1981,7 +2021,15 @@ async fn check_access(
         columns.join(", ")
     );
     let client = delivery_connection(core).await?;
-    let row = client.query_text_one(&sql, &params).await?;
+    let started = tokio::time::Instant::now();
+    let row = client.query_text_one(&sql, &params).await;
+    // (a statement for one client is that client's time; a shared one is nobody's)
+    if let Some(first) = targets.first()
+        && targets.iter().all(|t| t.client_id == first.client_id)
+    {
+        core.realtime.charge(first, started.elapsed());
+    }
+    let row = row?;
 
     Ok((0..targets.len())
         .map(|i| {
