@@ -632,7 +632,54 @@ pub async fn apply_in_with_views_pending(
         })
         .collect();
     lock_and_check_unchanged(tx, &read).await?;
-    apply_checked_with_views_pending(tx, changes, key, pending_views).await
+    let mut written = Vec::new();
+    let mut deleted = Vec::new();
+    for change in &changes {
+        match change {
+            Change::Create(c) => written.push((None, *c)),
+            Change::Update { old, new } => written.push((Some(*old), *new)),
+            Change::Delete(c) => deleted.push(*c),
+        }
+    }
+    let applied = apply_checked_with_views_pending(tx, changes, key, pending_views).await?;
+    check_relation_targets(&applied.registry, &written, &deleted)?;
+    Ok(applied)
+}
+
+/// The checks of relations between collections that a change was validated with, made again on
+/// `after` (the collections as the change leaves them, read under the schema lock): another
+/// instance may have deleted a collection, or added a relation to one, since they were read.
+pub(crate) fn check_relation_targets(
+    after: &Registry,
+    written: &[(Option<&Collection>, &Collection)],
+    deleted: &[&Collection],
+) -> Result<(), WriteError> {
+    let target = |field: &super::model::Field| match &field.kind {
+        FieldKind::Relation(options) => Some(options.collection_id.clone()),
+        _ => None,
+    };
+    let missing = written.iter().any(|(old, new)| {
+        new.fields.iter().any(|field| {
+            target(field).is_some_and(|id| {
+                // (one that already pointed at it is the concern of whoever deletes it)
+                let added = old
+                    .and_then(|old| old.field_by_id(&field.id))
+                    .and_then(target)
+                    .as_ref()
+                    != Some(&id);
+                added && after.by_id(&id).is_none()
+            })
+        })
+    });
+    let referred = deleted
+        .iter()
+        .any(|c| after.by_id(&c.id).is_none() && !after.references_to(&c.id).is_empty());
+    if missing || referred {
+        return Err(WriteError::Changed(
+            "another request changed a related collection; try again".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// [`apply_in_with_views_pending`] for a caller that applied [`lock_and_check_unchanged`] to
