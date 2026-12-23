@@ -2114,6 +2114,16 @@ async fn an_interrupted_deletion_is_settled() {
         let sql = format!("DROP DATABASE {}_{name} WITH (FORCE)", tdb.name);
         admin_exec(&tdb.admin_url, &sql).await;
     };
+    // a deletion holds this lock while it is under way, and the server leaves its mark alone: the
+    // steps of one are taken under it, so that no reload settles it half-way
+    let deletion = tdb.pool().get().await.unwrap();
+    let lock = async |name: &str, function: &str| {
+        let sql = format!("SELECT {function}(hashtextextended($1, 0))");
+        deletion
+            .execute(&sql, &[&format!("project_deleting:{name}")])
+            .await
+            .unwrap();
+    };
     let registered = async |name: &str| {
         client
             .query_one(
@@ -2126,24 +2136,43 @@ async fn an_interrupted_deletion_is_settled() {
     };
 
     // deleting again completes it, with the backup that is asked for by default
+    lock("again", "pg_advisory_lock").await;
     mark("again").await;
     drop_database("again").await;
-    let (status, res) = admin(
+    let delete = admin(
         &app,
         &token,
         "DELETE",
         "/api/projects/again?confirm=again",
         None,
-    )
-    .await;
+    );
+    // (the lock goes once the request waits for it: it holds off the reloads from then on)
+    let release = async {
+        let waits = async || {
+            client
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                     WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted)",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        };
+        assert!(eventually(waits).await);
+        lock("again", "pg_advisory_unlock").await;
+    };
+    let ((status, res), ()) = tokio::join!(delete, release);
     assert_eq!(status, StatusCode::OK, "{res}");
     assert!(!registered("again").await);
 
     let projects = dir.path().join("projects");
     std::fs::create_dir_all(projects.join("gone").join("hooks")).unwrap();
     std::fs::write(projects.join("gone").join("hooks/old.txt"), "old").unwrap();
+    lock("gone", "pg_advisory_lock").await;
     mark("gone").await;
     drop_database("gone").await;
+    lock("gone", "pg_advisory_unlock").await;
     mark("kept").await;
     client
         .execute("SELECT pg_notify('slonbase_projects', 'gone')", &[])
@@ -2165,6 +2194,7 @@ async fn an_interrupted_deletion_is_settled() {
     assert!(eventually(listed).await);
     assert!(registered("kept").await);
     drop(client);
+    drop(deletion);
     drop(app);
     tdb.drop_db().await;
 }
