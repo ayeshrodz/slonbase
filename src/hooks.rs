@@ -1004,25 +1004,24 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
             ))
             .after(CRON_MISSING_RETRY));
         };
-        run_cron_recorded(core, job.reference, job.id, run, trigger)
-            .await
-            .map_err(crate::services::Failure::permanent)
+        run_cron_recorded(core, job.reference, job.id, run, trigger).await
     });
 }
 
 /// Runs a cron job for the queued job `queue_job`, recorded in the jobs' history. Returns why
-/// it failed, if it did.
+/// it failed, if it did: a history that can't be read is tried again, a function that ran and
+/// failed isn't.
 async fn run_cron_recorded(
     core: Arc<Core>,
     id: String,
     queue_job: i64,
     run: Arc<CronFn>,
     trigger: &'static str,
-) -> Result<(), String> {
+) -> Result<(), crate::services::Failure> {
+    use crate::services::Failure;
+    let later = |e: anyhow::Error| Failure::transient(format!("{e:#}")).after(CRON_MISSING_RETRY);
     // one run of a job at a time; a run an instance left unfinished goes on as the same run
-    let resumed = crate::jobs::resume(&core, queue_job)
-        .await
-        .map_err(|e| format!("{e:#}"))?;
+    let resumed = crate::jobs::resume(&core, queue_job).await.map_err(later)?;
     let record = match resumed {
         Some(record) => record,
         None => {
@@ -1030,7 +1029,7 @@ async fn run_cron_recorded(
             let started =
                 crate::jobs::start_exclusive(&core, crate::jobs::CRON, &id, trigger, queue_job)
                     .await
-                    .map_err(|e| format!("{e:#}"))?;
+                    .map_err(later)?;
             let Some(record) = started else {
                 tracing::warn!(job = %id, "a cron job is still running: not started");
                 let why = crate::cron_jobs::STILL_RUNNING;
@@ -1056,7 +1055,7 @@ async fn run_cron_recorded(
             let detail = err.details.as_deref().unwrap_or(&err.message).to_string();
             tracing::error!(job = %id, error = %detail, "a cron job failed");
             record.finish(Err(detail.clone())).await;
-            Err(detail)
+            Err(Failure::permanent(detail))
         }
     }
 }
