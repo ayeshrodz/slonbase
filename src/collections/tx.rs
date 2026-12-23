@@ -209,7 +209,11 @@ pub async fn import(
                 continue;
             }
             let others = Registry::new(target.iter().filter(|o| o.id != c.id).cloned().collect());
-            let found = validate::prepare(c, old.as_deref(), &others);
+            let found = if single {
+                validate::prepare(c, old.as_deref(), &others)
+            } else {
+                validate::prepare_import(c, old.as_deref(), &others)
+            };
             if single {
                 errors.extend(found);
             } else {

@@ -135,3 +135,44 @@ async fn stopping_leaves_a_job_that_outlasts_the_limit() {
     );
     tdb.drop_db().await;
 }
+
+/// A stop waits for a heavy write that still waits for its turn, not only for those that began.
+#[tokio::test]
+async fn stopping_counts_a_heavy_write_waiting_for_its_turn() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let entered = Arc::new(AtomicBool::new(false));
+    let mut extensions = slonbase::Extensions::default();
+    {
+        let entered = entered.clone();
+        extensions.route(
+            "/api/upload",
+            axum::routing::post(move || {
+                let entered = entered.clone();
+                async move { entered.store(true, Ordering::SeqCst) }
+            }),
+        );
+    }
+    let (app, _token, _dir) =
+        ready_app_configured(&tdb, extensions, |o| o.max_connections = Some(2)).await;
+    let core = app.core().unwrap();
+    // the only turn is taken, by nothing a stop counts
+    let turn = core.hold_heavy_turn().await;
+    let upload = tokio::spawn({
+        let app = app.clone();
+        async move {
+            let headers = [("content-type", "multipart/form-data; boundary=x")];
+            raw_request(&app, "POST", "/api/upload", &headers, b"--x--".to_vec()).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!entered.load(Ordering::SeqCst), "it waits for its turn");
+    assert!(!slonbase::queue::drain(&core, Duration::from_millis(300)).await);
+
+    drop(turn);
+    upload.await.unwrap();
+    assert!(entered.load(Ordering::SeqCst));
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(5)).await);
+    tdb.drop_db().await;
+}

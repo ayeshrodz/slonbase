@@ -62,6 +62,7 @@ pub mod cron_jobs;
 pub mod datetime;
 #[doc(hidden)]
 pub mod db;
+mod detach;
 #[doc(hidden)]
 pub mod error;
 #[doc(hidden)]

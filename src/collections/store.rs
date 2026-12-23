@@ -207,7 +207,7 @@ impl From<tokio_postgres::Error> for WriteError {
 
 /// Recreates a view collection from its query, updating its fields when the columns it
 /// returns changed.
-async fn rebuild_view(
+pub(super) async fn rebuild_view(
     tx: &deadpool_postgres::Transaction<'_>,
     view: &mut Collection,
     key: Option<&SecretsKey>,
@@ -285,6 +285,15 @@ pub async fn heal_views_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Makes the indexes, constraints and generated columns that aren't what their collection
+/// defines again, and returns how many tables were repaired (see `drift`).
+pub(crate) async fn repair_definitions_with(
+    pool: &Pool,
+    key: Option<&SecretsKey>,
+) -> Result<usize> {
+    super::drift::repair(pool, key).await
 }
 
 /// The collections whose realtime trigger isn't what the collection calls for (missing, with

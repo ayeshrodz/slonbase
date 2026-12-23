@@ -20,7 +20,7 @@ const CLEAN_UP_EVERY: Duration = Duration::from_secs(60);
 /// A pooled connection unused for this long is closed.
 const IDLE_CONNECTION: Duration = Duration::from_secs(120);
 /// Outbox rows are kept this long (for catching up after a listener reconnect).
-const EVENT_RETENTION_SECS: i64 = 300;
+pub(crate) const EVENT_RETENTION_SECS: i64 = 300;
 /// OTPs and MFA sessions are removed this long after creation (their longest duration).
 const AUTH_RETENTION_SECS: i64 = 86_400;
 

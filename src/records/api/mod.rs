@@ -434,8 +434,8 @@ pub(crate) async fn create_request(
 /// Whether a create writes with one statement and nothing after it that could undo it, so
 /// it can run outside a transaction (autocommit is the same as BEGIN, the statement, COMMIT,
 /// minus two round trips). Its reads before the INSERT (relation checks) see the same
-/// committed data either way. Not when an execute hook runs around the INSERT (it can fail
-/// after it) or the create rule is checked against the inserted record (a failed check rolls
+/// committed data either way. Not when a model hook runs (its database calls are part of the
+/// write), an execute hook runs around the INSERT (it can fail after it) or the create rule is checked against the inserted record (a failed check rolls
 /// the INSERT back).
 fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) -> bool {
     let rule_checked = !auth.is_superuser()
@@ -453,6 +453,8 @@ fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) 
     !rule_checked
         && !manager_checked
         && !recorded
+        && !core.hooks.on_record_create.has_handlers(Some(c))
+        && !core.hooks.on_record_validate.has_handlers(Some(c))
         && !core.hooks.on_record_create_execute.has_handlers(Some(c))
 }
 

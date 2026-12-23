@@ -6,7 +6,7 @@ import { api, enc, BASE } from "../../lib/api.js";
 import { branding } from "../../lib/branding.js";
 import { app, upsertCollection } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
-import { Button, Field, Input, TextArea, Switch, Select, Segmented, Empty, toast } from "../../lib/ui.js";
+import { Button, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Empty, toast } from "../../lib/ui.js";
 import { Card } from "./shared.js";
 
 const TEMPLATES = [
@@ -96,6 +96,8 @@ function Preview({ preview }) {
   </div>`;
 }
 
+// keyed by collection and template: the draft starts from what is stored, and nothing replaces
+// what is typed (an effect setting it would run a moment after the inputs are there)
 function TemplateEditor({ collection, template }) {
   const t = TEMPLATES.find((x) => x.id === template);
   const saved = get(collection, t.path) || { subject: "", body: "" };
@@ -105,15 +107,18 @@ function TemplateEditor({ collection, template }) {
   const [testTo, setTestTo] = useState("");
   const [sending, setSending] = useState(false);
   const ref = useRef();
-  useEffect(() => setDraft(get(collection, t.path) || { subject: "", body: "" }), [collection.id, template]);
   const preview = usePreview({ collection: collection.name, template, subject: draft.subject, body: draft.body });
   const dirty = draft.subject !== saved.subject || draft.body !== saved.body;
   const save = async () => {
     setBusy(true);
     setError("");
     try {
-      const next = setIn(collection, t.path, draft);
-      const res = await api.patch(`/api/collections/${enc(collection.id)}`, next);
+      // only the option the template is part of (`otp` for the one-time password's), as it is
+      // stored now: the collection may have changed since this page loaded it
+      const url = `/api/collections/${enc(collection.id)}`;
+      const [option] = t.path;
+      const next = setIn(await api.get(url), t.path, draft);
+      const res = await api.patch(url, { [option]: next[option] });
       upsertCollection(res);
       toast("Template saved.");
     } catch (err) {
@@ -240,7 +245,7 @@ export function Mail({ s }) {
       html`<div class="stack enter">
         <div class="grid-3" style="grid-template-columns:2fr 1fr 1fr">
           <${Field} label="Host" error=${s.errors["smtp.host"]}><${Input} value=${d.smtp.host} onInput=${(v) => s.set("smtp.host", v)} /></${Field}>
-          <${Field} label="Port" error=${s.errors["smtp.port"]}><${Input} type="number" value=${d.smtp.port} onInput=${(v) => s.set("smtp.port", Number(v))} /></${Field}>
+          <${Field} label="Port" error=${s.errors["smtp.port"]}><${NumberInput} value=${d.smtp.port} onInput=${(v) => s.set("smtp.port", v)} /></${Field}>
           <${Field} label="Encryption">
             <${Select} value=${d.smtp.tls ? "tls" : "starttls"} onChange=${(v) => s.set("smtp.tls", v === "tls")} options=${[{ value: "starttls", label: "STARTTLS" }, { value: "tls", label: "TLS" }]} />
           </${Field}>

@@ -2,7 +2,7 @@
 import { html, useState, useEffect } from "../lib/core.js";
 import { api } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, TextArea, Switch, Modal, SheetHead, Select, Callout, Tabs, toast } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, NumberInput, TextArea, Switch, Modal, SheetHead, Select, Callout, Tabs, toast } from "../lib/ui.js";
 import { duration } from "../lib/format.js";
 import { RuleCard } from "./rules.js";
 
@@ -19,7 +19,7 @@ function Section({ icon, title, subtitle, enabled, onToggle, children, open = tr
 
 function Seconds({ label, value, onChange, help }) {
   return html`<${Field} label=${label} help=${help || (value ? duration(value) : "")}>
-    <${Input} type="number" min="1" value=${value} onInput=${(v) => onChange(Number(v || 0))} />
+    <${NumberInput} min="1" value=${value} onInput=${onChange} />
   </${Field}>`;
 }
 
@@ -235,7 +235,7 @@ export function AuthOptions({ draft, setDraft, errors }) {
     <${Section} icon="mail" title="One-time password" subtitle="A code sent by email" enabled=${draft.otp.enabled} onToggle=${(v) => set({ otp: { ...draft.otp, enabled: v } })}>
       <div class="grid-2">
         <${Seconds} label="Valid for (seconds)" value=${draft.otp.duration} onChange=${(v) => set({ otp: { ...draft.otp, duration: v } })} />
-        <${Field} label="Digits"><${Input} type="number" min="4" max="12" value=${draft.otp.length} onInput=${(v) => set({ otp: { ...draft.otp, length: Number(v || 0) } })} /></${Field}>
+        <${Field} label="Digits"><${NumberInput} min="4" max="12" value=${draft.otp.length} onInput=${(v) => set({ otp: { ...draft.otp, length: v } })} /></${Field}>
       </div>
     </${Section}>
 

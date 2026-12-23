@@ -1,11 +1,12 @@
 // Settings → Import & export: collections' schemas (PocketBase's format) and the settings,
 // with what an import would change shown, collection by collection, before it's applied.
-import { html, useState, useStore, useMemo, cx } from "../../lib/core.js";
+import { html, useState, useEffect, useStore, useMemo, cx } from "../../lib/core.js";
 import { api } from "../../lib/api.js";
 import { app, loadCollections } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
 import { Button, TextArea, Switch, Segmented, Callout, toast, confirmDialog, CollectionGlyph } from "../../lib/ui.js";
 import { plural } from "../../lib/format.js";
+import { same } from "../../lib/merge.js";
 import { download } from "../../lib/export.js";
 import { Card } from "./shared.js";
 
@@ -66,6 +67,19 @@ function Export() {
   </${Card}>`;
 }
 
+// what an import of `list` over `collections` would do
+function planImport(collections, list, mode) {
+  const find = (p) => collections.find((c) => c.id === p.id || c.name === p.name);
+  const rows = list.map((p) => {
+    const current = find(p);
+    return { name: p.name, type: p.type || "base", status: current ? "update" : "create", diff: current ? diff(current, p) : null };
+  });
+  const removed = mode === "replace" ? collections.filter((c) => !c.system && !list.some((p) => p.id === c.id || p.name === c.name)) : [];
+  return { rows, removed };
+}
+
+const samePlan = (a, b) => same(a.rows, b.rows) && same(a.removed.map((c) => c.id), b.removed.map((c) => c.id));
+
 function Import() {
   const collections = useStore(app, (st) => st.collections);
   const [text, setText] = useState("");
@@ -84,19 +98,26 @@ function Import() {
       return { list: null, error: err.message };
     }
   }, [text]);
-  const plan = useMemo(() => {
-    if (!parsed.list) return null;
-    const find = (p) => collections.find((c) => c.id === p.id || c.name === p.name);
-    const rows = parsed.list.map((p) => {
-      const current = find(p);
-      return { name: p.name, type: p.type || "base", status: current ? "update" : "create", diff: current ? diff(current, p) : null };
-    });
-    const removed = mode === "replace" ? collections.filter((c) => !c.system && !parsed.list.some((p) => p.id === c.id || p.name === c.name)) : [];
-    return { rows, removed };
-  }, [parsed, collections, mode]);
+  const plan = useMemo(() => parsed.list && planImport(collections, parsed.list, mode), [parsed, collections, mode]);
+  // the plan is of the collections as they are now, not as the dashboard first loaded them
+  useEffect(() => {
+    if (parsed.list) loadCollections().catch(() => {});
+  }, [parsed]);
   const run = async () => {
-    if (plan.removed.length && !(await confirmDialog({ title: `Delete ${plural(plan.removed.length, "collection")}?`, message: `${plan.removed.map((c) => c.name).join(", ")} — with their records.`, confirm: "Import and delete", danger: true, typed: "delete" }))) return;
     setBusy(true);
+    try {
+      // they may have changed since the plan was shown: then the new plan is shown instead
+      const now = planImport(await loadCollections(), parsed.list, mode);
+      if (!samePlan(plan, now)) return toast("The collections changed since this plan was made. Check it and import again.", "info");
+      await apply();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const apply = async () => {
+    if (plan.removed.length && !(await confirmDialog({ title: `Delete ${plural(plan.removed.length, "collection")}?`, message: `${plan.removed.map((c) => c.name).join(", ")} — with their records.`, confirm: "Import and delete", danger: true, typed: "delete" }))) return;
     setErrors(null);
     try {
       await api.put("/api/collections/import", { collections: parsed.list, deleteMissing: mode === "replace" });
@@ -106,8 +127,6 @@ function Import() {
     } catch (err) {
       setErrors(err.data && err.data.collections ? err.data.collections : err.data || null);
       toast.error(err);
-    } finally {
-      setBusy(false);
     }
   };
   const created = plan ? plan.rows.filter((r) => r.status === "create").length : 0;

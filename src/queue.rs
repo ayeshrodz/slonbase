@@ -306,7 +306,8 @@ impl Drop for Claiming<'_> {
 /// waited for, for at most `grace`. Returns whether they all ended. A job still running at the
 /// limit is left as it is. This instance renews its lease until the process ends, so the job
 /// can be taken over by another instance after up to `LEASE_SECONDS` more; if it has no
-/// attempt left it is marked failed instead. (A restore is not a job: it runs in its request.)
+/// attempt left it is marked failed instead. (A restore is not a job: it runs for its request,
+/// as do the writes a stop waits for here, see [`crate::detach`].)
 pub async fn drain(core: &Core, grace: Duration) -> bool {
     let queue = &core.queue;
     queue.stopping.store(true, Ordering::SeqCst);
@@ -314,24 +315,28 @@ pub async fn drain(core: &Core, grace: Duration) -> bool {
     let mut told = None;
     loop {
         let jobs = queue.running();
-        // (a backup or a restore runs in the request that made it, not as a job)
+        // (a backup or a restore runs for the request that made it, not as a job)
         let backup = core.backup_lock.try_lock().is_err();
-        if jobs.is_empty() && !backup && queue.claiming.load(Ordering::SeqCst) == 0 {
+        // (their clients may be gone)
+        let writes = core.detached.count();
+        if jobs.is_empty() && !backup && writes == 0 && queue.claiming.load(Ordering::SeqCst) == 0 {
             return true;
         }
         if started.elapsed() >= grace {
             tracing::warn!(
                 jobs = ?jobs,
                 backup,
+                writes,
                 "stopping with work still running: a job that has attempts left is run again by an instance that is still up once its lease runs out (up to 90 seconds), otherwise it is marked failed"
             );
             return false;
         }
-        if told != Some((jobs.len(), backup)) {
-            told = Some((jobs.len(), backup));
+        if told != Some((jobs.len(), backup, writes)) {
+            told = Some((jobs.len(), backup, writes));
             tracing::info!(
                 jobs = jobs.len(),
                 backup,
+                writes,
                 grace = ?grace,
                 "stopping: waiting for running jobs to finish"
             );

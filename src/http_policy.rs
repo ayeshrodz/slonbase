@@ -341,6 +341,8 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
             Body::new(http_body_util::Limited::new(body, limit as usize)),
         );
     }
+    // (counted while it waits too, so that a stop doesn't end the process just as it starts)
+    let _queued = core.detached.enter();
     let _turn = core.heavy_writes.acquire().await.ok();
     next.run(request).await
 }

@@ -166,6 +166,38 @@ struct Locks<'a> {
 }
 
 impl Locks<'_> {
+    /// Keeps collections as they are, on every instance, until [`Locks::let_collections_change`]:
+    /// takes the schema lock in a savepoint of the lock's transaction.
+    ///
+    /// A backup takes it before the transaction it copies in: a table rewritten after that
+    /// one's snapshot reads as empty to it. It must not be the first statement of that
+    /// transaction either, as the snapshot is taken before the wait.
+    async fn hold_collections(&self) -> Result<()> {
+        let client = self.client.as_ref().context("the locks were released")?;
+        // (a change of a large table takes as long as it takes, and so does the copy, with
+        // this transaction idle)
+        client
+            .batch_execute(
+                "SAVEPOINT collections;
+                 SET LOCAL statement_timeout = 0;
+                 SET LOCAL lock_timeout = 0;
+                 SET LOCAL idle_in_transaction_session_timeout = 0",
+            )
+            .await?;
+        client
+            .execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
+            .await?;
+        Ok(())
+    }
+
+    async fn let_collections_change(&self) -> Result<()> {
+        let client = self.client.as_ref().context("the locks were released")?;
+        client
+            .batch_execute("ROLLBACK TO SAVEPOINT collections")
+            .await?;
+        Ok(())
+    }
+
     async fn release(mut self) {
         if let Some(client) = self.client.take() {
             if client.batch_execute("ROLLBACK").await.is_err() {
@@ -410,12 +442,12 @@ async fn create_unhooked(core: &Core, name: &str) -> Result<(), BackupError> {
     }
     let locks = lock(core).await?;
     remove_leftovers(core).await;
-    let result = create_locked(core, name, &target).await;
+    let result = create_locked(core, name, &target, &locks).await;
     locks.release().await;
     result.map_err(BackupError::Other)
 }
 
-async fn create_locked(core: &Core, name: &str, target: &Storage) -> Result<()> {
+async fn create_locked(core: &Core, name: &str, target: &Storage, locks: &Locks<'_>) -> Result<()> {
     let started = std::time::Instant::now();
     let tmp = TempDir::new(core, SCRATCH_PREFIX).await?;
     tokio::fs::create_dir_all(tmp.0.join("db")).await?;
@@ -425,6 +457,8 @@ async fn create_locked(core: &Core, name: &str, target: &Storage) -> Result<()> 
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
+    // (before the snapshot; the zip and the upload go on without it)
+    locks.hold_collections().await?;
     let tx = client
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -506,6 +540,7 @@ async fn create_locked(core: &Core, name: &str, target: &Storage) -> Result<()> 
     }
     tx.commit().await?;
     drop(client);
+    locks.let_collections_change().await?;
 
     let local_files = match core.storage().as_ref() {
         Storage::Local(local) => Some(local.root().to_path_buf()),
@@ -999,6 +1034,29 @@ fn dependent_object(err: &anyhow::Error) -> Option<String> {
     Some(message)
 }
 
+/// The error of a collection's rows that could not be copied back: when one of them breaks a
+/// constraint of the collection, it names both, as the backup can't be restored as it is.
+fn collection_not_restored(err: anyhow::Error, collection: &str) -> anyhow::Error {
+    let broken = err
+        .downcast_ref::<tokio_postgres::Error>()
+        .and_then(tokio_postgres::Error::as_db_error)
+        // (class 23: integrity constraint violation)
+        .filter(|db| db.code().code().starts_with("23"));
+    match broken {
+        Some(db) => Unreadable(format!(
+            "The backup can't be restored: a record of the {collection} collection breaks {}: {}. \
+             Nothing was changed.",
+            db.constraint().map_or_else(
+                || "its definition".to_string(),
+                |name| format!("the constraint {name:?}")
+            ),
+            db.message()
+        ))
+        .into(),
+        None => err.context(format!("failed to restore the {collection} collection")),
+    }
+}
+
 /// A backup whose settings or signing secret this installation's encryption key can't read
 /// (rolled back before anything changes).
 #[derive(Debug, thiserror::Error)]
@@ -1172,7 +1230,7 @@ async fn restore_database(
             &table_file(dir, &table.file)?,
         )
         .await
-        .with_context(|| format!("failed to restore the {} collection", table.table))?;
+        .map_err(|err| collection_not_restored(err, &table.table))?;
     }
     // restored records of a time series with no partition yet went to its default one: upkeep
     // moves them to their own partitions. None are dropped for their age here: the backup's

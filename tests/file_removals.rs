@@ -221,6 +221,39 @@ impl Env {
     }
 }
 
+/// A request running on a runtime of its own, which [`Running::stop`] ends: the work stops where
+/// it is, as when the process dies. (Dropping the request alone doesn't stop a write.)
+struct Running {
+    stop: tokio::sync::oneshot::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Running {
+    fn delete(env: &Env, uri: String) -> Running {
+        let (app, auth) = (env.app.clone(), env.auth());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let headers = [("authorization", auth.as_str())];
+                tokio::select! {
+                    _ = request(&app, "DELETE", &uri, &headers, None) => {}
+                    _ = stopped => {}
+                }
+            });
+        });
+        Running { stop, thread }
+    }
+
+    fn stop(self) {
+        let _ = self.stop.send(());
+        self.thread.join().unwrap();
+    }
+}
+
 /// Holds, until dropped, the lock a write takes for a record's files: whoever removes the files
 /// of the record then waits for it.
 struct HeldLock {
@@ -260,27 +293,12 @@ async fn files_of_a_write_stopped_after_its_commit_are_removed_by_the_cleanup() 
 
     // (the removal waits for the record's lock, after the delete committed)
     let lock = HeldLock::take(&env, &cid, &id).await;
-    let (app, auth, uri) = (
-        env.app.clone(),
-        env.auth(),
-        format!("/api/collections/docs/records/{id}"),
-    );
-    let deleting = tokio::spawn(async move {
-        request(
-            &app,
-            "DELETE",
-            &uri,
-            &[("authorization", auth.as_str())],
-            None,
-        )
-        .await
-    });
+    let deleting = Running::delete(&env, format!("/api/collections/docs/records/{id}"));
     env.until("the delete to be committed", async |env| {
         env.pending().await > 0
     })
     .await;
-    deleting.abort();
-    let _ = deleting.await;
+    deleting.stop();
     lock.release().await;
 
     let (status, _) = request(
@@ -543,23 +561,12 @@ async fn files_of_a_truncate_stopped_after_its_commit_are_removed_by_the_cleanup
     let id = env.record_with(&["a.txt"]).await;
     let cid = env.collection_id().await;
     let lock = HeldLock::take(&env, &cid, &id).await;
-    let (app, auth) = (env.app.clone(), env.auth());
-    let truncating = tokio::spawn(async move {
-        request(
-            &app,
-            "DELETE",
-            "/api/collections/docs/truncate",
-            &[("authorization", auth.as_str())],
-            None,
-        )
-        .await
-    });
+    let truncating = Running::delete(&env, "/api/collections/docs/truncate".into());
     env.until("the truncate to be committed", async |env| {
         env.pending().await > 0
     })
     .await;
-    truncating.abort();
-    let _ = truncating.await;
+    truncating.stop();
     lock.release().await;
     assert_eq!(env.stored_files().len(), 1);
     env.age_pending().await;

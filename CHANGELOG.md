@@ -8,6 +8,61 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Dashboard: saving from a page loaded earlier no longer removes fields and collections added
+  since (#466).** Mail templates and token lifetimes send only the option that changed. The
+  collection editor sends only what was edited, and when the collection changed since it was
+  loaded it says what changed and asks before saving on top of it. An import is planned from
+  the current collections, and an untouched lifetime input saves nothing.
+- **Dashboard: number inputs store what is typed, and comma-separated inputs can be typed into
+  (#467).** Typing `19.99` or `-5` key by key could store `9919` or `5`; check values entered
+  that way, including map coordinates and field limits.
+- **Dashboard: superusers can sign in with MFA on, and with one-time passwords only (#468).** The
+  sign-in page follows the collection's sign-in options, and takes the code and id that
+  `slonbase superuser otp` prints.
+- **A collection saved or imported without its field ids keeps its values (#461).** A field sent
+  without an `id`, or with the id of another installation, was taken for a new field: its column
+  and stored files were deleted and the request answered success. It is now the existing field of
+  the same name and type. After upgrading, an import that gives an existing name another type is
+  refused with a 400; a save still replaces the field, as before.
+- **Indexes, constraints and generated fields follow a field name that moves (#463).** When a
+  save exchanged two field names, or gave a removed or renamed field's name to another, they
+  stayed on the old column or were lost with it, so uniqueness and checks weren't enforced and a
+  backup could not be restored. After upgrading, the start makes the affected ones again; this
+  builds indexes, which takes a while on large tables. One that the records already break is left
+  as it is, with a warning in the log naming it: correct the records and restart. A restore
+  refused for such records names the collection and the constraint. View
+  collections that read a repaired generated column are made again, as a change of a
+  collection's fields already does, so privileges granted or revoked on them outside slonbase
+  have to be set again (default privileges, as the SQL console's role has, are not affected).
+- **A collection change during a backup no longer empties it in the backup (#462).** A change
+  that rewrote a table left it without rows in the archive, one that exchanged field names
+  exchanged their values, and the backup reported success. Collection changes now wait until the
+  backup has copied the database. A hook or migration transaction that changed a collection can
+  no longer call `$app.createBackup()` or `$app.restoreBackup()`, which would wait for itself:
+  it gets an error.
+- A file field sent with a name the record doesn't have (a stale name, a URL) is refused with
+  400 `validation_invalid_file`, as in PocketBase. Before, the request succeeded and removed the
+  files that weren't named. Clients and hooks that relied on unknown names being ignored now get
+  an error. The order of the names sent for a multiple file field is now kept (#465).
+- The `$app` calls of JavaScript model hooks run in the transaction of the write they belong to,
+  for single writes, batches and cascaded deletes, and no longer take a second connection (which
+  could exhaust the pool, or make a cascade wait for itself). Upgrading: what such a hook writes
+  is now undone when the write or its batch fails (an audit row saved in `onRecordCreate` before
+  the hook throws is not kept), and its after-success hooks run once the write has committed.
+  `hooks.db_wait_seconds` doesn't apply to these calls; `database.statement_timeout` does (#464).
+- A client that disconnects (a closed tab, a proxy's time limit) no longer stops a write, a
+  backup or a restore part-way: a restore could be left with the restored database and the old
+  files, a backup unfinished, uploaded files with no record, and a committed write without its
+  after-success hooks. Such work now runs to its end, and a stop waits for it. A request that
+  hasn't begun its work (waiting for its turn) is still dropped with its client (#470).
+- Realtime events are no longer lost without a sign when the database fails briefly or the
+  connection pool is busy: delivery tries again, and when events can't be delivered (or were
+  removed before they could be) the streams concerned are closed, so that clients reconnect and
+  load their data again. A subscription whose filter makes its access check run past
+  `database.statement_timeout` now has its stream ended (#523).
+
 ## [2.8.1] - 2026-12-21
 
 **A safer stop, no stray files, and metrics for background work.** Fixes for what could be lost when a server stops or a request is cut off, for two instances changing a collection at once, and for a few smaller problems, with metrics for the job queue and the backups.

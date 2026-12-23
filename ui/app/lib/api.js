@@ -20,10 +20,12 @@ const TOKEN_KEY = MAIN_TOKEN_KEY + BASE;
 export const scopedKey = (name) => `slonbase.${name}${BASE}`;
 
 export class ApiError extends Error {
-  constructor(status, message, data) {
+  constructor(status, message, data, response) {
     super(message || "Request failed.");
     this.status = status;
     this.data = data || {};
+    // the whole answer, for what it says beside `data` (the `mfaId` of a 401)
+    this.response = response || {};
   }
   // field errors as { field: message }
   fieldErrors() {
@@ -134,7 +136,7 @@ export async function request(method, path, body, options = {}) {
       session.clear();
     }
     const message = data && typeof data === "object" ? data.message : String(data || res.statusText);
-    throw new ApiError(res.status, message, data && data.data);
+    throw new ApiError(res.status, message, data && data.data, data);
   }
   return data;
 }

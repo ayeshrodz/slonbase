@@ -4,7 +4,7 @@ import { html, useState, useEffect, useRef, useStore } from "../../lib/core.js";
 import { api, enc } from "../../lib/api.js";
 import { app, upsertCollection } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
-import { Button, IconButton, Field, Input, Switch, Callout, Skeleton, toast, confirmDialog } from "../../lib/ui.js";
+import { Button, IconButton, Field, Input, NumberInput, Switch, Callout, Skeleton, toast, confirmDialog } from "../../lib/ui.js";
 import { bytes, relativeTime } from "../../lib/format.js";
 import { Card } from "./shared.js";
 
@@ -150,12 +150,13 @@ function Where({ refreshKey }) {
 export function TokenLifetimes({ only }) {
   const collections = useStore(app, (st) => st.collections).filter((c) => c.type === "auth" && (only ? only.includes(c.name) : c.name !== "_superusers"));
   const [busy, setBusy] = useState("");
+  const shown = (c, key) => Math.round(((c[key] || {}).duration || 0) / 60);
   const set = async (c, key, minutes) => {
     const seconds = Math.round(Number(minutes) * 60);
     if (!(seconds >= 60)) return toast.error(new Error("At least one minute."));
     setBusy(c.id + key);
     try {
-      const res = await api.patch(`/api/collections/${enc(c.id)}`, { ...c, [key]: { ...c[key], duration: seconds } });
+      const res = await api.patch(`/api/collections/${enc(c.id)}`, { [key]: { duration: seconds } });
       upsertCollection(res);
       toast("Saved.");
     } catch (err) {
@@ -177,7 +178,7 @@ export function TokenLifetimes({ only }) {
           (c) => html`<tr key=${c.id}>
             <td><b>${c.name}</b></td>
             ${rows.map(
-              ([key, label]) => html`<td><input class="input" type="number" min="1" aria-label=${`${c.name}: ${label} in minutes`} defaultValue=${Math.round(((c[key] || {}).duration || 0) / 60)} disabled=${busy === c.id + key} onBlur=${(e) => Number(e.target.value) * 60 !== (c[key] || {}).duration && set(c, key, e.target.value)} style="max-width:140px" /></td>`
+              ([key, label]) => html`<td><input class="input" type="number" min="1" aria-label=${`${c.name}: ${label} in minutes`} defaultValue=${shown(c, key)} disabled=${busy === c.id + key} onBlur=${(e) => e.target.value !== String(shown(c, key)) && set(c, key, e.target.value)} style="max-width:140px" /></td>`
             )}
           </tr>`
         )}
@@ -203,10 +204,10 @@ export function Storage({ s }) {
     <${Card} title="Uploads" subtitle="How large files and requests may be, and thumbnails" icon="upload">
       <div class="grid-2">
         <${Field} label="Largest request (MB)" error=${s.errors["security.maxUploadMb"]} help="The whole request, files together. Backup uploads aren't limited.">
-          <${Input} type="number" min="1" max="16384" value=${s.draft.security.maxUploadMb} onInput=${(v) => s.set("security.maxUploadMb", Number(v))} />
+          <${NumberInput} min="1" max="16384" value=${s.draft.security.maxUploadMb} onInput=${(v) => s.set("security.maxUploadMb", v)} />
         </${Field}>
         <${Field} label="Default file size (MB)" error=${s.errors["files.defaultMaxSize"]} help="For file fields without a size of their own; 0 is 5 MB">
-          <${Input} type="number" min="0" step="0.5" value=${Math.round(((s.draft.files.defaultMaxSize || 0) / 1048576) * 100) / 100} onInput=${(v) => s.set("files.defaultMaxSize", Math.round(Number(v) * 1048576))} />
+          <${NumberInput} min="0" step="0.5" value=${s.draft.files.defaultMaxSize || 0} format=${(bytes) => String(Math.round((bytes / 1048576) * 100) / 100)} parse=${(mb) => Math.round(Number(mb) * 1048576)} onInput=${(v) => s.set("files.defaultMaxSize", v)} />
         </${Field}>
       </div>
       <${Switch} checked=${s.draft.files.thumbs} onChange=${(v) => s.set("files.thumbs", v)} label="Make thumbnails when asked for (off: the original file is served, whatever the size)" />

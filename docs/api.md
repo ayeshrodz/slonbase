@@ -477,6 +477,13 @@ As in PocketBase, the keys of a body name fields exactly: `Title` is not `title`
 | `password` (auth collections) | `min`, `max`, `pattern`, `cost` | `TEXT` (the hash) |
 | `geography`, `vector` | see [Places](#places) and [Vector fields](#vector-fields) | |
 
+**Changing fields.** A field's values belong to its `id`: a field sent with another `name` is
+renamed and keeps them, and a field left out of `fields` is removed with them. A field sent without
+an `id`, or with one the collection doesn't have (a definition written by hand, or exported by
+another installation), is the existing field of the same name and type, and keeps its values and
+files. With another type it is a new field in place of the old one, whose values are lost, except
+in an import (`PUT /api/collections/import`, `app.importCollections`), which refuses it.
+
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's
 `autogeneratePattern` (any regular expression, e.g. `INV-[0-9]{6}`) fills it on create when
@@ -538,6 +545,13 @@ replaces the password while password sign-in is off.
 
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
+
+**A name that moves to another field.** Indexes, constraints and generated fields name fields.
+When one save gives a name to another field (two fields exchange their names, or one is renamed
+or removed and another takes its name), those that read it are made again on the field that has
+the name now, and the save is refused if the records break them. A start of the server does the
+same for any that PostgreSQL holds differently from the collection's definition; one that the
+records break is left as it is and reported in the log.
 
 ### Generated fields
 
@@ -849,6 +863,9 @@ Files are uploaded with `multipart/form-data` on create and update:
 
 - `avatar` replaces a field's files, `files+` appends, and `files-` (or a list of the names to
   keep) removes.
+- A list of names keeps those files in the order sent; an empty value removes all. A name that
+  isn't one of the record's files (a stale one, or a URL) is refused with
+  `validation_invalid_file`, on create and update, and nothing changes.
 - Other fields are sent as form values, or as JSON in `@jsonPayload`.
 - Types are detected from the content (never the name) and checked against `mimeTypes`.
 - Thumbnails (`?thumb=100x100`, `0x300`, `200x100t`/`b`/`f`) are generated on first request and kept;
@@ -916,6 +933,20 @@ Every change of a collection table is announced, whatever makes it: the records 
 or other programs writing to the tables. A trigger on each table writes the event in the
 change's transaction, so rolled-back changes are never announced. A session can skip events for
 a bulk load with `SET slonbase.realtime = off`.
+
+While a stream stays open, its client has not missed an event it subscribed to. When the database
+can't be reached, delivery waits and tries again, for up to 30 seconds at each step. After that, or
+when events are known to be lost (events are kept for five minutes), the server ends the streams
+concerned. A client that reconnects should load its data again, as after any lost connection:
+events are not sent again.
+
+A subscription whose own access check runs past `database.statement_timeout`, or waits that long
+for a lock (a costly filter), has its client's stream ended too. It delays delivery meanwhile:
+events are sent in order, so the ones behind it wait while the checks run, usually for about two
+statement timeouts, since a client's own checks are made one at a time and none after the one that
+ends its stream. Several such clients, or one that keeps reconnecting, add to the delay. Events are
+kept for five minutes: should delivery fall further behind than that, every stream that may have
+missed one is ended.
 
 ## Upsert
 
