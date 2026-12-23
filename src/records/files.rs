@@ -602,19 +602,27 @@ impl RecordBody {
 }
 
 impl RecordBody {
-    /// Form values for JSON fields are parsed as JSON when possible.
+    /// Strings sent for JSON fields are decoded (see [`decode_json_strings`]).
     pub fn normalize_form_values(&mut self, c: &Collection) {
-        if !self.from_form {
-            return;
-        }
-        for field in &c.fields {
-            if let FieldKind::Json(_) = field.kind {
-                if let Some(Value::String(s)) = self.data.get(&field.name) {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                        self.data.insert(field.name.clone(), parsed);
-                    }
-                }
-            }
+        decode_json_strings(c, &mut self.data, self.from_form);
+    }
+}
+
+/// Decodes the strings of JSON that `body` sends for JSON fields. A form's values are all
+/// strings: each that parses is decoded. In a JSON body, as in PocketBase, only one that starts
+/// as a number, a quoted string, a list or an object does, or is `null`, `true` or `false`.
+pub(super) fn decode_json_strings(c: &Collection, body: &mut Map<String, Value>, from_form: bool) {
+    let looks_like_json = |s: &str| {
+        matches!(s, "null" | "true" | "false")
+            || s.starts_with(|first: char| first.is_ascii_digit() || "-\"[{".contains(first))
+    };
+    for field in &c.fields {
+        if let FieldKind::Json(_) = field.kind
+            && let Some(Value::String(s)) = body.get(&field.name)
+            && (from_form || looks_like_json(s))
+            && let Ok(parsed) = serde_json::from_str::<Value>(s)
+        {
+            body.insert(field.name.clone(), parsed);
         }
     }
 }
