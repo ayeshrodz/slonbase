@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::extract::Query;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -118,9 +119,7 @@ fn parse(
         .cloned()
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Missing collection context."))?;
 
-    let query: HashMap<String, String> = form_urlencoded::parse(query_string.as_bytes())
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
+    let query = crate::extract::first_values(query_string);
     // checked now rather than after the transaction ran (PocketBase would roll it back)
     if let Some(raw) = query.get("fields").filter(|f| !f.is_empty()) {
         crate::picker::Fields::parse(raw)
@@ -709,6 +708,7 @@ async fn run_request(
         if id.is_some() {
             body_id = body.remove("id");
         }
+        found = Some(id.unwrap_or_default());
     } else if let Action::Upsert = action
         && let Some(id) = body.get("id").and_then(Value::as_str)
         && !id.is_empty()
@@ -718,7 +718,6 @@ async fn run_request(
         let c = c.clone();
         tx.run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
             .await?;
-        found = Some(id.unwrap_or_default());
     }
     let mut request = request_info(&body);
     // an upsert updates the record with the body's id (or `onConflict` fields), if it exists

@@ -162,6 +162,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - A collection named `import` can be viewed, changed and deleted by name, and a project named
   `overview` changed and deleted. New projects can't be named `overview`, and fields can't be
   named `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`, which answered 500 (#487).
+- As in PocketBase, the first of a repeated query parameter is used (before, the last), and
+  `skipTotal` and `download` accept `1`, `t`, `T`, `TRUE`, `true` and `True` (#480).
 
 ## [2.8.1] - 2026-12-21
 

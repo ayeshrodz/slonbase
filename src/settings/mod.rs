@@ -3,8 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::extract::Query;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use deadpool_postgres::GenericClient;
