@@ -139,4 +139,38 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await call("GET", "/api/collections/ruled/records")).items[0].meta.a === 2, "invalid JSON: the corrected value isn't stored");
   });
 
+
+  // ------------------------------------------------------------------ saving once
+  await make("once");
+  for (const [how, save] of [
+    ["two clicks", async (page) => {
+      const create = button(page, "Create record");
+      await create.click();
+      await create.click({ force: true, timeout: 1000 }).catch(() => {});
+      expect(await create.isDisabled(), "saving once: the button of a running save is active");
+    }],
+    ["a repeated shortcut", async (page) => {
+      await page.keyboard.press("Control+Enter");
+      await page.keyboard.press("Control+Enter");
+      await page.keyboard.press("Control+Enter");
+    }],
+    ["a repeated Enter", async (page) => {
+      await input(page, "title").press("Enter");
+      await page.keyboard.press("Enter");
+    }],
+  ]) {
+    await open(`saving once: ${how}`, async (page) => {
+      await visit(page, "/data/once/records/new");
+      await input(page, "title").fill(how);
+      const held = await hold(page, "**/api/collections/once/records", "POST");
+      await save(page);
+      await page.waitForTimeout(300);
+      held.release();
+      await page.locator(".record-fields").waitFor({ state: "hidden" });
+      await page.waitForLoadState("networkidle");
+      const made = (await call("GET", "/api/collections/once/records")).items.filter((r) => r.title === how).length;
+      expect(held.seen === 1 && made === 1, `saving once: ${how} sent ${held.seen} requests and made ${made} records`);
+    });
+  }
+
 }

@@ -512,7 +512,7 @@ function CollectionView({ collection, tab, recordId }) {
     const fn = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s" && dirty) {
         e.preventDefault();
-        save();
+        if (!e.repeat) save();
       }
     };
     window.addEventListener("keydown", fn);

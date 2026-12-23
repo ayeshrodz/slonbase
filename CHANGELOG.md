@@ -331,6 +331,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Dashboard: an emptied custom rule stays custom, and invalid JSON is an error (#510).**
   Clearing a rule to type another switched it to "Everyone" and closed its editor. A record with
   invalid text in a JSON field was saved with its last valid value: nothing is saved now.
+- **Dashboard: one record per save (#506).** A double click, a repeated Enter or a held
+  shortcut during a slow save created the record several times. Buttons that are loading are now
+  disabled everywhere.
 
 ## [2.8.1] - 2026-12-21
 
