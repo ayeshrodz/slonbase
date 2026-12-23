@@ -198,6 +198,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   transferred again while the write holds a database connection.
 - **A dropped S3 connection is tried again, and a finished multipart upload is no longer
   reported as failed (#519).**
+- **No stray files from thumbnails and failed writes (#521).** A thumbnail that was being made
+  while its file was deleted or replaced stayed in storage, as did the files of a failed write
+  when removing them failed too. Such removals are now repeated by the cleanup.
 
 ## [2.8.1] - 2026-12-21
 

@@ -955,11 +955,73 @@ pub async fn discard_from(storage: &Storage, written: &mut Vec<NewFile>, len: us
     while written.len() > len {
         if let Some(file) = written.last() {
             let storage = file.storage.as_deref().unwrap_or(storage);
-            if let Err(err) = storage.delete(&file.key).await {
-                tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
-            }
+            remove_or_note(storage, &file.key).await;
         }
         written.pop();
+    }
+}
+
+/// Removes a file no record names. One that can't be removed is noted, for the cleanup to
+/// record and try again (see [`record_unremoved`]).
+async fn remove_or_note(storage: &Storage, key: &str) {
+    if let Err(err) = storage.delete(key).await {
+        tracing::warn!(key, error = %format!("{err:#}"), "failed to remove a file");
+        let mut unremoved = unremoved();
+        if unremoved.len() < MAX_UNREMOVED {
+            unremoved.push((storage.describe(), key.to_string()));
+        }
+    }
+}
+
+/// The files that couldn't be removed, not yet recorded: (the storage, as
+/// [`Storage::describe`] names it, and the key). The database may be what is failing, so they
+/// are kept here until the next cleanup, [`MAX_UNREMOVED`] at most.
+static UNREMOVED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+const MAX_UNREMOVED: usize = 10_000;
+
+fn unremoved() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    UNREMOVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Records the noted files of this installation among the removals the cleanup repeats (see
+/// [`remove_pending`]).
+async fn record_unremoved(core: &Core) {
+    let place = core.storage().describe();
+    let registry = core.registry();
+    let ours: Vec<(String, String)> = {
+        let mut all = unremoved();
+        let (ours, others) = std::mem::take(&mut *all)
+            .into_iter()
+            // (the collections tell the installations sharing a process apart)
+            .partition(|(storage, key)| {
+                *storage == place
+                    && key
+                        .split('/')
+                        .next()
+                        .is_some_and(|c| registry.get(c).is_some())
+            });
+        *all = others;
+        ours
+    };
+    if ours.is_empty() {
+        return;
+    }
+    let removals: Vec<(&str, &str, Option<&str>)> = ours
+        .iter()
+        .filter_map(|(_, key)| {
+            let mut parts = key.splitn(3, '/');
+            Some((parts.next()?, parts.next()?, Some(parts.next()?)))
+        })
+        .collect();
+    let recorded = async {
+        let client = core.db().get().await?;
+        note_removals(&client, &crate::ids::random_id(15), &removals).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(err) = recorded {
+        tracing::warn!(error = %format!("{err:#}"), "failed to record the files left to remove");
+        unremoved().extend(ours);
     }
 }
 
@@ -974,9 +1036,7 @@ pub async fn discard(core: &Core, files: &[NewFile]) {
                 &current
             }
         };
-        if let Err(err) = storage.delete(&file.key).await {
-            tracing::warn!(key = %file.key, error = %format!("{err:#}"), "failed to remove a file");
-        }
+        remove_or_note(storage, &file.key).await;
     }
 }
 
@@ -1086,6 +1146,7 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
 /// held while the storage is waited for, but by the removal from a record that has file
 /// fields, which reads the record under its lock.
 pub async fn remove_pending(core: &Core) {
+    record_unremoved(core).await;
     let mut after = 0_i64;
     let (mut failed, mut unknown) = (0_usize, 0_usize);
     let mut first_error = None;
@@ -2206,6 +2267,26 @@ fn remember_not_thumbable(key: &str, reason: String) -> String {
     reason
 }
 
+/// Whether a record's file is still there, looked at under the record's file lock: a removal of
+/// the record's files that is under way (see [`remove_deleted`]) has ended then.
+async fn still_stored(
+    core: &Core,
+    collection_id: &str,
+    record_id: &str,
+    key: &str,
+) -> Result<bool, ApiError> {
+    let mut client = core.db().get().await?;
+    let tx = client.transaction().await?;
+    lock_record_files(&tx, collection_id, record_id).await?;
+    let stored = core
+        .storage()
+        .exists(key)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await?;
+    Ok(stored)
+}
+
 async fn make_missing_thumb(
     core: &Core,
     collection_id: &str,
@@ -2314,6 +2395,14 @@ async fn make_missing_thumb(
                 .put(key, Bytes::from(data))
                 .await
                 .map_err(ApiError::internal)?;
+            // the file may have been deleted or replaced meanwhile, its thumbnails with it:
+            // this one would stay for good
+            if !still_stored(core, collection_id, record_id, &original_key).await? {
+                if let Err(err) = core.storage().delete(key).await {
+                    tracing::warn!(key, error = %format!("{err:#}"), "failed to remove a file");
+                }
+                return Ok(Err("the file was not found".into()));
+            }
             Ok(Ok(key.to_string()))
         }
         Err(err) => {
