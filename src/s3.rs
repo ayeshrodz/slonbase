@@ -27,6 +27,8 @@ const STALL_LIMIT: Duration = Duration::from_secs(60);
 const MULTIPART_THRESHOLD: u64 = 64 << 20;
 /// The size of each part (S3 wants at least 5 MiB, except for the last one).
 const PART_SIZE: u64 = 16 << 20;
+/// The pieces a part is handed over in, so that its progress is seen.
+const PART_CHUNK: usize = 64 << 10;
 /// Parts per upload (the S3 limit): larger files get larger parts.
 const MAX_PARTS: u64 = 10_000;
 /// Objects per `DeleteObjects` request (the S3 limit).
@@ -50,6 +52,8 @@ enum Payload<'a> {
     Bytes(Bytes),
     /// A file streamed from disk (with its size).
     File(&'a std::path::Path, u64),
+    /// A part of a multipart upload: sent as the file is, with no limit on the whole.
+    Part(Bytes),
 }
 
 /// An object in a listing.
@@ -172,13 +176,13 @@ fn client_builder() -> reqwest::ClientBuilder {
         .dns_resolver(std::sync::Arc::new(GuardedResolver))
 }
 
-/// Sends a request whose body is `file` (of `size` bytes). It may take as long as it needs
-/// while the server goes on taking the file: it ends when nothing is taken for `stall`, or,
+/// Sends a request whose body is `chunks` (`size` bytes in all). It may take as long as it
+/// needs while the server goes on taking them: it ends when nothing is taken for `stall`, or,
 /// once all of it is handed over (some may still be on its way), when no answer comes within
 /// five times that.
-async fn send_file(
+async fn send_streamed(
     request: reqwest::RequestBuilder,
-    file: tokio::fs::File,
+    chunks: impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static,
     size: u64,
     stall: Duration,
 ) -> Result<reqwest::Response, SendError> {
@@ -186,7 +190,7 @@ async fn send_file(
     use tokio::time::Instant;
     // when the server last took a chunk, and how much it has taken
     let taken = Arc::new(Mutex::new((Instant::now(), 0u64)));
-    let chunks = crate::storage::file_chunks(file).inspect({
+    let chunks = chunks.inspect({
         let taken = taken.clone();
         move |chunk| {
             let mut taken = taken.lock().expect("upload progress lock");
@@ -308,11 +312,11 @@ impl Client {
 
         let payload_hash = match &body {
             // hashing a large upload takes a while, so not on the async threads
-            Payload::Bytes(data) if data.len() > 1 << 20 => {
+            Payload::Bytes(data) | Payload::Part(data) if data.len() > 1 << 20 => {
                 let data = data.clone();
                 tokio::task::spawn_blocking(move || hex::encode(Sha256::digest(&data))).await?
             }
-            Payload::Bytes(data) => hex::encode(Sha256::digest(data)),
+            Payload::Bytes(data) | Payload::Part(data) => hex::encode(Sha256::digest(data)),
             Payload::File(path, _) => {
                 let path = path.to_path_buf();
                 tokio::task::spawn_blocking(move || -> Result<String> {
@@ -382,7 +386,17 @@ impl Client {
                     .map_err(SendError::Http),
                 Payload::File(path, size) => {
                     let file = tokio::fs::File::open(path).await?;
-                    send_file(request, file, *size, self.stall_limit).await
+                    let chunks = crate::storage::file_chunks(file);
+                    send_streamed(request, chunks, *size, self.stall_limit).await
+                }
+                Payload::Part(data) => {
+                    let (data, size) = (data.clone(), data.len() as u64);
+                    let chunks = (0..data.len().div_ceil(PART_CHUNK)).map(move |n| {
+                        let start = n * PART_CHUNK;
+                        Ok(data.slice(start..data.len().min(start + PART_CHUNK)))
+                    });
+                    let chunks = futures_util::stream::iter(chunks);
+                    send_streamed(request, chunks, size, self.stall_limit).await
                 }
             };
             match sent {
@@ -747,9 +761,9 @@ impl Client {
                     Method::PUT,
                     key,
                     &[("partNumber", number.as_str()), ("uploadId", upload_id)],
-                    Payload::Bytes(Bytes::from(part)),
+                    Payload::Part(Bytes::from(part)),
                     &[],
-                    Some(REQUEST_TIMEOUT),
+                    None,
                 )
                 .await?;
             let etag = response
@@ -1667,6 +1681,21 @@ mod tests {
         let mut client = client_of(slow_server(None).await);
         client.stall_limit = Duration::from_millis(300);
         let err = tokio::time::timeout(Duration::from_secs(20), client.put_file("f.bin", &path))
+            .await
+            .expect("the upload ends")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("stalled"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_part_that_stalls_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, b"backup").unwrap();
+        let mut client = client_of(slow_server(None).await);
+        client.stall_limit = Duration::from_millis(300);
+        let upload = client.upload_parts("f.bin", &path, 6, "up-1");
+        let err = tokio::time::timeout(Duration::from_secs(20), upload)
             .await
             .expect("the upload ends")
             .unwrap_err();
