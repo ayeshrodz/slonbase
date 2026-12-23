@@ -136,6 +136,82 @@ async fn what_cannot_be_carried_over_is_reported_and_the_rest_imported() {
     tdb.drop_db().await;
 }
 
+/// A collection that signs in with a username keeps its index, and the field signs in, when
+/// another collection's rule makes the import fall back to taking one thing at a time.
+#[tokio::test]
+async fn identity_fields_keep_their_indexes_when_something_else_is_left_out() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let pb_data = tempfile::tempdir().unwrap();
+    let db = data_db(pb_data.path(), false);
+    collection(
+        &db,
+        "posts",
+        &[id_field(), text("title")],
+        json!([]),
+        [Some("comments_via_post.id != ''"), None, None],
+    );
+    let members = [
+        id_field(),
+        json!({ "id": "f_password", "name": "password", "type": "password", "system": true,
+                "hidden": true }),
+        json!({ "id": "f_tokenKey", "name": "tokenKey", "type": "text", "system": true,
+                "hidden": true }),
+        json!({ "id": "f_email", "name": "email", "type": "email", "system": true }),
+        json!({ "id": "f_emailVisibility", "name": "emailVisibility", "type": "bool",
+                "system": true }),
+        json!({ "id": "f_verified", "name": "verified", "type": "bool", "system": true }),
+        text("username"),
+        text("nick"),
+    ];
+    let indexes = json!([
+        "CREATE UNIQUE INDEX idx_tokenKey ON members (tokenKey)",
+        "CREATE UNIQUE INDEX idx_email ON members (email) WHERE email != ''",
+        "CREATE UNIQUE INDEX idx_username ON members (username COLLATE NOCASE)",
+        "CREATE UNIQUE INDEX idx_nick ON members (nick) WHERE no_such_column = 1",
+    ]);
+    collection(&db, "members", &members, indexes, [None, None, None]);
+    db.execute(
+        "UPDATE _collections SET type = 'auth', options = ?1 WHERE name = 'members'",
+        [json!({ "passwordAuth": { "enabled": true,
+                                   "identityFields": ["username", "nick"] } })
+        .to_string()],
+    )
+    .unwrap();
+    db.execute_batch(
+        "UPDATE members SET username = 'anna', email = 'anna@example.com', tokenKey = 'k',
+         password = '', emailVisibility = 0, verified = 0",
+    )
+    .unwrap();
+    drop(db);
+
+    let core = app.core().unwrap();
+    let report = slonbase::import_pb::run(&core, pb_data.path(), false)
+        .await
+        .unwrap()
+        .to_string();
+    assert!(report.contains("\"posts\": listRule"), "{report}");
+    assert!(
+        report.contains("\"nick\" isn't an identity field"),
+        "{report}"
+    );
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let (status, members) = request(&app, "GET", "/api/collections/members", &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{members}");
+    assert_eq!(
+        members["passwordAuth"]["identityFields"],
+        json!(["username"])
+    );
+    assert!(
+        members["indexes"].to_string().contains("idx_username"),
+        "{members}"
+    );
+    tdb.drop_db().await;
+}
+
 /// The directory is read-only (or another user's), and no temporary directory exists, as in
 /// the container images.
 #[cfg(unix)]

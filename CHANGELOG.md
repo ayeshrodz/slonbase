@@ -270,7 +270,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **`import-pocketbase` imports what it can and names the rest (#476).** A rule slonbase can't
   evaluate, or a field name beginning with an underscore, ended the whole import without saying
   which collection. Such a rule is now left so that it grants the least (`null`, superusers
-  only), such a field is left out, as is an index PostgreSQL refuses, and the report names each.
+  only), such a field is left out, as is an index PostgreSQL refuses (and signing in with a field
+  that lost its index), and the report names each.
 - **`import-pocketbase` works in the container image and with a read-only `pb_data` (#477).** It
   extracts a backup zip beside slonbase's backups and no longer needs a temporary directory, and
   reads a copy of a database it can't open where it is.

@@ -523,6 +523,21 @@ fn take_rules(c: &mut Map<String, Value>) -> Vec<(&'static str, Value)> {
     taken
 }
 
+/// Leaves `email` as the only identity field of an auth collection. Returns the other fields,
+/// and those of the original list that are accepted as they are (`email`, if it was there).
+fn take_identity_fields(c: &mut Map<String, Value>) -> (Vec<Value>, Vec<Value>) {
+    let Some(Value::Array(fields)) = c
+        .get_mut("passwordAuth")
+        .and_then(|a| a.get_mut("identityFields"))
+    else {
+        return Default::default();
+    };
+    let (email, others) = std::mem::replace(fields, vec![json!("email")])
+        .into_iter()
+        .partition(|f| f == "email");
+    (others, email)
+}
+
 fn set_rule(c: &mut Map<String, Value>, rule: &str, value: Value) {
     match rule.split_once('.') {
         Some((section, key)) => {
@@ -605,6 +620,8 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         // without them, which are then added one at a time, so that the others come along
         let mut bare = tables.clone();
         let taken: Vec<_> = bare.iter_mut().map(take_rules).collect();
+        // (a field other than email signs in only with its unique index, added below)
+        let identities: Vec<_> = bare.iter_mut().map(take_identity_fields).collect();
         let indexes: Vec<_> = bare
             .iter_mut()
             .map(|c| c.insert("indexes".into(), json!([])))
@@ -612,7 +629,9 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         import(core, bare.clone()).await.map_err(|e| {
             anyhow::anyhow!("failed to create the collections: {}", error_detail(&e))
         })?;
-        for ((mut c, indexes), taken) in bare.into_iter().zip(indexes).zip(taken) {
+        for (((mut c, indexes), taken), identities) in
+            bare.into_iter().zip(indexes).zip(taken).zip(identities)
+        {
             for index in indexes
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
@@ -625,6 +644,23 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
                     Ok(()) => c = with,
                     Err(e) => report.warnings.push(format!(
                         "collection {}: an index wasn't imported ({index}): {}",
+                        c.get("name").unwrap_or(&Value::Null),
+                        error_detail(&e)
+                    )),
+                }
+            }
+            let (others, mut accepted) = identities;
+            for field in others {
+                let candidate: Vec<_> = accepted.iter().chain([&field]).cloned().collect();
+                let mut with = c.clone();
+                if let Some(Value::Object(auth)) = with.get_mut("passwordAuth") {
+                    auth.insert("identityFields".into(), json!(candidate));
+                }
+                match import(core, vec![with.clone()]).await {
+                    Ok(()) => (c, accepted) = (with, candidate),
+                    Err(e) => report.warnings.push(format!(
+                        "collection {}: {field} isn't an identity field, so nobody signs in \
+                         with it: {}",
                         c.get("name").unwrap_or(&Value::Null),
                         error_detail(&e)
                     )),
