@@ -634,3 +634,50 @@ async fn health_says_when_logging_is_off() {
     assert_eq!(check["link"], "#/settings/logs");
     tdb.drop_db().await;
 }
+
+/// Ids can be chosen by the client: a collection or a record whose id begins with `thumbs_`
+/// keeps its files when the thumbnails are cleared, and they don't count as thumbnails.
+#[tokio::test]
+async fn ids_that_look_like_thumbnail_folders_keep_their_files() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (_, info) = admin(&app, &token, "GET", "/api/settings/storage", None).await;
+    let root = std::path::PathBuf::from(info["path"].as_str().unwrap());
+    let kept = [
+        "thumbs_coll/rec1/a.png",
+        "thumbs_coll/thumbs_rec/a.png",
+        "pbc_1/thumbs_rec/a.png",
+    ];
+    let thumb = "thumbs_coll/thumbs_rec/thumbs_a.png/10x10_a.png";
+    for file in kept.iter().chain([&thumb]) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; 100]).unwrap();
+    }
+    assert!(
+        eventually(async || {
+            let (_, info) =
+                admin(&app, &token, "GET", "/api/settings/storage?refresh=1", None).await;
+            info["usage"]["files"] == 4 && info["usage"]["thumbFiles"] == 1
+        })
+        .await
+    );
+
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/settings/storage/clear-thumbs",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["directories"], 1, "{res}");
+    assert!(!root.join(thumb).exists());
+    for file in kept {
+        assert!(root.join(file).exists(), "{file} stays");
+    }
+    tdb.drop_db().await;
+}
