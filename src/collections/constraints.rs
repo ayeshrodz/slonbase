@@ -123,8 +123,8 @@ impl Constraint {
     pub fn errors(db: &DbError, c: &Collection) -> Option<Errors> {
         let code = db.code();
         // (a range that ends before it starts is refused without the constraint's name)
-        let inverted =
-            *code == SqlState::DATA_EXCEPTION && db.message().contains("range lower bound");
+        // (the function that raised it: the message is translated, `lc_messages`)
+        let inverted = *code == SqlState::DATA_EXCEPTION && db.routine() == Some("range_serialize");
         let broken: Vec<&Constraint> = if inverted {
             c.constraints
                 .iter()

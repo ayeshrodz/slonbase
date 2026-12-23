@@ -184,22 +184,7 @@ impl From<tokio_postgres::Error> for WriteError {
             // e.g. an index method without an operator class for the column's type, or an
             // operator class of an extension the database doesn't have
             if *code == SqlState::UNDEFINED_OBJECT || *code == SqlState::WRONG_OBJECT_TYPE {
-                let vector = ["vector", "hnsw", "ivfflat"]
-                    .iter()
-                    .any(|name| db.message().contains(&format!("\"{name}\" does not exist")));
-                let hint = if db.message().contains("\"geography\" does not exist") {
-                    "; it comes with the PostGIS extension: run CREATE EXTENSION postgis in this database"
-                } else if vector {
-                    "; it comes with the pgvector extension: run CREATE EXTENSION vector in this database"
-                } else if db.message().contains("for access method \"gist\"")
-                    && !db.message().contains("_ops")
-                {
-                    "; an exclude constraint with equal fields needs the btree_gist extension: run CREATE EXTENSION btree_gist in this database"
-                } else if db.message().contains("_trgm_ops") {
-                    "; it comes with the pg_trgm extension: run CREATE EXTENSION pg_trgm in this database"
-                } else {
-                    ""
-                };
+                let hint = extension_hint(db.message(), db.routine().unwrap_or_default());
                 return WriteError::Conflict(format!("{}{hint}", db.message()));
             }
             // records there already break a constraint being added
@@ -219,6 +204,30 @@ impl From<tokio_postgres::Error> for WriteError {
             }
         }
         WriteError::Other(e.into())
+    }
+}
+
+/// What to install when an index or column needs an extension the database doesn't have.
+/// Told by the names in the message and the function that raised it, as the message itself is
+/// translated (`lc_messages`).
+fn extension_hint(message: &str, routine: &str) -> &'static str {
+    let names: Vec<&str> = message
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    let named = |name: &str| names.contains(&name);
+    // (a type that isn't there, not a missing operator class for one that is)
+    let no_type = routine == "typenameType";
+    let no_opclass = routine == "ResolveOpClass";
+    if no_type && named("geography") {
+        "; it comes with the PostGIS extension: run CREATE EXTENSION postgis in this database"
+    } else if (no_type && named("vector")) || (!no_opclass && (named("hnsw") || named("ivfflat"))) {
+        "; it comes with the pgvector extension: run CREATE EXTENSION vector in this database"
+    } else if names.iter().any(|name| name.ends_with("_trgm_ops")) {
+        "; it comes with the pg_trgm extension: run CREATE EXTENSION pg_trgm in this database"
+    } else if no_opclass && named("gist") && !names.iter().any(|name| name.ends_with("_ops")) {
+        "; an exclude constraint with equal fields needs the btree_gist extension: run CREATE EXTENSION btree_gist in this database"
+    } else {
+        ""
     }
 }
 
