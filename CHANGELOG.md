@@ -260,6 +260,13 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   instructions (keep your own limit at 40 seconds or more). Queued jobs now start only once the
   application is ready, so none runs where a stop wouldn't wait for it, and a second stop signal
   is heard from the first on.
+- **SQL console: writing statements run with writes on (#481).** A `WITH ... INSERT`, a `SELECT`
+  of a function that writes, `SELECT ... INTO`, `SELECT ... FOR UPDATE` and `EXPLAIN ANALYZE` of a
+  write were refused; they now run and commit, in SQL cron jobs and automations too. A script's
+  large result is no longer held in memory.
+- **A PostgreSQL server with translated messages (`lc_messages`) behaves like an English one
+  (#481).** Console scripts failed, reads could answer 500 after a table was altered outside
+  slonbase, and a record breaking an exclude constraint's range answered 500.
 
 ## [2.8.1] - 2026-12-21
 

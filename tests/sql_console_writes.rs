@@ -1,0 +1,121 @@
+//! The SQL console with writes on and off: a statement that writes runs whatever its first
+//! word, and a large result isn't held whole. See `setup_flow.rs` for how to point the tests
+//! at a database.
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use common::*;
+use slonbase::app::App;
+
+async fn console(tdb: &TestDb, writes: bool) -> (Arc<App>, String, tempfile::TempDir) {
+    ready_app_configured(tdb, Default::default(), move |o| {
+        o.sql_console = Some(true);
+        o.sql_console_writes = Some(writes);
+    })
+    .await
+}
+
+async fn sql(app: &Arc<App>, token: &str, query: &str) -> (StatusCode, Value) {
+    let auth = format!("Bearer {token}");
+    request(
+        app,
+        "POST",
+        "/api/sql",
+        &[("authorization", auth.as_str())],
+        Some(json!({ "query": query, "maxRows": 10 })),
+    )
+    .await
+}
+
+/// Statements that write although they begin like a read.
+const WRITES: &[&str] = &[
+    "WITH a AS (SELECT 2 AS n) INSERT INTO public.t SELECT n FROM a",
+    "SELECT public.add_row()",
+    "EXPLAIN ANALYZE INSERT INTO public.t VALUES (3)",
+    "SELECT nextval('public.s')",
+    "SELECT * INTO public.copied FROM public.t",
+    "SELECT * FROM public.t FOR UPDATE",
+];
+
+async fn rows(tdb: &TestDb) -> i64 {
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .query_one("SELECT count(*) FROM public.t", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn tables(tdb: &TestDb) {
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE public.t (n int); CREATE SEQUENCE public.s;
+             INSERT INTO public.t VALUES (1);
+             CREATE FUNCTION public.add_row() RETURNS int LANGUAGE sql AS
+               'INSERT INTO public.t SELECT g FROM generate_series(1, 25) g RETURNING n'",
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn statements_that_write_run_with_writes_on() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = console(&tdb, true).await;
+    tables(&tdb).await;
+    for query in WRITES {
+        let (status, res) = sql(&app, &token, query).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {res}");
+        assert_eq!(res["readOnly"], false, "{query}");
+    }
+    // (the function ran once, and all of it, although ten rows are shown)
+    assert_eq!(rows(&tdb).await, 28);
+    let (status, res) = sql(&app, &token, "SELECT * FROM public.t").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["readOnly"], true, "a read stays one: {res}");
+
+    let script = "SELECT 1; SELECT repeat('x', 1000) FROM generate_series(1, 100000)";
+    let (status, res) = sql(&app, &token, script).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["rows"].as_array().unwrap().len(), 10);
+    assert_eq!(res["truncated"], true);
+    let (status, res) = sql(&app, &token, "SELECT 1/0").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(res["data"]["code"], "22012", "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn statements_that_write_are_refused_with_writes_off() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = console(&tdb, false).await;
+    tables(&tdb).await;
+    for query in WRITES
+        .iter()
+        .chain(&["WITH d AS (DELETE FROM public.t RETURNING n) SELECT * FROM d"])
+    {
+        let (status, res) = sql(&app, &token, query).await;
+        assert!(status.is_client_error(), "{query}: {status} {res}");
+    }
+    let (status, res) = sql(&app, &token, "SELECT 1; SELECT 2").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    let (status, res) = sql(
+        &app,
+        &token,
+        "WITH d AS (DELETE FROM public.t RETURNING n) SELECT * FROM d",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    assert_eq!(rows(&tdb).await, 1);
+    tdb.drop_db().await;
+}

@@ -708,10 +708,11 @@ fn seen_before(sql: &str) -> bool {
 /// A prepared statement whose result columns changed under it (a table altered by another
 /// program); it's dropped from the cache.
 pub(crate) fn is_stale_plan(err: &tokio_postgres::Error) -> bool {
+    // (by the function that raised it: the message is translated, `lc_messages`)
     err.code() == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
         && err
             .as_db_error()
-            .is_some_and(|db| db.message().contains("cached plan"))
+            .is_some_and(|db| db.routine() == Some("RevalidateCachedQuery"))
 }
 
 /// Runs queries whose parameters are all text (the filter compiler's [`Params`]). SQL that
