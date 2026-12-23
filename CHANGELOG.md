@@ -8,6 +8,19 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-23
+
+**Security fixes, and fixes for data loss.** Nine security fixes in access rules, request handling and JavaScript hooks, and fixes for what a schema change, a backup or a dashboard save could lose. Read the Security section before upgrading: several fixes change behavior.
+
+<!-- site-highlights
+Access rules: Comparisons with a missing or empty value no longer match by accident. Check your rules before upgrading, as some now match differently.
+Server safety: Nested function calls and slow request bodies can no longer exhaust the server.
+JavaScript hooks: Guards that didn't call e.next() now stop the change, and hooks respect hidden fields.
+Schema changes: Importing or saving a collection without field ids keeps its values, and renamed fields keep their indexes and constraints.
+Backups and restores: A collection change can no longer empty a table in a running backup, and a client that disconnects no longer stops a restore part-way.
+Dashboard: Saving from an old page no longer removes fields, number inputs store what you type, and superusers with MFA can sign in.
+-->
+
 ### Security
 
 Read these before upgrading: several change what a rule, a filter or a hook does.
@@ -3448,7 +3461,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...HEAD
+[2.8.2]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/ayeshrodz/slonbase/compare/v2.7.5...v2.8.0
 [2.7.5]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.7.5
@@ -3456,7 +3470,7 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
-[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
+[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.3...v2.7.0
 [2.6.3]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/ayeshrodz/slonbase/compare/v2.6.0...v2.6.1
