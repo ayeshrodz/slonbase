@@ -421,7 +421,16 @@ function Reauth({ onDiscard }) {
   useLayoutEffect(() => {
     const behind = [...document.body.children].filter((el) => !el.contains(ref.current) && !el.inert);
     behind.forEach((el) => (el.inert = true));
-    return () => behind.forEach((el) => (el.inert = false));
+    // The pages' shortcuts listen on the window, and with the pages inert the keys come from
+    // the body: none gets past but from here, or from a question asked over this.
+    const block = (e) => {
+      if (!ref.current.contains(e.target) && !e.target.closest?.(".ask")) e.stopPropagation();
+    };
+    window.addEventListener("keydown", block, true);
+    return () => {
+      behind.forEach((el) => (el.inert = false));
+      window.removeEventListener("keydown", block, true);
+    };
   }, []);
   const account = session.record;
   // (keys pressed here aren't the pages' shortcuts)
