@@ -709,6 +709,15 @@ async fn run_request(
         if id.is_some() {
             body_id = body.remove("id");
         }
+    } else if let Action::Upsert = action
+        && let Some(id) = body.get("id").and_then(Value::as_str)
+        && !id.is_empty()
+    {
+        // upserts of one id wait for each other, so that all but the first find the record
+        let key = ConflictKey::parse(&c, "id", true)?.values(&c, &body)?;
+        let c = c.clone();
+        tx.run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
+            .await?;
         found = Some(id.unwrap_or_default());
     }
     let mut request = request_info(&body);
