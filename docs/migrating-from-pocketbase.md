@@ -39,10 +39,18 @@ It does not bring over PocketBase's request logs or its own state (the multi-fac
 password and known-device records of `_mfas`, `_otps` and `_authOrigins`): of PocketBase's system
 collections, only the superusers and the OAuth2 account links are imported.
 
+The `pb_data` directory may be read-only: when SQLite can't read the database where it is, a
+copy is read, made beside slonbase's backups, where a backup zip is extracted too.
+
 Stop PocketBase first, and import into an installation that doesn't have those collections yet.
 Things it can't carry over are reported instead of failing the import:
 - view collections whose queries use SQLite-only SQL (`strftime`, ...): recreate them with a
   PostgreSQL query;
+- rules slonbase can't evaluate (a back-relation, the `:changed` modifier, ...): the rule is
+  left `null`, so only superusers have that access (for `authRule`, nobody can sign in; an
+  `mfa.rule` asks everyone for the second factor) until you write it again;
+- indexes PostgreSQL refuses, and fields whose names begin with an underscore, with their
+  values;
 - the superuser address allowlist (`superuserIPs`), which the import doesn't copy: set it again
   after the import, because while it is empty slonbase accepts superusers from any address
   ([configuration](configuration.md#trusted-proxy-and-superuser-ips));

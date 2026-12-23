@@ -93,13 +93,14 @@ impl std::fmt::Display for Report {
 struct Source {
     dir: PathBuf,
     db: Arc<Mutex<rusqlite::Connection>>,
-    /// Keeps an extracted backup alive.
-    _extracted: Option<tempfile::TempDir>,
+    /// Keeps the extracted backup, or the copy of the database, alive.
+    _scratch: Vec<tempfile::TempDir>,
 }
 
-fn open_source(path: &Path) -> Result<Source> {
-    let (dir, extracted) = if path.is_file() {
-        let tmp = tempfile::tempdir().context("failed to create a temporary directory")?;
+fn open_source(core: &Core, path: &Path) -> Result<Source> {
+    let mut scratch = Vec::new();
+    let dir = if path.is_file() {
+        let tmp = scratch_dir(core)?;
         let file = std::fs::File::open(path)
             .with_context(|| format!("failed to open {}", path.display()))?;
         zip::ZipArchive::new(file).with_context(|| {
@@ -108,9 +109,11 @@ fn open_source(path: &Path) -> Result<Source> {
         // (within the free disk space and a number of files, as slonbase's own backups)
         crate::backups::extract_zip(path, tmp.path(), |_| true)
             .context("failed to extract the backup")?;
-        (tmp.path().to_path_buf(), Some(tmp))
+        let dir = tmp.path().to_path_buf();
+        scratch.push(tmp);
+        dir
     } else {
-        (path.to_path_buf(), None)
+        path.to_path_buf()
     };
     let db_path = dir.join("data.db");
     if !db_path.is_file() {
@@ -119,16 +122,57 @@ fn open_source(path: &Path) -> Result<Source> {
             dir.display()
         );
     }
-    let db = rusqlite::Connection::open_with_flags(
-        &db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("failed to open {}", db_path.display()))?;
+    // SQLite writes beside a database in WAL mode even to read it: where it can't (a directory
+    // mounted read-only, or owned by another user), a copy is read, with its WAL file
+    let db = match open_db(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(db) => db,
+        Err(_) => {
+            let tmp = scratch_dir(core)?;
+            let copy = tmp.path().join("data.db");
+            for name in ["data.db", "data.db-wal"] {
+                let from = dir.join(name);
+                if from.is_file() {
+                    // (the content only: the copy must be writable, whatever the source is)
+                    let mut from = std::fs::File::open(&from)
+                        .with_context(|| format!("failed to open {}", from.display()))?;
+                    let mut to = std::fs::File::create(tmp.path().join(name))?;
+                    std::io::copy(&mut from, &mut to)
+                        .context("failed to copy PocketBase's database")?;
+                }
+            }
+            let db = open_db(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .with_context(|| format!("failed to open {}", db_path.display()))?;
+            scratch.push(tmp);
+            db
+        }
+    };
     Ok(Source {
         dir,
         db: Arc::new(Mutex::new(db)),
-        _extracted: extracted,
+        _scratch: scratch,
     })
+}
+
+/// A scratch directory beside the backups: the container images have no temporary directory.
+/// (Named as an upload's, which the server removes if this process is killed.)
+fn scratch_dir(core: &Core) -> Result<tempfile::TempDir> {
+    std::fs::create_dir_all(&core.backups_dir)
+        .with_context(|| format!("failed to create {}", core.backups_dir.display()))?;
+    tempfile::Builder::new()
+        .prefix(".upload-import-")
+        .tempdir_in(&core.backups_dir)
+        .context("failed to create a temporary directory")
+}
+
+/// Opens a SQLite database and reads from it, so that one that can't be read fails here.
+fn open_db(path: &Path, access: rusqlite::OpenFlags) -> rusqlite::Result<rusqlite::Connection> {
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        access | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.execute_batch("PRAGMA temp_store = MEMORY")?;
+    db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+    Ok(db)
 }
 
 /// Runs a closure on the SQLite connection, off the async threads.
@@ -432,10 +476,89 @@ fn error_detail(e: &crate::error::ApiError) -> String {
     out
 }
 
+/// A collection created without some of its rules, and those rules.
+type Deferred = (Map<String, Value>, Vec<(&'static str, Value)>);
+
+/// The rules of a collection's definition (`mfa.rule` is inside `mfa`).
+const RULES: [&str; 8] = [
+    "listRule",
+    "viewRule",
+    "createRule",
+    "updateRule",
+    "deleteRule",
+    "authRule",
+    "manageRule",
+    "mfa.rule",
+];
+
+async fn import(
+    core: &Arc<Core>,
+    definitions: Vec<Map<String, Value>>,
+) -> Result<(), crate::error::ApiError> {
+    let definitions = definitions.into_iter().map(Value::Object).collect();
+    crate::collections::api::import_definitions(core, definitions, false)
+        .await
+        .map(|_| ())
+}
+
+/// Takes the written rules out of a definition, leaving what grants the least: no rule means
+/// superusers only (nobody, for `authRule`), and an empty `mfa.rule` means everyone.
+fn take_rules(c: &mut Map<String, Value>) -> Vec<(&'static str, Value)> {
+    let mut taken = Vec::new();
+    for rule in RULES {
+        let slot = match rule.split_once('.') {
+            Some((section, key)) => c.get_mut(section).and_then(|s| s.get_mut(key)),
+            None => c.get_mut(rule),
+        };
+        let Some(slot) = slot else { continue };
+        if slot.as_str().is_some_and(|r| !r.trim().is_empty()) {
+            let none = if rule.contains('.') {
+                json!("")
+            } else {
+                Value::Null
+            };
+            taken.push((rule, std::mem::replace(slot, none)));
+        }
+    }
+    taken
+}
+
+fn set_rule(c: &mut Map<String, Value>, rule: &str, value: Value) {
+    match rule.split_once('.') {
+        Some((section, key)) => {
+            if let Some(Value::Object(section)) = c.get_mut(section) {
+                section.insert(key.into(), value);
+            }
+        }
+        None => {
+            c.insert(rule.into(), value);
+        }
+    }
+}
+
+/// Leaves out the fields slonbase has no name for (PocketBase allows a leading underscore),
+/// and says so.
+fn drop_unsupported_fields(c: &mut Map<String, Value>, warnings: &mut Vec<String>) {
+    let collection = c.get("name").cloned().unwrap_or_default();
+    if let Some(Value::Array(fields)) = c.get_mut("fields") {
+        fields.retain(|field| {
+            let name = field["name"].as_str().unwrap_or_default();
+            let supported = !name.starts_with('_');
+            if !supported {
+                warnings.push(format!(
+                    "collection {collection}: field {name:?} and its values weren't imported: a \
+                     field name can't begin with an underscore"
+                ));
+            }
+            supported
+        });
+    }
+}
+
 /// Imports the PocketBase data at `path` (a `pb_data` directory or a backup zip). The
 /// collections must not exist in slonbase yet.
 pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<Report> {
-    let source = open_source(path)?;
+    let source = open_source(core, path)?;
     let mut report = Report::default();
 
     // collections
@@ -471,37 +594,89 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         );
     }
     let is_view = |c: &Map<String, Value>| c.get("type").and_then(Value::as_str) == Some("view");
-    let (views, tables): (Vec<_>, Vec<_>) = user.into_iter().partition(is_view);
-    if !tables.is_empty() {
-        crate::collections::api::import_definitions(
-            core,
-            tables.iter().cloned().map(Value::Object).collect(),
-            false,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to create the collections: {}", error_detail(&e)))?;
+    let (mut views, mut tables): (Vec<_>, Vec<_>) = user.into_iter().partition(is_view);
+    for c in &mut tables {
+        drop_unsupported_fields(c, &mut report.warnings);
+    }
+    // the rules of the collections created without them, to be set once every collection exists
+    let mut rules: Vec<Deferred> = Vec::new();
+    if !tables.is_empty() && import(core, tables.clone()).await.is_err() {
+        // one of the rules or indexes can't be carried over: the collections are created
+        // without them, which are then added one at a time, so that the others come along
+        let mut bare = tables.clone();
+        let taken: Vec<_> = bare.iter_mut().map(take_rules).collect();
+        let indexes: Vec<_> = bare
+            .iter_mut()
+            .map(|c| c.insert("indexes".into(), json!([])))
+            .collect();
+        import(core, bare.clone()).await.map_err(|e| {
+            anyhow::anyhow!("failed to create the collections: {}", error_detail(&e))
+        })?;
+        for ((mut c, indexes), taken) in bare.into_iter().zip(indexes).zip(taken) {
+            for index in indexes
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+            {
+                let mut with = c.clone();
+                if let Some(Value::Array(all)) = with.get_mut("indexes") {
+                    all.push(index.clone());
+                }
+                match import(core, vec![with.clone()]).await {
+                    Ok(()) => c = with,
+                    Err(e) => report.warnings.push(format!(
+                        "collection {}: an index wasn't imported ({index}): {}",
+                        c.get("name").unwrap_or(&Value::Null),
+                        error_detail(&e)
+                    )),
+                }
+            }
+            rules.push((c, taken));
+        }
     }
     // views one by one: their queries are SQLite SQL, which may not run on PostgreSQL
     let mut imported_views = Vec::new();
-    for view in &views {
+    for view in &mut views {
         let name = view
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        match crate::collections::api::import_definitions(
-            core,
-            vec![Value::Object(view.clone())],
-            false,
-        )
-        .await
-        {
-            Ok(_) => imported_views.push(name),
+        let mut created = import(core, vec![view.clone()]).await;
+        if created.is_err() {
+            // (it may be a rule that stands in the way)
+            let mut bare = view.clone();
+            let taken = take_rules(&mut bare);
+            if import(core, vec![bare.clone()]).await.is_ok() {
+                rules.push((bare, taken));
+                created = Ok(());
+            }
+        }
+        match created {
+            Ok(()) => imported_views.push(name),
             Err(e) => report.warnings.push(format!(
                 "view collection {name:?} wasn't imported: {}; its query may use SQLite-only SQL, \
                  recreate it with a PostgreSQL query",
                 error_detail(&e)
             )),
+        }
+    }
+    for (mut c, taken) in rules {
+        for (rule, value) in taken {
+            let mut with = c.clone();
+            set_rule(&mut with, rule, value);
+            match import(core, vec![with.clone()]).await {
+                Ok(()) => c = with,
+                Err(e) => report.warnings.push(format!(
+                    "collection {}: {rule} wasn't imported and {}: {}",
+                    c.get("name").unwrap_or(&Value::Null),
+                    match rule {
+                        "authRule" => "nobody can sign in until it is set",
+                        "mfa.rule" => "the second factor is asked of everyone",
+                        _ => "only superusers have this access until it is set",
+                    },
+                    error_detail(&e)
+                )),
+            }
         }
     }
 
