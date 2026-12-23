@@ -775,6 +775,47 @@ async fn a_delete_hook_may_save_a_record_whose_required_relation_the_cascade_rem
 }
 
 #[tokio::test]
+async fn a_delete_hook_runs_once_for_records_whose_cascades_form_a_cycle() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // deleting the root deletes n1, then n2, which n1 names as a parent too: the walk comes
+    // back to n1, locked by now, and its hook (which saves it) must not run again
+    let (ext, _seen) = saving_hook("nodes");
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collection(
+        &app,
+        &token,
+        plain(
+            "pbc_cycn0000001",
+            "nodes",
+            vec![
+                relation(
+                    "parents",
+                    "pbc_cycn0000001",
+                    json!({ "cascadeDelete": true, "maxSelect": 2 }),
+                ),
+                json!({ "name": "note", "type": "text" }),
+            ],
+        ),
+    )
+    .await;
+    let root = record(&app, &token, "nodes", json!({})).await;
+    let first = record(&app, &token, "nodes", json!({ "parents": [root] })).await;
+    let second = record(&app, &token, "nodes", json!({ "parents": [first] })).await;
+    let uri = format!("/api/collections/nodes/records/{first}");
+    let parents = json!({ "parents": [root, second] });
+    let (status, res) = call(&app, &token, "PATCH", &uri, Some(parents)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let uri = format!("/api/collections/nodes/records/{root}");
+    let (status, res) = delete_within(&app, &token, &uri).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(total(&app, &token, "nodes").await, 0);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn a_big_truncate_with_hooks_checks_its_minimums() {
     let Some(tdb) = TestDb::create().await else {
         return;

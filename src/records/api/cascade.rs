@@ -556,6 +556,11 @@ pub(super) fn delete_with_references<'b>(
                     .await?;
                 for row in rows {
                     let ref_id: String = row.get(0);
+                    // one the walk has already reached (cascades that form a cycle) is being
+                    // deleted: its hooks have run, and it may be locked by now
+                    if walk.visited.contains(&(other.id.clone(), ref_id.clone())) {
+                        continue;
+                    }
                     // a cascaded delete runs the model hooks too (an error cancels it all)
                     let hooks = &core.hooks;
                     let mut current = Map::new();

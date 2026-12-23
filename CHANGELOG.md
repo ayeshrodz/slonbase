@@ -68,7 +68,8 @@ changes, listed in its **Upgrading** section.
   relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
   record that was moved to another parent meanwhile, and deleting several records that the same
   records name no longer ends in a deadlock (409). A write that adds a relation now locks the
-  related record until it commits, so its delete waits for it (#473).
+  related record until it commits, so its delete waits for it (#473). The delete hooks of a
+  record that cascades come back to (they form a cycle) run once.
 - Reading or writing while a field changes between single and multiple values, or on an instance
   that hasn't seen such a change yet, answers 409 (try again). Before, the connection was dropped,
   the write was answered 500, or a list was stored as text in the single field (#474).
