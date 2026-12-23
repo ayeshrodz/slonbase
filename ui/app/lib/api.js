@@ -75,6 +75,31 @@ export const remembered = {
 
 // whether the last session ended on its own, not by signing out here
 let ended = false;
+// whether this tab's session is in the storage it shares with the other tabs
+let stored = !!auth;
+
+// Takes `next` as this tab's session: another account (or none) mustn't see what the one before
+// loaded, nor use its file token.
+function adopt(next) {
+  if (!next || !auth || !next.record || !auth.record || auth.record.id !== next.record.id) {
+    recent.clear();
+    fileToken = { value: "", until: 0 };
+    accountChanges++;
+  }
+  auth = next;
+  if (auth) ended = false;
+  listeners.forEach((fn) => fn(auth));
+}
+
+// another tab signed in, signed out or renewed the session: this one follows
+window.addEventListener("storage", (e) => {
+  if (e.key !== TOKEN_KEY && e.key !== null) return;
+  const next = readAuth();
+  if ((next ? next.token : "") === session.token) return;
+  stored = !!next;
+  if (!next) ended = true;
+  adopt(next);
+});
 
 export const session = {
   get ended() {
@@ -87,19 +112,15 @@ export const session = {
     return auth ? auth.record : null;
   },
   set(token, record) {
-    // another account (or none) mustn't see what this one loaded, nor use its file token
-    if (!token || !auth || !record || !auth.record || auth.record.id !== record.id) {
-      recent.clear();
-      fileToken = { value: "", until: 0 };
-      accountChanges++;
-    }
-    auth = token ? { token, record } : null;
-    if (auth) ended = false;
+    const next = token ? { token, record } : null;
+    stored = false;
     try {
-      if (auth) localStorage.setItem(TOKEN_KEY, JSON.stringify(auth));
-      else localStorage.removeItem(TOKEN_KEY);
+      if (next) {
+        localStorage.setItem(TOKEN_KEY, JSON.stringify(next));
+        stored = true;
+      } else localStorage.removeItem(TOKEN_KEY);
     } catch (_) {}
-    listeners.forEach((fn) => fn(auth));
+    adopt(next);
   },
   clear() {
     ended = false;
@@ -204,9 +225,13 @@ export function dashboardUrl(project) {
 }
 
 export async function refreshAuth() {
-  if (!session.token) return;
+  const asked = session.token;
+  if (!asked) return;
   try {
     const res = await api.post("/api/collections/_superusers/auth-refresh");
+    // only for the session it was asked for: not after a sign-out, here or in another tab (its
+    // news may not have arrived yet: the storage says)
+    if (session.token !== asked || (stored && readAuth()?.token !== asked)) return;
     session.set(res.token, res.record);
   } catch (_) {}
 }

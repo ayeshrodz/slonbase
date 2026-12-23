@@ -345,4 +345,48 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await page.locator(".sidebar").count()) === 0, "session ended: the pages stay with nothing unsaved");
   }, other);
 
+
+  // ------------------------------------------------------------------ signing out during a refresh
+  const signOut = async (page) => {
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.locator("input[type=password]").waitFor();
+  };
+  const stored = (page) => page.evaluate(() => localStorage.getItem("slonbase.auth"));
+  // (a token this short is renewed as soon as the dashboard opens)
+  const { authToken } = await call("GET", "/api/collections/_superusers");
+  await call("PATCH", "/api/collections/_superusers", { authToken: { duration: 1800 } });
+  try {
+    for (const tabs of [1, 2]) {
+      await open(`refresh and sign-out, ${tabs} tab(s)`, async (page, context) => {
+        const second = tabs === 2 ? await context.newPage() : page;
+        if (tabs === 2) {
+          await second.goto(base + "/_/");
+          await second.waitForSelector(".sidebar");
+        }
+        const held = await hold(page, "**/_superusers/auth-refresh", "POST");
+        await page.reload();
+        await page.waitForSelector(".sidebar");
+        for (let i = 0; i < 40 && !held.seen; i++) await page.waitForTimeout(100);
+        expect(held.seen > 0, "refresh: none was started");
+        await signOut(second);
+        const answered = page.waitForResponse("**/_superusers/auth-refresh");
+        held.release();
+        await answered;
+        await page.waitForTimeout(500);
+        expect((await page.locator(".sidebar").count()) === 0, `refresh: its answer signs back in (${tabs} tab(s))`);
+        expect((await stored(page)) === null, `refresh: its answer is stored after the sign-out (${tabs} tab(s))`);
+      });
+    }
+    await open("a sign-out in another tab", async (page, context) => {
+      const second = await context.newPage();
+      await second.goto(base + "/_/");
+      await second.waitForSelector(".sidebar");
+      await signOut(second);
+      await page.locator("input[type=password]").waitFor({ timeout: 3000 }).catch(() => failures.push("refresh: another tab stays signed in after a sign-out"));
+    });
+  } finally {
+    await call("PATCH", "/api/collections/_superusers", { authToken });
+  }
+
 }
