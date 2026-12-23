@@ -93,6 +93,62 @@ async fn statements_that_write_run_with_writes_on() {
     tdb.drop_db().await;
 }
 
+/// With writes on a statement runs once and to the end: what a rollback doesn't undo happens
+/// once, and a function writes for every row, also past the rows shown.
+#[tokio::test]
+async fn a_statement_that_writes_runs_once_and_completely() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = console(&tdb, true).await;
+    tables(&tdb).await;
+    // (a program run by the server stands for an effect outside the transaction)
+    let effects = format!("/tmp/{}_effects", tdb.name);
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.call_out() RETURNS int LANGUAGE plpgsql AS $$ BEGIN
+               COPY (SELECT 1) TO PROGRAM 'cat >> {effects}';
+               INSERT INTO public.t VALUES (7);
+               RETURN 1;
+             END $$;
+             CREATE FUNCTION public.add(n int) RETURNS int LANGUAGE sql AS
+               'INSERT INTO public.t VALUES (n) RETURNING n'"
+        ))
+        .await
+        .unwrap();
+    let (status, res) = sql(&app, &token, "SELECT public.call_out()").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let ran: String = client
+        .query_one("SELECT pg_read_file($1)", &[&effects])
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .batch_execute(&format!("COPY (SELECT 1) TO PROGRAM 'rm {effects}'"))
+        .await
+        .unwrap();
+    assert_eq!(ran, "1\n");
+
+    let before = rows(&tdb).await;
+    let query = "SELECT public.add(g) FROM generate_series(1, 40) g";
+    let (status, res) = sql(&app, &token, query).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["rows"].as_array().unwrap().len(), 10);
+    assert_eq!(res["readOnly"], false);
+    assert_eq!(rows(&tdb).await, before + 40);
+    // only rows past those shown write
+    let query = "SELECT CASE WHEN g > 30 THEN public.add(g) END FROM generate_series(1, 40) g";
+    let (status, res) = sql(&app, &token, query).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["readOnly"], false);
+    assert_eq!(rows(&tdb).await, before + 50);
+    let (_, res) = sql(&app, &token, "SELECT * FROM generate_series(1, 40)").await;
+    assert_eq!(res["readOnly"], true, "{res}");
+    assert_eq!(res["truncated"], true);
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn statements_that_write_are_refused_with_writes_off() {
     let Some(tdb) = TestDb::create().await else {

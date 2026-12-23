@@ -265,7 +265,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   is heard from the first on.
 - **SQL console: writing statements run with writes on (#481).** A `WITH ... INSERT`, a `SELECT`
   of a function that writes, `SELECT ... INTO`, `SELECT ... FOR UPDATE` and `EXPLAIN ANALYZE` of a
-  write were refused; they now run and commit, in SQL cron jobs and automations too. A script's
+  write were refused; they now run once and commit, in SQL cron jobs and automations too. With
+  writes on, a `SELECT` or `WITH` now runs to the end, so a large read can take longer. A script's
   large result is no longer held in memory.
 - **A PostgreSQL server with translated messages (`lc_messages`) behaves like an English one
   (#481).** Console scripts failed, reads could answer 500 after a table was altered outside

@@ -188,9 +188,9 @@ database too; see [logs](#logs).
   refuses anything that would write, including a `WITH ... DELETE` or a function that writes.
 - **Writes** (`--sql-console-writes`, `SLONBASE_SQL_CONSOLE_WRITES=true`) let it run any
   statement or script (`INSERT`, `UPDATE`, `DELETE`, DDL), in one transaction that commits. Turn
-  it on where you need it, not everywhere. A single statement that begins like a read runs
-  read-only first; if it turns out to write, it is rolled back and run again in a writable
-  transaction.
+  it on where you need it, not everywhere. A single statement that begins like a read runs once,
+  in a writable transaction that is kept if it changed something. It runs to the end, since a
+  function may write at any row, so a large read can take longer than with writes off.
 - **Limits:** rows come through a cursor (a script's rows past the limit are dropped as they
   arrive), 1,000 by default and at most 5,000 a query (16 MB of
   values); statements stop after 30 seconds, or 5 seconds waiting for a lock; queries are at most
