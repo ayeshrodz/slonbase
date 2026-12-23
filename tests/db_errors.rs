@@ -146,3 +146,24 @@ fn a_pool_timeout_kept_in_an_error_chain_is_unavailable_and_retryable() {
     assert_eq!(err.message, "The database is unavailable; try again.");
     assert!(err.retryable);
 }
+
+#[tokio::test]
+async fn the_connections_a_burst_opened_are_left_idle_afterwards() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let pool = tdb.pool();
+    let pid = async || {
+        let client = pool.get().await.unwrap();
+        let row = client.query_one("SELECT pg_backend_pid()", &[]).await;
+        (row.unwrap().get::<_, i32>(0), client)
+    };
+    let burst = [pid().await, pid().await, pid().await];
+    drop(burst);
+    let (first, client) = pid().await;
+    drop(client);
+    // light traffic keeps one connection busy, not each in turn
+    for _ in 0..6 {
+        assert_eq!(pid().await.0, first);
+    }
+}
