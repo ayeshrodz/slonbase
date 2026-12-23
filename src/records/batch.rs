@@ -476,7 +476,7 @@ pub(super) async fn transact(
             );
         }
         let uploads = requests.iter_mut().flat_map(|r| r.uploads.iter_mut());
-        super::api::store_or_unmark(core, plan, uploads).await
+        super::api::store_or_mark(core, plan, uploads).await
     };
     let staged = match timeout {
         None => staging.await,

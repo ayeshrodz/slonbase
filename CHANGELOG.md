@@ -191,6 +191,13 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   and with three or more instances one that took over two seconds answered `404` although it was
   applied. A subscription with a line break is now refused with `400`: the first event sent for
   it ended the stream.
+- **S3 uploads may take longer than 60 seconds, and `$http.send` follows its `timeout`
+  (#520).** An upload to S3 that took longer always failed, and `$http.send` stopped waiting
+  after 60 seconds whatever `timeout` said. An upload of a backup now ends only when S3 takes
+  nothing more for 60 seconds. A file that can't be stored before its write is no longer
+  transferred again while the write holds a database connection.
+- **A dropped S3 connection is tried again, and a finished multipart upload is no longer
+  reported as failed (#519).**
 
 ## [2.8.1] - 2026-12-21
 

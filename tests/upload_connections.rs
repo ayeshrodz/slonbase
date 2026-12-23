@@ -781,3 +781,23 @@ async fn a_batch_create_with_a_generated_id_stores_its_file_once() {
     );
     s.tdb.drop_db().await;
 }
+
+/// A file that couldn't be stored before the write isn't transferred again while the write holds
+/// its connection: the write fails as it is.
+#[tokio::test]
+async fn a_failed_upload_is_not_repeated_inside_the_write() {
+    let Some(s) = setup(4, Default::default()).await else {
+        return;
+    };
+    s.s3.failing.store(true, Ordering::SeqCst);
+    let fields = vec![("title", "t".to_string())];
+    let file = vec![("file", "a.txt", b"some text".to_vec())];
+    let (status, body) = s
+        .send("POST", DOCS.into(), &s.token, fields, file)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    // the one transfer and its retry
+    assert_eq!(s.s3.puts(), 2);
+    s.tdb.drop_db().await;
+}

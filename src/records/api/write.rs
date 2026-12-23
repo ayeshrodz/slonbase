@@ -191,8 +191,8 @@ pub(crate) enum Staging<'a> {
 /// Stores the files sent with a write before the write takes a connection, so that no pooled
 /// connection, transaction or lock is held while they are transferred (see [`plan_staging`]).
 /// It returns the files stored, to be handed over to the write's [`Ledger`], which removes
-/// them if it fails or doesn't use them. When they can't be stored, none is: the write stores
-/// them itself, and fails as a write does, its after-error hooks told.
+/// them if it fails or doesn't use them. When they can't be stored, none is: the write fails
+/// with that error, as a write does, its after-error hooks told.
 pub(crate) async fn stage_uploads(
     ctx: &WriteContext<'_>,
     c: &Collection,
@@ -201,12 +201,12 @@ pub(crate) async fn stage_uploads(
     target: Staging<'_>,
 ) -> files::HeldFiles {
     let plan = plan_staging(ctx, c, body, uploads, target).await;
-    store_or_unmark(ctx.core, plan, uploads.iter_mut()).await
+    store_or_mark(ctx.core, plan, uploads.iter_mut()).await
 }
 
-/// Stores the files of `plan` (see [`files::store_staged`]); when that fails, takes the marks off
-/// `uploads`, so that their writes store them (and report the failure as theirs).
-pub(crate) async fn store_or_unmark<'u>(
+/// Stores the files of `plan` (see [`files::store_staged`]); when that fails, notes why on
+/// `uploads`, so that their writes report the failure as theirs without storing anything.
+pub(crate) async fn store_or_mark<'u>(
     core: &Core,
     plan: files::FilePlan,
     uploads: impl Iterator<Item = &'u mut files::Upload>,
@@ -215,8 +215,8 @@ pub(crate) async fn store_or_unmark<'u>(
         Ok(held) => held,
         Err(err) => {
             tracing::warn!(error = ?err.details, "failed to store files before their write");
-            for upload in uploads {
-                upload.staged = None;
+            for staged in uploads.filter_map(|u| u.staged.as_mut()) {
+                staged.failed = Some(Box::new(err.clone()));
             }
             files::HeldFiles::default()
         }
@@ -290,6 +290,7 @@ pub(crate) async fn plan_staging(
             record_id: record_id.clone(),
             name: files::normalize_name(&upload.original_name, &upload.data),
             fresh_id,
+            failed: None,
         });
     }
     let plan = files::apply(

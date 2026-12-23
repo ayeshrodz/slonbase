@@ -250,7 +250,8 @@ Within the API's connections, batches, uploads and upserts hold at most all of t
 writes that set a password (sign-ups, password changes, a batch that imports users) at most half of
 them, as hashing waits for a free CPU; the others wait for their turn without a connection, so
 reads always find one. A write with files uploads them to the storage before it takes its
-connection, so a slow transfer to S3 holds none; if the write then fails (a relation that isn't
+connection, so a slow transfer to S3 holds none (when the files can't be stored, the write fails
+without transferring them again); if the write then fails (a relation that isn't
 there, a hook that refuses it, a batch that is rolled back), the files are deleted again.
 
 The levers, in the order to reach for them:
