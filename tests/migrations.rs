@@ -340,6 +340,43 @@ async fn a_failed_migration_changes_nothing() {
     tdb.drop_db().await;
 }
 
+/// A migration that returns a promise is refused: what it does after its first `await` would
+/// fail unseen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_asynchronous_migration_is_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = tempfile::tempdir().unwrap();
+    let (app, _token, _keep) = ready_app_with(&tdb, slonbase::Extensions::default()).await;
+    let core = app.core().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for source in [
+        r#"migrate(async (app) => {
+  app.save(new Collection({ name: "early" }));
+  await null;
+  throw new Error("late");
+})"#,
+        r#"migrate((app) => {
+  app.save(new Collection({ name: "early" }));
+  return Promise.resolve().then(() => { throw new Error("late"); });
+})"#,
+    ] {
+        write(dir, "1_async.js", source);
+        let message = format!(
+            "{:#}",
+            migrate::up(&core, dir, hooks.path()).await.unwrap_err()
+        );
+        assert!(message.contains("synchronous"), "{message}");
+        assert!(migrate::applied(&core).await.unwrap().is_empty());
+        assert!(core.registry().get("early").is_none());
+    }
+    drop(core);
+    drop(app);
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn automigrate_writes_replayable_files() {
     let Some(tdb) = TestDb::create().await else {

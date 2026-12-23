@@ -935,11 +935,10 @@ fn register(
     extensions: &mut Extensions,
 ) -> anyhow::Result<()> {
     let hooks = &mut extensions.hooks;
-    // the natives need the core; set before any JavaScript `onBootstrap` handler runs
-    hooks.on_ready(move |core| {
-        *shared.core.write().expect("core lock") = Arc::downgrade(&core);
-        async {}
-    });
+    // the natives need the core: the model hooks run for what the migrations write
+    hooks.on_load.push(Arc::new(move |core| {
+        *shared.core.write().expect("core lock") = Arc::downgrade(core);
+    }));
 
     hooks.loaded.files = pool.workers.files.iter().map(|(n, _)| n.clone()).collect();
     let mut routes: BTreeMap<String, Vec<(String, usize, String)>> = BTreeMap::new();

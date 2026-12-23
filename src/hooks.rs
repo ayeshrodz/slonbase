@@ -404,6 +404,7 @@ impl SettingsForm {
     }
 }
 
+type LoadFn = dyn Fn(&Arc<Core>) + Send + Sync;
 type ReadyFn = dyn Fn(Arc<Core>) -> BoxFuture<()> + Send + Sync;
 pub(crate) type CronFn = dyn Fn(Arc<Core>) -> BoxFuture<Result<(), ApiError>> + Send + Sync;
 /// A function an automation's `script` step runs: it gets the step's input and the run's
@@ -528,6 +529,8 @@ pub struct Hooks {
     pub(crate) steps: std::collections::BTreeMap<String, Arc<StepFn>>,
     pub(crate) settings_forms: Vec<SettingsForm>,
     pub(crate) on_ready: Vec<Arc<ReadyFn>>,
+    /// What needs the core as soon as there is one, before the migrations.
+    pub(crate) on_load: Vec<Arc<LoadFn>>,
 }
 
 impl Hooks {
@@ -665,13 +668,20 @@ impl Hooks {
         &self.crons
     }
 
-    /// Runs `f` once the app is ready (database prepared and set up), on every start.
+    /// Runs `f` once the app is ready (database prepared and set up, migrations applied), on
+    /// every start.
     pub fn on_ready<F, Fut>(&mut self, f: F)
     where
         F: Fn(Arc<Core>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.on_ready.push(Arc::new(move |core| Box::pin(f(core))));
+    }
+
+    pub(crate) fn loaded_core(&self, core: &Arc<Core>) {
+        for f in &self.on_load {
+            f(core);
+        }
     }
 
     pub(crate) async fn ready(&self, core: &Arc<Core>) {

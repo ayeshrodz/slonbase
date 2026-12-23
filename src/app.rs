@@ -489,6 +489,7 @@ impl App {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(Duration::from_secs(60));
         }
+        core.hooks.ready(&core).await;
         self.ready(core);
     }
 

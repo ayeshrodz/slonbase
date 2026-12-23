@@ -227,10 +227,13 @@ impl Core {
         config: &Config,
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
-        Self::start_with(pool, url, config, hooks, true).await
+        let core = Self::start_with(pool, url, config, hooks, true).await?;
+        core.hooks.ready(&core).await;
+        Ok(core)
     }
 
-    /// Like [`Core::start`]; `app_logs` makes this core's logs receive the process's
+    /// [`Core::start`] without the `on_ready` handlers, which run once the migrations are
+    /// applied; `app_logs` makes this core's logs receive the process's
     /// warnings and errors (the main installation's, not a project's).
     pub(crate) async fn start_with(
         pool: Pool,
@@ -266,7 +269,7 @@ impl Core {
         realtime::spawn_listener(&core, url.to_string(), config.database.clone());
         let swept = core.clone();
         tokio::spawn(async move { crate::backups::remove_leftovers_at_start(&swept).await });
-        core.hooks.ready(&core).await;
+        core.hooks.loaded_core(&core);
         crate::settings::reloaded(&core);
         // the stored templates and automations are checked against today's rules, and what is
         // found is logged (and shown with the other warnings)
