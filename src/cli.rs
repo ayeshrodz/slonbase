@@ -1178,15 +1178,19 @@ async fn superuser_command(
     action: SuperuserAction,
 ) -> Result<()> {
     use crate::collections::model::SUPERUSERS_COLLECTION_NAME as SUPERUSERS;
+    // as sign-in finds an account: whatever case the address is written in
     let find = |email: String| {
         let core = core.clone();
         async move {
-            let mut params = serde_json::Map::new();
-            params.insert("email".into(), serde_json::Value::String(email.clone()));
-            core.find_records_by_filter(SUPERUSERS, "email = {:email}", "", 1, 0, &params)
+            let superusers = core
+                .registry()
+                .get(SUPERUSERS)
+                .cloned()
+                .context("the superusers collection is missing")?;
+            crate::records::auth_api::find_by_email(&core, &superusers, &email)
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))
-                .map(|found| found.into_iter().next())
+                .map(|found| found.map(|record| record.id().to_string()))
         }
     };
     let save = |data: serde_json::Map<String, serde_json::Value>| {
@@ -1202,10 +1206,10 @@ async fn superuser_command(
             })
         }
     };
-    let password_data = |id: Option<&serde_json::Value>, email: &str, password: &str| {
+    let password_data = |id: Option<&str>, email: &str, password: &str| {
         let mut data = serde_json::Map::new();
         if let Some(id) = id {
-            data.insert("id".into(), id.clone());
+            data.insert("id".into(), id.into());
         } else {
             data.insert("email".into(), serde_json::Value::String(email.to_string()));
         }
@@ -1222,8 +1226,7 @@ async fn superuser_command(
     match action {
         SuperuserAction::Upsert { email, password } => {
             let existing = find(email.clone()).await?;
-            let id = existing.as_ref().and_then(|r| r.get("id"));
-            save(password_data(id, &email, &password)).await?;
+            save(password_data(existing.as_deref(), &email, &password)).await?;
             println!(
                 "{} superuser {email}",
                 if existing.is_some() {
@@ -1237,18 +1240,13 @@ async fn superuser_command(
             let existing = find(email.clone())
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("no superuser has the email {email:?}"))?;
-            save(password_data(existing.get("id"), &email, &password)).await?;
+            save(password_data(Some(&existing), &email, &password)).await?;
             println!("Updated superuser {email}");
         }
         SuperuserAction::Delete { email } => {
-            let existing = find(email.clone())
+            let id = find(email.clone())
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("no superuser has the email {email:?}"))?;
-            let id = existing
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
             core.delete_record(SUPERUSERS, &id)
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))?;

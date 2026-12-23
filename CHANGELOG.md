@@ -278,6 +278,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   `SLONBASE_SQL_CONSOLE_WRITES=false`, `SLONBASE_DEV=false` and `SLONBASE_NO_COMPRESSION=false`
   were ignored, so the file's setting stood. After upgrading they override it: check for such a
   variable if you rely on the file. The flags still work without a value.
+- **`slonbase superuser upsert`, `update` and `delete` find an address written in another case
+  (#492),** as sign-in does.
 
 ## [2.8.1] - 2026-12-21
 
