@@ -78,12 +78,13 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   const isNew = recordId === "new";
   const isAuth = c.type === "auth";
   const readonly = c.type === "view";
-  const [record, setRecord] = useState(() => {
-    if (!isNew) return null;
-    const start = pendingCopy && pendingCopy.collectionId === c.id ? pendingCopy : blank(c);
-    pendingCopy = null;
-    return start;
+  // the copy this editor was opened with (Duplicate), and whether it took unsaved edits
+  const [copy] = useState(() => {
+    const taken = isNew && pendingCopy?.record.collectionId === c.id ? pendingCopy : null;
+    if (isNew) pendingCopy = null;
+    return taken;
   });
+  const [record, setRecord] = useState(() => (isNew ? copy?.record ?? blank(c) : null));
   const [original, setOriginal] = useState(null);
   // what a new record starts from: unchanged, there is nothing to lose
   const [start] = useState(record);
@@ -250,6 +251,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
 
   const before = isNew ? start : original;
   const edited =
+    !!copy?.edited ||
     invalid.length > 0 ||
     Object.values(files).some((f) => f.added?.length || f.removed?.length) ||
     (changePassword && !!(password || passwordConfirm)) ||
@@ -278,11 +280,13 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
               label: "Duplicate",
               onClick: async () => {
                 if (!(await mayDrop([holder], "The copy takes your changes; this record stays as it was saved."))) return;
+                // (the copy holds the edits, so closing it asks too)
+                const carried = edited;
                 const copy = { ...record, id: "" };
                 // files and unique values aren't copied
                 for (const f of c.fields) if (f.type === "file") copy[f.name] = f.maxSelect > 1 ? [] : "";
                 if (isAuth) copy.email = "";
-                pendingCopy = copy;
+                pendingCopy = { record: copy, edited: carried };
                 toast("Edit the copy, then create it.", "info");
                 location.hash = `#/data/${enc(c.name)}/records/new`;
               },

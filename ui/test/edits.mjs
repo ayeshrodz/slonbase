@@ -364,6 +364,20 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await page.locator(".side-nav").getByRole("link", { name: "Logs" }).click();
     await page.getByRole("heading", { name: "Logs" }).waitFor({ timeout: 2000 });
   });
+  await open("leaving: a copy of an edited record", async (page) => {
+    await visit(page, "/data/kept/records");
+    await rows(page).first().click();
+    await input(page, "title").fill("for the copy");
+    await page.getByRole("button", { name: "More" }).click();
+    await page.getByRole("button", { name: "Duplicate" }).click();
+    await button(page, "Discard changes").click();
+    await page.getByRole("heading", { name: "New kept record" }).waitFor();
+    await button(page, "Keep editing").waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await keep(page, "closing a copy that holds the edits");
+    expect((await input(page, "title").inputValue({ timeout: 1000 }).catch(() => "")) === "for the copy", "leaving: the copy with the edits is closed away");
+  });
+
   // a session revoked while a record is being edited
   const other = "leaver@example.com";
   const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });
