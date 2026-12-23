@@ -434,4 +434,56 @@ onCollectionDelete((e) => { if (e.collection.name.startsWith("slow")) sleep(1500
             as_admin(app, token, "GET", &format!("/api/collections/{name}"), None).await;
         body["id"].as_str().unwrap().to_string()
     }
+
+    /// The relation checks are made again under the schema lock: a collection deleted on one
+    /// instance while another adds a relation to it leaves no relation to nothing.
+    #[tokio::test]
+    async fn a_relation_and_the_delete_of_its_target_cannot_both_go_through() {
+        for delete_is_late in [true, false] {
+            let Some(tdb) = TestDb::create().await else {
+                return;
+            };
+            let (slow, fast, token, _dirs) = instances(&tdb).await;
+            // (the slow instance's request is checked first and applied last)
+            let target = create(
+                &slow,
+                &token,
+                if delete_is_late { "slow_t" } else { "target" },
+            )
+            .await;
+            let source = create(
+                &slow,
+                &token,
+                if delete_is_late { "source" } else { "slow_s" },
+            )
+            .await;
+            let target_uri = format!("/api/collections/{target}");
+            let source_uri = format!("/api/collections/{source}");
+            let (_, mut relation) = as_admin(&fast, &token, "GET", &source_uri, None).await;
+            relation["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "name": "to", "type": "relation", "collectionId": target }));
+            let relation = json!({ "fields": relation["fields"] });
+            let (late_app, late) = match delete_is_late {
+                true => (&slow, ("DELETE", &target_uri, None)),
+                false => (&slow, ("PATCH", &source_uri, Some(relation.clone()))),
+            };
+            let early = match delete_is_late {
+                true => ("PATCH", &source_uri, Some(relation.clone())),
+                false => ("DELETE", &target_uri, None),
+            };
+            let (late, (status, body)) =
+                tokio::join!(as_admin(late_app, &token, late.0, late.1, late.2), async {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    as_admin(&fast, &token, early.0, early.1, early.2).await
+                });
+            assert!(status.is_success(), "{body}");
+            assert_eq!(late.0, StatusCode::CONFLICT, "{:?}", late.1);
+            // the target is kept exactly when its delete was the refused one
+            let (status, body) = as_admin(&fast, &token, "GET", &target_uri, None).await;
+            assert_eq!(status.is_success(), delete_is_late, "{body}");
+            tdb.drop_db().await;
+        }
+    }
 }

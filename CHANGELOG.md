@@ -147,6 +147,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   400 (on the field, or on the filter) instead of 500. `import-pocketbase` leaves the NUL
   characters out, or the date empty, says which record and field, and goes on; before, it
   stopped there (#475).
+- With several instances, a relation can no longer be added to a collection while another
+  instance deletes it: the later of the two answers 409 (#489).
 
 ## [2.8.1] - 2026-12-21
 

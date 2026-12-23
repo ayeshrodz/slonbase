@@ -490,6 +490,15 @@ pub async fn import(
         }
     }
 
+    // the passes are checked together: one pass's relations may point at what a later one makes
+    let written: Vec<(Option<&Collection>, &Collection)> = pairs
+        .iter()
+        .filter(|(_, c)| !c.is_view())
+        .map(|(old, c)| (old.as_deref(), c))
+        .collect();
+    let gone: Vec<&Collection> = deleted.iter().map(|c| c.as_ref()).collect();
+    store::check_relation_targets(&current, &written, &gone).map_err(|e| write_error(e, failed))?;
+
     let saved = pairs
         .iter()
         .filter_map(|(_, c)| current.by_id(&c.id).cloned())
