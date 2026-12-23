@@ -187,6 +187,18 @@ jobs:
       MINIO_VERSION: v0.0.0-20260212201848-7aac2a2c5b7c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the tests run many instances at once, each with its own connections: more than the
+      # 100 PostgreSQL allows by default
+      - name: Allow more database connections
+        run: |
+          db='${{ job.services.postgres.id }}'
+          docker exec "$db" psql -U postgres -qc 'ALTER SYSTEM SET max_connections = 400'
+          docker restart "$db"
+          for _ in $(seq 1 60); do
+            docker exec "$db" pg_isready -q -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          docker exec "$db" pg_isready -h 127.0.0.1 -U postgres
       # MinIO no longer publishes images, so a pinned version is built from source once
       - name: Cache MinIO
         id: minio-cache

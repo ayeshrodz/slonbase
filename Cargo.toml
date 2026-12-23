@@ -114,6 +114,9 @@ debug = "line-tables-only"
 [profile.dev]
 debug = "line-tables-only"
 
+# (optimized once and then cached: password hashing and the like, unoptimized, took most of the
+# time of the tests, which halve with this)
 [profile.dev.package."*"]
 debug = false
+opt-level = 2
 
