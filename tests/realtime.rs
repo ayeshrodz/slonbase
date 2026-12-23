@@ -3436,3 +3436,51 @@ async fn costly_subscriptions_ahead_of_a_healthy_one_dont_end_its_stream() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// A client's own checks are made one at a time, and none after the one that ends its stream: a
+/// great many costly subscriptions cost the others a timeout or two, not one for every eight.
+#[tokio::test]
+async fn many_costly_subscriptions_of_one_client_cost_the_others_little() {
+    let Some((tdb, app, admin, first, locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    drop(first);
+    let body = json!({ "name": "slow", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "name", "type": "text" }] });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(body)).await;
+    let one = Stream::open(&app).await;
+    let other = Stream::open(&app).await;
+    let (mut slow, mut healthy) = match one.client_id < other.client_id {
+        true => (one, other),
+        false => (other, one),
+    };
+    let topics: Vec<String> = (0..48)
+        .map(|i| {
+            format!(
+                "posts/*?options=%7B%22query%22%3A%7B%22filter%22%3A%22%40collection.slow.name%20%21%3D%20%27x{i}%27%22%7D%7D"
+            )
+        })
+        .collect();
+    let topics: Vec<&str> = topics.iter().map(String::as_str).collect();
+    subscribe(&app, None, &slow.client_id, &topics).await;
+    subscribe(&app, None, &healthy.client_id, &["posts/*"]).await;
+
+    locks
+        .batch_execute("BEGIN; LOCK TABLE slonbase.slow")
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    post_named(&app, &admin, "prompt").await;
+    let (_, data) = healthy.next(Duration::from_secs(20)).await.expect("prompt");
+    assert_eq!(data["record"]["name"], "prompt");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(slow.ends(Duration::from_secs(10)).await);
+    locks.batch_execute("COMMIT").await.unwrap();
+
+    drop(app);
+    tdb.drop_db().await;
+}

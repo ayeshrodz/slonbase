@@ -941,10 +941,12 @@ concerned. A client that reconnects should load its data again, as after any los
 events are not sent again.
 
 A subscription whose own access check runs past `database.statement_timeout`, or waits that long
-for a lock (a costly filter), has its stream ended too; no other subscriber's is. It does delay
-delivery: events are sent in order, so that event and the ones after it wait while the checks run,
-about one statement timeout for the subscribers checked together and one more for every eight
-costly subscriptions. A client that subscribes the same way again causes the delay again.
+for a lock (a costly filter), has its client's stream ended too. It delays delivery meanwhile:
+events are sent in order, so the ones behind it wait while the checks run, usually for about two
+statement timeouts, since a client's own checks are made one at a time and none after the one that
+ends its stream. Several such clients, or one that keeps reconnecting, add to the delay. Events are
+kept for five minutes: should delivery fall further behind than that, every stream that may have
+missed one is ended.
 
 ## Upsert
 

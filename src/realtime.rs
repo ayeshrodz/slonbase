@@ -215,6 +215,9 @@ struct Client {
     /// Set while they change: an event looking at the client waits for the change to end (see
     /// [`Client::settled`]).
     pending: std::sync::atomic::AtomicBool,
+    /// Held while a check of this client's own is made, so that there is one at a time: the
+    /// first that costs too much ends the stream, and those after it aren't made.
+    checking: tokio::sync::Mutex<()>,
 }
 
 impl Client {
@@ -427,6 +430,7 @@ impl Hub {
                 expand_refused: Mutex::default(),
                 subscribing: Default::default(),
                 pending: Default::default(),
+                checking: Default::default(),
             }),
         );
         Ok(receiver)
@@ -1480,18 +1484,21 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                         Some((topic, matched)) => match &topic.rule {
                             None => false,
                             Some(rule) if rule.trim().is_empty() => true,
-                            Some(rule) => retried(core.realtime.retry_for(), "a topic rule check", unreachable_database, || {
-                                may_receive(core, rule, name, matched, &target)
-                            })
-                            .await
-                            .unwrap_or_else(|err| {
-                                tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
-                                // (not "no": the subscriber may have missed the message)
-                                if unavailable(&err) {
-                                    core.realtime.remove(&target.client_id);
-                                }
-                                false
-                            }),
+                            Some(rule) => {
+                                let _own = target.client.checking.lock().await;
+                                retried(core.realtime.retry_for(), "a topic rule check", unreachable_database, || {
+                                    may_receive(core, rule, name, matched, &target)
+                                })
+                                .await
+                                .unwrap_or_else(|err| {
+                                    tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
+                                    // (not "no": the subscriber may have missed the message)
+                                    if unavailable(&err) {
+                                        core.realtime.remove(&target.client_id);
+                                    }
+                                    false
+                                })
+                            }
                         },
                         None => false,
                     };
@@ -1538,6 +1545,10 @@ async fn may_receive(
     let condition = crate::topics::condition(rule, &request, &mut params)
         .map_err(|e| anyhow::anyhow!("invalid stored topic rule: {e}"))?;
     let _slot = core.realtime.delivery_slot().await;
+    // (its stream may have ended while this waited: nothing is asked for it then)
+    if core.realtime.get(&target.client_id).is_none() {
+        return Ok(false);
+    }
     let client = delivery_connection(core).await?;
     let row = client
         .query_text_opt(&format!("SELECT 1 WHERE {condition}"), &params)
@@ -1639,6 +1650,15 @@ async fn check_chunk(
             move || check_access(core, c, record, targets),
         )
     };
+    // one client's targets follow one another
+    let clients: Vec<&[Target]> = targets
+        .chunk_by(|a, b| a.client_id == b.client_id)
+        .collect();
+    // (a chunk that is all one client's is its own check: that client may have many such)
+    let sole = match clients[..] {
+        [own] if own.len() == CHECK_CHUNK => Some(own[0].client.checking.lock().await),
+        _ => None,
+    };
     let err = match check(targets).await {
         Ok(results) => return results,
         Err(err) => err,
@@ -1649,19 +1669,29 @@ async fn check_chunk(
         targets.iter().for_each(remove);
         return vec![None; targets.len()];
     }
-    // (all at once: they take their turns at the database, see `Hub::delivery_slot`)
-    let alone = targets.iter().map(|target| async move {
-        match check(std::slice::from_ref(target)).await {
-            Ok(results) => results.first().copied().flatten(),
-            Err(err) => {
-                if unavailable(&err) {
-                    remove(target);
+    // (the clients at once, taking their turns at the database, see `Hub::delivery_slot`; the
+    // targets of each one after another)
+    let held = sole.is_some();
+    let alone = clients.into_iter().map(|own| async move {
+        let _own = match held {
+            true => None,
+            false => Some(own[0].client.checking.lock().await),
+        };
+        let mut results = Vec::with_capacity(own.len());
+        for target in own {
+            results.push(match check(std::slice::from_ref(target)).await {
+                Ok(found) => found.first().copied().flatten(),
+                Err(err) => {
+                    if unavailable(&err) {
+                        remove(target);
+                    }
+                    None
                 }
-                None
-            }
+            });
         }
+        results
     });
-    futures_util::future::join_all(alone).await
+    futures_util::future::join_all(alone).await.concat()
 }
 
 /// The accounts of one collection that an event's subscribers are signed in with, and what was
@@ -1846,9 +1876,16 @@ async fn check_access(
         ));
     }
 
+    let _slot = core.realtime.delivery_slot().await;
     let mut selects = Vec::new();
     let mut allowed_at_all = Vec::new();
     for target in targets {
+        // (its stream may have ended while this waited: nothing is asked for it then)
+        if core.realtime.get(&target.client_id).is_none() {
+            selects.extend(["FALSE".to_string(), "FALSE".to_string()]);
+            allowed_at_all.push(false);
+            continue;
+        }
         let request = target_request(core, target);
 
         let action = if target.topic.record_id.is_some() {
@@ -1901,7 +1938,6 @@ async fn check_access(
         selects.join(", "),
         columns.join(", ")
     );
-    let _slot = core.realtime.delivery_slot().await;
     let client = delivery_connection(core).await?;
     let row = client.query_text_one(&sql, &params).await?;
 
