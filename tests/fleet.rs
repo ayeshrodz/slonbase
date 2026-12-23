@@ -268,14 +268,26 @@ async fn health_says_whether_notifications_arrive() {
     let deaf_core = deaf.core().unwrap();
     check_sync(&deaf_core).await;
     assert_eq!(deaf_core.realtime.sync_state(), SyncState::Broken);
-    let (status, body) = as_admin(&deaf, &admin, "GET", "/api/system/status", None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let sync = body["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "sync")
-        .expect("a sync check");
+    // (after two pings in a row are lost the listener is replaced, and while the new connection
+    // is being opened Health says that there is none)
+    let started = std::time::Instant::now();
+    let sync = loop {
+        let (status, body) = as_admin(&deaf, &admin, "GET", "/api/system/status", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sync = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "sync")
+            .expect("a sync check")
+            .clone();
+        let detail = sync["detail"].as_str().unwrap();
+        if !detail.contains("isn't open") || started.elapsed() > std::time::Duration::from_secs(30)
+        {
+            break sync;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     assert_eq!(sync["status"], "error");
     let detail = sync["detail"].as_str().unwrap();
     assert!(

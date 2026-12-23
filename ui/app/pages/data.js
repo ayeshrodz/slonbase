@@ -1,8 +1,9 @@
 // The data workspace: the collections panel and a collection's tabs. Schema, rules,
 // indexes, auth options and settings edit one draft, saved from the floating save bar.
-import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, cx, lazy } from "../lib/core.js";
+import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, match, cx, lazy } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
-import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
+import { app, loadCollections, upsertCollection, removeCollection, collectionByName } from "../lib/state.js";
+import { useUnsaved } from "../lib/guard.js";
 import { Icon } from "../lib/icons.js";
 import { mergeCollection } from "../lib/merge.js";
 import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
@@ -447,6 +448,14 @@ function CollectionView({ collection, tab, recordId }) {
     setErrors({});
   }, [collection.updated]);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(collection), [draft, collection]);
+  // the draft lasts as long as this collection is shown (one deleted meanwhile has none)
+  useUnsaved(
+    () => dirty && !!collectionByName(collection.id),
+    (path) => {
+      const to = match("/data/:collection?/:tab?/:record?", path);
+      return !(to && to.collection && collectionByName(to.collection)?.id === collection.id);
+    }
+  );
   const locked = useStore(app, (s) => s.hideControls);
   const collections = useStore(app, (s) => s.collections);
   const tabs = TABS(collection, locked);
@@ -492,7 +501,12 @@ function CollectionView({ collection, tab, recordId }) {
   // drops the edits, and shows the collection as it is stored now: nothing can be edited until
   // it is here, or it would replace what was typed meanwhile
   const [discarding, setDiscarding] = useState(false);
+  // counts the discards: the tabs start over, with what they keep of their own
+  const [discards, setDiscards] = useState(0);
+  // the removed saved fields as they were edited, by id, for Restore
+  const removedFields = useRef(new Map());
   const discard = async () => {
+    setDiscards((n) => n + 1);
     setDraft(clone(collection));
     setErrors({});
     setDiscarding(true);
@@ -512,7 +526,7 @@ function CollectionView({ collection, tab, recordId }) {
     const fn = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s" && dirty) {
         e.preventDefault();
-        save();
+        if (!e.repeat) save();
       }
     };
     window.addEventListener("keydown", fn);
@@ -538,9 +552,9 @@ function CollectionView({ collection, tab, recordId }) {
     </div>
     ${locked && html`<div style="margin-bottom:14px"><${Callout} icon="lock">Schema editing is locked in Settings → Application.</${Callout}></div>`}
     <${Tabs} tabs=${tabs} active=${active} onChange=${(id) => navigate(`/data/${enc(collection.name)}/${id}`)} />
-    <div key=${active} class="enter" inert=${discarding}>
+    <div key=${`${active}:${discards}`} class="enter" inert=${discarding}>
       ${active === "records" && html`<${Records} collection=${collection} recordId=${recordId} />`}
-      ${active === "schema" && html`<${Schema} ...${props} />`}
+      ${active === "schema" && html`<${Schema} ...${props} removedFields=${removedFields.current} />`}
       ${active === "rules" && html`<${Rules} ...${props} />`}
       ${active === "auth" && html`<${AuthOptions} ...${props} />`}
       ${active === "indexes" && html`<${Indexes} ...${props} />`}

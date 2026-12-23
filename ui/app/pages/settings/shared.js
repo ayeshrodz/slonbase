@@ -1,10 +1,10 @@
 // What the settings sections share: their card, and the draft of the settings they edit.
-import { html, useState, useEffect, useMemo } from "../../lib/core.js";
+import { html, useState, useEffect, useMemo, useRef } from "../../lib/core.js";
 import { api, BASE } from "../../lib/api.js";
 import { app } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
 import { toast } from "../../lib/ui.js";
-import { applyBranding, brandingFromSettings } from "../../lib/branding.js";
+import { applyAccent, applyBranding, brandingFromSettings } from "../../lib/branding.js";
 
 export function clone(v) {
   return JSON.parse(JSON.stringify(v));
@@ -21,12 +21,33 @@ export function Card({ title, subtitle, icon, children, actions, class: cls = ""
   </div>`;
 }
 
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// What `draft` changes in `saved`: objects key by key, as the server merges them, anything else
+// (a list, whole).
+export function changes(saved, draft) {
+  return Object.fromEntries(
+    Object.entries(draft)
+      .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(saved[key]))
+      .map(([key, value]) => [key, isObject(value) && isObject(saved[key]) ? changes(saved[key], value) : value])
+  );
+}
+
+// `target` with the changes of `patch`, merged the same way
+function withChanges(target, patch) {
+  const next = clone(target);
+  for (const [key, value] of Object.entries(patch)) next[key] = isObject(value) && isObject(next[key]) ? withChanges(next[key], value) : value;
+  return next;
+}
+
 // the settings: one draft the sections edit, saved together from the save bar
 export function useSettings() {
   const [saved, setSaved] = useState(null);
   const [draft, setDraft] = useState(null);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  // counts the discards: keys the inputs that keep their own text (lists), to start them over
+  const [version, setVersion] = useState(0);
   useEffect(() => {
     api
       .get("/api/settings")
@@ -35,29 +56,41 @@ export function useSettings() {
         setDraft(clone(s));
       })
       .catch(toast.error);
+    // an accent that was only previewed goes with the page
+    return () => applyBranding();
   }, []);
   const dirty = useMemo(() => saved && JSON.stringify(saved) !== JSON.stringify(draft), [saved, draft]);
-  const applySaved = (res) => {
+  // the draft's accent stays previewed when settings are stored under it (their branding is
+  // applied then)
+  const accent = draft?.meta.accentColor;
+  useEffect(() => {
+    if (draft) applyAccent(accent);
+  }, [saved, accent]);
+  // the settings as the server has them now, after they were stored here; the draft keeps what
+  // it changes from `base`
+  const stored = (res, base) => {
+    latest.current = res;
     setSaved(res);
-    setDraft(clone(res));
+    setDraft((d) => (d && base ? withChanges(res, changes(base, d)) : clone(res)));
     applyBranding(brandingFromSettings(res, BASE));
     app.set({ hideControls: !!res.meta.hideControls });
   };
-  // saves the sections of the draft that were changed, or `patch` (some sections) on its own:
-  // a section changed meanwhile somewhere else isn't put back as it was loaded here
-  const save = async (patch) => {
+  // one write at a time, so that an earlier answer can't pass for a later state
+  const queue = useRef(Promise.resolve());
+  const inTurn = (write) => {
+    const done = queue.current.then(write);
+    queue.current = done.catch(() => {});
+    return done;
+  };
+  // Saves only the keys that were changed here: what others changed meanwhile, in the same
+  // section too, isn't put back as it was loaded.
+  const save = async () => {
+    const sent = draft;
     setSaving(true);
     setErrors({});
     try {
-      const body = patch || Object.fromEntries(Object.keys(draft).filter(changed).map((k) => [k, draft[k]]));
-      const res = await api.patch("/api/settings", body);
-      if (patch) {
-        // the draft already has the patched values; its other changes stay unsaved
-        setSaved(res);
-        applyBranding(brandingFromSettings(res, BASE));
-      } else {
-        applySaved(res);
-      }
+      const changed = changes(saved, sent);
+      await inTurn(async () => stored(await api.patch("/api/settings", changed), sent));
       toast("Settings saved.");
       return true;
     } catch (err) {
@@ -68,6 +101,10 @@ export function useSettings() {
       setSaving(false);
     }
   };
+  // a change made outside the draft (an imported file), over what is saved by then
+  const latest = useRef(saved);
+  latest.current = saved;
+  const apply = (patch) => inTurn(async () => stored(await api.patch("/api/settings", patch), latest.current));
   const set = (path, value) => {
     setDraft((d) => {
       const next = clone(d);
@@ -111,12 +148,15 @@ export function useSettings() {
     dirty,
     changed,
     save,
+    apply,
+    version,
     saving,
     errors,
     reset: () => {
       // (the errors were about the draft)
       setErrors({});
       setDraft(clone(saved));
+      setVersion((n) => n + 1);
       applyBranding(brandingFromSettings(saved, BASE));
     },
   };

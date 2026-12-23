@@ -1,4 +1,5 @@
 // The API client: JSON requests with the superuser token, errors as ApiError.
+import { parse, stringify } from "./exact.js";
 
 // set by /_/context.js: the project this dashboard manages, the path it's served under and
 // the main installation's dashboard (on another host when the project has a host name)
@@ -73,7 +74,38 @@ export const remembered = {
   },
 };
 
+// whether the last session ended on its own, not by signing out here
+let ended = false;
+// whether this tab's session is in the storage it shares with the other tabs
+let stored = !!auth;
+
+// Takes `next` as this tab's session: another account (or none) mustn't see what the one before
+// loaded, nor use its file token.
+function adopt(next) {
+  if (!next || !auth || !next.record || !auth.record || auth.record.id !== next.record.id) {
+    recent.clear();
+    fileToken = { value: "", until: 0 };
+    accountChanges++;
+  }
+  auth = next;
+  if (auth) ended = false;
+  listeners.forEach((fn) => fn(auth));
+}
+
+// another tab signed in, signed out or renewed the session: this one follows
+window.addEventListener("storage", (e) => {
+  if (e.key !== TOKEN_KEY && e.key !== null) return;
+  const next = readAuth();
+  if ((next ? next.token : "") === session.token) return;
+  stored = !!next;
+  if (!next) ended = true;
+  adopt(next);
+});
+
 export const session = {
+  get ended() {
+    return ended;
+  },
   get token() {
     return auth ? auth.token : "";
   },
@@ -81,20 +113,23 @@ export const session = {
     return auth ? auth.record : null;
   },
   set(token, record) {
-    // another account (or none) mustn't see what this one loaded, nor use its file token
-    if (!token || !auth || !record || !auth.record || auth.record.id !== record.id) {
-      recent.clear();
-      fileToken = { value: "", until: 0 };
-      accountChanges++;
-    }
-    auth = token ? { token, record } : null;
+    const next = token ? { token, record } : null;
+    stored = false;
     try {
-      if (auth) localStorage.setItem(TOKEN_KEY, JSON.stringify(auth));
-      else localStorage.removeItem(TOKEN_KEY);
+      if (next) {
+        localStorage.setItem(TOKEN_KEY, JSON.stringify(next));
+        stored = true;
+      } else localStorage.removeItem(TOKEN_KEY);
     } catch (_) {}
-    listeners.forEach((fn) => fn(auth));
+    adopt(next);
   },
   clear() {
+    ended = false;
+    this.set(null);
+  },
+  // the server no longer takes the token
+  end() {
+    ended = true;
     this.set(null);
   },
   subscribe(fn) {
@@ -119,7 +154,7 @@ export async function request(method, path, body, options = {}) {
   let payload = body;
   if (body !== undefined && !(body instanceof FormData) && typeof body !== "string") {
     headers["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
+    payload = stringify(body);
   }
   let res;
   try {
@@ -130,10 +165,21 @@ export async function request(method, path, body, options = {}) {
   }
   if (res.status === 204) return null;
   const type = res.headers.get("content-type") || "";
-  const data = type.includes("application/json") ? await res.json().catch(() => null) : await res.text();
+  // (records and their history keep integers JavaScript can't hold exactly)
+  const read = /^\/api\/collections\/[^/]+\/records/.test(path) ? parse : JSON.parse;
+  const text = await res.text().catch(() => "");
+  let data = text;
+  if (type.includes("application/json")) {
+    try {
+      data = read(text);
+    } catch (_) {
+      data = null;
+    }
+  }
   if (!res.ok) {
-    if (res.status === 401 && session.token && !options.noAuth) {
-      session.clear();
+    // (only for the session the request was made with: a late answer doesn't end a newer one)
+    if (res.status === 401 && !options.noAuth && session.token && headers.Authorization === session.token) {
+      session.end();
     }
     const message = data && typeof data === "object" ? data.message : String(data || res.statusText);
     throw new ApiError(res.status, message, data && data.data, data);
@@ -190,9 +236,13 @@ export function dashboardUrl(project) {
 }
 
 export async function refreshAuth() {
-  if (!session.token) return;
+  const asked = session.token;
+  if (!asked) return;
   try {
     const res = await api.post("/api/collections/_superusers/auth-refresh");
+    // only for the session it was asked for: not after a sign-out, here or in another tab (its
+    // news may not have arrived yet: the storage says)
+    if (session.token !== asked || (stored && readAuth()?.token !== asked)) return;
     session.set(res.token, res.record);
   } catch (_) {}
 }
@@ -248,7 +298,7 @@ export function realtime(topics, onEvent) {
     for (const topic of topics) {
       source.addEventListener(topic, (e) => {
         try {
-          onEvent(topic, JSON.parse(e.data));
+          onEvent(topic, parse(e.data));
         } catch (_) {}
       });
     }

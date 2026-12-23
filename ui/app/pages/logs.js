@@ -14,7 +14,15 @@ function level(n) {
 function Chart({ filter }) {
   const [stats, setStats] = useState(null);
   useEffect(() => {
-    api.get("/api/logs/stats" + qs({ filter })).then(setStats).catch(() => setStats([]));
+    // (a later filter's answer isn't replaced by this one's)
+    let current = true;
+    api
+      .get("/api/logs/stats" + qs({ filter }))
+      .then((res) => current && setStats(res))
+      .catch(() => current && setStats([]));
+    return () => {
+      current = false;
+    };
   }, [filter]);
   if (!stats) return html`<${Skeleton} height=${120} />`;
   const map = new Map(stats.map((s) => [parseDate(s.date).getTime(), s.total]));
@@ -77,6 +85,7 @@ export function Logs() {
   const [filter, setFilter] = useState(query.filter || "");
   const [kind, setKind] = useState("all");
   const [items, setItems] = useState(null);
+  const [error, setError] = useState(null);
   const [page, setPage] = useState(1);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -92,19 +101,28 @@ export function Logs() {
   const combined = [kinds[kind], filter].filter(Boolean).map((f) => `(${f})`).join(" && ");
 
   useEffect(() => {
+    // a later search replaces this one: its answer is dropped
+    let current = true;
     setLoading(true);
     api
       // no total: counting every matching log on each load takes longer as the logs grow
       .get("/api/logs" + qs({ page, perPage: 50, sort: "-created", filter: combined, skipTotal: 1 }))
       .then((res) => {
+        if (!current) return;
+        setError(null);
         setItems((prev) => (page === 1 ? res.items : [...(prev || []), ...res.items]));
         setMore(res.items.length === res.perPage);
       })
       .catch((err) => {
+        if (!current) return;
         toast.error(err);
+        setError(err);
         setItems([]);
       })
-      .finally(() => setLoading(false));
+      .finally(() => current && setLoading(false));
+    return () => {
+      current = false;
+    };
   }, [combined, page, tick]);
 
   const apply = (e) => {
@@ -169,7 +187,7 @@ export function Logs() {
               })}
         </tbody>
       </table>
-      ${items && items.length === 0 && html`<${Empty} icon="logs" title="No logs">${combined ? "Nothing matches these filters." : "Requests show up here as they happen."}</${Empty}>`}
+      ${items && items.length === 0 && html`<${Empty} icon="logs" title=${error ? "The logs couldn't be loaded" : "No logs"}>${error ? error.message : combined ? "Nothing matches these filters." : "Requests show up here as they happen."}</${Empty}>`}
     </div>
     ${more && html`<div class="row" style="justify-content:center;margin-top:14px"><${Button} loading=${loading} onClick=${() => setPage(page + 1)}>Load more</${Button}></div>`}
     ${open && html`<${Detail} log=${open} onClose=${() => setOpen(null)} />`}

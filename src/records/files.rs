@@ -968,10 +968,7 @@ pub async fn discard_from(storage: &Storage, written: &mut Vec<NewFile>, len: us
 async fn remove_or_note(storage: &Storage, key: &str) {
     if let Err(err) = storage.delete(key).await {
         tracing::warn!(key, error = %format!("{err:#}"), "failed to remove a file");
-        let mut unremoved = unremoved();
-        if unremoved.len() < MAX_UNREMOVED {
-            unremoved.push((storage.describe(), key.to_string()));
-        }
+        note(&mut unremoved(), [(storage.describe(), key.to_string())]);
     }
 }
 
@@ -983,6 +980,12 @@ const MAX_UNREMOVED: usize = 10_000;
 
 fn unremoved() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
     UNREMOVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Adds `files` to the noted ones, as far as [`MAX_UNREMOVED`] goes.
+fn note(noted: &mut Vec<(String, String)>, files: impl IntoIterator<Item = (String, String)>) {
+    let room = MAX_UNREMOVED.saturating_sub(noted.len());
+    noted.extend(files.into_iter().take(room));
 }
 
 /// Records the noted files of this installation among the removals the cleanup repeats (see
@@ -1023,7 +1026,7 @@ async fn record_unremoved(core: &Core) {
     .await;
     if let Err(err) = recorded {
         tracing::warn!(error = %format!("{err:#}"), "failed to record the files left to remove");
-        unremoved().extend(ours);
+        note(&mut unremoved(), ours);
     }
 }
 
@@ -1133,6 +1136,32 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
     .await;
     if let Err(err) = result {
         tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+    }
+}
+
+/// [`forget_removals`] for files recorded with a collection change: by name, as they are
+/// removed. (A file that could not be removed keeps its row.)
+async fn forget_removed(core: &Core, files: &[&crate::collections::store::RemovedFile]) {
+    for files in files.chunks(REMOVALS_PER_STATEMENT) {
+        let collections: Vec<&str> = files.iter().map(|f| f.collection_id.as_str()).collect();
+        let records: Vec<&str> = files.iter().map(|f| f.record_id.as_str()).collect();
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        let result = async {
+            let client = core.db().get().await?;
+            client
+                .execute(
+                    "DELETE FROM _slonbase.file_removals
+                     WHERE (collection_id, record_id, name) IN
+                           (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))",
+                    &[&collections, &records, &names],
+                )
+                .await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+        }
     }
 }
 
@@ -1380,15 +1409,14 @@ async fn remove_record_files(
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.
 pub async fn remove_field_files(core: &Core, files: &[crate::collections::store::RemovedFile]) {
+    let mut removed = Vec::new();
     for file in files {
-        remove_replaced(
-            core,
-            &file.collection_id,
-            &file.record_id,
-            std::slice::from_ref(&file.name),
-        )
-        .await;
+        let names = std::slice::from_ref(&file.name);
+        if remove_replaced(core, &file.collection_id, &file.record_id, names).await {
+            removed.push(file);
+        }
     }
+    forget_removed(core, &removed).await;
     if !files.is_empty() {
         tracing::info!(
             files = files.len(),
@@ -2510,6 +2538,15 @@ async fn client_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_noted_files_stay_within_their_limit() {
+        let file = ("s".to_string(), "k".to_string());
+        // some were noted while the drained ones couldn't be recorded
+        let mut noted = vec![file.clone()];
+        note(&mut noted, vec![file; MAX_UNREMOVED]);
+        assert_eq!(noted.len(), MAX_UNREMOVED);
+    }
 
     /// The names of the stored files under `dir` (without the temporary ones).
     fn on_disk(dir: &std::path::Path) -> Vec<String> {

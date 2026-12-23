@@ -25,11 +25,51 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
+  sort order or page size, or a record leaving the list, now unselects it, and emptying the last
+  page shows the one before.
+- **Dashboard: an emptied custom rule stays custom, and invalid JSON is an error (#510).**
+  Clearing a rule to type another switched it to "Everyone" and closed its editor. A record with
+  invalid text in a JSON field was saved with its last valid value: nothing is saved now.
+- **Dashboard: one record per save (#506).** A double click, a repeated Enter or a held
+  shortcut during a slow save created the record several times. Buttons that are loading are now
+  disabled everywhere.
+- **Dashboard: a slow save no longer closes another record or replaces what was typed (#507).**
+  The end of a save affects only the editor it was started from, and the form is locked while
+  it runs.
+- **Dashboard: unsaved edits are no longer lost without a question (#505).** Closing an editor,
+  leaving a page, signing out or closing the tab now asks. When the session ends the page says
+  so, and unsaved edits are kept until you sign in again. A removed field's warning and its
+  Restore button stay across a change of tab.
+- **Dashboard: signing out stays signed out (#517).** A session renewal still under way signed
+  the dashboard back in. Other tabs now follow a sign-out.
+- **Dashboard: saving settings no longer undoes changes made elsewhere (#509).** Whole sections
+  were sent, so a value another administrator had changed meanwhile (CORS origins, maintenance
+  mode) was put back. Only the changed keys are sent now, lists still whole. The form shows
+  imported settings at once, "Discard" clears typed list text, and a previewed accent goes when
+  you leave the page.
+- **Dashboard: the import plan shows changed rules and deleted data (#469).** It could say a
+  collection doesn't change while the import changed `authRule` or `manageRule`, or removed a
+  field. It now matches fields by id and then name, as the server does, compares every property,
+  shows each rule's old and new value, and asks to confirm when data would be deleted.
+- **Dashboard: late answers, expired file tokens, long lists and large numbers (#511).** A slow
+  earlier search no longer replaces the current one in the relation picker or the logs, and a
+  failed one shows its error. Thumbnails of protected files get a fresh token with each load of
+  the list. Collections past the first 500 are loaded too. Integers beyond JavaScript's exact
+  range are shown and saved as they are, so "Duplicate" copies them unrounded.
+- Dashboard: a password typed as the sign-in page appears no longer lands in the email field,
+  which took the focus back.
+- **The record editor's image preview loads a thumbnail, not the whole file (#459).** The
+  dashboard asked for the preview of an image at a size the file field doesn't list, and the
+  server answers that with the original file, so opening a record with photos waited for each of
+  them to download in full. The preview now uses `100x100`, which every file field has, or
+  `200x140` when the field lists it.
 - Relations stay whole when writes and deletes meet: a record can no longer be saved with a
   relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
   record that was moved to another parent meanwhile, and deleting several records that the same
   records name no longer ends in a deadlock (409). A write that adds a relation now locks the
-  related record until it commits, so its delete waits for it (#473).
+  related record until it commits, so its delete waits for it (#473). The delete hooks of a
+  record that cascades come back to (they form a cycle) run once.
 - Reading or writing while a field changes between single and multiple values, or on an instance
   that hasn't seen such a change yet, answers 409 (try again). Before, the connection was dropped,
   the write was answered 500, or a list was stored as text in the single field (#474).
@@ -41,8 +81,9 @@ changes, listed in its **Upgrading** section.
   was refused by a field with allowed types (#484).
 - A NUL character in a text or JSON value, or a date outside the years 1 to 9999, is answered
   400 (on the field, or on the filter) instead of 500. `import-pocketbase` leaves the NUL
-  characters out, or the date empty, says which record and field, and goes on; before, it
-  stopped there (#475).
+  characters out, or the date empty, says which record and field, and goes on (a record that
+  this would make the same as another where values must be unique is left out and reported);
+  before, it stopped there (#475).
 - With several instances, a relation can no longer be added to a collection while another
   instance deletes it: the later of the two answers 409 (#489).
 - Saving a table collection no longer runs the query of every materialized view again (and makes
@@ -68,69 +109,6 @@ changes, listed in its **Upgrading** section.
   again"; restart to try it again. Those of a materialized
   view follow when the view is next made again. Text still sorts by the database's collation,
   which [filters don't use](docs/api.md) (#479).
-- **During a database outage requests answer 503, and signed-in callers aren't treated as
-  guests (#498).** A connection that couldn't be made or was lost is answered `503`
-  ("The database is unavailable; try again.") instead of `500`. When a token or API key can't
-  be checked for that reason, the answer is that `503` too: before, the caller counted as a
-  guest, so a valid session got a `401`, and a collection open to guests answered with a
-  guest's view. `/api/health` takes its connection as requests do, the jobs' reserve included.
-- **Realtime requests forwarded between instances keep their credentials (#488).** A subscribe
-  request made with an API key was treated as a guest's when another instance held the stream,
-  and with three or more instances one that took over two seconds answered `404` although it was
-  applied. A subscription with a line break is now refused with `400`: the first event sent for
-  it ended the stream.
-- **S3 uploads may take longer than 60 seconds, and `$http.send` follows its `timeout`
-  (#520).** An upload to S3 that took longer always failed, and `$http.send` stopped waiting
-  after 60 seconds whatever `timeout` said. An upload of a backup now ends only when S3 takes
-  nothing more for 60 seconds. A file that can't be stored before its write is no longer
-  transferred again while the write holds a database connection.
-- **A dropped S3 connection is tried again, and a finished multipart upload is no longer
-  reported as failed (#519).**
-- **No stray files from thumbnails and failed writes (#521).** A thumbnail that was being made
-  while its file was deleted or replaced stayed in storage, as did the files of a failed write
-  when removing them failed too. Such removals are now repeated by the cleanup.
-- **`f` thumbnails don't enlarge, and capitals in file names stay together, as in PocketBase
-  (#522).** A thumbnail size with `f` now leaves a smaller picture at its size (clear the
-  thumbnails to make existing ones again), and `IMG_1.png` is stored as `img_1_….png` instead
-  of `i_m_g_1_….png`. Names already stored don't change.
-- **Unknown URLs get the usual 404 (#500).** On the main installation, a URL that matches no
-  route was answered with an empty body and left out of the logs. It now gets the JSON error,
-  headers and log entry of any other request.
-- **Requests no longer hang when the database host disappears (#524).** A host that vanished
-  without closing its connections, as in a failover, left requests on pooled connections
-  without an answer. Connections now set `tcp_user_timeout` and keepalives of 10 seconds,
-  unless the database URL sets them.
-- **Connections opened by a burst are closed again (#529).** The pool handed out the connection
-  that had waited longest, so light traffic kept them all in use.
-- **Scheduled jobs run without the listening connection (#525).** With a `listen_url` that
-  couldn't be reached, an instance ran no scheduled backups, cron jobs or cleanups, and Health
-  showed nothing. They now run regardless, going by the stored settings, and Health shows a sync
-  error meanwhile.
-- **A retried mail job writes to each address once (#495).** A mail job stopped at the first
-  failure and was retried from the start, so the addresses before it got the message again. Each
-  address is now tried, those reached are remembered, and an address the server refuses for good
-  (an SMTP 5xx answer) is not retried, for mail jobs and for the email steps of automations.
-- **Cron expressions with both day fields set need both to match, as in PocketBase (#496).**
-  They ran when either the day of the month or the day of the week matched. **After upgrading,
-  such schedules run on fewer days**: `0 0 13 * 5` now means Friday the 13th only. To keep the
-  old days, make two jobs, one per day field. The dashboard also no longer describes an uneven
-  step such as `*/45` as "every 45 minutes".
-- **One client's realtime checks can't hold up delivery for minutes.** A client with many
-  subscriptions, each checked for just under the statement timeout, delayed events until they
-  were pruned. The checks made for one client alone now have 30 seconds for an event; a client
-  whose checks take longer has its stream ended and should reconnect and load its data again.
-- **One very large change no longer stops the record automations (#526).** The pending changes
-  were read as one JSON value, which failed past 256 MB until they were removed a day later.
-  They are now read a batch at a time, and a failure to dispatch is logged as a warning.
-- **A stop waits for after-success hooks, emails and one-time passwords (#528).** Hooks and
-  emails still being run or sent for requests already answered, and one-time passwords still
-  being made, were cut off without a log line. A stop or restart now waits for them within the
-  same time as for jobs, and logs what is left.
-- **Slow jobs no longer hold up all background work (#527).** A cron job of the code doesn't run
-  twice at once, and such jobs take all of an instance's background workers but one. A queued job
-  wakes the other instances. A run that isn't made, because the previous one is still going or
-  because it waited more than 10 minutes, now appears in the history with the status `skipped`
-  and the reason.
 - **A restore whose commit gets no answer keeps the restored files (#471).** When the connection
   to the database failed just as a restore committed, the files staged for it were removed,
   leaving the restored records without their files. The database is now asked whether the restore

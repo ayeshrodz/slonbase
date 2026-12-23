@@ -4,6 +4,7 @@
 // names, restart or delete it. Projects manage themselves from their own dashboards; only the
 // main installation sees and controls them all.
 import { html, useState, useEffect, useRef, cx } from "../lib/core.js";
+import { useUnsaved, mayDrop } from "../lib/guard.js";
 import { api, enc, dashboardUrl } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Callout, CopyButton, Skeleton, Menu, Segmented, Tabs, Empty, toast, tone } from "../lib/ui.js";
@@ -413,6 +414,13 @@ function Table({ items, onOpen }) {
 function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
   const [tab, setTab] = useState("overview");
   const [restarting, setRestarting] = useState(false);
+  // the edits of the settings tab, which closing the sheet or another tab drops
+  const held = useRef(null);
+  const openTab = async (id) => {
+    if (id === tab || (held.current && !(await mayDrop([held.current])))) return;
+    held.current = null;
+    setTab(id);
+  };
   const t = item.traffic;
   const color = colorOf(item);
   const url = location.origin + (item.main ? "" : `/p/${item.name}`);
@@ -433,7 +441,7 @@ function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
     { id: "settings", label: "Settings", icon: "settings" },
     { id: "connection", label: "Connection", icon: "data" },
   ];
-  return html`<${Modal} size="drawer" onClose=${onClose}>
+  return html`<${Modal} size="drawer" onClose=${onClose} confirmClose=${() => !held.current || mayDrop([held.current])}>
     ${(close) => html`<${SheetHead} title=${item.name} subtitle=${item.main ? "The main installation" : `Project · ${item.server}/${item.database}`} icon=${item.main ? "server" : "layers"} onClose=${close}>
         <${StatusChip} item=${item} />
       </${SheetHead}>
@@ -445,7 +453,7 @@ function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
           <span class="spacer"></span>
           ${!item.main && html`<${Button} size="sm" variant="danger-ghost" icon="trash" onClick=${onDelete}>Delete</${Button}>`}
         </div>
-        <${Tabs} tabs=${tabs} active=${tab} onChange=${setTab} />
+        <${Tabs} tabs=${tabs} active=${tab} onChange=${openTab} />
         ${tab === "overview" &&
         html`<div class="stack">
           ${item.statusDetail && html`<${Callout} kind=${item.status === "ready" ? "info" : "warn"}>${item.statusDetail}</${Callout}>`}
@@ -477,7 +485,7 @@ function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
           ? html`<${Callout}>The main installation's settings are on its own <a href="#/settings">Settings</a> page.</${Callout}>`
           : item.status !== "ready"
             ? html`<${Callout} kind="warn">The project isn't running, so its settings can't be read.</${Callout}>`
-            : html`<${ProjectSettings} name=${item.name} onSaved=${onChanged} />`)}
+            : html`<${ProjectSettings} name=${item.name} held=${held} onSaved=${onChanged} />`)}
         ${tab === "connection" &&
         html`<div class="stack">
           <dl class="cc-facts">
@@ -497,8 +505,27 @@ function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
   </${Modal}>`;
 }
 
+// where each input of a project's settings is stored, and as what
+const PROJECT_SETTINGS = {
+  appName: ["meta", "appName"],
+  appURL: ["meta", "appURL"],
+  senderName: ["meta", "senderName"],
+  senderAddress: ["meta", "senderAddress"],
+  hideControls: ["meta", "hideControls"],
+  smtpEnabled: ["smtp", "enabled"],
+  smtpHost: ["smtp", "host"],
+  smtpPort: ["smtp", "port", Number],
+  smtpUsername: ["smtp", "username"],
+  smtpPassword: ["smtp", "password"],
+  smtpTls: ["smtp", "tls"],
+  backupsCron: ["backups", "cron"],
+  backupsKeep: ["backups", "cronMaxKeep", Number],
+  logsDays: ["logs", "maxDays", Number],
+  rateLimits: ["rateLimits", "enabled"],
+};
+
 // the settings a superuser of the main installation may change for a project
-function ProjectSettings({ name, onSaved }) {
+function ProjectSettings({ name, held, onSaved }) {
   const [form, setForm] = useState(null);
   const [initial, setInitial] = useState(null);
   const [errors, setErrors] = useState({});
@@ -529,6 +556,7 @@ function ProjectSettings({ name, onSaved }) {
       })
       .catch((err) => setErrors({ form: err.message }));
   }, [name]);
+  held.current = useUnsaved(!!form && Object.keys(form).some((k) => form[k] !== initial[k]), (path) => !path.startsWith("/projects"));
   if (!form) return errors.form ? html`<${Callout} kind="danger">${errors.form}</${Callout}>` : html`<${Skeleton} height=${200} />`;
   const set = (k) => (v) => setForm({ ...form, [k]: v });
   const changed = Object.keys(form).filter((k) => form[k] !== initial[k]);
@@ -537,13 +565,13 @@ function ProjectSettings({ name, onSaved }) {
     setBusy(true);
     setErrors({});
     try {
-      await api.patch(`/api/projects/${enc(name)}/settings`, {
-        meta: { appName: form.appName, appURL: form.appURL, senderName: form.senderName, senderAddress: form.senderAddress, hideControls: form.hideControls },
-        smtp: { enabled: form.smtpEnabled, host: form.smtpHost, port: Number(form.smtpPort) || 0, username: form.smtpUsername, password: form.smtpPassword, tls: form.smtpTls },
-        backups: { cron: form.backupsCron, cronMaxKeep: Number(form.backupsKeep) || 0 },
-        logs: { maxDays: Number(form.logsDays) || 0 },
-        rateLimits: { enabled: form.rateLimits },
-      });
+      // only what was changed here: the rest may have changed meanwhile
+      const body = {};
+      for (const key of changed) {
+        const [section, stored, as = (value) => value] = PROJECT_SETTINGS[key];
+        body[section] = { ...body[section], [stored]: as(form[key]) };
+      }
+      await api.patch(`/api/projects/${enc(name)}/settings`, body);
       const next = { ...form, smtpPassword: "" };
       setForm(next);
       setInitial(next);

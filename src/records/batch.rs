@@ -205,9 +205,11 @@ fn set_empty(data: &mut Map<String, Value>, key: &str) {
         requests.get_mut(index)?.as_object_mut()
     });
     if let Some(request) = request {
-        let body = request
-            .entry("body")
-            .or_insert_with(|| Value::Object(Map::new()));
+        let body = request.entry("body").or_insert(Value::Null);
+        // (a null body is read as an empty one)
+        if body.is_null() {
+            *body = Value::Object(Map::new());
+        }
         if let Value::Object(body) = body {
             body.entry(field)
                 .or_insert_with(|| Value::String(String::new()));

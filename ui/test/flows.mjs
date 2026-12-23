@@ -187,6 +187,8 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     expect(kept === "Typed at once", `mail editor: text typed as it opened was replaced by "${kept}"`);
     for (const template of ["Verification", "One-time password"]) {
       await group.getByRole("button", { name: template }).click();
+      // (the text typed above isn't saved: leaving it is confirmed)
+      if (template === "Verification") await page.getByRole("button", { name: "Discard changes" }).click();
       await page.getByLabel("Subject").fill(`${template} for members`);
       // (the button is disabled while it saves too: the answer says when it is done)
       await Promise.all([
