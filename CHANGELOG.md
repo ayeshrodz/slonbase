@@ -10,6 +10,17 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.2] - 2026-12-23
 
+**Security fixes, and fixes for data loss.** Nine security fixes in access rules, request handling and JavaScript hooks, and fixes for what a schema change, a backup or a dashboard save could lose. Read the Security section before upgrading: several fixes change behavior.
+
+<!-- site-highlights
+Access rules: Comparisons with a missing or empty value no longer match by accident. Check your rules before upgrading, as some now match differently.
+Server safety: Nested function calls and slow request bodies can no longer exhaust the server.
+JavaScript hooks: Guards that didn't call e.next() now stop the change, and hooks respect hidden fields.
+Schema changes: Importing or saving a collection without field ids keeps its values, and renamed fields keep their indexes and constraints.
+Backups and restores: A collection change can no longer empty a table in a running backup, and a client that disconnects no longer stops a restore part-way.
+Dashboard: Saving from an old page no longer removes fields, number inputs store what you type, and superusers with MFA can sign in.
+-->
+
 ### Security
 
 Read these before upgrading: several change what a rule, a filter or a hook does.
