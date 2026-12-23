@@ -332,11 +332,11 @@ async fn clear_references(
     except: &[String],
     changes: &mut Kept,
 ) -> Result<(), ApiError> {
-    // the records as they were are read only for the hooks that see them after the update
-    let before = changes
-        .hooks
-        .after_hook(Action::Update)
-        .has_handlers(Some(other));
+    // the records as they were are read only for the hooks that see them after the update, or
+    // after it is undone
+    let hooks = &changes.hooks;
+    let before = hooks.after_hook(Action::Update).has_handlers(Some(other))
+        || (changes.errors_too && hooks.error_hook(Action::Update).has_handlers(Some(other)));
     let locked = !time_series::compressed(other);
     let update = clearing_update(other, field, options, !except.is_empty(), before, locked);
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&gone_ids];
@@ -606,58 +606,64 @@ pub(super) fn delete_with_references<'b>(
                     if walk.visited.contains(&(other.id.clone(), ref_id.clone())) {
                         continue;
                     }
-                    // a cascaded delete runs the model hooks too (an error cancels it all)
-                    let hooks = &core.hooks;
-                    let mut current = Map::new();
-                    if hooks.on_record_delete.has_handlers(Some(&other))
-                        || hooks.on_record_delete_execute.has_handlers(Some(&other))
-                    {
-                        let stored = all_fields(&other);
-                        let found = tx
-                            .query_opt(
-                                &format!(
-                                    "SELECT {} FROM {table} {ALIAS} WHERE {ALIAS}.id = $1::text",
-                                    select_list(&stored)
-                                ),
-                                &[&ref_id],
+                    // (a scope of its own, for `original()` of this record in its hooks)
+                    crate::records::hook_state::updating(async {
+                        // a cascaded delete runs the model hooks too (an error cancels it all)
+                        let hooks = &core.hooks;
+                        let mut current = Map::new();
+                        if hooks.on_record_delete.has_handlers(Some(&other))
+                            || hooks.on_record_delete_execute.has_handlers(Some(&other))
+                        {
+                            let stored = all_fields(&other);
+                            let found = tx
+                                .query_opt(
+                                    &format!(
+                                        "SELECT {} FROM {table} {ALIAS} WHERE {ALIAS}.id = $1::text",
+                                        select_list(&stored)
+                                    ),
+                                    &[&ref_id],
+                                )
+                                .await?;
+                            if let Some(found) = found {
+                                let mut record = row_values(&stored, &found)?;
+                                record.remove(FIELD_PASSWORD);
+                                for key in SECRET_FIELDS {
+                                    record.remove(key);
+                                }
+                                current = record.clone();
+                                crate::records::hook_state::set_original(&other, &current);
+                                let e = crate::hooks::RecordEvent {
+                                    core: core.clone(),
+                                    collection: other.clone(),
+                                    record,
+                                };
+                                run_to_the_write(&core.hooks.on_record_delete, &other, e).await?;
+                            }
+                        }
+                        let hook = &hooks.on_record_delete_execute;
+                        let cascade = other.clone();
+                        let walk = &mut *walk;
+                        let (field, referred) = (field.clone(), id.clone());
+                        execute_hook(core, hook, &other, current.clone(), |_| async move {
+                            // locked once its hooks have run (they may still save it from a
+                            // transaction of their own); moved away meanwhile, it stays
+                            if !still_refers(tx, &cascade, &field, &ref_id, &referred).await? {
+                                return Ok(((), current));
+                            }
+                            delete_with_references(
+                                core,
+                                tx,
+                                registry,
+                                cascade,
+                                ref_id,
+                                depth + 1,
+                                walk,
                             )
                             .await?;
-                        if let Some(found) = found {
-                            let mut record = row_values(&stored, &found)?;
-                            record.remove(FIELD_PASSWORD);
-                            for key in SECRET_FIELDS {
-                                record.remove(key);
-                            }
-                            current = record.clone();
-                            let e = crate::hooks::RecordEvent {
-                                core: core.clone(),
-                                collection: other.clone(),
-                                record,
-                            };
-                            run_to_the_write(&core.hooks.on_record_delete, &other, e).await?;
-                        }
-                    }
-                    let hook = &hooks.on_record_delete_execute;
-                    let cascade = other.clone();
-                    let walk = &mut *walk;
-                    let (field, referred) = (field.clone(), id.clone());
-                    execute_hook(core, hook, &other, current.clone(), |_| async move {
-                        // locked once its hooks have run (they may still save it from a
-                        // transaction of their own); moved away meanwhile, it stays
-                        if !still_refers(tx, &cascade, &field, &ref_id, &referred).await? {
-                            return Ok(((), current));
-                        }
-                        delete_with_references(
-                            core,
-                            tx,
-                            registry,
-                            cascade,
-                            ref_id,
-                            depth + 1,
-                            walk,
-                        )
+                            Ok(((), current))
+                        })
                         .await?;
-                        Ok(((), current))
+                        Ok::<_, ApiError>(())
                     })
                     .await?;
                 }

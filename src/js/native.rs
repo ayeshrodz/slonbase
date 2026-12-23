@@ -368,6 +368,10 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             return Ok(Value::Null);
         }
         "resolveModule" => return resolve_module(shared, &a.str(0)),
+        "keepModule" => {
+            keep_module(shared, a.str(0).into(), a.str(1));
+            return Ok(Value::Null);
+        }
         "requestSet" => {
             crate::records::marks::set_value_on_thread(a.str(0), a.value(1));
             return Ok(Value::Null);
@@ -892,6 +896,15 @@ fn hash(algorithm: &str, text: &str) -> Result<String, ApiError> {
     })
 }
 
+/// Keeps the source of a module that loaded, so that a changed file doesn't reach the running
+/// hooks. One that failed is read from disk again.
+fn keep_module(shared: &Shared, path: std::path::PathBuf, source: String) {
+    if let Some(modules) = &shared.modules {
+        let mut modules = modules.lock().unwrap_or_else(|e| e.into_inner());
+        modules.entry(path).or_insert(source);
+    }
+}
+
 fn resolve_module(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     let candidate = std::path::Path::new(path);
     let candidate = if candidate.is_absolute() {
@@ -907,18 +920,12 @@ fn resolve_module(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     let read = || {
         std::fs::read_to_string(&resolved).map_err(|_| bad(format!("Cannot read module {path:?}.")))
     };
-    let source = match &shared.modules {
-        Some(modules) => {
-            let mut modules = modules.lock().unwrap_or_else(|e| e.into_inner());
-            match modules.get(&resolved) {
-                Some(source) => source.clone(),
-                None => {
-                    let source = read()?;
-                    modules.insert(resolved.clone(), source.clone());
-                    source
-                }
-            }
-        }
+    let kept = shared.modules.as_ref().and_then(|modules| {
+        let modules = modules.lock().unwrap_or_else(|e| e.into_inner());
+        modules.get(&resolved).cloned()
+    });
+    let source = match kept {
+        Some(source) => source,
         None => read()?,
     };
     Ok(json!({ "path": resolved.to_string_lossy(), "source": source }))

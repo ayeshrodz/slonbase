@@ -831,7 +831,8 @@ impl Hooks {
     }
 
     /// Fires the after-error hooks of failed changes, in the background. Updates and deletes
-    /// report the stored record, with an update's data applied.
+    /// report the record as it was before the change (as stored now where that isn't known),
+    /// with an update's data applied.
     pub(crate) fn failed(core: &Arc<Core>, failures: Vec<(Change, ApiError)>) {
         let hooks = core.hooks.clone();
         let failures: Vec<_> = failures
@@ -849,26 +850,25 @@ impl Hooks {
         let running = core.detached.enter();
         tokio::spawn(async move {
             let _running = running;
-            for (change, error) in failures {
+            for (mut change, error) in failures {
                 let c = change.collection.clone();
-                let mut record = Map::new();
-                let mut original = None;
-                if change.action != crate::realtime::Action::Create {
-                    let id = change.values.get("id").and_then(Value::as_str);
-                    if let Some(id) = id {
-                        if let Ok(Some(stored)) = core.find_record_by_id(&c.name, id).await {
-                            record = stored;
-                            let mut before = record.clone();
-                            for field in c.fields.iter().filter(|f| f.is_secret()) {
-                                before.remove(&field.name);
-                            }
-                            original = Some(before);
-                        }
+                let mut original = change.original.take().or_else(|| {
+                    // a delete that was undone carries the whole record, a refused one its id
+                    (change.action == crate::realtime::Action::Delete && change.values.len() > 1)
+                        .then(|| change.values.clone())
+                });
+                if original.is_none() && change.action != crate::realtime::Action::Create {
+                    if let Some(id) = change.values.get("id").and_then(Value::as_str) {
+                        original = core.find_record_by_id(&c.name, id).await.ok().flatten();
                     }
                 }
+                let mut record = original.clone().unwrap_or_default();
                 record.extend(change.values);
                 for field in c.fields.iter().filter(|f| f.is_secret()) {
                     record.remove(&field.name);
+                    if let Some(original) = &mut original {
+                        original.remove(&field.name);
+                    }
                 }
                 let e = RecordErrorEvent {
                     core: core.clone(),
@@ -924,8 +924,8 @@ pub(crate) struct Change {
     pub collection: Arc<Collection>,
     pub action: crate::realtime::Action,
     pub values: Map<String, Value>,
-    /// The record as stored before an update (a cascade's too), where an after-success hook
-    /// will see it.
+    /// The record as stored before an update (a cascade's too) or a failed delete, where an
+    /// after-success or after-error hook will see it.
     pub(crate) original: Option<Map<String, Value>>,
 }
 

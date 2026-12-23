@@ -44,15 +44,19 @@ type Key = (String, String);
 pub(crate) struct Seen {
     marks: HashMap<Key, Marks>,
     stored: HashMap<Key, Map<String, Value>>,
-    /// What hooks kept for the rest of the request (`e.set`).
-    values: Map<String, Value>,
 }
 
 /// What a request has seen, shared with the tasks and threads that do its work.
-pub(crate) type Shared = Arc<Mutex<Seen>>;
+#[derive(Clone, Default)]
+pub(crate) struct Shared {
+    seen: Arc<Mutex<Seen>>,
+    /// What hooks kept for the rest of the request (`e.set`): apart from the rest, as each
+    /// request of a batch has its own.
+    values: Arc<Mutex<Map<String, Value>>>,
+}
 
-fn lock(seen: &Shared) -> MutexGuard<'_, Seen> {
-    seen.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 tokio::task_local! {
@@ -76,7 +80,7 @@ pub(crate) fn within<F: Future>(seen: Option<Shared>, work: F) -> impl Future<Ou
 
 /// The running request's, to take to another task or thread.
 pub(crate) fn current() -> Option<Shared> {
-    SEEN.try_with(Arc::clone).ok()
+    SEEN.try_with(Clone::clone).ok()
 }
 
 pub(crate) fn set_thread(seen: Option<Shared>) {
@@ -89,7 +93,7 @@ pub(crate) fn set_thread(seen: Option<Shared>) {
 pub(crate) fn set_value_on_thread(key: String, value: Value) {
     THREAD.with(|thread| {
         if let Some(seen) = thread.borrow().as_ref() {
-            lock(seen).values.insert(key, value);
+            lock(&seen.values).insert(key, value);
         }
     });
 }
@@ -97,21 +101,21 @@ pub(crate) fn set_value_on_thread(key: String, value: Value) {
 /// What [`set_value_on_thread`] kept.
 #[cfg(feature = "js")]
 pub(crate) fn value_on_thread(key: &str) -> Option<Value> {
-    THREAD.with(|thread| lock(thread.borrow().as_ref()?).values.get(key).cloned())
+    THREAD.with(|thread| lock(&thread.borrow().as_ref()?.values).get(key).cloned())
 }
 
 /// Runs one request of a batch with values of its own: it starts from those the request
-/// has, and what it sets is gone when it is done.
+/// has, and what it sets stays its own, also when it is given up midway (a batch that timed
+/// out, with a handler still running).
 pub(crate) async fn with_own_values<F: Future>(work: F) -> F::Output {
-    let kept = current().map(|seen| {
-        let values = lock(&seen).values.clone();
-        (seen, values)
-    });
-    let output = work.await;
-    if let Some((seen, values)) = kept {
-        lock(&seen).values = values;
+    match current() {
+        Some(mut own) => {
+            let values = lock(&own.values).clone();
+            own.values = Arc::new(Mutex::new(values));
+            SEEN.scope(own, work).await
+        }
+        None => work.await,
     }
-    output
 }
 
 /// Keeps what hooks hid and unhid of a record of the running request.
@@ -123,7 +127,7 @@ pub(crate) fn add(collection: &str, record: &str, mut marks: Marks) {
         return;
     }
     let _ = SEEN.try_with(|seen| {
-        lock(seen)
+        lock(&seen.seen)
             .marks
             .entry((collection.to_string(), record.to_string()))
             .or_default()
@@ -136,14 +140,14 @@ pub(crate) fn add(collection: &str, record: &str, mut marks: Marks) {
 
 /// Whether there are marks on any record of a collection.
 pub(crate) fn any(collection: &str) -> bool {
-    SEEN.try_with(|seen| lock(seen).marks.keys().any(|(c, _)| c == collection))
+    SEEN.try_with(|seen| lock(&seen.seen).marks.keys().any(|(c, _)| c == collection))
         .unwrap_or(false)
 }
 
 /// The marks of a record.
 pub(crate) fn of(collection: &str, record: &str) -> Marks {
     SEEN.try_with(|seen| {
-        let seen = lock(seen);
+        let seen = lock(&seen.seen);
         let key = |id: &str| (collection.to_string(), id.to_string());
         let mut marks = seen.marks.get(&key("")).cloned().unwrap_or_default();
         if let Some(own) = seen.marks.get(&key(record)).filter(|_| !record.is_empty()) {
@@ -171,7 +175,7 @@ pub(crate) fn remember(c: &Collection, values: &Map<String, Value>) {
             .filter_map(|f| Some((f.name.clone(), values.get(&f.name)?.clone())))
             .collect();
         if !withheld.is_empty() {
-            lock(seen)
+            lock(&seen.seen)
                 .stored
                 .insert((c.id.clone(), id.to_string()), withheld);
         }
@@ -181,7 +185,7 @@ pub(crate) fn remember(c: &Collection, values: &Map<String, Value>) {
 /// What [`remember`] kept of a record.
 pub(crate) fn stored(collection: &str, record: &str) -> Option<Map<String, Value>> {
     let key = (collection.to_string(), record.to_string());
-    SEEN.try_with(|seen| lock(seen).stored.get(&key).cloned())
+    SEEN.try_with(|seen| lock(&seen.seen).stored.get(&key).cloned())
         .ok()
         .flatten()
 }
@@ -190,5 +194,10 @@ pub(crate) fn stored(collection: &str, record: &str) -> Option<Map<String, Value
 #[cfg(feature = "js")]
 pub(crate) fn stored_on_thread(collection: &str, record: &str) -> Option<Map<String, Value>> {
     let key = (collection.to_string(), record.to_string());
-    THREAD.with(|thread| lock(thread.borrow().as_ref()?).stored.get(&key).cloned())
+    THREAD.with(|thread| {
+        lock(&thread.borrow().as_ref()?.seen)
+            .stored
+            .get(&key)
+            .cloned()
+    })
 }

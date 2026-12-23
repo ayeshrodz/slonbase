@@ -62,7 +62,7 @@ pub(crate) struct Shared {
     tx_wait: std::time::Duration,
     /// `hooks.files_dir`, as a real path: where hooks may read files.
     files_dir: Option<PathBuf>,
-    /// The modules `require()` has read, kept while the files are watched: a change restarts
+    /// The modules `require()` has loaded, kept while the files are watched: a change restarts
     /// the hooks, and one that doesn't load leaves them running as they were, so a runtime
     /// started later must not read it from the disk.
     modules: Option<Mutex<HashMap<PathBuf, String>>>,

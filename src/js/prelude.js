@@ -1560,6 +1560,7 @@
       delete modules[resolved.path];
       throw err;
     }
+    call("keepModule", resolved.path, resolved.source);
     return module.exports;
   }
 
@@ -1640,13 +1641,15 @@
     // handler gets the object it set)
     const own = new Map();
     e.set = (key, value) => {
-      own.set(String(key), value);
-      call("requestSet", String(key), value === undefined ? null : value);
+      const name = String(key);
+      call("requestSet", name, value === undefined ? null : value);
+      // (what was accepted, to tell a later handler's value from changes to the object)
+      own.set(name, [value, JSON.stringify(call("requestGet", name)[0])]);
     };
     e.get = (key) => {
       const [kept] = call("requestGet", String(key));
-      const mine = own.get(String(key));
-      if (mine !== undefined && (kept === undefined || JSON.stringify(kept) === JSON.stringify(mine))) return mine;
+      const [mine, accepted] = own.get(String(key)) || [];
+      if (mine !== undefined && (kept === undefined || JSON.stringify(kept) === accepted)) return mine;
       return kept === undefined ? null : kept;
     };
     e.bindBody = (target) => bindBody(target, info.body || {});

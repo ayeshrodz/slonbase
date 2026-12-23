@@ -79,17 +79,24 @@ pub(crate) fn is_create() -> bool {
     WRITING.try_with(|w| w.create).unwrap_or(false)
 }
 
-/// The stored values of `record`, when it is the one the running update changes.
-#[cfg(feature = "js")]
-pub(crate) fn original(c: &Collection, record: &Map<String, Value>) -> Option<Map<String, Value>> {
+/// The stored values of the record `id` of `c`, when it is the one the running update or
+/// delete changes.
+pub(crate) fn stored(c: &Collection, id: &str) -> Option<Map<String, Value>> {
     WRITING
         .try_with(|w| {
             let original = w.original.lock().unwrap_or_else(|e| e.into_inner());
             let (collection, stored) = original.as_ref()?;
-            (*collection == c.id && stored.get("id") == record.get("id")).then(|| stored.clone())
+            let same = stored.get("id").and_then(Value::as_str) == Some(id);
+            (*collection == c.id && same).then(|| stored.clone())
         })
         .ok()
         .flatten()
+}
+
+/// [`stored`], for `record`.
+#[cfg(feature = "js")]
+pub(crate) fn original(c: &Collection, record: &Map<String, Value>) -> Option<Map<String, Value>> {
+    stored(c, record.get("id")?.as_str()?)
 }
 
 /// Runs `next` of a request hook and tells whether a write was committed in it.

@@ -690,22 +690,29 @@ pub async fn delete(
         request,
         response: None,
     };
-    let e = hook
-        .trigger(Some(&c), e, move |e| async move {
-            let ctx = WriteContext {
-                core: &e.core,
-                registry: &registry,
-                auth: &e.auth,
-                request: &e.request,
-            };
-            let (ctx, c, id) = (&ctx, &e.collection, &id);
-            unit::RecordWrite::new(ctx.core)
-                .run(move |tx, effects, _| Box::pin(delete_in(ctx, tx, c, id, effects)))
-                .await?;
-            hook_state::committed();
-            Ok(e)
-        })
-        .await?;
+    // (what is deleted, for `original()` in the hooks)
+    let original = (!e.record.is_empty()).then(|| hook_view(&c, &e.record));
+    let hooked = hook.trigger(Some(&c), e, move |e| async move {
+        let ctx = WriteContext {
+            core: &e.core,
+            registry: &registry,
+            auth: &e.auth,
+            request: &e.request,
+        };
+        let (ctx, c, id) = (&ctx, &e.collection, &id);
+        unit::RecordWrite::new(ctx.core)
+            .run(move |tx, effects, _| Box::pin(delete_in(ctx, tx, c, id, effects)))
+            .await?;
+        hook_state::committed();
+        Ok(e)
+    });
+    let e = hook_state::updating(async {
+        if let Some(original) = &original {
+            hook_state::set_original(&c, original);
+        }
+        hooked.await
+    })
+    .await?;
     Ok(e.response
         .unwrap_or_else(|| StatusCode::NO_CONTENT.into_response()))
 }

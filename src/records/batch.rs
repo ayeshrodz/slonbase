@@ -832,17 +832,14 @@ async fn run_request(
     };
     let (registry, tx, writes) = (registry.clone(), tx.clone(), writes.clone());
     let deleted = matches!(action, Action::Delete(_));
-    // (what an update changes, for `original()` in its hooks)
-    let original = match rule {
-        RuleAction::Update => current.as_ref().map(|current| {
-            let mut stored = current.clone();
-            for field in c.fields.iter().filter(|f| f.is_secret()) {
-                stored.remove(&field.name);
-            }
-            stored
-        }),
-        _ => None,
-    };
+    // (what an update or a delete changes, for `original()` in its hooks)
+    let original = current.as_ref().map(|current| {
+        let mut stored = current.clone();
+        for field in c.fields.iter().filter(|f| f.is_secret()) {
+            stored.remove(&field.name);
+        }
+        stored
+    });
     let hooked = hook.trigger_through(Some(&c), event, move |mut e| async move {
         let mut body = std::mem::take(&mut e.record);
         if let Some((mut sent, before)) = sent {

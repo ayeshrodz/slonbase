@@ -256,7 +256,8 @@ changes, listed in its **Upgrading** section.
   the request answered as written, as the write is committed already (batches still fail, and
   roll back), with only the record's `id` and collection.
   `e.requestInfo` in `onRecordEnrich` has PocketBase's properties (and can still be called).
-  `record.original()` is new: the record as stored before the write, in every hook of it.
+  `record.original()` is new: the record as stored before the write, in every hook of it (in an
+  after-error hook, as the failed change found it, also in a batch).
 - **Hook APIs that answered differently from PocketBase (#515).** **Hooks and routes behave
   differently after upgrading:** `$apis.requireSuperuserAuth()` answers 403 (not 401) to a
   signed-in caller who isn't a superuser, and `requireSuperuserOrOwnerAuth` 401 to a guest; mail

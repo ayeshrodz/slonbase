@@ -123,8 +123,8 @@ everything that's available. The differences to watch for:
 - **Mail from hooks has recipients, a subject and a body.** `cc`, `bcc`, `headers`,
   attachments, a `from` other than the configured sender and a `text` beside `html` are an
   error, as is adding a recipient in `onMailerSend`.
-- **`$http.send` waits 300 seconds at most**, and runs no longer than the handler's own time
-  limit.
+- **`$http.send` waits 300 seconds at most** (120 by default). The time it waits doesn't
+  count towards the handler's time limit.
 - **`e.requestInfo` in `onRecordEnrich` can also be called** (`e.requestInfo()`), as earlier
   releases of slonbase had it.
 - **The engine is QuickJS** rather than Goja. It's standard JavaScript (ES2023), with no Go types.

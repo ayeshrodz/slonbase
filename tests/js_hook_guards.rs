@@ -579,3 +579,304 @@ onRecordDelete((e) => {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// What each handler of [`EARLIER`] saw, in `public.seen`.
+const EARLIER: &str = r#"
+const seen = (e, when) => $app.db().newQuery("INSERT INTO public.seen (hook, what) VALUES ({:h}, {:w})")
+  .bind({ h: when, w: e.record.original().getString("title") }).execute();
+const edit = (e) => {
+  e.record.set("title", "edited");
+  e.next();
+};
+onRecordDeleteRequest(edit, "drafts");
+onRecordDeleteRequest((e) => { seen(e, "request " + e.record.id); e.next(); }, "drafts");
+onRecordDelete(edit, "drafts");
+onRecordDelete((e) => { seen(e, "model " + e.record.id); e.next(); }, "drafts");
+onRecordDeleteExecute((e) => { seen(e, "execute " + e.record.id); e.next(); }, "drafts");
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn original_of_a_delete_ignores_the_edits_of_earlier_handlers() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _hooks) = app_with(EARLIER, &tdb).await;
+    let auth = [("authorization", admin.as_str())];
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("CREATE TABLE public.seen (n serial, hook text, what text)")
+        .await
+        .unwrap();
+    let title = json!({ "name": "title", "type": "text" });
+    collection(
+        &app,
+        &admin,
+        json!({ "name": "folders", "fields": [title] }),
+    )
+    .await;
+    let (_, folders) = request(&app, "GET", "/api/collections/folders", &auth, None).await;
+    let folder = json!({
+        "name": "folder", "type": "relation", "collectionId": folders["id"], "maxSelect": 1,
+        "cascadeDelete": true,
+    });
+    let fields = json!([title, folder]);
+    collection(&app, &admin, json!({ "name": "drafts", "fields": fields })).await;
+    let create = async |collection: &str, body: Value| {
+        let url = format!("/api/collections/{collection}/records");
+        let (status, res) = request(&app, "POST", &url, &[], Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["id"].as_str().unwrap().to_string()
+    };
+    let parent = create("folders", json!({ "title": "folder" })).await;
+    let single = create("drafts", json!({ "title": "single" })).await;
+    let batched = create("drafts", json!({ "title": "batched" })).await;
+    let cascaded = create("drafts", json!({ "title": "cascaded", "folder": parent })).await;
+
+    let url = format!("/api/collections/drafts/records/{single}");
+    let (status, res) = request(&app, "DELETE", &url, &[], None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let settings = json!({ "batch": { "enabled": true } });
+    let (status, res) = request(&app, "PATCH", "/api/settings", &auth, Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let url = format!("/api/collections/drafts/records/{batched}");
+    let batch = json!({ "requests": [{ "method": "DELETE", "url": url }] });
+    let (status, res) = request(&app, "POST", "/api/batch", &[], Some(batch)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let url = format!("/api/collections/folders/records/{parent}");
+    let (status, res) = request(&app, "DELETE", &url, &[], None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    let rows = client
+        .query("SELECT hook, what FROM public.seen ORDER BY n", &[])
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let mut expected = Vec::new();
+    for (id, title, hooks) in [
+        (&single, "single", &["request", "model", "execute"][..]),
+        (&batched, "batched", &["request", "model", "execute"][..]),
+        (&cascaded, "cascaded", &["model", "execute"][..]),
+    ] {
+        for hook in hooks {
+            expected.push((format!("{hook} {id}"), title.to_string()));
+        }
+    }
+    assert_eq!(rows, expected);
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// Only after-error hooks: nothing else reads what was there before.
+const UNDONE: &str = r#"
+const seen = (e) => $app.db().newQuery("INSERT INTO public.seen (hook, what) VALUES ({:h}, {:w})")
+  .bind({ h: e.collection.name, w: e.record.original().getString("title") + " > " + e.record.getString("title") })
+  .execute();
+onRecordAfterUpdateError((e) => { seen(e); e.next(); });
+onRecordAfterDeleteError((e) => { seen(e); e.next(); });
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_error_hooks_get_what_each_failed_change_found() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _hooks) = app_with(UNDONE, &tdb).await;
+    let auth = [("authorization", admin.as_str())];
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("CREATE TABLE public.seen (n serial, hook text, what text)")
+        .await
+        .unwrap();
+    let title = json!({ "name": "title", "type": "text", "max": 8 });
+    for name in ["drafts", "kept"] {
+        collection(&app, &admin, json!({ "name": name, "fields": [title] })).await;
+    }
+    let id_of = async |name: &str| {
+        let url = format!("/api/collections/{name}");
+        let (_, res) = request(&app, "GET", &url, &auth, None).await;
+        res["id"].as_str().unwrap().to_string()
+    };
+    let link = json!({
+        "name": "draft", "type": "relation", "collectionId": id_of("drafts").await, "maxSelect": 1,
+    });
+    let pin = json!({
+        "name": "kept", "type": "relation", "collectionId": id_of("kept").await, "maxSelect": 1,
+        "required": true,
+    });
+    collection(
+        &app,
+        &admin,
+        json!({ "name": "links", "fields": [title, link] }),
+    )
+    .await;
+    collection(&app, &admin, json!({ "name": "pins", "fields": [pin] })).await;
+    let create = async |collection: &str, body: Value| {
+        let url = format!("/api/collections/{collection}/records");
+        let (status, res) = request(&app, "POST", &url, &[], Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        format!("{url}/{}", res["id"].as_str().unwrap())
+    };
+    let draft = create("drafts", json!({ "title": "one" })).await;
+    let draft_id = draft.rsplit('/').next().unwrap();
+    create("links", json!({ "title": "one", "draft": draft_id })).await;
+    let kept = create("kept", json!({ "title": "one" })).await;
+    create("pins", json!({ "kept": kept.rsplit('/').next().unwrap() })).await;
+    let settings = json!({ "batch": { "enabled": true } });
+    let (status, res) = request(&app, "PATCH", "/api/settings", &auth, Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let patch = |url: &str, title: &str| json!({ "method": "PATCH", "url": url, "body": { "title": title } });
+    let delete = |url: &str| json!({ "method": "DELETE", "url": url });
+    let too_long = "much too long";
+    let failed = async |requests: Vec<Value>, rows: usize| {
+        let batch = json!({ "requests": requests });
+        let (status, res) = request(&app, "POST", "/api/batch", &[], Some(batch)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+        settled(&client, rows).await;
+        let found = client
+            .query("SELECT hook, what FROM public.seen ORDER BY n", &[])
+            .await
+            .unwrap();
+        client
+            .batch_execute("DELETE FROM public.seen")
+            .await
+            .unwrap();
+        let mut found: Vec<String> = found
+            .iter()
+            .map(|r| format!("{} {}", r.get::<_, String>(0), r.get::<_, String>(1)))
+            .collect();
+        found.sort();
+        found
+    };
+
+    // the undone updates, and the one that failed
+    let requests = vec![
+        patch(&draft, "two"),
+        patch(&draft, "three"),
+        patch(&draft, too_long),
+    ];
+    assert_eq!(
+        failed(requests, 3).await,
+        [
+            "drafts one > two",
+            "drafts three > much too long",
+            "drafts two > three",
+        ]
+    );
+    // an undone delete, with the update it made of a record that referred to it
+    let links = "/api/collections/links/records";
+    let (_, res) = request(&app, "GET", links, &[], None).await;
+    let link = format!("{links}/{}", res["items"][0]["id"].as_str().unwrap());
+    let requests = vec![
+        patch(&draft, "two"),
+        patch(&link, "linked"),
+        delete(&draft),
+        patch(&kept, too_long),
+    ];
+    assert_eq!(
+        failed(requests, 5).await,
+        [
+            "drafts one > two",
+            "drafts two > two",
+            "kept one > much too long",
+            "links linked > linked",
+            "links one > linked",
+        ]
+    );
+    // a refused delete (the record that refers to it was cleared before it was refused)
+    let requests = vec![patch(&kept, "two"), delete(&kept)];
+    assert_eq!(
+        failed(requests, 3).await,
+        ["kept one > two", "kept two > two", "pins  > "]
+    );
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A batch whose request hook holds it past the time limit, and a handler that changes the
+/// object it kept.
+const VALUES: &str = r#"
+routerUse((e) => {
+  const value = { b: 1, a: 2 };
+  e.set("object", value);
+  value.a = 3;
+  e.set("same", e.get("object") === value);
+  e.next();
+});
+routerAdd("GET", "/api/js/same", (e) => e.json(200, e.get("same")));
+onBatchRequest((e) => {
+  e.set("who", "outer");
+  try {
+    e.next();
+  } catch (err) {
+    e.json(400, { who: e.get("who") });
+  }
+});
+onRecordCreateRequest((e) => {
+  e.set("who", "inner");
+  sleep(2500);
+  e.next();
+}, "slow");
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn values_of_a_request_stay_as_their_hooks_left_them() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _hooks) = app_with(VALUES, &tdb).await;
+    let auth = [("authorization", admin.as_str())];
+    collection(&app, &admin, json!({ "name": "slow", "fields": [] })).await;
+
+    let (status, res) = request(&app, "GET", "/api/js/same", &[], None).await;
+    assert_eq!((status, res), (StatusCode::OK, json!(true)));
+
+    let settings = json!({ "batch": { "enabled": true, "timeout": 1 } });
+    let (status, res) = request(&app, "PATCH", "/api/settings", &auth, Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let batch = json!({ "requests": [
+        { "method": "POST", "url": "/api/collections/slow/records", "body": {} },
+    ] });
+    let (status, res) = request(&app, "POST", "/api/batch", &[], Some(batch)).await;
+    assert_eq!(
+        (status, res),
+        (StatusCode::BAD_REQUEST, json!({ "who": "outer" }))
+    );
+
+    drop(app);
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_module_that_failed_to_load_is_read_again_while_watching() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let hooks =
+        r#"routerAdd("GET", "/api/js/lib", (e) => e.json(200, require(`${__hooks}/lib.js`)));"#;
+    std::fs::write(dir.path().join("main.pb.js"), hooks).unwrap();
+    std::fs::write(dir.path().join("lib.js"), "module.exports = ;").unwrap();
+    let mut ext = slonbase::Extensions::default();
+    let config = HooksConfig {
+        dir: dir.path().to_path_buf(),
+        pool_size: 1,
+        watch: true,
+        ..Default::default()
+    };
+    slonbase::js::load(&config, &mut ext).await.unwrap();
+    let (app, _token, _dir) = ready_app_with(&tdb, ext).await;
+
+    let (status, _) = request(&app, "GET", "/api/js/lib", &[], None).await;
+    assert_ne!(status, StatusCode::OK);
+    std::fs::write(dir.path().join("lib.js"), "module.exports = 'fixed';").unwrap();
+    let (status, res) = request(&app, "GET", "/api/js/lib", &[], None).await;
+    assert_eq!((status, res), (StatusCode::OK, json!("fixed")));
+
+    drop(app);
+    tdb.drop_db().await;
+}
