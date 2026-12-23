@@ -17,6 +17,8 @@ use crate::error::ApiError;
 
 /// Runs kept per job.
 const KEEP: i64 = 500;
+/// Skipped runs kept per job, apart from the others: they don't push the history out.
+const KEEP_SKIPPED: i64 = 20;
 
 pub const BACKUP: &str = "backup";
 pub const CRON: &str = "cron";
@@ -473,9 +475,10 @@ pub(crate) async fn prune(core: &Core) -> anyhow::Result<()> {
         .batch_execute(&format!(
             "DELETE FROM _slonbase.job_runs r USING (
                  SELECT id FROM (
-                     SELECT id, row_number() OVER (PARTITION BY kind, job ORDER BY started DESC) AS n
+                     SELECT id, status = 'skipped' AS skipped, row_number() OVER (
+                         PARTITION BY kind, job, status = 'skipped' ORDER BY started DESC) AS n
                      FROM _slonbase.job_runs
-                 ) ranked WHERE n > {KEEP}
+                 ) ranked WHERE n > CASE WHEN skipped THEN {KEEP_SKIPPED} ELSE {KEEP} END
              ) old WHERE r.id = old.id AND r.status <> 'running';
              UPDATE _slonbase.job_runs r SET status = 'error', finished = now(), state = NULL,
                  detail = 'Interrupted: the instance running it stopped.'
@@ -504,14 +507,18 @@ fn run_json(row: &tokio_postgres::Row) -> Value {
     })
 }
 
-/// The last run of each job of `kind`.
+/// The last run of each job of `kind`: a run that was skipped because another is still going
+/// doesn't stand for the job while it goes on.
 pub(crate) async fn last_runs(
     client: &deadpool_postgres::Object,
     kind: &str,
 ) -> anyhow::Result<std::collections::HashMap<String, Value>> {
     let rows = client
         .query(
-            "SELECT DISTINCT ON (job) * FROM _slonbase.job_runs WHERE kind = $1
+            "SELECT DISTINCT ON (job) * FROM _slonbase.job_runs r WHERE kind = $1
+               AND NOT (status = 'skipped' AND EXISTS (
+                   SELECT 1 FROM _slonbase.job_runs o
+                   WHERE o.kind = r.kind AND o.job = r.job AND o.status = 'running'))
              ORDER BY job, started DESC",
             &[&kind],
         )
