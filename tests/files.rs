@@ -936,3 +936,101 @@ async fn a_file_name_the_record_does_not_have_is_an_error_and_names_set_the_orde
         assert_eq!(body["secret"], json!(""));
     }
 }
+
+/// What a browser sends for a file input without a selection is an empty value, not a file.
+#[tokio::test]
+async fn an_empty_file_input_is_not_an_upload() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, dir) = ready_app(&tdb).await;
+    let env = Env {
+        tdb,
+        app,
+        admin,
+        dir,
+    };
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let post = async |uri: &str, body: Value| {
+        let (status, res) = request(&env.app, "POST", uri, &headers, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    };
+    post(
+        "/api/collections",
+        json!({ "name": "forms", "fields": [
+            { "name": "one", "type": "file", "maxSelect": 1, "mimeTypes": ["image/png"] },
+            { "name": "many", "type": "file", "maxSelect": 3 },
+        ] }),
+    )
+    .await;
+    post(
+        "/api/collections",
+        json!({ "name": "needed", "fields": [
+            { "name": "one", "type": "file", "maxSelect": 1, "required": true },
+        ] }),
+    )
+    .await;
+    let empty: [(&str, &str, &[u8]); 2] = [("one", "", b""), ("many", "", b"")];
+
+    let (status, record) = env
+        .upload("POST", "/api/collections/forms/records", &[], &empty)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    assert_eq!(record["one"], "", "{record}");
+    assert_eq!(record["many"], json!([]), "{record}");
+    assert!(env.stored_files().is_empty());
+
+    let (status, res) = env
+        .upload("POST", "/api/collections/needed/records", &[], &empty[..1])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(res["data"]["one"]["code"], "validation_required", "{res}");
+
+    // an empty value: the files are removed, as in PocketBase, and nothing is stored in
+    // their place
+    let image = png(2, 2);
+    let uri = format!(
+        "/api/collections/forms/records/{}",
+        record["id"].as_str().unwrap()
+    );
+    let (status, res) = env
+        .upload(
+            "PATCH",
+            &uri,
+            &[],
+            &[("one", "a.png", &image), ("many", "", b"")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(res["one"].as_str().unwrap().starts_with('a'), "{res}");
+    let (status, res) = env.upload("PATCH", &uri, &[], &empty).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["one"], "", "{res}");
+
+    // in a batch too
+    let (status, res) = request(
+        &env.app,
+        "PATCH",
+        "/api/settings",
+        &headers,
+        Some(json!({ "batch": { "enabled": true, "maxRequests": 6 } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let payload = json!({ "requests": [
+        { "method": "POST", "url": "/api/collections/forms/records" },
+    ] })
+    .to_string();
+    let (status, res) = env
+        .upload(
+            "POST",
+            "/api/batch",
+            &[("@jsonPayload", &payload)],
+            &[("requests.0.one", "", b"")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res[0]["body"]["one"], "", "{res}");
+    env.tdb.drop_db().await;
+}

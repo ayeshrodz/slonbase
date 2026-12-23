@@ -140,6 +140,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - Files no record refers to are no longer kept in storage: a single-file field that is sent
   several files stores only the last, and lowering a file field's `maxSelect` to 1 removes the
   files it drops (#483).
+- A file input left empty in an HTML form is an empty value, as in PocketBase. Before, it was
+  stored as an empty file, in place of the existing one on update, satisfied a required field and
+  was refused by a field with allowed types (#484).
 
 ## [2.8.1] - 2026-12-21
 

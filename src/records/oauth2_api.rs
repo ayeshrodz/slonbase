@@ -599,6 +599,7 @@ async fn create(
         RecordBody {
             data,
             uploads,
+            empty_files: Vec::new(),
             from_form: false,
             _budget: None,
         },

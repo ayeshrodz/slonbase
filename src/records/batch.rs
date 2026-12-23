@@ -188,6 +188,34 @@ fn parse(
     })
 }
 
+/// Gives the request that `key` (`requests.{index}.{field}`, or `requests[{index}].{field}`)
+/// names an empty `field`, unless its body already has one.
+fn set_empty(data: &mut Map<String, Value>, key: &str) {
+    let Some(rest) = key.strip_prefix("requests") else {
+        return;
+    };
+    let parts = rest
+        .strip_prefix('.')
+        .and_then(|rest| rest.split_once('.'))
+        .or_else(|| rest.strip_prefix('[')?.split_once("]."));
+    let Some((index, field)) = parts else {
+        return;
+    };
+    let request = index.parse::<usize>().ok().and_then(|index| {
+        let requests = data.get_mut("requests")?.as_array_mut()?;
+        requests.get_mut(index)?.as_object_mut()
+    });
+    if let Some(request) = request {
+        let body = request
+            .entry("body")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(body) = body {
+            body.entry(field)
+                .or_insert_with(|| Value::String(String::new()));
+        }
+    }
+}
+
 /// A header name as rules see it (case and `_`/`-` don't matter), in its dashed form.
 fn normal_header(name: &str) -> String {
     name.to_ascii_lowercase().replace('_', "-")
@@ -248,6 +276,10 @@ pub async fn batch(
         ));
     }
 
+    // (a request's empty file inputs are its own, as its files are)
+    for key in &input.empty_files {
+        set_empty(&mut input.data, key);
+    }
     let raw_requests = match input.data.get("requests") {
         Some(Value::Array(items)) if !items.is_empty() => items.clone(),
         _ => {
