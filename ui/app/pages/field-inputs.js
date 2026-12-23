@@ -92,6 +92,13 @@ function SelectInput({ field, value, onChange }) {
   </div>`;
 }
 
+// The size of a file's preview. The server makes the sizes a file field lists and 100x100, and
+// answers any other with the whole original file, which is slow to load for a photo.
+export function previewThumb(field) {
+  const wanted = "200x140";
+  return (field.thumbs || []).includes(wanted) ? wanted : "100x100";
+}
+
 // files: kept existing files, removals and new uploads
 export function FileInput({ field, record, state, onChange }) {
   const [over, setOver] = useState(false);
@@ -145,7 +152,7 @@ export function FileInput({ field, record, state, onChange }) {
         return html`<div class=${cx("file-tile", { gone })}>
           <a href=${fileUrl(record, name, { token })} target="_blank" rel="noopener" title=${name}>
             ${isImage(name)
-              ? html`<img class="preview" src=${fileUrl(record, name, { thumb: "200x140", token })} alt=${name} />`
+              ? html`<img class="preview" src=${fileUrl(record, name, { thumb: previewThumb(field), token })} alt=${name} />`
               : html`<div class="preview"><${Icon} name="file" size=${22} /></div>`}
           </a>
           <div class="name">${name}</div>

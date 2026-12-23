@@ -59,6 +59,11 @@ changes, listed in its **Upgrading** section.
   range are shown and saved as they are, so "Duplicate" copies them unrounded.
 - Dashboard: a password typed as the sign-in page appears no longer lands in the email field,
   which took the focus back.
+- **The record editor's image preview loads a thumbnail, not the whole file (#459).** The
+  dashboard asked for the preview of an image at a size the file field doesn't list, and the
+  server answers that with the original file, so opening a record with photos waited for each of
+  them to download in full. The preview now uses `100x100`, which every file field has, or
+  `200x140` when the field lists it.
 - Relations stay whole when writes and deletes meet: a record can no longer be saved with a
   relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
   record that was moved to another parent meanwhile, and deleting several records that the same

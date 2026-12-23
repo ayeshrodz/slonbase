@@ -562,6 +562,28 @@ for (const theme of ["light", "dark"]) {
       document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
       if (seen.join() !== "1") out.push(`useClickOutside: an outside click ran the handler of an earlier render (it saw ${seen.join() || "nothing"}, not 1)`);
       unmountProbe();
+
+      // the preview of a stored image asks for a size the server makes (a size the field doesn't
+      // list is answered with the whole original file): 100x100, or 200x140 when it is listed
+      const inputs = await import(new URL("pages/field-inputs.js", main).href);
+      const previewSrc = async (thumbs) => {
+        const unmountFile = mount(
+          html`<${inputs.FileInput}
+            field=${{ name: "photo", maxSelect: 1, thumbs, protected: false }}
+            record=${{ id: "r1", collectionId: "c1", photo: "a.jpg" }}
+            state=${{}}
+            onChange=${() => {}}
+          />`
+        );
+        await wait(20);
+        const src = document.querySelector(".file-tile img.preview")?.getAttribute("src") || "";
+        unmountFile();
+        return src;
+      };
+      const plain = await previewSrc([]);
+      if (!plain.includes("thumb=100x100")) out.push(`FileInput: a field with no listed thumbnail sizes previews with ${plain || "no image"}, not thumb=100x100`);
+      const listed = await previewSrc(["200x140"]);
+      if (!listed.includes("thumb=200x140")) out.push(`FileInput: a field that lists 200x140 previews with ${listed || "no image"}, not thumb=200x140`);
       return out;
     });
     failures.push(...problems);

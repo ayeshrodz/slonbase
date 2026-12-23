@@ -247,6 +247,9 @@ jobs:
   # from the default branch.
   repositories:
     needs: [publish, image]
+    # (explicit, as for `image`: a failed or cancelled optional `desktop` build must not leave the
+    # repositories and the site on the release before)
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
