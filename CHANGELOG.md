@@ -143,6 +143,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - A file input left empty in an HTML form is an empty value, as in PocketBase. Before, it was
   stored as an empty file, in place of the existing one on update, satisfied a required field and
   was refused by a field with allowed types (#484).
+- A NUL character in a text or JSON value, or a date outside the years 1 to 9999, is answered
+  400 (on the field, or on the filter) instead of 500. `import-pocketbase` leaves the NUL
+  characters out, or the date empty, says which record and field, and goes on; before, it
+  stopped there (#475).
 
 ## [2.8.1] - 2026-12-21
 

@@ -114,6 +114,24 @@ impl ApiError {
             error.details = Some(Box::new(details));
             return error;
         }
+        // text with a NUL character or a date out of range, which no check before the query
+        // caught (a value a rule reads from the request, say)
+        let unstorable = err.chain().any(|e| {
+            matches!(
+                e.downcast_ref::<tokio_postgres::Error>()
+                    .and_then(tokio_postgres::Error::code),
+                Some(code) if *code == SqlState::CHARACTER_NOT_IN_REPERTOIRE
+                    || *code == SqlState::UNTRANSLATABLE_CHARACTER
+                    || *code == SqlState::DATETIME_FIELD_OVERFLOW
+                    || *code == SqlState::INVALID_DATETIME_FORMAT
+            )
+        });
+        if unstorable {
+            let mut error =
+                Self::bad_request("The request holds a value the database can't store.");
+            error.details = Some(Box::new(details));
+            return error;
+        }
         // a deadlock or a serialization failure: PostgreSQL ended the transaction because of a
         // concurrent one, and the same request may well succeed when it is sent again
         // (the same for a column that isn't of its field's type any more, and a prepared
