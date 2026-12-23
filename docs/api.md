@@ -935,11 +935,16 @@ change's transaction, so rolled-back changes are never announced. A session can 
 a bulk load with `SET slonbase.realtime = off`.
 
 While a stream stays open, its client has not missed an event it subscribed to. When the database
-fails briefly or is busy, delivery waits and tries again, for up to 30 seconds in all. After that,
-or when events are known to be lost (events are kept for five minutes), the server ends the streams
-concerned. A subscription whose own access check runs past `database.statement_timeout` (a costly
-filter) has its stream ended too, without holding up the others. A client that reconnects should load its data again, as after any lost connection:
+can't be reached, delivery waits and tries again, for up to 30 seconds at each step. After that, or
+when events are known to be lost (events are kept for five minutes), the server ends the streams
+concerned. A client that reconnects should load its data again, as after any lost connection:
 events are not sent again.
+
+A subscription whose own access check runs past `database.statement_timeout`, or waits that long
+for a lock (a costly filter), has its stream ended too; no other subscriber's is. It does delay
+delivery: events are sent in order, so that event and the ones after it wait while the checks run,
+about one statement timeout for the subscribers checked together and one more for every eight
+costly subscriptions. A client that subscribes the same way again causes the delay again.
 
 ## Upsert
 
