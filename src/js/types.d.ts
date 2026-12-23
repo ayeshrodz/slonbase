@@ -240,6 +240,7 @@ declare namespace slonbase {
     findFirstRecordByData(collection: string | Collection, field: string, value: any): RecordModel;
     findAuthRecordByEmail(collection: string | Collection, email: string): RecordModel;
     countRecords(collection: string | Collection, filter?: string, params?: { [name: string]: any }): number;
+    countRecords(collection: string | Collection, ...expressions: Expression[]): number;
     save(model: RecordModel | Collection | Settings): void;
     /** A select of the collection's rows, read back as records by `all()` and `one()`. */
     recordQuery(collection: string | Collection): SelectQuery;

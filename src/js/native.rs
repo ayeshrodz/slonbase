@@ -1165,7 +1165,7 @@ async fn run_query(
     let result = if let Some(c) = records {
         use crate::records::store::{ALIAS, record_json, row_values, select_list, visible_fields};
         let fields = visible_fields(c, true);
-        let wrapped = format!("SELECT {} FROM ({sql}) {ALIAS}", select_list(&fields));
+        let wrapped = format!("SELECT {} FROM ({sql}\n) {ALIAS}", select_list(&fields));
         let rows = client
             .query(wrapped.as_str(), &[])
             .await
@@ -1185,7 +1185,7 @@ async fn run_query(
     } else {
         // data-modifying statements work in WITH, so this also covers INSERT ... RETURNING
         let wrapped =
-            format!("WITH _q AS ({sql}) SELECT coalesce(json_agg(_q), '[]'::json)::text FROM _q");
+            format!("WITH _q AS ({sql}\n) SELECT coalesce(json_agg(_q), '[]'::json)::text FROM _q");
         let row = client
             .query_one(wrapped.as_str(), &[])
             .await

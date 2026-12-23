@@ -118,6 +118,13 @@ everything that's available. The differences to watch for:
 - **Outbound calls can be guarded.** With `hooks.guard_http = true`, `$http.send` refuses
   this server and private networks except the hosts in `hooks.allow_hosts`. It is off by
   default, as in PocketBase.
+- **Mail from hooks has recipients, a subject and a body.** `cc`, `bcc`, `headers`,
+  attachments and a `from` other than the configured sender are an error, as is adding a
+  recipient in `onMailerSend`.
+- **`$http.send` waits 300 seconds at most**, and runs no longer than the handler's own time
+  limit.
+- **`e.requestInfo` in `onRecordEnrich` can also be called** (`e.requestInfo()`), as earlier
+  releases of slonbase had it.
 - **The engine is QuickJS** rather than Goja. It's standard JavaScript (ES2023), with no Go types.
 - Go extensions (`main.go`) can't be carried over. slonbase's equivalent is its
   [Rust library](rust.md).

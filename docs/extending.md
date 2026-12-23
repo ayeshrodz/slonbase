@@ -94,7 +94,7 @@ those collections.
   `findFirstRecordByData`, `findAuthRecordByEmail`, `countRecords`, `findCollectionByNameOrId`,
   `findAllCollections`, `save` and `delete` (of records, collections and, for `save`, the
   settings), `importCollections`, `db()` and `recordQuery(collection)` (see [SQL](#sql)),
-  `settings()`, `newMailClient().send(...)`, `createBackup(name)` and `restoreBackup(name)` (an optional context argument first is
+  `settings()`, `newMailClient().send(...)` (see [mail](#mail-from-hooks)), `createBackup(name)` and `restoreBackup(name)` (an optional context argument first is
   accepted and ignored), `logger()` (the console) and `isBootstrapped()`.
 - `Collection`, `Field` (and `TextField`, `NumberField`, ...), `unmarshal`: collection
   definitions, as in [migrations](migrations.md#whats-available).
@@ -120,7 +120,8 @@ those collections.
   `e.findUploadedFiles(key)` returns a multipart request's files. Files are limited to 32 MiB.
   With `hooks.files_dir` set, `fileFromPath` reads only inside it (or the hooks directory);
   without it any path can be read, as in PocketBase.
-- `$http.send({url, method, headers, body, timeout})`.
+- `$http.send({url, method, headers, body, timeout})`: the timeout is in seconds (120 by
+  default, and at most 300).
 - `$security`: `randomString`, `randomStringWithAlphabet`, `randomStringByRegex`,
   `pseudorandomString`, `sha256`, `sha512`, `hs256`, `md5`, `equal`, ...
 - `$os.readFile(path)`, `$os.dirFS(path)`, `e.fileFS(fs, name)` and `$filepath`
@@ -138,6 +139,13 @@ those collections.
 - Errors: `BadRequestError`, `NotFoundError`, `ForbiddenError`, `UnauthorizedError` and
   `ApiError(status, message, data)` become API errors with that status. Other errors answer 400
   and are logged.
+
+### Mail from hooks
+
+A mail sent with `$app.newMailClient().send(...)` or changed in `onMailerSend` has recipients, a
+subject and a body. `cc`, `bcc`, `headers`, attachments and a `from` other than the sender of the
+settings can't be sent and are an error, and so is a second recipient added in `onMailerSend`.
+The send of `newMailClient` sends one mail to each recipient.
 
 ### SQL
 
