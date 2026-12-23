@@ -39,16 +39,18 @@ function merge(base, mine, theirs, path, conflicts) {
   return mine;
 }
 
-// Fields are matched by id (one added both here and there, by name and type): those added since stay, those removed since stay removed unless they
-// were edited here. The order is the stored one, unless the fields were reordered here.
+// Fields are matched by id (one added both here and there, by name and type): those added since
+// stay, those removed since stay removed unless they were edited here. The order is the stored
+// one, unless the fields were reordered here.
 function mergeFields(base, mine, theirs, conflicts) {
   const was = new Map(base.map((f) => [f.id, f]));
   const now = new Map(theirs.map((f) => [f.id, f]));
   // a field added here that was added there too takes the stored id: sent as two, it is refused
   const added = theirs.filter((f) => !was.has(f.id));
+  // (each stored one once: a second field of that name stays new, and the server refuses it)
   mine = mine.map((field) => {
-    const twin = !field.id && added.find((f) => f.type === field.type && f.name.toLowerCase() === field.name.toLowerCase());
-    return twin ? { ...field, id: twin.id } : field;
+    const i = field.id ? -1 : added.findIndex((f) => f.type === field.type && f.name.toLowerCase() === field.name.toLowerCase());
+    return i < 0 ? field : { ...field, id: added.splice(i, 1)[0].id };
   });
   // what each field of `mine` and `theirs` becomes, by id (a field new here by itself)
   const results = new Map();

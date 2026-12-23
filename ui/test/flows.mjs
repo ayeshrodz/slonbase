@@ -315,6 +315,25 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await page.locator("[inert]").waitFor({ state: "detached" });
   });
 
+  await open("saving from a stale page: two new fields of a name added elsewhere", async (page) => {
+    await signIn(page);
+    await visit(page, "/data/papers/schema");
+    for (let i = 0; i < 2; i++) {
+      await page.getByRole("button", { name: "Add field" }).click();
+      await page.locator(".type-tile", { hasText: "Plain text" }).click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await page.locator(".field-name-input").last().fill("twice");
+    }
+    const { fields } = await collection("papers");
+    await call("PATCH", "/api/collections/papers", { fields: [...fields, { name: "twice", type: "text", max: 7 }] });
+    await page.getByRole("button", { name: "Save changes" }).click();
+    const saved = page.waitForResponse((r) => r.request().method() === "PATCH");
+    await page.getByRole("dialog").getByRole("button", { name: "Save my changes" }).click();
+    expect((await saved).status() === 400, "stale editor: two new fields of one name were saved as one");
+    const stored = (await collection("papers")).fields.filter((f) => f.name === "twice");
+    expect(stored.length === 1 && stored[0].max === 7, `stale editor: the field added elsewhere is now ${JSON.stringify(stored)}`);
+  });
+
   await open("import with Replace after a collection was added", async (page) => {
     await signIn(page);
     await visit(page, "/settings/transfer");
