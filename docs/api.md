@@ -935,7 +935,8 @@ Files are uploaded with `multipart/form-data` on create and update:
 - Other fields are sent as form values, or as JSON in `@jsonPayload`.
 - Types are detected from the content (never the name) and checked against `mimeTypes`.
 - Thumbnails (`?thumb=100x100`, `0x300`, `200x100t`/`b`/`f`) are generated on first request and kept;
-  see [thumbnails](#thumbnails) for what a client app should know.
+  see [thumbnails](#thumbnails) for what a client app should know. An `f` (fit) size never
+  enlarges a picture.
 - Downloads support byte ranges (`Range`), so audio and video can be streamed.
 - Protected files need a file token (`POST /api/files/token`, `?token=`).
 - Deleting a record deletes its files, and removing a file field from a collection deletes that

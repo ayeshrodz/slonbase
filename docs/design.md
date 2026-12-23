@@ -589,7 +589,7 @@ the generated SQL is always accepted.
 ### Phase 3: files
 
 **File fields** (`maxSelect`, `maxSize`, `mimeTypes`, `thumbs`, `protected`) store file names
-(`{snake_case_name}_{random}.{ext}`). The files live at `{collectionId}/{recordId}/{name}` in
+(`{snake_case_name}_{random}.{ext}`, capitals in a row staying one word). The files live at `{collectionId}/{recordId}/{name}` in
 storage, and thumbnails at `{collectionId}/{recordId}/thumbs_{name}/{size}_{name}`. Keys are
 validated part by part, so path traversal is impossible. Storage is the local filesystem (atomic
 writes with a temp file and rename) or an S3 bucket (see below).
