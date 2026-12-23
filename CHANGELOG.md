@@ -341,6 +341,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   leaving a page, signing out or closing the tab now asks. When the session ends the page says
   so, and unsaved edits are kept until you sign in again. A removed field's warning and its
   Restore button stay across a change of tab.
+- **Dashboard: signing out stays signed out (#517).** A session renewal still under way signed
+  the dashboard back in. Other tabs now follow a sign-out.
 
 ## [2.8.1] - 2026-12-21
 
