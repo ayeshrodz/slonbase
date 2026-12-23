@@ -696,14 +696,14 @@ async fn a_silent_listener_is_replaced() {
     tdb.drop_db().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
+/// The pool works and the address to listen on doesn't: a job due every minute runs all the
+/// same, and Health says that the instance can't listen.
+async fn runs_its_jobs_and_says_it_cannot_listen(listen_url: String) {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    // (the pool works; the address to listen on answers nobody)
     let (app, token, _dir) = ready_app_configured(&tdb, slonbase::Extensions::default(), |o| {
-        o.database_listen_url = Some("postgres://nobody@127.0.0.1:1/nowhere".into())
+        o.database_listen_url = Some(listen_url)
     })
     .await;
     let events = json!({ "name": "events", "fields": [{ "name": "title", "type": "text" }] });
@@ -738,4 +738,25 @@ async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
         .find(|c| c["id"] == "sync")
         .expect("a sync check");
     assert_eq!(sync["status"], "error", "{sync}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_jobs_run_and_health_tells_when_nothing_can_listen() {
+    let refused = "postgres://nobody@127.0.0.1:1/nowhere".to_string();
+    runs_its_jobs_and_says_it_cannot_listen(refused).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listening_connection_that_is_never_answered_does_not_stop_the_schedule() {
+    // (accepts the connection and says nothing)
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            held.push(silent.accept().await.unwrap().0);
+        }
+    });
+    let url = format!("postgres://nobody@127.0.0.1:{port}/nowhere");
+    runs_its_jobs_and_says_it_cannot_listen(url).await;
 }

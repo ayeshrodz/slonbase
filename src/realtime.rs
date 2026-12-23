@@ -3024,7 +3024,11 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
             let (url, cfg) = (url.clone(), cfg.clone());
             Box::pin(async move {
                 tokio::time::sleep(wait).await;
-                cluster::subscribe(&url, &cfg).await
+                // (the driver's own limit covers opening the socket only: a server or pooler
+                // that then says nothing would keep the attempt, and the clocks, waiting)
+                tokio::time::timeout(LISTEN_TIMEOUT, cluster::subscribe(&url, &cfg))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer to the attempt to listen")))
             })
         };
         let mut connecting = Some(connect(Duration::ZERO));
@@ -3123,6 +3127,9 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
         }
     });
 }
+
+/// How long one attempt to listen may take.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Runs [`check_sync`] in a task of its own: the answer comes back through the listener.
 fn spawn_check(core: std::sync::Weak<Core>) {
