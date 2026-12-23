@@ -215,6 +215,45 @@ async fn stopping_waits_for_the_hooks_of_a_request_already_answered() {
     tdb.drop_db().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_waits_for_a_one_time_password_being_made() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let users = json!({
+        "name": "users", "type": "auth", "fields": [],
+        "otp": { "enabled": true, "length": 6, "duration": 300 },
+    });
+    let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(users)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let user = json!({
+        "email": "one@example.com", "password": "password123", "passwordConfirm": "password123",
+    });
+    let uri = "/api/collections/users/records";
+    let (status, res) = request(&app, "POST", uri, &headers, Some(user)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let uri = "/api/collections/users/request-otp";
+    let body = json!({ "email": "one@example.com" });
+    let (status, res) = request(&app, "POST", uri, &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(30)).await);
+    let client = tdb.pool().get().await.unwrap();
+    let saved: i64 = client
+        .query_one("SELECT count(*) FROM _slonbase.otps", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(saved, 1, "the code was waited for");
+
+    drop((app, core, client));
+    tdb.drop_db().await;
+}
+
 /// Cron jobs of the code that stay running until told, and count their runs.
 fn held_jobs(ids: &[&str], release: &Arc<Notify>) -> (slonbase::Extensions, Vec<Arc<AtomicUsize>>) {
     let mut extensions = slonbase::Extensions::default();

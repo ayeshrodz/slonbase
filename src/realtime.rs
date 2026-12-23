@@ -3110,7 +3110,12 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
                             if messages.is_some() {
                                 spawn_check(weak.clone());
                             }
-                            scheduler::run_due(&core).await;
+                            // without the listener, a job switched off or paused elsewhere is
+                            // only seen by reading: what is due is decided from the stored
+                            // settings, and nothing runs while they can't be read
+                            if messages.is_some() || reload_settings(&core).await {
+                                scheduler::run_due(&core).await;
+                            }
                         }
                         scheduler::Tick::CleanUp => cleaner.run(&core),
                     }
