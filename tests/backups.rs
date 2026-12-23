@@ -1954,3 +1954,35 @@ async fn a_file_deleted_during_a_backup_is_left_out() {
     assert!(!names.iter().any(|n| n == "storage/gone.txt"), "{names:?}");
     tdb.drop_db().await;
 }
+
+/// Old automatic backups that can't be listed (and so not removed) don't make the new one,
+/// which is stored, count as failed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_automatic_backup_succeeds_when_old_ones_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir) = ready_app(&tdb).await;
+    let backups = dir.path().join("slonbase_data/backups");
+    let core = app.core().unwrap();
+    // (made once, so that the directory exists wherever it is)
+    let first = slonbase::backups::run_auto_backup(&core).await.unwrap();
+    let backups = if backups.join(&first).is_file() {
+        backups
+    } else {
+        dir.path().join("backups")
+    };
+    assert!(backups.join(&first).is_file(), "{}", backups.display());
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // writable, but not listable
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(&backups, mode(0o300)).unwrap();
+    let made = slonbase::backups::run_auto_backup(&core).await;
+    std::fs::set_permissions(&backups, mode(0o755)).unwrap();
+    let name = made.expect("the backup is made");
+    assert!(backups.join(name).is_file());
+    tdb.drop_db().await;
+}

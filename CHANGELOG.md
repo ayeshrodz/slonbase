@@ -293,6 +293,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   workflow by hand for an existing tag did nothing and reported success. It now takes an
   `image_tag` input that builds only the images from the release's published archives, after
   checking their checksums, and a run with nothing to do says so (see `MAINTAINING.md`).
+- **An automatic backup is no longer reported as failed, and made again, when only removing old
+  ones fails (#493).** The failure to remove them is logged.
 
 ## [2.8.1] - 2026-12-21
 
