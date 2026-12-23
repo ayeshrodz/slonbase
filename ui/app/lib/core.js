@@ -73,8 +73,11 @@ function currentRoute() {
 }
 
 export const route = createStore(currentRoute());
-// the address of the page that is shown
+// the address of the page that is shown, and its place in the history (kept in the entry's
+// state, which tells going back or forward from going to a new address)
 let shown = location.hash;
+let position = history.state?.at ?? 0;
+history.replaceState({ at: position }, "");
 
 // `block(path)`: null to go there, or a promise of whether to (see guard.js)
 let block = () => null;
@@ -84,27 +87,29 @@ export function setBlocker(fn) {
 
 function show() {
   shown = location.hash;
+  position = history.state.at;
   route.set(currentRoute());
 }
 
 window.addEventListener("hashchange", () => {
+  // (an entry without a place is a new one: a link, or the hash was set)
+  if (history.state?.at === undefined) history.replaceState({ at: position + 1 }, "");
+  const at = history.state.at;
+  // back on what is shown, after asking: nothing changes
+  if (at === position && location.hash === shown) return;
   const ask = block(currentRoute().path);
   if (!ask) return show();
-  // back to what is shown while it asks
-  const target = location.hash;
-  history.replaceState(null, "", shown || "#/");
-  ask.then((ok) => {
-    if (!ok) return;
-    history.pushState(null, "", target);
-    show();
-  });
+  // Back to what is shown while it asks, by moving through the history, so that no entry is
+  // written over; then on to where it was going.
+  history.go(position - at);
+  ask.then((ok) => ok && history.go(at - position));
 });
 
 export function navigate(path, replace = false) {
   const go = () => {
     const target = "#" + path;
-    if (replace) history.replaceState(null, "", target);
-    else history.pushState(null, "", target);
+    if (replace) history.replaceState({ at: position }, "", target);
+    else history.pushState({ at: position + 1 }, "", target);
     show();
   };
   const ask = block(path.split("?")[0] || "/");
