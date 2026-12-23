@@ -218,6 +218,9 @@ pub struct Staged {
     /// The record id was made for this write, and nothing knows it before the write commits: no
     /// removal of the record's files (see `remove_deleted`) can have taken the file meanwhile.
     pub fresh_id: bool,
+    /// Why the file couldn't be stored then: the write fails with it rather than transfer the
+    /// file again while it holds its connection.
+    pub failed: Option<Box<ApiError>>,
 }
 
 /// A record request body: JSON, or multipart form data with uploads.
@@ -725,7 +728,9 @@ pub fn apply(
                 }
                 // (a file stored for this record before the write keeps its name; one stored for
                 // another, when a hook changed the id, is stored again under this one)
-                let staged = upload.staged.filter(|s| s.record_id == record_id);
+                let staged = upload
+                    .staged
+                    .filter(|s| s.record_id == record_id || s.failed.is_some());
                 let stored = match &staged {
                     Some(staged) => staged.name.clone(),
                     None => normalize_name(&upload.original_name, &upload.data),
@@ -840,6 +845,11 @@ pub async fn write(
             // `Ledger::claim_staged`). The record's file lock is held now: a removal of the
             // record's files that ran before it was taken may have taken this one (the record was
             // deleted, and made again with the same id), and it is stored again
+            if let Some(err) = &staged.failed {
+                let err = (**err).clone();
+                discard_from(storage, written, start).await;
+                return Err(err);
+            }
             if staged.fresh_id {
                 continue;
             }
@@ -2626,6 +2636,7 @@ mod tests {
         let mut files = new_files(folder, count);
         for (i, file) in files.iter_mut().enumerate() {
             file.staged = Some(Staged {
+                failed: None,
                 record_id: folder.into(),
                 name: format!("f{i}.bin"),
                 fresh_id,

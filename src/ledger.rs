@@ -211,7 +211,8 @@ impl Ledger {
         plan: &mut files::FilePlan,
         storage: &Arc<crate::storage::Storage>,
     ) {
-        for file in plan.new.iter_mut().filter(|f| f.staged.is_some()) {
+        let stored = |f: &&mut files::NewFile| f.staged.as_ref().is_some_and(|s| s.failed.is_none());
+        for file in plan.new.iter_mut().filter(stored) {
             // (the same place, also when the settings made a new storage for it: new
             // credentials, say)
             let found = self.staged.iter().position(|s| {

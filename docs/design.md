@@ -669,8 +669,12 @@ client, so it works in the `scratch` image.
   ListObjectsV2 with pagination and DeleteObjects in batches of 1,000 for record and collection
   deletes.
 - Virtual-hosted (`{bucket}.{host}`) or path-style (`{endpoint}/{bucket}`) URLs.
-- One retry after a connection error, timeout or 5xx (every request is idempotent).
-- Connect and read timeouts, and a 5-minute total limit except for downloads, which stream.
+- One retry after a failure before the answer (no connection, one dropped, a timeout) or a 5xx
+  (every request can be repeated). When the completion of a multipart upload fails, the object
+  and its size are checked first: S3 may have carried it out and lost the answer.
+- A connect timeout, and a 5-minute total limit except for downloads, which stream and end when
+  no bytes come for 60 seconds, and for the single upload of a file from disk, which may take as
+  long as S3 goes on taking it (60 seconds without progress, then 5 minutes for the answer).
 - Signing is tested against AWS's published examples; the client and the file flows are tested
   against MinIO (in CI) and s3s-fs.
 

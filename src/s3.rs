@@ -20,6 +20,9 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Total time allowed for requests other than downloads (uploads can be large).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a download may wait for its next bytes, and an upload of a file for the server to
+/// take its next ones (or, once they are all sent, to answer).
+const STALL_LIMIT: Duration = Duration::from_secs(60);
 /// Files larger than this are uploaded in parts (`put_file`).
 const MULTIPART_THRESHOLD: u64 = 64 << 20;
 /// The size of each part (S3 wants at least 5 MiB, except for the last one).
@@ -69,6 +72,8 @@ pub struct Client {
     /// See [`MULTIPART_THRESHOLD`] and [`PART_SIZE`] (smaller in tests).
     multipart_threshold: u64,
     part_size: u64,
+    /// See [`STALL_LIMIT`] (shorter in tests).
+    stall_limit: Duration,
 }
 
 /// Hosts (lowercase) that may be private, from `storage.s3_allow_hosts`.
@@ -139,16 +144,81 @@ impl reqwest::dns::Resolve for GuardedResolver {
 /// that were never approved. Metadata-service addresses aren't connected to, and private ones
 /// only for the hosts `storage.s3_allow_hosts` lists (MinIO and the like).
 fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(|| client_builder().build().expect(CLIENT_CONFIG));
+    &CLIENT
+}
+
+/// [`http_client`] for requests without a body, downloads above all: it gives up when the answer
+/// stalls for [`STALL_LIMIT`]. A client of its own, since reqwest counts that limit from the
+/// start of the request, sending a body included, so it would end any long upload.
+fn download_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        crate::http::builder()
-            // (a proxy would resolve the host itself, past the resolver that checks it)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(std::sync::Arc::new(GuardedResolver))
+        client_builder()
+            .read_timeout(STALL_LIMIT)
             .build()
-            .expect("valid HTTP client configuration")
+            .expect(CLIENT_CONFIG)
     });
     &CLIENT
+}
+
+const CLIENT_CONFIG: &str = "valid HTTP client configuration";
+
+fn client_builder() -> reqwest::ClientBuilder {
+    crate::http::builder()
+        // (a proxy would resolve the host itself, past the resolver that checks it)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(GuardedResolver))
+}
+
+/// Sends a request whose body is `file` (of `size` bytes). It may take as long as it needs
+/// while the server goes on taking the file: it ends when nothing is taken for `stall`, or,
+/// once all of it is handed over (some may still be on its way), when no answer comes within
+/// five times that.
+async fn send_file(
+    request: reqwest::RequestBuilder,
+    file: tokio::fs::File,
+    size: u64,
+    stall: Duration,
+) -> Result<reqwest::Response, SendError> {
+    use std::sync::{Arc, Mutex};
+    use tokio::time::Instant;
+    // when the server last took a chunk, and how much it has taken
+    let taken = Arc::new(Mutex::new((Instant::now(), 0u64)));
+    let chunks = crate::storage::file_chunks(file).inspect({
+        let taken = taken.clone();
+        move |chunk| {
+            let mut taken = taken.lock().expect("upload progress lock");
+            taken.0 = Instant::now();
+            taken.1 += chunk.as_ref().map_or(0, |c| c.len() as u64);
+        }
+    });
+    let send = request
+        .header("content-length", size.to_string())
+        .body(reqwest::Body::wrap_stream(chunks))
+        .send();
+    tokio::pin!(send);
+    loop {
+        let (at, bytes) = *taken.lock().expect("upload progress lock");
+        let deadline = at + if bytes < size { stall } else { stall * 5 };
+        if Instant::now() >= deadline {
+            return Err(SendError::Stalled);
+        }
+        tokio::select! {
+            answer = &mut send => return answer.map_err(SendError::Http),
+            _ = tokio::time::sleep_until(deadline) => {}
+        }
+    }
+}
+
+/// Why a request got no response.
+#[derive(Debug, thiserror::Error)]
+enum SendError {
+    #[error(transparent)]
+    Http(reqwest::Error),
+    #[error("the upload stalled")]
+    Stalled,
 }
 
 impl Client {
@@ -189,6 +259,7 @@ impl Client {
             page_size: 1000,
             multipart_threshold: MULTIPART_THRESHOLD,
             part_size: PART_SIZE,
+            stall_limit: STALL_LIMIT,
         })
     }
 
@@ -287,7 +358,11 @@ impl Client {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let mut request = http_client()
+            let client = match &body {
+                Payload::Empty => download_client(),
+                _ => http_client(),
+            };
+            let mut request = client
                 .request(method.clone(), &url)
                 .header("authorization", &authorization);
             for (name, value) in &headers {
@@ -298,22 +373,28 @@ impl Client {
             if let Some(timeout) = timeout {
                 request = request.timeout(timeout);
             }
-            match &body {
-                Payload::Empty => {}
-                Payload::Bytes(data) => request = request.body(data.clone()),
+            let sent = match &body {
+                Payload::Empty => request.send().await.map_err(SendError::Http),
+                Payload::Bytes(data) => request
+                    .body(data.clone())
+                    .send()
+                    .await
+                    .map_err(SendError::Http),
                 Payload::File(path, size) => {
                     let file = tokio::fs::File::open(path).await?;
-                    request = request.header("content-length", size.to_string()).body(
-                        reqwest::Body::wrap_stream(crate::storage::file_chunks(file)),
-                    );
+                    send_file(request, file, *size, self.stall_limit).await
                 }
-            }
-            match request.send().await {
-                // every request here is idempotent, so a failed attempt can be repeated
+            };
+            match sent {
+                // every request here can be repeated: a failed attempt is made again, whether
+                // the connection failed or was dropped before the answer
                 Ok(response) if response.status().is_server_error() && attempt < 2 => {}
                 Ok(response) => return Ok(response),
-                Err(err) if attempt < 2 && (err.is_connect() || err.is_timeout()) => {}
-                Err(err) => return Err(anyhow!(err).context("S3 request failed")),
+                Err(SendError::Http(err)) if attempt >= 2 || err.is_builder() => {
+                    return Err(anyhow!(err).context("S3 request failed"));
+                }
+                Err(err) if attempt >= 2 => return Err(anyhow!(err).context("S3 request failed")),
+                Err(_) => {}
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -618,7 +699,12 @@ impl Client {
             .next()
             .filter(|id| !id.is_empty())
             .context("S3 returned no multipart upload id")?;
-        let result = self.upload_parts(key, path, size, &upload_id).await;
+        let mut result = self.upload_parts(key, path, size, &upload_id).await;
+        // the answer to the completion may have been lost after S3 carried it out (sent again,
+        // it is then answered `NoSuchUpload`): the object says whether it was
+        if result.is_err() && matches!(self.size(key).await, Ok(Some(stored)) if stored == size) {
+            result = Ok(());
+        }
         if result.is_err() {
             let aborted = self
                 .send(
@@ -1227,6 +1313,21 @@ mod tests {
         objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         aborted: Arc<Mutex<Vec<String>>>,
         fail_part: Option<u32>,
+        /// The connection is closed, without an answer, for this many of the next requests
+        /// that upload a part.
+        drop_parts: Arc<std::sync::atomic::AtomicUsize>,
+        /// The completion is carried out, and its answer never sent.
+        lose_completion: bool,
+    }
+
+    /// Whether one more request is to be dropped.
+    fn take(count: &std::sync::atomic::AtomicUsize) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let left = count.load(SeqCst);
+        left > 0
+            && count
+                .compare_exchange(left, left - 1, SeqCst, SeqCst)
+                .is_ok()
     }
 
     async fn mock_s3(
@@ -1252,10 +1353,16 @@ mod tests {
                     return (axum::http::StatusCode::BAD_REQUEST, "<Error><Code>Nope</Code></Error>")
                         .into_response();
                 }
+                // (a handler that panics closes its connection)
+                assert!(!take(&mock.drop_parts), "the connection is dropped");
                 mock.parts.lock().unwrap().insert(n, body.to_vec());
                 ([("etag", format!("\"etag-{n}\""))], "").into_response()
             }
             ("POST", Some(id), None) if id == "up-1" => {
+                if mock.lose_completion && mock.objects.lock().unwrap().contains_key(&key) {
+                    let gone = "<Error><Code>NoSuchUpload</Code></Error>";
+                    return (axum::http::StatusCode::NOT_FOUND, gone).into_response();
+                }
                 let xml = String::from_utf8(body.to_vec()).unwrap();
                 let parts = mock.parts.lock().unwrap();
                 let numbers = xml_values(&xml, "PartNumber");
@@ -1268,12 +1375,18 @@ mod tests {
                     object.extend_from_slice(&parts[&n]);
                 }
                 mock.objects.lock().unwrap().insert(key, object);
+                drop(parts);
+                assert!(!mock.lose_completion, "the answer is lost");
                 "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>".into_response()
             }
             ("DELETE", Some(id), None) => {
                 mock.aborted.lock().unwrap().push(id.clone());
                 axum::http::StatusCode::NO_CONTENT.into_response()
             }
+            ("HEAD", None, None) => match mock.objects.lock().unwrap().get(&key) {
+                Some(object) => object.clone().into_response(),
+                None => axum::http::StatusCode::NOT_FOUND.into_response(),
+            },
             _ => axum::http::StatusCode::NOT_IMPLEMENTED.into_response(),
         }
     }
@@ -1463,6 +1576,96 @@ mod tests {
             "the mock has no plain PUT"
         );
         assert!(mock.parts.lock().unwrap().is_empty());
+    }
+
+    fn client_of(endpoint: String) -> Client {
+        Client::new(Config {
+            endpoint,
+            force_path_style: true,
+            ..example_config()
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, vec![7u8; 1100]).unwrap();
+
+        let mock = MockS3::default();
+        mock.drop_parts.store(1, std::sync::atomic::Ordering::SeqCst);
+        let client = start_mock(mock.clone()).await;
+        client.put_file("dir/f.bin", &path).await.unwrap();
+        assert_eq!(mock.objects.lock().unwrap().len(), 1);
+
+        // and no more often than before
+        mock.drop_parts.store(2, std::sync::atomic::Ordering::SeqCst);
+        assert!(client.put_file("dir/g.bin", &path).await.is_err());
+        assert_eq!(*mock.aborted.lock().unwrap(), vec!["up-1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_completion_whose_answer_was_lost_is_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, vec![7u8; 1100]).unwrap();
+        let mock = MockS3 {
+            lose_completion: true,
+            ..Default::default()
+        };
+        let client = start_mock(mock.clone()).await;
+        client.put_file("dir/f.bin", &path).await.unwrap();
+        assert!(mock.aborted.lock().unwrap().is_empty());
+    }
+
+    /// A server that takes a request's head and body and answers after `after` of the clock
+    /// the test controls (`None`: it never reads and never answers).
+    async fn slow_server(after: Option<Duration>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Some(after) = after else {
+                let mut held = Vec::new();
+                loop {
+                    held.push(listener.accept().await.unwrap().0);
+                }
+            };
+            let router = axum::Router::new().fallback(move |_: Bytes| async move {
+                tokio::time::pause();
+                tokio::time::sleep(after).await;
+                tokio::time::resume();
+                ""
+            });
+            axum::serve(listener, router).await.unwrap()
+        });
+        format!("http://{addr}")
+    }
+
+    /// An upload may take longer than a download may stall: the single upload of a file and
+    /// that of bytes both wait for a slow server.
+    #[tokio::test]
+    async fn a_slow_upload_is_not_cut_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, b"backup").unwrap();
+        let client = client_of(slow_server(Some(Duration::from_secs(90))).await);
+        client.put_file("f.bin", &path).await.unwrap();
+        client.put("f.bin", Bytes::from_static(b"file")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_upload_of_a_file_that_stalls_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, b"backup").unwrap();
+        let mut client = client_of(slow_server(None).await);
+        client.stall_limit = Duration::from_millis(300);
+        let err = tokio::time::timeout(Duration::from_secs(20), client.put_file("f.bin", &path))
+            .await
+            .expect("the upload ends")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("stalled"), "{err:#}");
     }
 
     #[test]
