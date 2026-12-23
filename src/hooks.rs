@@ -729,7 +729,10 @@ impl Hooks {
             return;
         }
         let core = core.clone();
+        // (a stop waits for the hooks of changes already answered)
+        let running = core.detached.enter();
         tokio::spawn(async move {
+            let _running = running;
             let hooks = core.hooks.clone();
             let mut changes = changes.into_iter();
             let mut taken = 0;
@@ -826,7 +829,9 @@ impl Hooks {
             return;
         }
         let core = core.clone();
+        let running = core.detached.enter();
         tokio::spawn(async move {
+            let _running = running;
             for (change, error) in failures {
                 let c = change.collection.clone();
                 let mut record = Map::new();

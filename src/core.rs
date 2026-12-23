@@ -783,7 +783,9 @@ impl Core {
                 values
             }),
         };
+        let running = self.detached.enter();
         tokio::spawn(async move {
+            let _running = running;
             let to = event.message.to.clone();
             let result = hooks
                 .on_mailer_send

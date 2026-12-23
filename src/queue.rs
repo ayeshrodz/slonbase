@@ -317,7 +317,8 @@ pub async fn drain(core: &Core, grace: Duration) -> bool {
         let jobs = queue.running();
         // (a backup or a restore runs for the request that made it, not as a job)
         let backup = core.backup_lock.try_lock().is_err();
-        // (their clients may be gone)
+        // (writes whose clients may be gone, and the after-success and after-error hooks and
+        // emails of those already answered)
         let writes = core.detached.count();
         if jobs.is_empty() && !backup && writes == 0 && queue.claiming.load(Ordering::SeqCst) == 0 {
             return true;

@@ -174,3 +174,43 @@ async fn stopping_counts_a_heavy_write_waiting_for_its_turn() {
     assert!(slonbase::queue::drain(&core, Duration::from_secs(5)).await);
     tdb.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_waits_for_the_hooks_of_a_request_already_answered() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let finished = Arc::new(AtomicBool::new(false));
+    let mut extensions = slonbase::Extensions::default();
+    {
+        let finished = finished.clone();
+        extensions
+            .hooks
+            .on_record_after_create_success
+            .add(&["posts"], move |e, next| {
+                let finished = finished.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    finished.store(true, Ordering::SeqCst);
+                    next.run(e).await
+                }
+            });
+    }
+    let (app, token, _dir) = ready_app_configured(&tdb, extensions, |_| {}).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let body = json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let core = app.core().unwrap();
+    let uri = "/api/collections/posts/records";
+    let body = json!({ "title": "one" });
+    let (status, res) = request(&app, "POST", uri, &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(30)).await);
+    assert!(finished.load(Ordering::SeqCst), "the hook was waited for");
+
+    drop((app, core));
+    tdb.drop_db().await;
+}
