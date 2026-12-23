@@ -108,6 +108,7 @@ impl Kept {
             collection: c.clone(),
             action,
             values: values()?,
+            original: None,
         };
         match &mut self.spool {
             Some(spool) => spool.push(change).await.map_err(spool_error)?,

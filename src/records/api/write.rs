@@ -526,6 +526,7 @@ pub(super) fn failed_change(
             collection: collection.clone(),
             action,
             values,
+            original: None,
         };
         effects.write_failed(change, err.clone());
     }
@@ -650,7 +651,7 @@ async fn create_checked_inner<C: TextQuery + GenericClient>(
         Ok(((record, values), written))
     })
     .await?;
-    record_change(effects, ctx.registry, c, Action::Create, values);
+    record_change(effects, ctx.registry, c, Action::Create, values, None);
     Ok(record)
 }
 
@@ -825,6 +826,11 @@ async fn update_checked_inner(
     )
     .await?;
     let original = values.clone();
+    // for `original()` in the hooks of this update, and in those that follow it
+    let before = hook_view(c, &original);
+    crate::records::hook_state::set_original(c, &before);
+    let after_read = core.hooks.after_hook(Action::Update).has_handlers(Some(c));
+    let before = after_read.then_some(before);
     let mut errors = Errors::new();
 
     // auth records: email, verified and passwords need the right to manage the record
@@ -950,7 +956,7 @@ async fn update_checked_inner(
         Ok(((record, values), written))
     })
     .await?;
-    record_change(effects, ctx.registry, c, Action::Update, values);
+    record_change(effects, ctx.registry, c, Action::Update, values, before);
     Ok(record)
 }
 
@@ -1048,12 +1054,14 @@ pub(super) fn record_change(
     c: &Collection,
     action: Action,
     values: Values,
+    original: Option<Values>,
 ) {
     if let Some(collection) = registry.by_id(&c.id) {
         effects.changed(Change {
             collection: collection.clone(),
             action,
             values,
+            original,
         });
     }
 }

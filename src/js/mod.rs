@@ -305,6 +305,16 @@ const STACK_LIMIT: usize = 4 << 20;
 /// measures only its own frames and native code runs on top of them.
 const THREAD_STACK: usize = 2 * STACK_LIMIT;
 
+/// What `record.original()` gives in the hooks of a write: the record as stored before it,
+/// `false` for one being created, or nothing where that isn't known.
+fn original_json(collection: &Collection, record: &Map<String, Value>) -> Value {
+    if crate::records::hook_state::is_create() {
+        return Value::Bool(false);
+    }
+    crate::records::hook_state::original(collection, record)
+        .map_or(Value::Null, |stored| record_json(collection, stored))
+}
+
 /// The runtime threads. Handlers nest (a `routerUse` handler waits in `e.next()` while the
 /// route's handler runs, which may save a record that runs a model hook...), so when every
 /// runtime is busy or spoken for, an extra one starts for the job instead of it waiting on
@@ -1725,8 +1735,7 @@ async fn model_event(
     stored: bool,
     validate: bool,
 ) -> HookResult<RecordEvent> {
-    let original = crate::records::hook_state::original(&e.collection, &e.record)
-        .map(|stored| record_json(&e.collection, stored));
+    let original = original_json(&e.collection, &e.record);
     // (a record is validated on create too, and is new then)
     let stored = stored && !(validate && crate::records::hook_state::is_create());
     let event = json!({
@@ -1974,6 +1983,7 @@ async fn record_event(
 ) -> HookResult<RecordEvent> {
     let event = json!({
         "collection": collection_json(&e.collection),
+        "original": original_json(&e.collection, &e.record),
         "record": record_json(&e.collection, e.record.clone()),
     });
     let rebuild = (e.core.clone(), e.collection.clone(), e.record.clone());
@@ -2010,6 +2020,7 @@ async fn error_event(
 ) -> HookResult<RecordErrorEvent> {
     let event = json!({
         "collection": collection_json(&e.collection),
+        "original": original_json(&e.collection, &e.record),
         "record": record_json(&e.collection, e.record.clone()),
         "error": { "status": e.error.status.as_u16(), "message": e.error.message, "data": e.error.data },
     });

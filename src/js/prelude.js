@@ -182,8 +182,8 @@
       Object.defineProperty(this, "_ref", { value: null, writable: true });
       Object.defineProperty(this, "_data", { value: {}, writable: true });
       Object.defineProperty(this, "_original", { value: null, writable: true });
-      // the stored values where `_original` holds others (a hook's record of an update);
-      // null where they aren't known
+      // the stored values where `_original` may hold others (the record of a write's hooks):
+      // false for a record being created, null where they aren't known
       Object.defineProperty(this, "_before", { value: undefined, writable: true });
       Object.defineProperty(this, "_expand", { value: {}, writable: true });
       // fields left out of publicExport() (hide), and hidden ones to send (unhide)
@@ -277,9 +277,9 @@
     // the record as it is stored: before the changes of an update, and empty for a new one
     original() {
       if (this._before === null) {
-        throw new Error("original() isn't available in after-success and after-error hooks");
+        throw new Error("original() isn't available: the stored record isn't known here");
       }
-      const data = this._before || this._original;
+      const data = this._before === false ? null : this._before || this._original;
       const record = new Record(this._c || (this._ref && this._ref.name), clone(data || {}));
       record._ref = this._ref;
       record._original = data ? clone(data) : null;
@@ -1696,7 +1696,9 @@
     e.collection = raw.collection;
     e.record = new Record(raw.collection, raw.record);
     if (raw.stored) e.record._original = clone(e.record._data);
+    // (a new record has nothing stored, also once `next` has written it)
     if (raw.original) e.record._before = raw.original;
+    else if (!raw.stored) e.record._before = false;
     if (raw.partial) e.record._partial();
     let written = false;
     const state = () => ({
@@ -1739,8 +1741,7 @@
 
   function recordEvent(raw) {
     const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record) };
-    // (what was stored before isn't kept for these)
-    e.record._before = null;
+    e.record._before = raw.original === undefined ? null : raw.original;
     e.next = () => {
       callNext({});
     };
@@ -1759,7 +1760,7 @@
   function recordModelEvent(raw) {
     const e = { app: $app, collection: raw.collection, record: new Record(raw.collection, raw.record) };
     if (raw.stored) e.record._original = clone(e.record._data);
-    if (raw.original) e.record._before = raw.original;
+    if (raw.original !== null) e.record._before = raw.original;
     e.next = () => {
       const res = callNext({ record: e.record._fields() });
       const original = e.record._original;
