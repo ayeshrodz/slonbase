@@ -1011,6 +1011,10 @@ ends its stream. Several such clients, or one that keeps reconnecting, add to th
 kept for five minutes: should delivery fall further behind than that, every stream that may have
 missed one is ended.
 
+The checks made for one client alone also have 30 seconds for an event, all together, so that many
+subscriptions that each stay under the statement timeout can't hold delivery for minutes. A client
+whose checks take longer has its stream ended.
+
 ## Upsert
 
 `PUT /api/collections/{collection}/records` updates the record with the body's `id`, or creates

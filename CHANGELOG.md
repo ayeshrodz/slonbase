@@ -226,6 +226,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   such schedules run on fewer days**: `0 0 13 * 5` now means Friday the 13th only. To keep the
   old days, make two jobs, one per day field. The dashboard also no longer describes an uneven
   step such as `*/45` as "every 45 minutes".
+- **One client's realtime checks can't hold up delivery for minutes.** A client with many
+  subscriptions, each checked for just under the statement timeout, delayed events until they
+  were pruned. The checks made for one client alone now have 30 seconds for an event; a client
+  whose checks take longer has its stream ended and should reconnect and load its data again.
 
 ## [2.8.1] - 2026-12-21
 

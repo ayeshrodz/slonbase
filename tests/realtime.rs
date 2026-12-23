@@ -3337,6 +3337,24 @@ async fn a_slow_filter_ends_only_its_own_stream() {
     tdb.drop_db().await;
 }
 
+/// Checks of one client that stay under the statement timeout still have a limit for an event.
+#[tokio::test]
+async fn checks_that_take_too_long_end_that_clients_stream() {
+    let Some((tdb, app, admin, mut stream, locks, _dir)) = delivery_setup_with(30).await else {
+        return;
+    };
+    app.core()
+        .unwrap()
+        .realtime
+        .set_client_check_limit(Duration::from_secs(1));
+    let longer = Duration::from_millis(2500);
+    post_delivered_while_locked(&app, &admin, &locks, "slonbase.members", "slow", longer).await;
+    assert!(stream.ends(Duration::from_secs(10)).await);
+
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// A token that expires while its subscriber's check waits gets nothing.
 #[tokio::test]
 async fn a_token_that_expires_during_a_check_receives_nothing() {
