@@ -9,7 +9,7 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 const blank = (v) => v === undefined || v === null || v === false || v === "" || v === 0 || (Array.isArray(v) ? !v.length : isObject(v) && Object.values(v).every(blank));
 
 // what the server takes for a key left out of these options, where that isn't a blank value
-const DEFAULTS = { passwordAuth: { enabled: true, identityFields: ["email"] }, authAlert: { enabled: true } };
+const DEFAULTS = { passwordAuth: { enabled: true, identityFields: ["email"] }, authAlert: { enabled: true }, history: { rule: null } };
 
 // Whether two values of the property `key` say the same
 function alike(a, b, key) {
@@ -88,12 +88,13 @@ function diff(current, next) {
       if (from !== to) out.rules.push({ key, from, to });
     } else if (key === "indexes") {
       out.indexes = !alike(current.indexes || [], next.indexes || []);
-    } else if (!alike(current[key], DEFAULTS[key] && isObject(next[key]) ? { ...DEFAULTS[key], ...next[key] } : next[key], key)) {
+    } else if ((key === "history" && !current[key] !== !next[key]) || !alike(current[key], DEFAULTS[key] && isObject(next[key]) ? { ...DEFAULTS[key], ...next[key] } : next[key], key)) {
       out.other.push(key === "name" ? `name ${current.name} → ${next.name}` : key);
     }
   }
   if (next.timeSeries && shorter(current.timeSeries?.retentionDays, next.timeSeries.retentionDays)) out.loses.push(`records older than ${next.timeSeries.retentionDays} days`);
-  if (next.history && current.history && shorter(current.history.retentionDays, next.history.retentionDays)) out.loses.push(`history older than ${next.history.retentionDays} days`);
+  // (rows from before history was turned off are still there to be deleted)
+  if (next.history && shorter(current.history?.retentionDays, next.history.retentionDays)) out.loses.push(`history older than ${next.history.retentionDays} days`);
   out.same = !out.indexes && [out.added, out.changed, out.removed, out.rules, out.other].every((list) => !list.length);
   return out;
 }

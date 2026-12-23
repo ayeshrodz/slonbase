@@ -634,6 +634,34 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await page.locator(".savebar", { hasText: "Unsaved settings" }).count()) === 0, "settings: an import leaves the values of an earlier save as unsaved edits");
   });
 
+  await open("settings: a file applied while a save is under way", async (page) => {
+    await visit(page, "/settings/general");
+    await page.getByLabel("Application name").fill("Saved late");
+    const exported = await settings();
+    exported.meta.appName = "Applied later";
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    let held = false;
+    await page.route("**/api/settings", async (route) => {
+      if (route.request().method() === "PATCH" && !held) {
+        held = true;
+        await gate;
+      }
+      await route.fallback();
+    });
+    await button(page, "Save settings").click();
+    await page.evaluate(() => (location.hash = "#/settings/transfer"));
+    await page.locator(".card", { hasText: "Every setting" }).locator("input[type=file]").setInputFiles({ name: "s.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(exported)) });
+    await button(page, "Apply").click();
+    await page.waitForTimeout(500);
+    release();
+    await page.getByText("Settings applied").waitFor();
+    await page.waitForTimeout(300);
+    const name = (await settings()).meta.appName;
+    expect(name === "Applied later", `settings: a file applied during a save ends as "${name}"`);
+    expect((await page.locator(".savebar", { hasText: "Unsaved settings" }).count()) === 0, "settings: a late save answer shows the applied file as unsaved edits");
+  });
+
   await call("PATCH", "/api/settings", { meta: { appName: "slonbase", appURL: "http://localhost:8090", accentColor: "" } });
   await call("POST", "/api/projects", { name: "uiedits", superuserEmail: email, superuserPassword: password });
   try {
@@ -663,6 +691,7 @@ export async function edits({ browser, base, api, email, password, viewport, fai
   await call("POST", "/api/collections", { name: "planned", fields: [{ name: "title", type: "text" }, { name: "extra", type: "text" }, { name: "count", type: "text" }], viewRule: "title != ''" });
   await call("POST", "/api/collections", { name: "voters", type: "auth" });
   await call("POST", "/api/collections", { name: "coded", type: "auth", passwordAuth: { enabled: false, identityFields: ["email"] }, otp: { enabled: true } });
+  await call("POST", "/api/collections", { name: "logged", fields: [{ name: "title", type: "text" }], history: { rule: "", retentionDays: 30 } });
   await open("the import plan", async (page) => {
     await visit(page, "/settings/transfer");
     const planned = await call("GET", "/api/collections/planned");
@@ -708,6 +737,14 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     // a key left out of an option is what the server takes for it, not a blank
     await plan([{ name: "coded", passwordAuth: { identityFields: ["email"] } }]);
     expect((await row("coded").innerText()).includes("passwordAuth"), "import plan: password sign-in turned on reads as no change");
+    // a history rule left out means superusers only, and a period for one that is off deletes
+    await plan([{ name: "logged", history: { retentionDays: 30 } }]);
+    expect((await row("logged").innerText()).includes("history"), "import plan: a history closed to everyone reads as no change");
+    await plan([{ name: "planned", history: { retentionDays: 7 } }]);
+    await button(page, "Import").click();
+    await dialog.waitFor({ timeout: 3000 }).catch(() => {});
+    expect((await dialog.innerText({ timeout: 1000 }).catch(() => "")).includes("history older than 7 days"), "import plan: history turned on with a period isn't named as a loss");
+    await dialog.getByRole("button", { name: "Cancel" }).click({ timeout: 1000 }).catch(() => {});
     // a skipped definition isn't an unchanged one
     await plan([{ name: "_elsewhere", system: true }]);
     text = await page.locator(".card", { has: box }).innerText();

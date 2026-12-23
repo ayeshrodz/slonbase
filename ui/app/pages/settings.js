@@ -117,7 +117,7 @@ export function Settings({ section }) {
               ${active.id === "logs" && html`<${LogsSettings} s=${s} />`}
               ${active.id === "users" && html`<${Team} />`}
               ${active.id === "app-users" && html`<${AppUsers} />`}
-              ${active.id === "transfer" && html`<${Transfer} onSettings=${s.imported} />`}
+              ${active.id === "transfer" && html`<${Transfer} apply=${s.apply} />`}
               ${active.id === "extensions" && html`<${Extensions} />`}
             `}
         ${s.dirty &&

@@ -69,10 +69,18 @@ export function useSettings() {
   // the settings as the server has them now, after they were stored here; the draft keeps what
   // it changes from `base`
   const stored = (res, base) => {
+    latest.current = res;
     setSaved(res);
     setDraft((d) => (d && base ? withChanges(res, changes(base, d)) : clone(res)));
     applyBranding(brandingFromSettings(res, BASE));
     app.set({ hideControls: !!res.meta.hideControls });
+  };
+  // one write at a time, so that an earlier answer can't pass for a later state
+  const queue = useRef(Promise.resolve());
+  const inTurn = (write) => {
+    const done = queue.current.then(write);
+    queue.current = done.catch(() => {});
+    return done;
   };
   // Saves only the keys that were changed here: what others changed meanwhile, in the same
   // section too, isn't put back as it was loaded.
@@ -81,7 +89,8 @@ export function useSettings() {
     setSaving(true);
     setErrors({});
     try {
-      stored(await api.patch("/api/settings", changes(saved, sent)), sent);
+      const changed = changes(saved, sent);
+      await inTurn(async () => stored(await api.patch("/api/settings", changed), sent));
       toast("Settings saved.");
       return true;
     } catch (err) {
@@ -92,11 +101,10 @@ export function useSettings() {
       setSaving(false);
     }
   };
-  // after a change made outside the draft (an imported file), over what is saved by then: a save
-  // may end while the file is read and imported
+  // a change made outside the draft (an imported file), over what is saved by then
   const latest = useRef(saved);
   latest.current = saved;
-  const imported = (res) => stored(res, latest.current);
+  const apply = (patch) => inTurn(async () => stored(await api.patch("/api/settings", patch), latest.current));
   const set = (path, value) => {
     setDraft((d) => {
       const next = clone(d);
@@ -140,7 +148,7 @@ export function useSettings() {
     dirty,
     changed,
     save,
-    imported,
+    apply,
     version,
     saving,
     errors,
