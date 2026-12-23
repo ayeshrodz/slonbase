@@ -290,7 +290,10 @@ functions.
   `e.record` are written, and throwing cancels the write. Their `$app` calls (finds, saves,
   deletes, `$app.db()`) run in the same transaction and use no other database connection; a
   statement of theirs is bounded by `database.statement_timeout`, not by
-  `hooks.db_wait_seconds`. This holds for JavaScript hooks: the record service calls a Rust
+  `hooks.db_wait_seconds`. Two exceptions: the hooks of a cascade that a collection truncate
+  runs are in its transaction, which has no statement timeout; and a write saved inside
+  `$app.runInTransaction` is part of that call's transaction, so `hooks.db_wait_seconds` bounds
+  its hooks' calls too. This holds for JavaScript hooks: the record service calls a Rust
   model hook makes (`core.save_record` and the others) still run on connections of their own,
   outside the write. The record is written once the
   handlers return, so code after `e.next()` still sees it unsaved; use
