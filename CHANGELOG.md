@@ -8,6 +8,8 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-23
+
 ### Security
 
 Read these before upgrading: several change what a rule, a filter or a hook does.
@@ -3448,7 +3450,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...HEAD
+[2.8.2]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/ayeshrodz/slonbase/compare/v2.7.5...v2.8.0
 [2.7.5]: https://github.com/ayeshrodz/slonbase/compare/v2.7.4...v2.7.5
@@ -3456,7 +3459,7 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
 [2.7.3]: https://github.com/ayeshrodz/slonbase/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/ayeshrodz/slonbase/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/ayeshrodz/slonbase/compare/v2.7.0...v2.7.1
-[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.7.0
+[2.7.0]: https://github.com/ayeshrodz/slonbase/compare/v2.6.3...v2.7.0
 [2.6.3]: https://github.com/ayeshrodz/slonbase/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/ayeshrodz/slonbase/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/ayeshrodz/slonbase/compare/v2.6.0...v2.6.1
