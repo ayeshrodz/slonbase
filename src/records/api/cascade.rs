@@ -271,9 +271,17 @@ fn clearing_update(
     } else {
         String::new()
     };
+    // the records change, so their update dates say so
+    let now = crate::datetime::format(&chrono::Utc::now());
+    let dates: String = other
+        .fields
+        .iter()
+        .filter(|f| matches!(&f.kind, FieldKind::Autodate(o) if o.on_update))
+        .map(|f| format!(", {} = '{now}'", quote_ident(&f.name)))
+        .collect();
     let other_fields = all_fields(other);
     format!(
-        "UPDATE {table} AS {ALIAS} SET {column} = {set} WHERE {matches}{except} RETURNING {}, {short}",
+        "UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} WHERE {matches}{except} RETURNING {}, {short}",
         select_list(&other_fields)
     )
 }

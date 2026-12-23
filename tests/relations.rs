@@ -798,3 +798,46 @@ async fn related_locations_and_empty_lists() {
 
     env.tdb.drop_db().await;
 }
+
+/// Records that lose a reference because its target was deleted say when they changed.
+#[tokio::test]
+async fn clearing_a_relation_sets_the_update_date() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let send = async |method: &str, uri: &str, body: Value| {
+        let (status, res) = request(&app, method, uri, &headers, Some(body)).await;
+        assert!(status.is_success(), "{res}");
+        res
+    };
+    let tags = json!({ "name": "tags", "fields": [] });
+    let tags = send("POST", "/api/collections", tags).await;
+    for (name, max_select) in [("single", 1), ("multiple", 5)] {
+        let collection = json!({ "name": name, "fields": [
+            { "name": "tag", "type": "relation", "collectionId": tags["id"], "maxSelect": max_select },
+            { "name": "created", "type": "autodate", "onCreate": true },
+            { "name": "updated", "type": "autodate", "onCreate": true, "onUpdate": true },
+        ] });
+        send("POST", "/api/collections", collection).await;
+        let tag = send("POST", "/api/collections/tags/records", json!({})).await;
+        let records = format!("/api/collections/{name}/records");
+        let before = send("POST", &records, json!({ "tag": tag["id"] })).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let uri = format!(
+            "/api/collections/tags/records/{}",
+            tag["id"].as_str().unwrap()
+        );
+        send("DELETE", &uri, json!({})).await;
+        let uri = format!("{records}/{}", before["id"].as_str().unwrap());
+        let after = send("GET", &uri, json!({})).await;
+        assert_eq!(after["created"], before["created"], "{name}");
+        assert!(
+            after["updated"].as_str().unwrap() > before["updated"].as_str().unwrap(),
+            "{name}: {after}"
+        );
+    }
+    tdb.drop_db().await;
+}
