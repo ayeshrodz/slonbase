@@ -27,7 +27,7 @@ pub async fn list(
     } = listing(&c, &query, &auth, &request)?;
     let skip_total = query
         .get("skipTotal")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
     let Paging { page, per_page } = paging;
     let offset = paging.offset();
 
@@ -179,6 +179,9 @@ pub async fn list(
             .iter()
             .map(|row| super::super::access::RecordRow::new(&c, &fields, row, &email_visible))
             .collect();
+        if let Some(item) = items.first() {
+            item.check()?;
+        }
         return Ok(Json(ListPage {
             page,
             per_page,
@@ -192,7 +195,7 @@ pub async fn list(
     let items: Vec<Value> = rows
         .iter()
         .map(|row| output_record(&c, &fields, row, &email_visible))
-        .collect();
+        .collect::<Result<_, _>>()?;
     let e = RecordsListEvent {
         core: core.clone(),
         collection: c.clone(),
@@ -328,15 +331,11 @@ pub async fn view(
         && !core.hooks.on_record_enrich.has_handlers(Some(&c))
         && !query.contains_key("expand")
     {
-        return Ok(Json(super::super::access::RecordRow::new(
-            &c,
-            &fields,
-            &row,
-            &email_visible,
-        ))
-        .into_response());
+        let item = super::super::access::RecordRow::new(&c, &fields, &row, &email_visible);
+        item.check()?;
+        return Ok(Json(item).into_response());
     }
-    let record = output_record(&c, &fields, &row, &email_visible);
+    let record = output_record(&c, &fields, &row, &email_visible)?;
     let e = RecordRequestEvent {
         core: core.clone(),
         collection: c.clone(),

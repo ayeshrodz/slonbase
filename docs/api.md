@@ -819,8 +819,18 @@ take it as empty: `title = @request.query.q` matches an empty title when `q` isn
 **Empty values.** `""` and `null` match an empty text, an empty date, and a field of a related
 record that isn't there (`author.name = ""`), and two empty values are equal. A key of a JSON
 field is different: `meta.k = ""` matches the key that holds `""`, not a missing key. `~` and
-`!~` never match a missing related record or JSON key, and read an empty date as `""`. Ordering
-comparisons (`<`, `>`, ...) don't match an empty date. A number or bool ordered against a text
+`!~` never match a missing related record or JSON key, and read an empty date as `""`. In
+filters and rules an empty date is below every date, as in PocketBase: `due < @now` includes a
+record without a `due`, so write `due != "" && due < @now` to leave it out. An index can't
+read such a comparison as a range: paging back with `due < …` and `sort=-due` reads every newer
+entry first. With `due != "" &&` beside it, on a field of the record itself, it can. An
+`autodate` set on create, such as `created`, is compared as it is: a record from before the
+field was added (or imported without a value) has none and isn't before any date, unlike in
+PocketBase, and so is the time field of a time-series collection. The case of the empty date
+doesn't apply to the date of a related record that isn't there, to an empty value the request gives
+(`due <= @request.query.until` matches no empty `due` when `until` is empty), or to the filters
+of [cleanup jobs and automations](automations.md), where a record without a date is before none: a cleanup of
+`expiresAt < @now` keeps the records that never expire. A number or bool ordered against a text
 that isn't a number is the lower one (`price < ""` matches, `price > ""` doesn't); an
 [exact number](#exact-numbers) matches neither. That holds for any such text except one: an empty
 value the request gives (`@request.auth.*`, `.query.*`, `.headers.*`, `.body.*`) orders nothing
@@ -853,6 +863,10 @@ e.g. `@request.body.project.locked != true`. It is missing when the relation isn
 `:length`, `:lower`, `:each`) can't follow a submitted relation: a rule with one is refused.
 
 **Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
+Records without a date come before every date (and last with `-`). Text is sorted with the
+database's collation, but `<` and `>` in filters compare it byte by byte (`COLLATE "C"`), so
+don't page by a filter on the last text seen: use cursors (below), or create the database
+with the `C.UTF-8` collation to have both agree.
 `@rank` orders by [full-text](#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
 relation path to one value (`author.name`, seen through the related collection's list rule as in
 a filter). Records with nothing at the path come first ascending.

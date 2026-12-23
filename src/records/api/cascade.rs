@@ -7,6 +7,7 @@ use futures_util::TryStreamExt;
 
 use super::*;
 use crate::collections::model::{Field, RelationOptions};
+use crate::collections::time_series;
 use crate::records::spool::ChangeSpool;
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -94,7 +95,7 @@ impl Kept {
         &mut self,
         c: &Arc<Collection>,
         action: Action,
-        values: impl FnOnce() -> Values,
+        values: impl FnOnce() -> Result<Values, tokio_postgres::Error>,
     ) -> Result<(), ApiError> {
         self.touched.insert(c.id.clone());
         self.auth_deleted |= action == Action::Delete && c.is_auth();
@@ -106,7 +107,7 @@ impl Kept {
         let change = Change {
             collection: c.clone(),
             action,
-            values: values(),
+            values: values()?,
         };
         match &mut self.spool {
             Some(spool) => spool.push(change).await.map_err(spool_error)?,
@@ -270,9 +271,17 @@ fn clearing_update(
     } else {
         String::new()
     };
+    // the records change, so their update dates say so
+    let now = crate::datetime::format(&chrono::Utc::now());
+    let dates: String = other
+        .fields
+        .iter()
+        .filter(|f| matches!(&f.kind, FieldKind::Autodate(o) if o.on_update))
+        .map(|f| format!(", {} = '{now}'", quote_ident(&f.name)))
+        .collect();
     let other_fields = all_fields(other);
     format!(
-        "UPDATE {table} AS {ALIAS} SET {column} = {set} WHERE {matches}{except} RETURNING {}, {short}",
+        "UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} WHERE {matches}{except} RETURNING {}, {short}",
         select_list(&other_fields)
     )
 }
@@ -309,6 +318,53 @@ async fn clear_references(
         return Err(blocked_error());
     }
     Ok(())
+}
+
+/// Locks, in the order of their ids, the records of `table` that `matches` (with the id in
+/// `$1`), except those in `except`.
+async fn lock_referring(
+    tx: &Transaction<'_>,
+    table: &str,
+    matches: &str,
+    id: &str,
+    except: &[String],
+    lock: &str,
+) -> Result<(), ApiError> {
+    tx.execute(
+        &format!(
+            "SELECT 1 FROM {table} WHERE {matches} AND NOT (id = ANY($2::text[])) ORDER BY id {lock}"
+        ),
+        &[&id, &except],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Locks the record `id` of `c` for its delete, unless its `field` no longer refers to
+/// `referred` (or it is gone).
+async fn still_refers(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    field: &Field,
+    id: &str,
+    referred: &str,
+) -> Result<bool, ApiError> {
+    let matches = refers_to(field, &quote_ident(&field.name), "$2", false);
+    if time_series::compressed(c) {
+        let mut params = Params::default();
+        let id = params.push(id.to_string());
+        time_series::unpack(tx, c, "t", &format!("t.id = {id}"), &params).await?;
+    }
+    let locked = tx
+        .query_opt(
+            &format!(
+                "SELECT 1 FROM {} WHERE id = $1::text AND {matches} FOR UPDATE",
+                table_ref(&c.name)
+            ),
+            &[&id, &referred],
+        )
+        .await?;
+    Ok(locked.is_some())
 }
 
 impl DeleteWalk {
@@ -468,6 +524,10 @@ pub(super) fn delete_with_references<'b>(
             let table = table_ref(&other.name);
             let column = quote_ident(&field.name);
             let matches = refers_to(field, &column, "$1", false);
+            // (ahead of a change to them, and in the order of their ids, as other writers
+            // take them: a record changed meanwhile is read again once it is locked, and one
+            // that no longer refers to this one is left alone)
+            let ordered = !time_series::compressed(&other);
 
             // records no hook sees and nothing refers to go by one statement (unless the walk is
             // at its depth limit, which the walk below reports)
@@ -475,6 +535,12 @@ pub(super) fn delete_with_references<'b>(
                 && depth < MAX_CASCADE_DEPTH
                 && deleted_in_bulk(core, registry, &other)
             {
+                if ordered {
+                    // (it waits for other writers as the delete that follows would)
+                    let bound = crate::db::lift_statement_timeout(tx).await?;
+                    lock_referring(tx, &table, &matches, &id, &[], "FOR UPDATE").await?;
+                    crate::db::restore_statement_timeout(tx, &bound).await?;
+                }
                 // (their ids: the files and the totals of what the walk deleted are settled from them)
                 let ids = delete_in_bulk(tx, &other, &matches, &[&id]).await?;
                 walk.visited
@@ -483,10 +549,18 @@ pub(super) fn delete_with_references<'b>(
             }
             if options.cascade_delete {
                 let rows = tx
-                    .query(&format!("SELECT id FROM {table} WHERE {matches}"), &[&id])
+                    .query(
+                        &format!("SELECT id FROM {table} WHERE {matches} ORDER BY id"),
+                        &[&id],
+                    )
                     .await?;
                 for row in rows {
                     let ref_id: String = row.get(0);
+                    // one the walk has already reached (cascades that form a cycle) is being
+                    // deleted: its hooks have run, and it may be locked by now
+                    if walk.visited.contains(&(other.id.clone(), ref_id.clone())) {
+                        continue;
+                    }
                     // a cascaded delete runs the model hooks too (an error cancels it all)
                     let hooks = &core.hooks;
                     let mut current = Map::new();
@@ -504,7 +578,7 @@ pub(super) fn delete_with_references<'b>(
                             )
                             .await?;
                         if let Some(found) = found {
-                            let mut record = row_values(&stored, &found);
+                            let mut record = row_values(&stored, &found)?;
                             record.remove(FIELD_PASSWORD);
                             for key in SECRET_FIELDS {
                                 record.remove(key);
@@ -521,7 +595,13 @@ pub(super) fn delete_with_references<'b>(
                     let hook = &hooks.on_record_delete_execute;
                     let cascade = other.clone();
                     let walk = &mut *walk;
+                    let (field, referred) = (field.clone(), id.clone());
                     execute_hook(core, hook, &other, current.clone(), |_| async move {
+                        // locked once its hooks have run (they may still save it from a
+                        // transaction of their own); moved away meanwhile, it stays
+                        if !still_refers(tx, &cascade, &field, &ref_id, &referred).await? {
+                            return Ok(((), current));
+                        }
                         delete_with_references(
                             core,
                             tx,
@@ -558,6 +638,10 @@ pub(super) fn delete_with_references<'b>(
             }
             // the minimum is judged on what the update writes, so a record that starts referring
             // to this one after the read above is checked too
+            if ordered {
+                let lock = "FOR NO KEY UPDATE";
+                lock_referring(tx, &table, &matches, &id, &going, lock).await?;
+            }
             let ids = [id.clone()];
             clear_references(tx, &other, field, options, &ids, &going, &mut walk.changes).await?;
             if !going.is_empty() {

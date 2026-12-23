@@ -446,7 +446,7 @@ async fn fetch(
     let mut records: Vec<Value> = rows
         .iter()
         .map(|row| output_record(c, &fields, row, &email_visible))
-        .collect();
+        .collect::<Result<_, _>>()?;
     super::api::enrich(ctx.core, &request, c, &mut records).await?;
     Ok(records)
 }

@@ -90,28 +90,30 @@ fn push_ident(out: &mut String, name: &str) {
 }
 
 /// The normalized value of field `f`, column `i` of a row selected with [`select_list`].
-pub fn field_value(f: &Field, row: &Row, i: usize) -> Value {
-    match f.storage() {
-        Storage::Text => Value::String(row.get(i)),
-        Storage::Number => values::number(row.get(i)),
-        Storage::Integer => Value::from(row.get::<_, i64>(i)),
-        Storage::Decimal => Value::String(row.get(i)),
-        Storage::Bool => Value::Bool(row.get(i)),
-        Storage::Date => Value::String(row.get::<_, Option<String>>(i).unwrap_or_default()),
-        Storage::Multi => row.get(i),
+/// Fails when the column isn't of the field's type: the collection was changed while it was
+/// being read (or elsewhere, and this instance hasn't seen it yet).
+pub fn field_value(f: &Field, row: &Row, i: usize) -> Result<Value, tokio_postgres::Error> {
+    Ok(match f.storage() {
+        Storage::Text => Value::String(row.try_get(i)?),
+        Storage::Number => values::number(row.try_get(i)?),
+        Storage::Integer => Value::from(row.try_get::<_, i64>(i)?),
+        Storage::Decimal => Value::String(row.try_get(i)?),
+        Storage::Bool => Value::Bool(row.try_get(i)?),
+        Storage::Date => Value::String(row.try_get::<_, Option<String>>(i)?.unwrap_or_default()),
+        Storage::Multi => row.try_get(i)?,
         Storage::Json | Storage::Vector | Storage::Geography => {
-            row.get::<_, Option<Value>>(i).unwrap_or(Value::Null)
+            row.try_get::<_, Option<Value>>(i)?.unwrap_or(Value::Null)
         }
-    }
+    })
 }
 
 /// Reads normalized values from a row selected with [`select_list`].
-pub fn row_values(fields: &[&Field], row: &Row) -> Values {
+pub fn row_values(fields: &[&Field], row: &Row) -> Result<Values, tokio_postgres::Error> {
     let mut map = Map::with_capacity(fields.len());
     for (i, f) in fields.iter().enumerate() {
-        map.insert(f.name.clone(), field_value(f, row, i));
+        map.insert(f.name.clone(), field_value(f, row, i)?);
     }
-    map
+    Ok(map)
 }
 
 /// The API representation of a record.
@@ -140,7 +142,7 @@ pub async fn find_by(
     // it on every signed-in request)
     let statement = client.prepare_cached(&sql).await?;
     let row = client.query_opt(&statement, &[&value]).await?;
-    Ok(row.map(|r| row_values(&fields, &r)))
+    row.map(|r| row_values(&fields, &r)).transpose()
 }
 
 pub async fn find_by_id(
@@ -165,18 +167,17 @@ pub async fn find_by_ids(
     );
     let statement = client.prepare_cached(&sql).await?;
     let rows = client.query(&statement, &[&ids]).await?;
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|row| {
-            let values = row_values(&fields, row);
+            let values = row_values(&fields, row)?;
             let id = values
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            (id, values)
+            Ok((id, values))
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

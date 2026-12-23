@@ -290,6 +290,10 @@ fn call_args(
 }
 
 pub fn parse(input: &str) -> Result<Expr, ParseError> {
+    // (PostgreSQL stores no NUL character, and refuses one in a query)
+    if input.contains('\0') {
+        return err("a NUL character");
+    }
     parse_tokens(tokenize(input, None, false)?)
 }
 

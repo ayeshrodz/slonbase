@@ -10,8 +10,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::extract::Query;
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use deadpool_postgres::{GenericClient, Transaction};
@@ -482,21 +483,21 @@ pub(crate) async fn create_request(
             let (ctx, c) = (&ctx, &e.collection);
             // (a create that stores files holds its record's file lock until it commits: see
             // `files::lock_record_files`)
-            let record = if uploads.is_empty() && creates_without_transaction(ctx.core, c, &e.auth)
-            {
-                // one statement (after any reads): BEGIN and COMMIT would only add round trips
-                write
-                    .run_autocommit(move |client, effects, _| {
-                        Box::pin(create_in(ctx, client, c, body, uploads, effects))
-                    })
-                    .await?
-            } else {
-                write
-                    .run(move |tx, effects, _| {
-                        Box::pin(create_in(ctx, tx, c, body, uploads, effects))
-                    })
-                    .await?
-            };
+            let record =
+                if uploads.is_empty() && creates_without_transaction(ctx.core, c, &e.auth, &body) {
+                    // one statement (after any reads): BEGIN and COMMIT would only add round trips
+                    write
+                        .run_autocommit(move |client, effects, _| {
+                            Box::pin(create_in(ctx, client, c, body, uploads, effects))
+                        })
+                        .await?
+                } else {
+                    write
+                        .run(move |tx, effects, _| {
+                            Box::pin(create_in(ctx, tx, c, body, uploads, effects))
+                        })
+                        .await?
+                };
             e.record = into_map(record);
             Ok(e)
         })
@@ -515,11 +516,23 @@ pub(crate) fn answer_nothing_without_next(e: &mut RecordRequestEvent, ran: bool)
 
 /// Whether a create writes with one statement and nothing after it that could undo it, so
 /// it can run outside a transaction (autocommit is the same as BEGIN, the statement, COMMIT,
-/// minus two round trips). Its reads before the INSERT (relation checks) see the same
-/// committed data either way. Not when a model hook runs (its database calls are part of the
+/// minus two round trips). Not when the record names related ones (they stay locked until the
+/// INSERT commits), when a model hook runs (its database calls are part of the
 /// write), an execute hook runs around the INSERT (it can fail after it) or the create rule is checked against the inserted record (a failed check rolls
 /// the INSERT back).
-fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) -> bool {
+fn creates_without_transaction(
+    core: &Core,
+    c: &Collection,
+    auth: &RequestAuth,
+    body: &Map<String, Value>,
+) -> bool {
+    let related = c.fields.iter().any(|field| {
+        matches!(field.kind, FieldKind::Relation(_))
+            && body.keys().any(|key| {
+                *key == field.name
+                    || values::modified_field(key).is_some_and(|name| name == field.name)
+            })
+    });
     let rule_checked = !auth.is_superuser()
         && c.rule(RuleAction::Create)
             .is_some_and(|r| !r.trim().is_empty());
@@ -532,7 +545,8 @@ fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) 
             .is_some_and(|r| !r.trim().is_empty());
     // (who made a change is told to the database for the transaction: history needs one)
     let recorded = c.history.is_some() && crate::origin::actor().is_some();
-    !rule_checked
+    !related
+        && !rule_checked
         && !manager_checked
         && !recorded
         && !core.hooks.on_record_create.has_handlers(Some(c))
@@ -716,6 +730,11 @@ pub(crate) fn write_error(err: tokio_postgres::Error, c: &Collection, message: &
     let Some(db) = err.as_db_error() else {
         return ApiError::from(err);
     };
+    // a column that isn't what the field was: the collection changed since the write began
+    if [SqlState::DATATYPE_MISMATCH, SqlState::UNDEFINED_COLUMN].contains(db.code()) {
+        tracing::warn!(error = %db, "the collection changed during a write");
+        return ApiError::concurrent_change(db.to_string());
+    }
     // a generated expression that can't take these values (written values are checked before)
     if [
         SqlState::NUMERIC_VALUE_OUT_OF_RANGE,

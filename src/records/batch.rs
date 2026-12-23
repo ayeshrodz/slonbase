@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::extract::Query;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -118,9 +119,7 @@ fn parse(
         .cloned()
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Missing collection context."))?;
 
-    let query: HashMap<String, String> = form_urlencoded::parse(query_string.as_bytes())
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
+    let query = crate::extract::first_values(query_string);
     // checked now rather than after the transaction ran (PocketBase would roll it back)
     if let Some(raw) = query.get("fields").filter(|f| !f.is_empty()) {
         crate::picker::Fields::parse(raw)
@@ -188,6 +187,36 @@ fn parse(
     })
 }
 
+/// Gives the request that `key` (`requests.{index}.{field}`, or `requests[{index}].{field}`)
+/// names an empty `field`, unless its body already has one.
+fn set_empty(data: &mut Map<String, Value>, key: &str) {
+    let Some(rest) = key.strip_prefix("requests") else {
+        return;
+    };
+    let parts = rest
+        .strip_prefix('.')
+        .and_then(|rest| rest.split_once('.'))
+        .or_else(|| rest.strip_prefix('[')?.split_once("]."));
+    let Some((index, field)) = parts else {
+        return;
+    };
+    let request = index.parse::<usize>().ok().and_then(|index| {
+        let requests = data.get_mut("requests")?.as_array_mut()?;
+        requests.get_mut(index)?.as_object_mut()
+    });
+    if let Some(request) = request {
+        let body = request.entry("body").or_insert(Value::Null);
+        // (a null body is read as an empty one)
+        if body.is_null() {
+            *body = Value::Object(Map::new());
+        }
+        if let Value::Object(body) = body {
+            body.entry(field)
+                .or_insert_with(|| Value::String(String::new()));
+        }
+    }
+}
+
 /// A header name as rules see it (case and `_`/`-` don't matter), in its dashed form.
 fn normal_header(name: &str) -> String {
     name.to_ascii_lowercase().replace('_', "-")
@@ -248,6 +277,10 @@ pub async fn batch(
         ));
     }
 
+    // (a request's empty file inputs are its own, as its files are)
+    for key in &input.empty_files {
+        set_empty(&mut input.data, key);
+    }
     let raw_requests = match input.data.get("requests") {
         Some(Value::Array(items)) if !items.is_empty() => items.clone(),
         _ => {
@@ -590,8 +623,9 @@ async fn plan_request(
         // (the request's own uploads: run_request leaves the others as they are)
         crate::records::access::drop_hidden_input(c, &mut body, &mut request.uploads);
     }
-    if from_form {
-        form_values(c, &mut body);
+    // (an upsert's was decoded with its request)
+    if request.context == RequestContext::Batch {
+        super::files::decode_json_strings(c, &mut body, from_form);
     }
     let mut info = super::api::request_info(
         &request.method,
@@ -648,9 +682,9 @@ async fn run_request(
     if !auth.is_superuser() {
         crate::records::access::drop_hidden_input(&c, &mut body, &mut uploads);
     }
-    if from_form {
-        // multipart batches carry JSON field values as text
-        form_values(&c, &mut body);
+    // (an upsert's was decoded with its request)
+    if context == RequestContext::Batch {
+        super::files::decode_json_strings(&c, &mut body, from_form);
     }
     // (asked before an id is generated; an upsert may still turn out to update that record)
     let chosen_id = chosen_id.unwrap_or_else(|| super::api::refuse_chosen_id(&c, &body));
@@ -677,6 +711,15 @@ async fn run_request(
             body_id = body.remove("id");
         }
         found = Some(id.unwrap_or_default());
+    } else if let Action::Upsert = action
+        && let Some(id) = body.get("id").and_then(Value::as_str)
+        && !id.is_empty()
+    {
+        // upserts of one id wait for each other, so that all but the first find the record
+        let key = ConflictKey::parse(&c, "id", true)?.values(&c, &body)?;
+        let c = c.clone();
+        tx.run(move |tx, _| Box::pin(async move { key.find(tx, &c).await }))
+            .await?;
     }
     let mut request = request_info(&body);
     // an upsert updates the record with the body's id (or `onConflict` fields), if it exists
@@ -861,19 +904,6 @@ async fn response_json(response: axum::response::Response) -> Value {
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
     };
     json!({ "status": status, "body": body })
-}
-
-/// Parses JSON fields sent as text (multipart batches), like single requests do.
-fn form_values(c: &Collection, body: &mut Map<String, Value>) {
-    for field in &c.fields {
-        if let crate::collections::model::FieldKind::Json(_) = field.kind {
-            if let Some(Value::String(s)) = body.get(&field.name) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                    body.insert(field.name.clone(), parsed);
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

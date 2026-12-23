@@ -8,6 +8,21 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Changed
+
+- **An empty date is below every date in filters and rules, as in PocketBase.** `<` and `<=` (and
+  `>` and `>=` the other way round) now match a record without a date: `publishAt <= @now`
+  includes the records that have none, in API filters, API rules, realtime subscriptions and
+  hooks' queries. **Check your rules and hooks before upgrading:** some rules now show or allow
+  more, and a hook that deletes or changes what such a filter finds now reaches those records.
+  Write `publishAt != "" && publishAt <= @now` to leave them out. **Speed:** an index can't
+  read `publishAt <= @now` as a range any more (which matters when paging back by date);
+  with `publishAt != "" &&` beside it, it can. An `autodate` set on create, such as `created`,
+  is compared as before: records from before the field was added have no value and aren't
+  matched, unlike in PocketBase. Unchanged: check constraints,
+  the date of a related record that isn't there, an empty value the request gives, and the
+  filters of cron cleanup jobs and automations.
+
 ### Fixed
 
 - **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
@@ -49,6 +64,51 @@ changes, listed in its **Upgrading** section.
   server answers that with the original file, so opening a record with photos waited for each of
   them to download in full. The preview now uses `100x100`, which every file field has, or
   `200x140` when the field lists it.
+- Relations stay whole when writes and deletes meet: a record can no longer be saved with a
+  relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
+  record that was moved to another parent meanwhile, and deleting several records that the same
+  records name no longer ends in a deadlock (409). A write that adds a relation now locks the
+  related record until it commits, so its delete waits for it (#473). The delete hooks of a
+  record that cascades come back to (they form a cycle) run once.
+- Reading or writing while a field changes between single and multiple values, or on an instance
+  that hasn't seen such a change yet, answers 409 (try again). Before, the connection was dropped,
+  the write was answered 500, or a list was stored as text in the single field (#474).
+- Files no record refers to are no longer kept in storage: a single-file field that is sent
+  several files stores only the last, and lowering a file field's `maxSelect` to 1 removes the
+  files it drops (#483).
+- A file input left empty in an HTML form is an empty value, as in PocketBase. Before, it was
+  stored as an empty file, in place of the existing one on update, satisfied a required field and
+  was refused by a field with allowed types (#484).
+- A NUL character in a text or JSON value, or a date outside the years 1 to 9999, is answered
+  400 (on the field, or on the filter) instead of 500. `import-pocketbase` leaves the NUL
+  characters out, or the date empty, says which record and field, and goes on (a record that
+  this would make the same as another where values must be unique is left out and reported);
+  before, it stopped there (#475).
+- With several instances, a relation can no longer be added to a collection while another
+  instance deletes it: the later of the two answers 409 (#489).
+- Saving a table collection no longer runs the query of every materialized view again (and makes
+  its readers wait) unless a table is deleted or renamed, or its fields change (#482).
+- A JSON field sent as a string of JSON in a JSON body (`"{\"a\":1}"`, `"[1]"`, `"1"`,
+  `"true"`, `"null"`, a quoted string) is decoded, as in forms and in PocketBase. Upgrading: a
+  client that sends such a string to store the text itself now stores the decoded value; values
+  stored before stay as they are (#478).
+- Records that lose a reference because its target was deleted now have their `onUpdate`
+  autodate fields set, so that clients that sync by `updated` see the change (#502).
+- Upserts (`PUT`) of the same new id that arrive together all succeed: one creates the record,
+  the others update it. Before, they were answered `validation_not_unique` (#486).
+- A collection named `import` can be viewed, changed and deleted by name, and a project named
+  `overview` changed and deleted. New projects can't be named `overview`, and fields can't be
+  named `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`, which answered 500 (#487).
+- As in PocketBase, the first of a repeated query parameter is used (before, the last), and
+  `skipTotal` and `download` accept `1`, `t`, `T`, `TRUE`, `true` and `True` (#480).
+- Records without a date sort below every date, as in PocketBase: first by `sort=date`, last by
+  `sort=-date` (before, the other way round). **Upgrading:** stop every instance first, not one
+  by one: indexes on date fields are made again to match at the first start. An instance isn't
+  ready until they are, and their tables can't be read or written meanwhile, so give health
+  checks and start timeouts room on large tables. The log names an index that "could not be made
+  again"; restart to try it again. Those of a materialized
+  view follow when the view is next made again. Text still sorts by the database's collation,
+  which [filters don't use](docs/api.md) (#479).
 
 ## [2.8.2] - 2026-12-23
 

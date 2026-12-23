@@ -619,3 +619,137 @@ async fn a_row_of_an_unknown_collection_stays_for_a_later_run() {
     assert_eq!(env.pending().await, 2, "the one a day old went");
     env.tdb.drop_db().await;
 }
+
+/// Whether storage holds exactly the files `names` (and what local storage keeps beside them).
+fn holds_only(env: &Env, names: &[&str]) -> bool {
+    let files: Vec<String> = env
+        .stored_files()
+        .into_iter()
+        .filter(|f| !f.ends_with(".attrs"))
+        .collect();
+    files.len() == names.len()
+        && names
+            .iter()
+            .all(|name| files.iter().any(|f| f.ends_with(&format!("/{name}"))))
+}
+
+/// Gives `docs.files` the given `maxSelect`.
+async fn set_max_select(env: &Env, max_select: i64) {
+    let uri = "/api/collections/docs";
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let (_, mut collection) = request(&env.app, "GET", uri, &headers, None).await;
+    for field in collection["fields"].as_array_mut().unwrap() {
+        if field["name"] == "files" {
+            field["maxSelect"] = json!(max_select);
+        }
+    }
+    let body = json!({ "fields": collection["fields"] });
+    let (status, res) = request(&env.app, "PATCH", uri, &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+#[tokio::test]
+async fn single_values_store_only_the_file_they_keep() {
+    let Some(env) = Env::new().await else { return };
+    let id = env.record_with(&["a.txt", "b.txt", "c.txt"]).await;
+    let record_uri = format!("/api/collections/docs/records/{id}");
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+
+    set_max_select(&env, 1).await;
+    let (_, record) = request(&env.app, "GET", &record_uri, &headers, None).await;
+    let kept = record["files"].as_str().unwrap().to_string();
+    assert!(kept.starts_with('c'), "{record}");
+    env.until("the dropped files to go", async |env| {
+        holds_only(env, &[&kept])
+    })
+    .await;
+
+    // several files sent to the single field: only the last is stored, on create and update
+    for (method, uri) in [
+        ("PATCH", record_uri.as_str()),
+        ("POST", "/api/collections/docs/records"),
+    ] {
+        let files: [(&str, &str, &[u8]); 2] = [("files", "d.txt", b"d"), ("files", "e.txt", b"e")];
+        let (status, record) = env.send(method, uri, &files).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+    }
+    let (_, list) = request(
+        &env.app,
+        "GET",
+        "/api/collections/docs/records",
+        &headers,
+        None,
+    )
+    .await;
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["files"].as_str().unwrap())
+        .collect();
+    assert!(names.iter().all(|n| n.starts_with('e')), "{list}");
+    env.until("only the kept files", async |env| holds_only(env, &names))
+        .await;
+    env.tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_collection_change_that_removes_its_files_leaves_no_row() {
+    let Some(env) = Env::new().await else { return };
+    env.record_with(&["a.txt", "b.txt"]).await;
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let uri = "/api/collections/docs";
+    let (_, mut docs) = request(&env.app, "GET", uri, &headers, None).await;
+    for field in docs["fields"].as_array_mut().unwrap() {
+        if field["name"] == "files" {
+            field["maxSelect"] = json!(1);
+        }
+    }
+    let (status, res) = request(&env.app, "PATCH", uri, &headers, Some(docs)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(env.stored_files().len(), 1);
+    assert_eq!(env.pending().await, 0);
+}
+
+/// The files a lowered `maxSelect` drops are recorded with the change: what the server could not
+/// remove, the cleanup does.
+#[tokio::test]
+async fn files_dropped_by_a_collection_change_are_left_to_the_cleanup() {
+    let Some(env) = Env::new().await else { return };
+    if env.permissions_ignored() {
+        return;
+    }
+    let id = env.record_with(&["a.txt", "b.txt"]).await;
+    let folder = env.folder(&id);
+    let record = format!("/api/collections/docs/records/{id}");
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let (_, mut docs) = request(&env.app, "GET", "/api/collections/docs", &headers, None).await;
+    for field in docs["fields"].as_array_mut().unwrap() {
+        if field["name"] == "files" {
+            field["maxSelect"] = json!(1);
+        }
+    }
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let uri = "/api/collections/docs";
+    let (status, res) = request(&env.app, "PATCH", uri, &headers, Some(docs)).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(env.stored_files().len(), 2);
+    assert_eq!(env.pending().await, 1);
+
+    env.age_pending().await;
+    env.clean_up().await;
+    let left = env.stored_files();
+    // the record's last file is the one kept
+    let (_, record) = request(&env.app, "GET", &record, &headers, None).await;
+    let kept = record["files"].as_str().unwrap();
+    assert!(
+        left.len() == 1 && left[0].ends_with(kept),
+        "{left:?} {record}"
+    );
+    assert_eq!(env.pending().await, 0);
+}

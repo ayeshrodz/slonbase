@@ -632,7 +632,54 @@ pub async fn apply_in_with_views_pending(
         })
         .collect();
     lock_and_check_unchanged(tx, &read).await?;
-    apply_checked_with_views_pending(tx, changes, key, pending_views).await
+    let mut written = Vec::new();
+    let mut deleted = Vec::new();
+    for change in &changes {
+        match change {
+            Change::Create(c) => written.push((None, *c)),
+            Change::Update { old, new } => written.push((Some(*old), *new)),
+            Change::Delete(c) => deleted.push(*c),
+        }
+    }
+    let applied = apply_checked_with_views_pending(tx, changes, key, pending_views).await?;
+    check_relation_targets(&applied.registry, &written, &deleted)?;
+    Ok(applied)
+}
+
+/// The checks of relations between collections that a change was validated with, made again on
+/// `after` (the collections as the change leaves them, read under the schema lock): another
+/// instance may have deleted a collection, or added a relation to one, since they were read.
+pub(crate) fn check_relation_targets(
+    after: &Registry,
+    written: &[(Option<&Collection>, &Collection)],
+    deleted: &[&Collection],
+) -> Result<(), WriteError> {
+    let target = |field: &super::model::Field| match &field.kind {
+        FieldKind::Relation(options) => Some(options.collection_id.clone()),
+        _ => None,
+    };
+    let missing = written.iter().any(|(old, new)| {
+        new.fields.iter().any(|field| {
+            target(field).is_some_and(|id| {
+                // (one that already pointed at it is the concern of whoever deletes it)
+                let added = old
+                    .and_then(|old| old.field_by_id(&field.id))
+                    .and_then(target)
+                    .as_ref()
+                    != Some(&id);
+                added && after.by_id(&id).is_none()
+            })
+        })
+    });
+    let referred = deleted
+        .iter()
+        .any(|c| after.by_id(&c.id).is_none() && !after.references_to(&c.id).is_empty());
+    if missing || referred {
+        return Err(WriteError::Changed(
+            "another request changed a related collection; try again".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// [`apply_in_with_views_pending`] for a caller that applied [`lock_and_check_unchanged`] to
@@ -672,9 +719,12 @@ pub async fn apply_checked_with_views_pending(
     // Table changes run with the other view collections dropped, so PostgreSQL's view
     // dependencies never block them; the views are then recreated from their queries
     // (and their fields re-inferred). A view the change breaks fails the whole change.
+    // (only a table that goes, or whose name or columns change, can change what a view reads
+    // or holds; a save of its rules or indexes, or a new table, leaves the views as they are)
     let touches_tables = changes.iter().any(|change| match change {
-        Change::Create(c) | Change::Delete(c) => !c.is_view(),
-        Change::Update { new, .. } => !new.is_view(),
+        Change::Create(_) => false,
+        Change::Delete(c) => !c.is_view(),
+        Change::Update { old, new } => !new.is_view() && changes_columns(old, new),
     });
     let mut rebuild: Vec<(Collection, bool)> = Vec::new();
     let mut unbuilt_views: Vec<String> = Vec::new();
@@ -798,6 +848,20 @@ pub async fn apply_checked_with_views_pending(
             break;
         }
         rebuild = left.into_iter().map(|(v, p, _)| (v, p)).collect();
+    }
+
+    // recorded with the change, so that the cleanup removes the files if this server can't
+    // once it has committed (see `records::files::remove_pending`)
+    if !removed_files.is_empty() {
+        let rows: Vec<_> = removed_files
+            .iter()
+            .map(|f| {
+                let (collection, record) = (f.collection_id.as_str(), f.record_id.as_str());
+                (collection, record, Some(f.name.as_str()))
+            })
+            .collect();
+        let batch = crate::ids::uuid_v7();
+        crate::records::files::note_removals(tx, &batch, &rows).await?;
     }
 
     let registry = load_with(tx, key).await?;
@@ -1006,8 +1070,15 @@ fn without_comments_and_strings(sql: &str) -> String {
     out
 }
 
-/// The stored files of the file fields of `old` that `new` no longer has, read before their
-/// columns are dropped.
+/// Whether the change from `old` to `new` renames the table or changes its fields (also in
+/// what needs no DDL, a field that becomes hidden say: the views built on it follow).
+pub(super) fn changes_columns(old: &Collection, new: &Collection) -> bool {
+    old.name != new.name || old.fields != new.fields || old.time_series != new.time_series
+}
+
+/// The stored files that the change from `old` to `new` leaves without a record: those of the
+/// file fields that `new` no longer has, and all but the last of a field that takes one file
+/// now. Read before the columns change.
 async fn files_of_removed_fields(
     tx: &deadpool_postgres::Transaction<'_>,
     old: &Collection,
@@ -1019,12 +1090,25 @@ async fn files_of_removed_fields(
     }
     let table = schema::table_ref(&old.name);
     for field in &old.fields {
-        if !matches!(field.kind, FieldKind::File(_)) || new.fields.iter().any(|f| f.id == field.id)
-        {
+        if !matches!(field.kind, FieldKind::File(_)) {
+            continue;
+        }
+        let kept = new.fields.iter().find(|f| f.id == field.id);
+        // a field that now takes one file keeps the last of each record's
+        let narrowed = field.is_multi() && kept.is_some_and(|f| !f.is_multi());
+        if kept.is_some() && !narrowed {
             continue;
         }
         let column = crate::filter::quote_ident(&field.name);
-        let sql = if field.is_multi() {
+        let sql = if narrowed {
+            // (held from here, so that no write adds a file before the column is changed)
+            tx.batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+                .await?;
+            format!(
+                "SELECT t.id, v FROM {table} t, jsonb_array_elements_text(t.{column}) v \
+                 WHERE v IS DISTINCT FROM t.{column} ->> -1"
+            )
+        } else if field.is_multi() {
             format!("SELECT t.id, v FROM {table} t, jsonb_array_elements_text(t.{column}) v")
         } else {
             format!("SELECT id, {column} FROM {table} WHERE {column} <> ''")

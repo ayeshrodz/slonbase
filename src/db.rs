@@ -656,7 +656,7 @@ fn seen_before(sql: &str) -> bool {
 
 /// A prepared statement whose result columns changed under it (a table altered by another
 /// program); it's dropped from the cache.
-fn is_stale_plan(err: &tokio_postgres::Error) -> bool {
+pub(crate) fn is_stale_plan(err: &tokio_postgres::Error) -> bool {
     err.code() == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
         && err
             .as_db_error()

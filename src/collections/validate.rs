@@ -28,6 +28,10 @@ const RESERVED_FIELD_NAMES: &[&str] = &[
     "oldpassword",
 ];
 
+/// The columns every table of PostgreSQL has, which no field can be named after (exactly:
+/// PostgreSQL tells a quoted `XMIN` apart).
+const SYSTEM_COLUMNS: &[&str] = &["xmin", "xmax", "cmin", "cmax", "ctid", "tableoid"];
+
 /// Token durations must be between 10 seconds and 1 year.
 const MIN_TOKEN_DURATION: i64 = 10;
 const MAX_TOKEN_DURATION: i64 = 365 * 86_400;
@@ -645,7 +649,9 @@ fn prepare_fields(
                 path("name"),
                 "Must contain only letters, digits and underscores and must not start with an underscore.",
             );
-        } else if RESERVED_FIELD_NAMES.contains(&field.name.to_ascii_lowercase().as_str()) {
+        } else if RESERVED_FIELD_NAMES.contains(&field.name.to_ascii_lowercase().as_str())
+            || SYSTEM_COLUMNS.contains(&field.name.as_str())
+        {
             errors.invalid(path("name"), "The name is reserved.");
         } else if !names.insert(field.name.to_ascii_lowercase()) {
             errors.invalid(path("name"), "Duplicated field name.");

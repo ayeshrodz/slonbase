@@ -245,6 +245,22 @@ fn compile_as(
     Ok(compiler.finish(sql))
 }
 
+/// Compiles the filter of a stored job, which changes or deletes what it matches: a record
+/// without a date isn't before any, so that an upgrade doesn't make a job delete records it
+/// kept.
+pub(crate) fn compile_job(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        empty_dates_below: false,
+        ..Compiler::new(scope, params)
+    };
+    let sql = compiler.expr(expr)?;
+    Ok(compiler.finish(sql))
+}
+
 /// Compiles a check constraint's expression.
 pub(crate) fn compile_check(
     expr: &Expr,
@@ -509,6 +525,18 @@ struct Compiler<'a, 'p> {
     from_request: (bool, bool),
     /// Read dates as the text the API returns, empty for an empty one: for `~` and `!~`.
     dates_as_text: bool,
+    /// Whether an empty date is below every date, as in PocketBase. Not for a job's filter.
+    empty_dates_below: bool,
+    /// The values read from a record that may not be there (of relation paths and
+    /// `@collection` lookups, and what is made of them), each by its SQL with the condition
+    /// that the record is. Noted where the value is made: see [`Compiler::read_from`].
+    presence: Vec<(String, String)>,
+    /// The date values that are compared without the case of an empty one: of fields filled
+    /// for every record.
+    filled_dates: Vec<String>,
+    /// The record's own date columns that the expression around the comparison asks to have
+    /// a date (`due != "" && ...`).
+    asked_dates: Vec<String>,
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
@@ -524,6 +552,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             plain_equality: false,
             from_request: (false, false),
             dates_as_text: false,
+            empty_dates_below: true,
+            presence: Vec::new(),
+            filled_dates: Vec::new(),
+            asked_dates: Vec::new(),
             ignoring_case: Vec::new(),
             loose_text: false,
         }
@@ -641,9 +673,66 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, CompileError> {
         match expr {
-            Expr::And(a, b) => Ok(format!("({} AND {})", self.expr(a)?, self.expr(b)?)),
+            Expr::And(a, b) => {
+                let asked = self.asked_dates.len();
+                self.note_asked_dates(expr);
+                let sql = format!("({} AND {})", self.expr(a)?, self.expr(b)?);
+                self.asked_dates.truncate(asked);
+                Ok(sql)
+            }
             Expr::Or(a, b) => Ok(format!("({} OR {})", self.expr(a)?, self.expr(b)?)),
             Expr::Cmp(cmp) => self.cmp(cmp),
+        }
+    }
+
+    /// Notes the record's date fields that the conjunction `expr` asks not to be empty, so
+    /// that its other comparisons of them are ones an index serves as a range.
+    fn note_asked_dates(&mut self, expr: &Expr) {
+        match expr {
+            Expr::And(a, b) => {
+                self.note_asked_dates(a);
+                self.note_asked_dates(b);
+            }
+            Expr::Cmp(cmp) if cmp.op == Op::Neq && !cmp.any => {
+                let empty = |operand: &Operand| match operand {
+                    Operand::Text(text) => text.is_empty(),
+                    Operand::Ident(name) => name == "null",
+                    _ => false,
+                };
+                let name = match (&cmp.left, &cmp.right) {
+                    (Operand::Ident(name), other) | (other, Operand::Ident(name))
+                        if empty(other) =>
+                    {
+                        name
+                    }
+                    _ => return,
+                };
+                let collection = self.scope.collection;
+                if let Some(field) = collection.field(name)
+                    && field.storage() == Storage::Date
+                {
+                    self.asked_dates.push(format!(
+                        "{}.{}",
+                        self.scope.alias,
+                        quote_ident(&field.name)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Remembers `column` if it is a date that every record has: an autodate set on create
+    /// (records from before the field have none, and aren't before any date) or the time of
+    /// a time-series collection.
+    fn note_filled_date(&mut self, collection: &Collection, field: &Field, column: &str) {
+        let set_on_create =
+            matches!(&field.kind, FieldKind::Autodate(options) if options.on_create);
+        if field.storage() == Storage::Date
+            && !collection.is_view()
+            && (set_on_create || !collection.sorts_empty_first(field))
+        {
+            self.filled_dates.push(column.to_string());
         }
     }
 
@@ -1132,10 +1221,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.aliases += 1;
                 let alias = format!("__e{}", self.aliases);
                 // no related records behave like a single NULL value
-                let from = format!(
-                    "(SELECT v FROM ({rows}) AS __x UNION ALL SELECT NULL WHERE NOT EXISTS ({rows})) AS {alias}(v)"
-                );
                 let sql = format!("{alias}.v");
+                if self.filled_dates.contains(rows) {
+                    self.filled_dates.push(sql.clone());
+                }
+                // (`there` tells the placeholder from a related record's empty value)
+                self.presence.push((sql.clone(), format!("{alias}.there")));
+                let from = format!(
+                    "(SELECT v, TRUE FROM ({rows}) AS __x UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS ({rows})) AS {alias}(v, there)"
+                );
                 // each item compares as the case-insensitive field it reads
                 if self
                     .ignoring_case
@@ -1306,6 +1400,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             _ => None,
         };
+        let empty_date = self.empty_date_below(&left, op, &right);
         let (mut l, mut r, ty) = self.unify(left, right)?;
         if let Some((x, y)) = may_be_null
             && l != NO_NUMBER
@@ -1346,7 +1441,76 @@ impl<'a, 'p> Compiler<'a, 'p> {
         } else {
             ""
         };
-        Ok(format!("({l}{collate} {sql_op} {r})"))
+        let compared = format!("({l}{collate} {sql_op} {r})");
+        Ok(match empty_date {
+            Some(empty) => format!("({empty} OR {compared})"),
+            None => compared,
+        })
+    }
+
+    /// The condition under which an ordering comparison with a date holds because one side is
+    /// empty: an empty date is below every date, as PocketBase's `""` is. `None` where it
+    /// can't be, and in check constraints, which an empty date doesn't break anyway.
+    fn empty_date_below(&mut self, left: &Val, op: Op, right: &Val) -> Option<String> {
+        let date = |v: &Val| matches!(v, Val::Scalar { ty: Ty::Date, .. } | Val::Lit(Lit::Date(_)));
+        if !self.empty_dates_below
+            || matches!(self.reading, Reading::Check | Reading::Previous)
+            || !(date(left) || date(right))
+        {
+            return None;
+        }
+        let (of_left, of_right) = self.from_request;
+        let (lesser, greater, lesser_of_request, greater_of_request, or_equal) = match op {
+            Op::Lt => (left, right, of_left, of_right, false),
+            Op::Lte => (left, right, of_left, of_right, true),
+            Op::Gt => (right, left, of_right, of_left, false),
+            Op::Gte => (right, left, of_right, of_left, true),
+            Op::Eq | Op::Neq | Op::Like | Op::NotLike => return None,
+        };
+        // (an empty value of the request is no limit)
+        if lesser_of_request {
+            return None;
+        }
+        // (a date every record has, or one the filter asks for: the comparison stays a range)
+        if let Val::Scalar { sql, .. } = lesser
+            && (self.filled_dates.contains(sql) || self.asked_dates.contains(sql))
+        {
+            return None;
+        }
+        let empty = self.is_empty(lesser);
+        if empty == "FALSE" {
+            return None;
+        }
+        let mut parts = vec![empty];
+        if !or_equal || greater_of_request {
+            let empty = self.is_empty(greater);
+            if empty != "FALSE" {
+                parts.push(format!("NOT {empty}"));
+            }
+        }
+        // a related record that isn't there has no date, not an empty one
+        parts.extend([lesser, greater].into_iter().filter_map(|v| self.there(v)));
+        Some(format!("({})", parts.join(" AND ")))
+    }
+
+    /// Whether the record `value` is read from exists, for one that may not.
+    fn there(&self, value: &Val) -> Option<String> {
+        let Val::Scalar { sql, .. } = value else {
+            return None;
+        };
+        self.presence
+            .iter()
+            .find(|(read, _)| read == sql)
+            .map(|(_, there)| there.clone())
+    }
+
+    /// Notes that `val` is read from a record that is only there when `there` holds, `None` for
+    /// one that always is.
+    fn read_from(&mut self, val: Val, there: Option<String>) -> Val {
+        if let (Val::Scalar { sql, .. }, Some(there)) = (&val, there) {
+            self.presence.push((sql.clone(), there));
+        }
+        val
     }
 
     /// `~` and `!~`. Neither matches a NULL: a related record or JSON key that isn't there.
@@ -1521,17 +1685,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return fail("geoDistance() takes 4 arguments: lonA, latA, lonB, latB");
                 };
                 let mut n = Vec::with_capacity(4);
+                let mut there = Vec::new();
                 for arg in [lon1, lat1, lon2, lat2] {
                     let val = self.operand(arg)?;
+                    there.extend(self.there(&val));
                     n.push(self.number_arg(val, name)?);
                 }
                 let sql = geo::distance_sql(&n[0], &n[1], &n[2], &n[3]);
                 // (NULL for a missing place: an empty relation, or a view's outer join)
-                Ok(Val::Scalar {
+                let val = Val::Scalar {
                     sql,
                     ty: Ty::Number,
                     nullable: true,
-                })
+                };
+                let there = (!there.is_empty()).then(|| there.join(" AND "));
+                Ok(self.read_from(val, there))
             }
             "fts" => {
                 let (vector, query) = self.search(args)?;
@@ -1672,6 +1840,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 _ => slow,
             }
         };
+        // (of a record that may not be there, neither is what is made of it)
+        let mut there = None;
         let (sql, ty) = match args.get(1) {
             None => (self.params.push("now"), Ty::Text),
             Some(Operand::Call { .. }) => {
@@ -1684,13 +1854,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 // booleans are 1 and 0 to SQLite
                 Val::Lit(Lit::Bool(b)) => (self.params.push(if b { "1" } else { "0" }), Ty::Text),
                 Val::Lit(lit) => (self.params.push(lit_text(&lit)), Ty::Text),
-                Val::Scalar {
-                    sql, ty: Ty::Bool, ..
-                } => (
-                    format!("(CASE WHEN {sql} THEN '1' WHEN NOT {sql} THEN '0' END)"),
-                    Ty::Text,
-                ),
-                Val::Scalar { sql, ty, .. } => (sql, ty),
+                val @ Val::Scalar { .. } => {
+                    there = self.there(&val);
+                    match val {
+                        Val::Scalar {
+                            sql, ty: Ty::Bool, ..
+                        } => (
+                            format!("(CASE WHEN {sql} THEN '1' WHEN NOT {sql} THEN '0' END)"),
+                            Ty::Text,
+                        ),
+                        Val::Scalar { sql, ty, .. } => (sql, ty),
+                        _ => unreachable!("a scalar"),
+                    }
+                }
                 // multi-valued: each value, as a multi-valued result
                 Val::Set {
                     rows, ty, request, ..
@@ -1731,11 +1907,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             },
         };
-        Ok(Val::Scalar {
+        let val = Val::Scalar {
             sql: call(self, &sql, ty),
             ty: Ty::Text,
             nullable: false,
-        })
+        };
+        Ok(self.read_from(val, there))
     }
 
     /// `strftime()` of a date column with `to_char()`. Every intermediate time must be within
@@ -1971,6 +2148,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let column = format!("{base_alias}.{}", quote_ident(&field.name));
         let column = self.visible_column(collection, base_alias, field, column);
         self.read_text(collection, field, &column);
+        self.note_filled_date(collection, field, &column);
+        // a `@collection` lookup may be without a row
+        let row = self
+            .lookups
+            .iter()
+            .any(|l| l.1 == base_alias)
+            .then(|| format!("{base_alias}.\"id\" IS NOT NULL"));
 
         if !rest.is_empty() {
             return match field.kind {
@@ -1983,28 +2167,28 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         json_text(&column, &rest)
                     };
-                    self.apply_modifier(
-                        Val::Scalar {
-                            sql,
-                            ty: Ty::Dyn,
-                            nullable: true,
-                        },
-                        modifier,
-                    )
+                    let val = Val::Scalar {
+                        sql,
+                        ty: Ty::Dyn,
+                        nullable: true,
+                    };
+                    let val = self.read_from(val, row);
+                    self.apply_modifier(val, modifier)
                 }
                 FieldKind::Relation(_) => {
                     let column = format!("{base_alias}.{}", quote_ident(&field.name));
                     self.relation_path(field, column, &rest, modifier)
                 }
                 FieldKind::GeoPoint(_) => match rest.as_slice() {
-                    [key @ ("lon" | "lat")] => self.apply_modifier(
-                        Val::Scalar {
+                    [key @ ("lon" | "lat")] => {
+                        let val = Val::Scalar {
                             sql: format!("(({column} ->> '{key}')::double precision)"),
                             ty: Ty::Number,
                             nullable: false,
-                        },
-                        modifier,
-                    ),
+                        };
+                        let val = self.read_from(val, row);
+                        self.apply_modifier(val, modifier)
+                    }
                     _ => fail(format!("{name:?} only has lon and lat")),
                 },
                 _ => fail(format!("{name:?} has no nested fields")),
@@ -2019,11 +2203,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         nullable: self.lookups.iter().any(|l| l.1 == base_alias),
                         bare: modifier.is_none(),
                     }),
-                    Some("length") => Ok(Val::Scalar {
-                        sql: format!("jsonb_array_length({column})"),
-                        ty: Ty::Number,
-                        nullable: false,
-                    }),
+                    Some("length") => {
+                        let val = Val::Scalar {
+                            sql: format!("jsonb_array_length({column})"),
+                            ty: Ty::Number,
+                            nullable: false,
+                        };
+                        Ok(self.read_from(val, row))
+                    }
                     Some(m) => fail(format!("the :{m} modifier is not supported for {name:?}")),
                 };
             }
@@ -2083,6 +2270,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "the :each modifier requires a multi-valued field ({name:?})"
             ));
         }
+        let val = self.read_from(val, row);
         self.apply_modifier(val, modifier)
     }
 
@@ -2147,6 +2335,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
         let mut i = 0;
         let mut last_is_list = false;
+        let mut filled = false;
         let (value, ty) = loop {
             let part = rest[i];
             let last = i == rest.len() - 1;
@@ -2157,6 +2346,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let column = format!("{alias}.{}", quote_ident(&field.name));
             let column = self.visible_column(&collection, &alias, &field, column);
             self.read_text(&collection, &field, &column);
+            self.note_filled_date(&collection, &field, &column);
 
             if !last {
                 match &field.kind {
@@ -2213,6 +2403,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
 
             last_is_list = field.storage() == Storage::Multi;
+            filled = self.filled_dates.contains(&column);
             break match field.storage() {
                 Storage::Date if self.dates_as_text && modifier.is_none() => {
                     (date_text(&column), Ty::Text)
@@ -2248,6 +2439,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             joins.join(" ")
         );
         if multi {
+            if filled {
+                self.filled_dates.push(rows.clone());
+            }
             if modifier.is_some_and(|m| m != "each") {
                 return fail("modifiers are not supported on multi-valued relation paths");
             }
@@ -2261,15 +2455,28 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 request: false,
             });
         }
+        let sql = format!("({rows} LIMIT 1)");
+        if filled {
+            self.filled_dates.push(sql.clone());
+        }
+        let there = format!("EXISTS (SELECT 1 FROM {sql} AS __r)");
         let val = Val::Scalar {
-            sql: format!("({rows} LIMIT 1)"),
+            sql,
             ty,
             nullable: true,
         };
+        let val = self.read_from(val, Some(there));
         self.apply_modifier(val, modifier)
     }
 
     fn apply_modifier(&mut self, val: Val, modifier: Option<&str>) -> Result<Val, CompileError> {
+        // what may not be there may not be there modified either
+        let there = self.there(&val);
+        let modified = self.modified(val, modifier)?;
+        Ok(self.read_from(modified, there))
+    }
+
+    fn modified(&mut self, val: Val, modifier: Option<&str>) -> Result<Val, CompileError> {
         match (modifier, val) {
             (None, v) => Ok(v),
             // a value that isn't there stays so

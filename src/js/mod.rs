@@ -2171,8 +2171,9 @@ fn request_event_json(
         .map(|ip| ip.to_string())
         .unwrap_or_default();
     let raw_query = parts.uri.query().unwrap_or_default().to_string();
-    let query: Map<String, Value> = form_urlencoded::parse(raw_query.as_bytes())
-        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+    let query: Map<String, Value> = crate::extract::first_values(&raw_query)
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
         .collect();
     let headers: Map<String, Value> = parts
         .headers

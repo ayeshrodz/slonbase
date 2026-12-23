@@ -352,7 +352,7 @@ pub(crate) async fn validate_cleanup(core: &Arc<Core>, config: &Value, errors: &
     }
     // the filter must compile against the collection
     let (filter, params) = cleanup_filter(config, chrono::Utc::now());
-    if let Err(err) = core.count_records(name, &filter, &params).await {
+    if let Err(err) = core.count_records_for_job(name, &filter, &params).await {
         errors.invalid("config.filter", err.message);
     }
 }

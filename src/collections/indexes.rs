@@ -64,6 +64,9 @@ pub struct IndexColumn {
     /// One of [`OPERATOR_CLASSES`].
     pub class: Option<&'static str>,
     pub desc: bool,
+    /// The column is a date that can be empty (which the field's type says, see
+    /// [`Index::of`]): its `NULL`s are kept where sorts have them, below every date.
+    empty_first: bool,
 }
 
 /// What an index item computes from its column.
@@ -282,6 +285,15 @@ impl Index {
                 }
             }
         }
+        if index.method == "btree" {
+            for column in &mut index.columns {
+                if column.expression == Expression::Column {
+                    column.empty_first = c
+                        .field(&column.name)
+                        .is_some_and(|f| c.sorts_empty_first(f));
+                }
+            }
+        }
         Some(index)
     }
 
@@ -401,7 +413,13 @@ impl Index {
                         format!("({})", search_vector(language, &columns))
                     }
                 };
-                format!("{item}{}", c.options())
+                // (PostgreSQL's own order puts `NULL` above every value)
+                let nulls = match (c.empty_first, c.desc) {
+                    (false, _) => "",
+                    (true, false) => " NULLS FIRST",
+                    (true, true) => " NULLS LAST",
+                };
+                format!("{item}{}{nulls}", c.options())
             })
             .collect();
         format!(
@@ -496,6 +514,7 @@ fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, Strin
             nocase: false,
             class: None,
             desc: false,
+            empty_first: false,
         });
     }
     let (name, expression) = if is(i, "lower") && at(i + 1) == Some("(") {
@@ -557,6 +576,7 @@ fn parse_column(tokens: &[String], pos: &mut usize) -> Result<IndexColumn, Strin
         nocase,
         class,
         desc,
+        empty_first: false,
     })
 }
 
@@ -926,6 +946,7 @@ mod tests {
             nocase: false,
             class: None,
             desc,
+            empty_first: false,
         }
     }
 

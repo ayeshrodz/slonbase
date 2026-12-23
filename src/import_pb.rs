@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
+use tokio_postgres::error::SqlState;
 
 use crate::collections::model::{Collection, FieldKind, SUPERUSERS_COLLECTION_ID, Storage};
 use crate::collections::schema::table_ref;
@@ -224,6 +225,67 @@ fn field_value(field: &crate::collections::model::Field, raw: ValueRef<'_>) -> V
     }
 }
 
+/// Changes a value PocketBase stored that PostgreSQL can't: NUL characters are left out, and a
+/// date that isn't one in the years 1 to 9999 becomes empty. Says what was done.
+fn make_storable(field: &crate::collections::model::Field, value: &mut Value) -> Option<String> {
+    let mut done = Vec::new();
+    if let Some(clean) = values::without_nul(value) {
+        *value = clean;
+        done.push("its NUL characters were left out".to_string());
+    }
+    let date = value
+        .as_str()
+        .filter(|d| field.storage() == Storage::Date && !d.is_empty());
+    // (only whitespace normalizes to an empty date, which PostgreSQL refuses as it stands)
+    if let Some(date) = date
+        && !values::normalize(field, value).is_ok_and(|d| d != "")
+    {
+        done.push(format!(
+            "{date:?} isn't a date in the years 1 to 9999: left empty"
+        ));
+        *value = Value::String(String::new());
+    }
+    (!done.is_empty()).then(|| done.join("; "))
+}
+
+/// The `INSERT` of `rows`, each the values of the fields `present`.
+fn insert_rows(
+    c: &Collection,
+    present: &[crate::collections::model::Field],
+    rows: &[Vec<Value>],
+    skip_existing: bool,
+) -> (String, Params) {
+    let columns: Vec<String> = present.iter().map(|f| quote_ident(&f.name)).collect();
+    let mut params = Params::default();
+    let mut tuples = Vec::with_capacity(rows.len());
+    for vals in rows {
+        let placeholders: Vec<String> = present
+            .iter()
+            .zip(vals)
+            .map(|(f, v)| {
+                let p = match values::to_param(f, v) {
+                    Some(p) => params.push(p),
+                    None => params.push_null(),
+                };
+                format!("({p}){}", values::sql_cast(f))
+            })
+            .collect();
+        tuples.push(format!("({})", placeholders.join(", ")));
+    }
+    let sql = format!(
+        "INSERT INTO {} ({}) VALUES {}{}",
+        table_ref(&c.name),
+        columns.join(", "),
+        tuples.join(", "),
+        if skip_existing {
+            " ON CONFLICT DO NOTHING"
+        } else {
+            ""
+        }
+    );
+    (sql, params)
+}
+
 /// Copies the records of `c` from SQLite table `table`; returns (written, skipped as already
 /// present).
 async fn copy_records(
@@ -232,6 +294,7 @@ async fn copy_records(
     c: &Collection,
     table: &str,
     skip_existing: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<(usize, usize)> {
     let fields: Vec<_> = c.fields.clone();
     // the columns PocketBase has for these fields
@@ -256,7 +319,7 @@ async fn copy_records(
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
-    let tx = client.transaction().await?;
+    let mut tx = client.transaction().await?;
     // a bulk load: no realtime events for the imported rows, and as long as the table is large
     tx.batch_execute(&format!(
         "SET LOCAL slonbase.realtime = off; {}",
@@ -272,6 +335,7 @@ async fn copy_records(
     let rows_per_insert = (30_000 / present.len()).clamp(1, CHUNK);
     let mut last = 0i64;
     let (mut written, mut skipped) = (0usize, 0usize);
+    let mut changed = Vec::new();
     loop {
         let (select, present_fields) = (select.clone(), present.clone());
         let chunk: Vec<(i64, Vec<Value>)> = sqlite(&source.db, move |db| {
@@ -291,34 +355,30 @@ async fn copy_records(
             break;
         };
         last = *last_rowid;
-        for rows in chunk.chunks(rows_per_insert) {
-            let mut params = Params::default();
-            let mut tuples = Vec::with_capacity(rows.len());
-            for (_, vals) in rows {
-                let placeholders: Vec<String> = present
-                    .iter()
-                    .zip(vals)
-                    .map(|(f, v)| {
-                        let p = match values::to_param(f, v) {
-                            Some(p) => params.push(p),
-                            None => params.push_null(),
-                        };
-                        format!("({p}){}", values::sql_cast(f))
-                    })
-                    .collect();
-                tuples.push(format!("({})", placeholders.join(", ")));
-            }
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES {}{}",
-                table_ref(&c.name),
-                columns.join(", "),
-                tuples.join(", "),
-                if skip_existing {
-                    " ON CONFLICT DO NOTHING"
-                } else {
-                    ""
+        let id_at = present.iter().position(|f| f.is_primary_key());
+        let mut kept = Vec::with_capacity(chunk.len());
+        for (rowid, mut vals) in chunk {
+            let record = id_at
+                .and_then(|i| vals[i].as_str())
+                .map_or_else(|| format!("row {rowid}"), str::to_string);
+            let mut is_changed = false;
+            for (field, value) in present.iter().zip(&mut vals) {
+                if let Some(what) = make_storable(field, value) {
+                    is_changed = true;
+                    warnings.push(format!(
+                        "collection {:?}, record {record:?}, field {:?}: {what}",
+                        c.name, field.name
+                    ));
                 }
-            );
+            }
+            if is_changed {
+                changed.push((record, vals));
+            } else {
+                kept.push(vals);
+            }
+        }
+        for rows in kept.chunks(rows_per_insert) {
+            let (sql, params) = insert_rows(c, &present, rows, skip_existing);
             let n = tx
                 .execute(&sql, &params.as_refs())
                 .await
@@ -326,6 +386,31 @@ async fn copy_records(
                 as usize;
             written += n;
             skipped += rows.len() - n;
+        }
+    }
+    // the changed records go last, one at a time: a change can make two values equal where
+    // they must be unique, and then the record that was changed is the one left out
+    for (record, vals) in changed {
+        let (sql, params) = insert_rows(c, &present, std::slice::from_ref(&vals), skip_existing);
+        let savepoint = tx.savepoint("changed_record").await?;
+        match savepoint.execute(&sql, &params.as_refs()).await {
+            Ok(n) => {
+                savepoint.commit().await?;
+                written += n as usize;
+                skipped += 1 - n as usize;
+            }
+            Err(err) if err.code() == Some(&SqlState::UNIQUE_VIOLATION) => {
+                savepoint.rollback().await?;
+                warnings.push(format!(
+                    "collection {:?}, record {record:?}: not imported, as the change makes a \
+                     value that must be unique the same as another record's (its files are \
+                     still copied, and relations or sign-in links that name it find nothing)",
+                    c.name
+                ));
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("failed to write records of {}", c.name));
+            }
         }
     }
     tx.commit().await?;
@@ -480,7 +565,15 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
             .get(name)
             .cloned()
             .with_context(|| format!("collection {name} is missing after the import"))?;
-        let (n, _) = copy_records(core, &source, &collection, &collection.name, false).await?;
+        let (n, _) = copy_records(
+            core,
+            &source,
+            &collection,
+            &collection.name,
+            false,
+            &mut report.warnings,
+        )
+        .await?;
         report.records.push((collection.name.clone(), n));
         report.collections.push(collection.name.clone());
         collection_ids.push(collection.id.clone());
@@ -492,7 +585,15 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         let Some(collection) = registry.by_id(id).cloned() else {
             continue;
         };
-        let (n, skipped) = copy_records(core, &source, &collection, &collection.name, true).await?;
+        let (n, skipped) = copy_records(
+            core,
+            &source,
+            &collection,
+            &collection.name,
+            true,
+            &mut report.warnings,
+        )
+        .await?;
         if id == SUPERUSERS_COLLECTION_ID {
             report.superusers = n;
             report.superusers_skipped = skipped;

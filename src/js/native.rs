@@ -1129,6 +1129,24 @@ pub(super) async fn db_query_in(
     Ok(result)
 }
 
+/// Whether the stored collection is no longer the one `c` describes.
+async fn changed_since(
+    client: &impl deadpool_postgres::GenericClient,
+    c: &Collection,
+) -> Result<bool, ApiError> {
+    let stored = client
+        .query_opt(
+            &format!(
+                "SELECT {} FROM _slonbase.collections WHERE id = $1::text",
+                crate::datetime::sql_format("updated")
+            ),
+            &[&c.id],
+        )
+        .await
+        .map_err(internal)?;
+    Ok(stored.map(|row| row.get::<_, String>(0)).as_ref() != Some(&c.updated))
+}
+
 /// Runs a query: `execute` returns the affected rows, `all` the rows as JSON objects, and with
 /// `records` (`$app.recordQuery()`, whose query reads the collection's rows) the rows as
 /// records of it. Unqualified names resolve with `client`'s search path.
@@ -1155,11 +1173,22 @@ async fn run_query(
             .query(wrapped.as_str(), &[])
             .await
             .map_err(query_error)?;
-        Value::Array(
-            rows.iter()
-                .map(|row| record_json(c, row_values(&fields, row)))
-                .collect(),
-        )
+        let records = rows
+            .iter()
+            .map(|row| row_values(&fields, row).map(|values| record_json(c, values)))
+            .collect::<Result<_, _>>();
+        match records {
+            Ok(records) => Value::Array(records),
+            // a column of another type than its field: the query's doing, unless the
+            // collection has changed since it was taken
+            Err(err) => {
+                return Err(if changed_since(client, c).await? {
+                    ApiError::concurrent_change(err.to_string())
+                } else {
+                    query_error(err)
+                });
+            }
+        }
     } else if mode == "execute" {
         let affected = client
             .execute(sql.as_str(), &[])

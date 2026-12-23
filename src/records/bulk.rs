@@ -412,7 +412,7 @@ async fn check_relations(
             continue;
         }
         let target = match registry.by_id(&options.collection_id) {
-            Some(target) => target.name.clone(),
+            Some(target) => target,
             None => {
                 return Err(ApiError::bad_request(format!(
                     "The relation {:?} points at no collection.",
@@ -420,11 +420,13 @@ async fn check_relations(
                 )));
             }
         };
+        // (locked until the import commits, so that none is deleted meanwhile)
         let found: HashSet<String> = tx
             .query(
                 &format!(
-                    "SELECT id FROM {} WHERE id = ANY($1::text[])",
-                    table_ref(&target)
+                    "SELECT id FROM {} WHERE id = ANY($1::text[]){}",
+                    table_ref(&target.name),
+                    crate::records::api::lock_of_targets(target)
                 ),
                 &[&wanted],
             )
@@ -643,6 +645,7 @@ pub async fn import<E: std::fmt::Display>(
     let mut report = Report::default();
     let mut rows = Vec::with_capacity(CHUNK);
     let mut number = 0;
+    keep_as_read(&tx, c).await?;
     loop {
         let chunk = match input.next().await {
             Some(Ok(chunk)) if chunk.is_empty() => continue,
@@ -694,6 +697,32 @@ pub async fn import<E: std::fmt::Display>(
     let mut ledger = crate::ledger::Ledger::default();
     ledger.wrote_to(&c.id);
     ledger.apply(core, Ok(report)).await
+}
+
+/// Holds the collection's table until the import commits, so that its columns stay as `c` says,
+/// and refuses one that changed since it was read: `COPY` would store a list as text in a field
+/// that now takes one value.
+async fn keep_as_read(tx: &Transaction<'_>, c: &Collection) -> Result<(), ApiError> {
+    tx.batch_execute(&format!(
+        "LOCK TABLE {} IN ROW EXCLUSIVE MODE",
+        table_ref(&c.name)
+    ))
+    .await?;
+    let stored = tx
+        .query_opt(
+            &format!(
+                "SELECT {} FROM _slonbase.collections WHERE id = $1::text",
+                crate::datetime::sql_format("updated")
+            ),
+            &[&c.id],
+        )
+        .await?;
+    if stored.map(|row| row.get::<_, String>(0)).as_ref() != Some(&c.updated) {
+        return Err(ApiError::concurrent_change(
+            "the collection changed during an import".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

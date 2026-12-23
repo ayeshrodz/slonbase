@@ -13,10 +13,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::extract::Query;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::multipart::MultipartError;
-use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
+use axum::extract::{FromRequest, Multipart, Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
@@ -223,6 +224,8 @@ pub struct Staged {
 pub struct RecordBody {
     pub data: Map<String, Value>,
     pub uploads: Vec<Upload>,
+    /// The keys of the form's file inputs that were left empty (their value is `""`).
+    pub empty_files: Vec<String>,
     /// Form values are strings; JSON fields are parsed from them.
     pub from_form: bool,
     /// Held while the uploads are in memory (see [`UploadBudget`]).
@@ -488,6 +491,7 @@ impl RecordBody {
                 return Ok(Self {
                     data: Map::new(),
                     uploads: vec![],
+                    empty_files: vec![],
                     from_form: false,
                     _budget: None,
                 });
@@ -501,6 +505,7 @@ impl RecordBody {
                 Ok(Value::Object(data)) => Ok(Self {
                     data,
                     uploads: vec![],
+                    empty_files: vec![],
                     from_form: false,
                     _budget: None,
                 }),
@@ -531,17 +536,25 @@ impl RecordBody {
         let mut values: Vec<(String, String)> = Vec::new();
         let mut data = Map::new();
         let mut uploads = Vec::new();
+        let mut empty_files = Vec::new();
         while let Some(mut field) = multipart.next_field().await.map_err(invalid)? {
             let key = field.name().unwrap_or_default().to_string();
             match field.file_name().map(str::to_string) {
                 Some(original_name) => {
                     let data = read_file(&mut field, cap).await?;
-                    uploads.push(Upload {
-                        key,
-                        original_name,
-                        data,
-                        staged: None,
-                    });
+                    // what a browser sends for a file input without a selection: an empty
+                    // value, not a file
+                    if original_name.is_empty() && data.is_empty() {
+                        empty_files.push(key.clone());
+                        values.push((key, String::new()));
+                    } else {
+                        uploads.push(Upload {
+                            key,
+                            original_name,
+                            data,
+                            staged: None,
+                        });
+                    }
                 }
                 None => {
                     let text = field
@@ -582,6 +595,7 @@ impl RecordBody {
         Ok(Self {
             data,
             uploads,
+            empty_files,
             from_form: true,
             _budget: budget,
         })
@@ -589,19 +603,27 @@ impl RecordBody {
 }
 
 impl RecordBody {
-    /// Form values for JSON fields are parsed as JSON when possible.
+    /// Strings sent for JSON fields are decoded (see [`decode_json_strings`]).
     pub fn normalize_form_values(&mut self, c: &Collection) {
-        if !self.from_form {
-            return;
-        }
-        for field in &c.fields {
-            if let FieldKind::Json(_) = field.kind {
-                if let Some(Value::String(s)) = self.data.get(&field.name) {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                        self.data.insert(field.name.clone(), parsed);
-                    }
-                }
-            }
+        decode_json_strings(c, &mut self.data, self.from_form);
+    }
+}
+
+/// Decodes the strings of JSON that `body` sends for JSON fields. A form's values are all
+/// strings: each that parses is decoded. In a JSON body, as in PocketBase, only one that starts
+/// as a number, a quoted string, a list or an object does, or is `null`, `true` or `false`.
+pub(super) fn decode_json_strings(c: &Collection, body: &mut Map<String, Value>, from_form: bool) {
+    let looks_like_json = |s: &str| {
+        matches!(s, "null" | "true" | "false")
+            || s.starts_with(|first: char| first.is_ascii_digit() || "-\"[{".contains(first))
+    };
+    for field in &c.fields {
+        if let FieldKind::Json(_) = field.kind
+            && let Some(Value::String(s)) = body.get(&field.name)
+            && (from_form || looks_like_json(s))
+            && let Ok(parsed) = serde_json::from_str::<Value>(s)
+        {
+            body.insert(field.name.clone(), parsed);
         }
     }
 }
@@ -747,6 +769,15 @@ pub fn apply(
             errors,
         );
         list.splice(0..0, prepended);
+
+        // a single field keeps the last: the others sent with it aren't stored
+        if !field.is_multi() && list.len() > 1 {
+            let dropped: HashSet<String> = list
+                .drain(..list.len() - 1)
+                .map(|name| file_key(&c.id, &record_id, &name))
+                .collect();
+            plan.new.retain(|file| !dropped.contains(&file.key));
+        }
 
         plan.removed
             .extend(existing.iter().filter(|n| !list.contains(n)).cloned());
@@ -1033,6 +1064,32 @@ pub(crate) async fn forget_removals(core: &Core, batches: &[String]) {
     }
 }
 
+/// [`forget_removals`] for files recorded with a collection change: by name, as they are
+/// removed. (A file that could not be removed keeps its row.)
+async fn forget_removed(core: &Core, files: &[&crate::collections::store::RemovedFile]) {
+    for files in files.chunks(REMOVALS_PER_STATEMENT) {
+        let collections: Vec<&str> = files.iter().map(|f| f.collection_id.as_str()).collect();
+        let records: Vec<&str> = files.iter().map(|f| f.record_id.as_str()).collect();
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        let result = async {
+            let client = core.db().get().await?;
+            client
+                .execute(
+                    "DELETE FROM _slonbase.file_removals
+                     WHERE (collection_id, record_id, name) IN
+                           (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))",
+                    &[&collections, &records, &names],
+                )
+                .await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(error = %format!("{err:#}"), "failed to forget the recorded file removals");
+        }
+    }
+}
+
 /// Removes the files recorded by writes that did not get to remove them themselves (they were
 /// stopped after their commit, or the storage failed): the rows a minute old. (The age is that
 /// of the insert, not of the commit: a write that runs longer than that may have its rows
@@ -1242,7 +1299,7 @@ async fn remove_record_files(
         .await?;
     let mut keep = Vec::new();
     if let Some(row) = &row {
-        let values = store::row_values(&wanted, row);
+        let values = store::row_values(&wanted, row)?;
         for field in &wanted {
             let names: Vec<&str> = match values.get(&field.name) {
                 Some(Value::String(name)) => vec![name.as_str()],
@@ -1276,15 +1333,14 @@ async fn remove_record_files(
 
 /// Deletes the files (and thumbnails) of file fields removed from their collections.
 pub async fn remove_field_files(core: &Core, files: &[crate::collections::store::RemovedFile]) {
+    let mut removed = Vec::new();
     for file in files {
-        remove_replaced(
-            core,
-            &file.collection_id,
-            &file.record_id,
-            std::slice::from_ref(&file.name),
-        )
-        .await;
+        let names = std::slice::from_ref(&file.name);
+        if remove_replaced(core, &file.collection_id, &file.record_id, names).await {
+            removed.push(file);
+        }
     }
+    forget_removed(core, &removed).await;
     if !files.is_empty() {
         tracing::info!(
             files = files.len(),
@@ -1722,7 +1778,7 @@ async fn serve_file(
     let storage = core.storage();
     let download = query
         .get("download")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
     if core.settings().s3.presigned_downloads {
         if let Some(client) = storage.s3_client() {
             let mut response = presigned_redirect(

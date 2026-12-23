@@ -127,7 +127,7 @@ pub async fn dry_run_view(
     for row in &rows {
         let record = crate::records::store::record_json(
             &temp,
-            crate::records::store::row_values(&refs, row),
+            crate::records::store::row_values(&refs, row)?,
         );
         let id = record["id"].as_str().unwrap_or_default().to_string();
         // a quick hint, as PocketBase gives (not a guarantee: only the sample is looked at)

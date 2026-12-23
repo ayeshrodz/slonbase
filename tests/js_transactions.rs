@@ -3137,3 +3137,37 @@ async fn a_create_with_files_holds_the_record_lock_until_it_commits() {
         "the lock was let go before the record was committed"
     );
 }
+
+/// `$app.recordQuery()` of a collection that another instance changed is a conflict, a column of
+/// the wrong type that the query itself makes is the query's error.
+#[tokio::test]
+async fn a_record_query_tells_a_changed_collection_from_a_wrong_column() {
+    const ROUTES: &str = r#"
+routerAdd("GET", "/api/js/titles", (e) => e.json(200, $app.recordQuery("notes").all()));
+routerAdd("GET", "/api/js/wrong", (e) =>
+  e.json(200, $app.recordQuery("notes").select("1 AS title").all()));
+"#;
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _, _dir, _hooks) = app_with(&tdb, ROUTES, 1, 30, 128, 30).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("INSERT INTO slonbase.notes (id, title) VALUES ('note00000000001', 'a')")
+        .await
+        .unwrap();
+    let (status, res) = request(&app, "GET", "/api/js/wrong", &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+
+    client
+        .batch_execute(
+            "ALTER TABLE slonbase.notes ALTER COLUMN title DROP DEFAULT, \
+             ALTER COLUMN title TYPE jsonb USING '[]'::jsonb; \
+             UPDATE _slonbase.collections SET updated = now() WHERE name = 'notes'",
+        )
+        .await
+        .unwrap();
+    let (status, res) = request(&app, "GET", "/api/js/titles", &[], None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{res}");
+    tdb.drop_db().await;
+}

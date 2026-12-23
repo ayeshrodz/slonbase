@@ -95,7 +95,7 @@ pub(crate) async fn cleanup(core: &Arc<Core>, config: &Value) -> Result<Value, S
     while deleted < max {
         let batch = (max - deleted).min(200);
         let records = core
-            .find_records_by_filter(collection, &filter, "", batch, 0, &params)
+            .find_records_for_job(collection, &filter, "", batch, 0, &params)
             .await
             .map_err(failure)?;
         if records.is_empty() {

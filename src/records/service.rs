@@ -21,7 +21,7 @@ use crate::collections::store::Registry;
 use crate::core::Core;
 use crate::db::TextQuery;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql_with_params};
+use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql_for_job, to_sql_with_params};
 use crate::ledger::Ledger;
 use crate::records::unit::RecordWrite;
 
@@ -44,7 +44,17 @@ fn system_request(method: &str, registry: Arc<Registry>) -> RequestInfo {
     request
 }
 
+/// Whose filter is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilterOf {
+    /// A hook's, or other trusted code's.
+    Code,
+    /// A stored job's, which changes or deletes what it matches.
+    Job,
+}
+
 fn filter_sql(
+    of: FilterOf,
     c: &Collection,
     filter: &str,
     values: &Map<String, Value>,
@@ -60,8 +70,11 @@ fn filter_sql(
         request,
         allow_hidden: true,
     };
-    to_sql_with_params(filter, values, &scope, params)
-        .map_err(|e| ApiError::bad_request(format!("Invalid filter: {e}.")))
+    match of {
+        FilterOf::Code => to_sql_with_params(filter, values, &scope, params),
+        FilterOf::Job => to_sql_for_job(filter, values, &scope, params),
+    }
+    .map_err(|e| ApiError::bad_request(format!("Invalid filter: {e}.")))
 }
 
 /// A record by id, or `None`, read with `client`.
@@ -81,12 +94,16 @@ pub(crate) async fn find_by_id_in(
             &[&id],
         )
         .await?;
-    Ok(row.map(|row| into_record(record_json(c, row_values(&fields, &row)))))
+    Ok(row
+        .map(|row| row_values(&fields, &row))
+        .transpose()?
+        .map(|values| into_record(record_json(c, values))))
 }
 
 /// Records matching a filter, read with `client` (see [`Core::find_records_by_filter`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn find_by_filter_in(
+    of: FilterOf,
     client: &impl TextQuery,
     registry: Arc<Registry>,
     c: &Collection,
@@ -98,7 +115,7 @@ pub(crate) async fn find_by_filter_in(
 ) -> Result<Vec<Record>, ApiError> {
     let request = system_request("GET", registry);
     let mut sql_params = Params::default();
-    let where_sql = filter_sql(c, filter, params, &request, &mut sql_params)?;
+    let where_sql = filter_sql(of, c, filter, params, &request, &mut sql_params)?;
     let scope = Scope {
         collection: c,
         alias: ALIAS,
@@ -128,12 +145,13 @@ pub(crate) async fn find_by_filter_in(
     }?;
     Ok(rows
         .iter()
-        .map(|row| into_record(record_json(c, row_values(&fields, row))))
-        .collect())
+        .map(|row| Ok(into_record(record_json(c, row_values(&fields, row)?))))
+        .collect::<Result<_, tokio_postgres::Error>>()?)
 }
 
 /// The number of records matching a filter, read with `client`.
 pub(crate) async fn count_in(
+    of: FilterOf,
     client: &impl TextQuery,
     registry: Arc<Registry>,
     c: &Collection,
@@ -142,7 +160,7 @@ pub(crate) async fn count_in(
 ) -> Result<i64, ApiError> {
     let request = system_request("GET", registry);
     let mut sql_params = Params::default();
-    let where_sql = filter_sql(c, filter, params, &request, &mut sql_params)?;
+    let where_sql = filter_sql(of, c, filter, params, &request, &mut sql_params)?;
     let row = client
         .query_text_one(
             &format!(
@@ -254,10 +272,57 @@ impl Core {
         offset: i64,
         params: &Map<String, Value>,
     ) -> Result<Vec<Record>, ApiError> {
+        self.find_by_filter(
+            FilterOf::Code,
+            collection,
+            filter,
+            sort,
+            limit,
+            offset,
+            params,
+        )
+        .await
+    }
+
+    /// [`Core::find_records_by_filter`] for a stored job's filter.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn find_records_for_job(
+        &self,
+        collection: &str,
+        filter: &str,
+        sort: &str,
+        limit: i64,
+        offset: i64,
+        params: &Map<String, Value>,
+    ) -> Result<Vec<Record>, ApiError> {
+        self.find_by_filter(
+            FilterOf::Job,
+            collection,
+            filter,
+            sort,
+            limit,
+            offset,
+            params,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn find_by_filter(
+        &self,
+        of: FilterOf,
+        collection: &str,
+        filter: &str,
+        sort: &str,
+        limit: i64,
+        offset: i64,
+        params: &Map<String, Value>,
+    ) -> Result<Vec<Record>, ApiError> {
         let c = self.collection(collection)?;
         let mut client = self.client().await?;
         if !crate::filter::sort::sorts_by_nearest(sort) {
             return find_by_filter_in(
+                of,
                 &client,
                 self.registry(),
                 &c,
@@ -272,6 +337,7 @@ impl Core {
         // (in a transaction, for the index scan's settings: see `query_nearest`)
         let tx = client.transaction().await?;
         let records = find_by_filter_in(
+            of,
             &tx,
             self.registry(),
             &c,
@@ -307,9 +373,31 @@ impl Core {
         filter: &str,
         params: &Map<String, Value>,
     ) -> Result<i64, ApiError> {
+        self.count_by_filter(FilterOf::Code, collection, filter, params)
+            .await
+    }
+
+    /// [`Core::count_records`] for a stored job's filter.
+    pub(crate) async fn count_records_for_job(
+        &self,
+        collection: &str,
+        filter: &str,
+        params: &Map<String, Value>,
+    ) -> Result<i64, ApiError> {
+        self.count_by_filter(FilterOf::Job, collection, filter, params)
+            .await
+    }
+
+    async fn count_by_filter(
+        &self,
+        of: FilterOf,
+        collection: &str,
+        filter: &str,
+        params: &Map<String, Value>,
+    ) -> Result<i64, ApiError> {
         let c = self.collection(collection)?;
         let client = self.client().await?;
-        count_in(&client, self.registry(), &c, filter, params).await
+        count_in(of, &client, self.registry(), &c, filter, params).await
     }
 
     /// Creates a record, or updates it when `data` has the id of an existing one (then
