@@ -1450,6 +1450,11 @@ async fn record_request(
     if withhold {
         e.record
             .retain(|key, _| matches!(key.as_str(), "id" | "collectionId" | "collectionName"));
+        // answered as it is: an enrich hook may need the fields that are gone, and its error
+        // would be the answer to a write that was made (a delete answers no record)
+        if e.response.is_none() && e.request.method != "DELETE" {
+            e.response = Some(axum::Json(Value::Object(e.record.clone())).into_response());
+        }
     }
     if let Value::Object(record) = &state["record"] {
         // changes made after `next` reach the response

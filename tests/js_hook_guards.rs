@@ -223,6 +223,11 @@ const failing = (e) => {
   e.record.hide("note");
 };
 onRecordCreateRequest(failing, "secrets");
+// (an enrich hook that needs a field the stripped record doesn't have)
+onRecordEnrich((e) => {
+  if (e.record.getString("title") === "") throw new Error("no title");
+  e.next();
+}, "secrets");
 onRecordUpdateRequest(failing, "secrets");
 
 routerUse((e) => {
