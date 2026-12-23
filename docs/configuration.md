@@ -581,6 +581,10 @@ of them had changed since: a restore is not a way to revoke tokens. Changes you 
 collection tables in SQL are not part of a backup: see
 [changes made in SQL](deployment.md#changes-made-in-sql).
 
+The database is copied from one snapshot; local files are read afterwards. A file uploaded,
+replaced or deleted while a backup runs can be missing from it (deleted ones are counted in the
+log), so a restored record can name a file that isn't there.
+
 Backups are kept in `--backups-path`, or in an S3 bucket (`backups.s3`). `backups.cron`
 (e.g. `0 3 * * *`) creates them automatically, and `backups.cronMaxKeep` limits how many automatic backups are
 kept (the oldest are deleted after each automatic backup, and at once when you lower the number;

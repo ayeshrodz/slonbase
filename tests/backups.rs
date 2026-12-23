@@ -1924,3 +1924,33 @@ async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
     assert_eq!(pending_rows(&tdb).await, 0);
     tdb.drop_db().await;
 }
+
+/// A file that is listed and gone before it is read (deleted meanwhile, here a link to
+/// nothing) is left out of the backup, which succeeds.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_deleted_during_a_backup_is_left_out() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(storage.join("there.txt"), "kept").unwrap();
+    std::os::unix::fs::symlink(storage.join("deleted"), storage.join("gone.txt")).unwrap();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "gone.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let archive = download(&app, &token, "gone.zip").await;
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    assert!(names.iter().any(|n| n == "storage/there.txt"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "storage/gone.txt"), "{names:?}");
+    tdb.drop_db().await;
+}
