@@ -173,4 +173,52 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     });
   }
 
+
+  // ------------------------------------------------------------------ a slow save
+  const [one, two] = await make("slow", undefined, [{ title: "one" }, { title: "two" }]);
+  // closes the editor with Escape, discarding what it asks about
+  const leaveEditor = async (page) => {
+    await page.keyboard.press("Escape");
+    const discard = button(page, "Discard changes");
+    await discard.or(page.locator(".app:not(:has(.record-fields))")).first().waitFor({ timeout: 2000 }).catch(() => {});
+    if (await discard.count()) await discard.click();
+    await page.locator(".record-fields").waitFor({ state: "detached" });
+  };
+  await open("slow save: another record opened meanwhile", async (page) => {
+    await visit(page, `/data/slow/records/${one.id}`);
+    await input(page, "title").fill("one, saved");
+    const held = await hold(page, `**/api/collections/slow/records/${one.id}`, "PATCH");
+    await button(page, "Save").click();
+    await leaveEditor(page);
+    await visit(page, `/data/slow/records/${two.id}`);
+    await input(page, "title").fill("two, typed");
+    const answered = page.waitForResponse((r) => r.request().method() === "PATCH");
+    held.release();
+    await answered;
+    await page.waitForTimeout(500);
+    expect((await page.locator(".record-fields").count()) === 1, "slow save: its end closed another record's editor");
+    expect((await input(page, "title").inputValue({ timeout: 1000 }).catch(() => "")) === "two, typed", "slow save: the other record's edits are gone");
+    expect(page.url().endsWith(two.id), `slow save: it left the page at ${page.url()}`);
+    await page.getByRole("cell", { name: "one, saved" }).waitFor({ timeout: 3000 }).catch(() => failures.push("slow save: the list doesn't show what was saved"));
+  });
+  await open("slow save: typing during it", async (page) => {
+    await visit(page, `/data/slow/records/${two.id}`);
+    const title = input(page, "title");
+    await title.fill("two, saved");
+    const held = await hold(page, `**/api/collections/slow/records/${two.id}`, "PATCH");
+    await button(page, "Save and keep editing").click();
+    // either the form is locked until the save ends, or what is typed stays
+    const typed = await title
+      .click({ timeout: 1000 })
+      .then(() => page.keyboard.type(" and more"))
+      .then(() => title.inputValue())
+      .catch(() => "");
+    held.release();
+    await button(page, "Save and keep editing").and(page.locator(":not(.loading)")).waitFor();
+    await page.waitForTimeout(300);
+    const shown = await title.inputValue();
+    expect(typed === "two, saved" || typed === "" || shown === typed, `slow save: "${typed}" typed during it was replaced by "${shown}"`);
+    await title.fill("two, again", { timeout: 2000 });
+  });
+
 }

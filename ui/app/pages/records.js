@@ -413,18 +413,20 @@ export function Records({ collection: c, recordId }) {
       collection=${c}
       recordId=${recordId}
       onClose=${closeEditor}
-      onSaved=${(saved, keepOpen) => {
+      onSaved=${(saved, keepOpen, current) => {
         // the saved values at once (the refresh brings the expanded relations)
-        if (saved && result && result.items.some((x) => x.id === saved.id)) {
-          setResult({ ...result, items: result.items.map((x) => (x.id === saved.id ? { ...saved, expand: x.expand } : x)) });
+        if (saved) {
+          setResult((r) => (r && r.items.some((x) => x.id === saved.id) ? { ...r, items: r.items.map((x) => (x.id === saved.id ? { ...saved, expand: x.expand } : x)) } : r));
         }
         setTick((t) => t + 1);
+        // (a save that ends after its editor was closed leaves what is open now alone)
+        if (!current) return;
         if (!keepOpen) closeEditor();
         else if (recordId === "new") navigate(`/data/${enc(c.name)}/records/${enc(saved.id)}`, true);
       }}
-      onDeleted=${() => {
+      onDeleted=${(current) => {
         setTick((t) => t + 1);
-        closeEditor();
+        if (current) closeEditor();
       }}
     />`}
   </div>`;

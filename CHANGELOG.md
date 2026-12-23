@@ -334,6 +334,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Dashboard: one record per save (#506).** A double click, a repeated Enter or a held
   shortcut during a slow save created the record several times. Buttons that are loading are now
   disabled everywhere.
+- **Dashboard: a slow save no longer closes another record or replaces what was typed (#507).**
+  The end of a save affects only the editor it was started from, and the form is locked while
+  it runs.
 
 ## [2.8.1] - 2026-12-21
 
