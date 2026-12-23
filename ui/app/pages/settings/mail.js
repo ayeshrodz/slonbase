@@ -96,6 +96,8 @@ function Preview({ preview }) {
   </div>`;
 }
 
+// keyed by collection and template: the draft starts from what is stored, and nothing replaces
+// what is typed (an effect setting it would run a moment after the inputs are there)
 function TemplateEditor({ collection, template }) {
   const t = TEMPLATES.find((x) => x.id === template);
   const saved = get(collection, t.path) || { subject: "", body: "" };
@@ -105,7 +107,6 @@ function TemplateEditor({ collection, template }) {
   const [testTo, setTestTo] = useState("");
   const [sending, setSending] = useState(false);
   const ref = useRef();
-  useEffect(() => setDraft(get(collection, t.path) || { subject: "", body: "" }), [collection.id, template]);
   const preview = usePreview({ collection: collection.name, template, subject: draft.subject, body: draft.body });
   const dirty = draft.subject !== saved.subject || draft.body !== saved.body;
   const save = async () => {

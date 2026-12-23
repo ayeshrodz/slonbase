@@ -134,22 +134,33 @@ function oauth2SignIn(provider, mfaId) {
   });
 }
 
-// which ways `_superusers` can sign in; a password until the server says otherwise
+// which ways `_superusers` can sign in, a password until the server says otherwise; and `load`,
+// for what must not go by that guess: the server's answer, or null when there is none
 function useAuthMethods() {
   const [methods, setMethods] = useState({ password: true, otp: false, providers: [] });
-  useEffect(() => {
-    api
-      .get(`${SU}/auth-methods`, { noAuth: true })
-      .then((m) =>
-        setMethods({
-          password: !!(m.password && m.password.enabled),
-          otp: !!(m.otp && m.otp.enabled),
-          providers: (m.oauth2 && m.oauth2.enabled && m.oauth2.providers) || [],
+  const request = useRef();
+  const load = () =>
+    (request.current =
+      request.current ||
+      api
+        .get(`${SU}/auth-methods`, { noAuth: true })
+        .then((m) => {
+          const known = {
+            password: !!(m.password && m.password.enabled),
+            otp: !!(m.otp && m.otp.enabled),
+            providers: (m.oauth2 && m.oauth2.enabled && m.oauth2.providers) || [],
+          };
+          setMethods(known);
+          return known;
         })
-      )
-      .catch(() => {});
+        .catch(() => {
+          request.current = null;
+          return null;
+        }));
+  useEffect(() => {
+    load();
   }, []);
-  return methods;
+  return [methods, load];
 }
 
 function signedIn(res) {
@@ -180,7 +191,7 @@ function OAuth2Buttons({ providers, mfaId, alone, onError }) {
 }
 
 export function Login() {
-  const methods = useAuthMethods();
+  const [methods, loadMethods] = useAuthMethods();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -214,14 +225,17 @@ export function Login() {
     setOtpId("");
     setSentTo("");
     setCode("");
-    if (by !== "otp" && methods.otp) {
+    // (the form may be sent before the page has heard which ways there are; with no answer at
+    // all, both of the dashboard's are offered)
+    const known = (await loadMethods()) || { password: true, otp: true };
+    if (by !== "otp" && known.otp) {
       // (an OAuth2 sign-in doesn't say whose it is, and a user name is no address)
       if (by !== "password" || !email.includes("@")) return setStep("email");
       // the step is there also when the email can't be sent, for a code made on the server
       setStep("code");
       await requestCode().catch(fail);
     } else {
-      setStep(by !== "password" && methods.password ? "password" : "oauth2");
+      setStep(by !== "password" && known.password ? "password" : "oauth2");
     }
   };
   // an answer asking for a second method, or an error

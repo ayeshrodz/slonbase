@@ -172,11 +172,27 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await addField("phone");
     const member = await call("POST", "/api/collections/members/records", { email: "member@example.com", password: "member-password", passwordConfirm: "member-password", phone: "555-0100" });
     const group = page.locator(".mail-group", { has: page.locator(".mail-group-label", { hasText: /^members$/ }) });
+    // text typed the moment an editor opens stays (entered here as soon as the input is there)
+    await group.getByRole("button", { name: "Password reset" }).waitFor();
+    const kept = await page.evaluate(async () => {
+      const group = [...document.querySelectorAll(".mail-group")].find((g) => g.querySelector(".mail-group-label").textContent === "members");
+      [...group.querySelectorAll("button")].find((b) => b.textContent.includes("Password reset")).click();
+      await new Promise((resolve) => queueMicrotask(resolve));
+      const subject = document.querySelector(".mail-editor input");
+      subject.value = "Typed at once";
+      subject.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return subject.value;
+    });
+    expect(kept === "Typed at once", `mail editor: text typed as it opened was replaced by "${kept}"`);
     for (const template of ["Verification", "One-time password"]) {
       await group.getByRole("button", { name: template }).click();
       await page.getByLabel("Subject").fill(`${template} for members`);
-      await page.getByRole("button", { name: "Save template" }).click();
-      await page.getByRole("button", { name: "Save template" }).and(page.locator(":disabled")).waitFor();
+      // (the button is disabled while it saves too: the answer says when it is done)
+      await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "PATCH"),
+        page.getByRole("button", { name: "Save template" }).click(),
+      ]);
     }
     let c = await collection("members");
     expect(c.verificationTemplate.subject === "Verification for members", "stale mail page: the template wasn't saved");
@@ -338,6 +354,12 @@ export async function flows({ browser, base, api, email, password, viewport, fai
   try {
     await signInOptions({ otp, mfa: { enabled: true, duration: 600, rule: "" } });
     await open("sign-in with MFA", async (page) => {
+      // (sent before the page has heard how superusers sign in: the answer is held back)
+      await page.route("**/_superusers/auth-methods", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await route.continue();
+      });
+      await page.reload();
       const before = mail.messages.length;
       await page.fill("input[type=email]", users[0]);
       await page.fill("input[type=password]", password);

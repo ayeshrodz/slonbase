@@ -435,10 +435,15 @@ function CollectionView({ collection, tab, recordId }) {
   const [draft, setDraft] = useState(() => clone(collection));
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
+  // the draft starts over when the stored collection changes, not when the view appears: that
+  // effect runs a moment later, over what may already have been typed
+  const started = useRef(collection.updated);
   useEffect(() => {
+    if (started.current === collection.updated) return;
+    started.current = collection.updated;
     setDraft(clone(collection));
     setErrors({});
-  }, [collection.id, collection.updated]);
+  }, [collection.updated]);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(collection), [draft, collection]);
   const locked = useStore(app, (s) => s.hideControls);
   const collections = useStore(app, (s) => s.collections);
