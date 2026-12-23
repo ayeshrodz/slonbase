@@ -9,6 +9,7 @@ use super::*;
 use crate::collections::model::{Field, RelationOptions};
 use crate::collections::time_series;
 use crate::records::spool::ChangeSpool;
+use crate::records::store::row_values_at;
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -97,6 +98,26 @@ impl Kept {
         action: Action,
         values: impl FnOnce() -> Result<Values, tokio_postgres::Error>,
     ) -> Result<(), ApiError> {
+        self.note(c, action, None, values).await
+    }
+
+    /// [`Kept::record`] for an update, with the record as it was (where a hook sees it).
+    async fn record_update(
+        &mut self,
+        c: &Arc<Collection>,
+        original: Option<Values>,
+        values: impl FnOnce() -> Result<Values, tokio_postgres::Error>,
+    ) -> Result<(), ApiError> {
+        self.note(c, Action::Update, original, values).await
+    }
+
+    async fn note(
+        &mut self,
+        c: &Arc<Collection>,
+        action: Action,
+        original: Option<Values>,
+        values: impl FnOnce() -> Result<Values, tokio_postgres::Error>,
+    ) -> Result<(), ApiError> {
         self.touched.insert(c.id.clone());
         self.auth_deleted |= action == Action::Delete && c.is_auth();
         let read = self.hooks.after_hook(action).has_handlers(Some(c))
@@ -108,7 +129,7 @@ impl Kept {
             collection: c.clone(),
             action,
             values: values()?,
-            original: None,
+            original,
         };
         match &mut self.spool {
             Some(spool) => spool.push(change).await.map_err(spool_error)?,
@@ -242,13 +263,16 @@ fn refers_to(field: &Field, column: &str, param: &str, many: bool) -> String {
 
 /// An UPDATE that drops the ids in `$1` from `field` of the records of `other` that refer to one
 /// of them (but not those in `$2`, with `except`), and returns each record it changed, followed by
-/// whether the record is now below the field's minimum. An optional multiple relation may end up
+/// whether the record is now below the field's minimum, and with `before` by the record as it
+/// was (`locked` for that read, which a compressed table can't be). An optional multiple relation may end up
 /// empty; one that keeps some, but too few, is below it.
 fn clearing_update(
     other: &Collection,
     field: &Field,
     options: &RelationOptions,
     except: bool,
+    before: bool,
+    locked: bool,
 ) -> String {
     let table = table_ref(&other.name);
     let column = quote_ident(&field.name);
@@ -263,7 +287,7 @@ fn clearing_update(
         } else {
             format!("COALESCE({length} < {needed} AND {length} > 0, false)")
         };
-        (format!("{column} - $1::text[]"), short)
+        (format!("{ALIAS}.{column} - $1::text[]"), short)
     } else {
         ("''".to_string(), (needed > 0).to_string())
     };
@@ -281,9 +305,19 @@ fn clearing_update(
         .map(|f| format!(", {} = '{now}'", quote_ident(&f.name)))
         .collect();
     let other_fields = all_fields(other);
+    let fields = select_list(&other_fields);
+    if !before {
+        return format!(
+            "UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} WHERE {matches}{except} RETURNING {fields}, {short}"
+        );
+    }
+    // (a name with a space is no field's)
+    let lock = if locked { " FOR NO KEY UPDATE" } else { "" };
     format!(
-        "UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} WHERE {matches}{except} RETURNING {}, {short}",
-        select_list(&other_fields)
+        "WITH _was AS (SELECT {ALIAS}.id AS \"was id\", {fields} FROM {table} AS {ALIAS} \
+         WHERE {matches}{except}{lock}) \
+         UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} FROM _was \
+         WHERE {ALIAS}.id = _was.\"was id\" AND {matches}{except} RETURNING {fields}, {short}, _was.*"
     )
 }
 
@@ -298,7 +332,13 @@ async fn clear_references(
     except: &[String],
     changes: &mut Kept,
 ) -> Result<(), ApiError> {
-    let update = clearing_update(other, field, options, !except.is_empty());
+    // the records as they were are read only for the hooks that see them after the update
+    let before = changes
+        .hooks
+        .after_hook(Action::Update)
+        .has_handlers(Some(other));
+    let locked = !time_series::compressed(other);
+    let update = clearing_update(other, field, options, !except.is_empty(), before, locked);
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&gone_ids];
     if !except.is_empty() {
         params.push(&except);
@@ -311,8 +351,12 @@ async fn clear_references(
     futures_util::pin_mut!(rows);
     while let Some(row) = rows.try_next().await? {
         short |= row.get::<_, bool>(other_fields.len());
+        // (after the record, whether it is short and the id the two were matched by)
+        let was = before
+            .then(|| row_values_at(&other_fields, &row, other_fields.len() + 2))
+            .transpose()?;
         changes
-            .record(other, Action::Update, || row_values(&other_fields, &row))
+            .record_update(other, was, || row_values(&other_fields, &row))
             .await?;
     }
     if short {
