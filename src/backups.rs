@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::app::App;
-use crate::auth::{RequestAuth, TokenType, authenticate_as};
+use crate::auth::{RequestAuth, TokenType, try_authenticate_as};
 use crate::collections::model::Collection;
 use crate::collections::schema::{self, table_ref};
 use crate::collections::store;
@@ -2056,7 +2056,7 @@ pub async fn download(
     let core = app.core()?;
     let denied = || ApiError::forbidden("Insufficient permissions to access the resource.");
     let token = query.get("token").map(String::as_str).unwrap_or_default();
-    let auth = authenticate_as(&core, token, TokenType::File).await?;
+    let auth = try_authenticate_as(&core, token, TokenType::File).await?;
     let ip = client_ip.and_then(|e| e.0.0);
     if !auth.is_superuser()
         || !crate::guard::superuser_ip_allowed(&core.settings().superuser_ips, ip)

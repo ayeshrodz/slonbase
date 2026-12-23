@@ -67,7 +67,11 @@ async fn an_outage_is_answered_503_and_never_as_a_guest() {
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
     let posts = "/api/collections/posts/records";
-    for (who, token) in [("session", Some(&admin)), ("key", Some(&key)), ("guest", None)] {
+    for (who, token) in [
+        ("session", Some(&admin)),
+        ("key", Some(&key)),
+        ("guest", None),
+    ] {
         let (status, res) = send(&app, "GET", posts, token.map(String::as_str), None).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{who}: {res}");
         assert_eq!(

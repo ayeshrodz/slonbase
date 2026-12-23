@@ -1792,5 +1792,8 @@ async fn a_refused_address_is_not_tried_again() {
     };
     assert_eq!(taken, ["a@x.test", "c@x.test"], "{run}");
     assert_eq!(run["status"], "error", "{run}");
-    assert!(run["detail"].as_str().unwrap().contains("b@x.test"), "{run}");
+    assert!(
+        run["detail"].as_str().unwrap().contains("b@x.test"),
+        "{run}"
+    );
 }

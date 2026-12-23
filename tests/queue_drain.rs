@@ -265,7 +265,11 @@ async fn a_code_job_is_not_run_twice_at_once_and_leaves_a_worker_free() {
     // the free worker takes neither: code jobs have all but one
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(runs[0].load(Ordering::SeqCst), 1);
-    assert_eq!(runs[1].load(Ordering::SeqCst), 0, "one code job at a time of two workers");
+    assert_eq!(
+        runs[1].load(Ordering::SeqCst),
+        0,
+        "one code job at a time of two workers"
+    );
     // a job that isn't code is run meanwhile
     let auth = format!("Bearer {token}");
     let headers = [("authorization", auth.as_str())];
@@ -345,7 +349,13 @@ async fn a_run_that_is_not_made_is_in_the_history() {
         .await
     );
     let res = history(&app, &token, "slow").await;
-    assert!(res["items"][0]["detail"].as_str().unwrap().contains("still going"), "{res}");
+    assert!(
+        res["items"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("still going"),
+        "{res}"
+    );
     assert_eq!(runs[0].load(Ordering::SeqCst), 0);
     drop(app);
     tdb.drop_db().await;

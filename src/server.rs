@@ -18,8 +18,8 @@ use serde_json::json;
 use tower_http::trace::TraceLayer;
 
 use crate::app::{App, Mode};
-use crate::setup;
 use crate::error::ApiError;
+use crate::setup;
 
 const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(3);
 

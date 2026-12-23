@@ -631,8 +631,20 @@ async fn changes_too_large_to_hold_at_once_dont_stop_the_automations() {
         return;
     };
     let (app, token, _dir) = ready_app(&tdb).await;
-    collection(&app, &token, "orders", json!([{ "name": "title", "type": "text" }])).await;
-    collection(&app, &token, "audit", json!([{ "name": "note", "type": "text" }])).await;
+    collection(
+        &app,
+        &token,
+        "orders",
+        json!([{ "name": "title", "type": "text" }]),
+    )
+    .await;
+    collection(
+        &app,
+        &token,
+        "audit",
+        json!([{ "name": "note", "type": "text" }]),
+    )
+    .await;
     let mut job = noting("small ones", "orders", &["create"], "audit", "seen");
     job["trigger"]["condition"] = "trigger.record.title == 'small'".into();
     ok(&app, &token, "POST", "/api/crons", job).await;
@@ -652,7 +664,14 @@ async fn changes_too_large_to_hold_at_once_dont_stop_the_automations() {
         .await
         .unwrap();
     let small = json!({ "title": "small" });
-    ok(&app, &token, "POST", "/api/collections/orders/records", small).await;
+    ok(
+        &app,
+        &token,
+        "POST",
+        "/api/collections/orders/records",
+        small,
+    )
+    .await;
     let mut seen = Vec::new();
     for _ in 0..600 {
         seen = notes(&app, &token, "audit").await;
