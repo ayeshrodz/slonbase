@@ -248,6 +248,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **`rekey` that can't finish no longer leaves two keys in use for good (#472).** It now checks
   that every database can be reached and its secrets read before changing any, names what was
   changed if it stops part-way, and can be run again with the same current key to finish.
+- **"Clear thumbnails" keeps the files of ids that begin with `thumbs_` (#485).** A collection or
+  record with such an id, which a client can choose, was taken for a thumbnail folder and its
+  files were deleted. They no longer count as thumbnails in the storage figures either.
 
 ## [2.8.1] - 2026-12-21
 
