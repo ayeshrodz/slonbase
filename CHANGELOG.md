@@ -247,14 +247,17 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   committed, once its transaction has ended: if it did, the restore is finished and succeeds.
 - **`rekey` that can't finish no longer leaves two keys in use for good (#472).** It now checks
   that every database can be reached and its secrets read before changing any, names what was
-  changed if it stops part-way, and can be run again with the same current key to finish.
+  changed if it stops part-way, and can be run again with the same current key to finish. It
+  connects to one project at a time, and passes over a project whose unfinished deletion left no
+  database to use.
 - **"Clear thumbnails" keeps the files of ids that begin with `thumbs_` (#485).** A collection or
   record with such an id, which a client can choose, was taken for a thumbnail folder and its
   files were deleted. They no longer count as thumbnails in the storage figures either.
 - **A project whose database can't be dropped is no longer lost (#501).** It was removed from the
   list first, so a failed drop left a database that slonbase couldn't remove and a name that
   couldn't be used again. The project is now kept and served again, the answer (400) gives
-  PostgreSQL's reason, and the deletion can be repeated.
+  PostgreSQL's reason, and the deletion can be repeated. A deletion
+  that was interrupted can be repeated too, and a running server settles it.
 - **The packaged service and `compose.yaml` allow a stop to finish (#497).** They ended slonbase
   after 30 and 10 seconds, while a stop may take 35: both now allow 40, as do the Windows service
   instructions (keep your own limit at 40 seconds or more). Queued jobs now start only once the
