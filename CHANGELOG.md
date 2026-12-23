@@ -75,8 +75,9 @@ changes, listed in its **Upgrading** section.
   was refused by a field with allowed types (#484).
 - A NUL character in a text or JSON value, or a date outside the years 1 to 9999, is answered
   400 (on the field, or on the filter) instead of 500. `import-pocketbase` leaves the NUL
-  characters out, or the date empty, says which record and field, and goes on; before, it
-  stopped there (#475).
+  characters out, or the date empty, says which record and field, and goes on (a record that
+  this would make the same as another where values must be unique is left out and reported);
+  before, it stopped there (#475).
 - With several instances, a relation can no longer be added to a collection while another
   instance deletes it: the later of the two answers 409 (#489).
 - Saving a table collection no longer runs the query of every materialized view again (and makes
