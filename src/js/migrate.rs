@@ -71,6 +71,8 @@ struct TxState {
     /// The collections were compared with the stored ones under the schema lock (see
     /// `schema_unchanged`).
     schema_checked: bool,
+    /// The transaction holds the schema lock, also when that comparison failed.
+    schema_locked: bool,
 }
 
 /// What a savepoint's rollback brings back of [`TxState`].
@@ -80,6 +82,7 @@ struct StateMark {
     /// (a check made inside a savepoint that is rolled back is undone with it: the lock it took
     /// is released by the rollback, so the check is made again)
     schema_checked: bool,
+    schema_locked: bool,
 }
 
 /// `sql` without the space and the comments (`--` to the end of the line, `\n` or `\r`, and
@@ -147,6 +150,7 @@ impl TxState {
             registry: self.registry.clone(),
             settings: self.settings.clone(),
             schema_checked: self.schema_checked,
+            schema_locked: self.schema_locked,
         }
     }
 
@@ -155,6 +159,7 @@ impl TxState {
         self.registry = mark.registry;
         self.settings = mark.settings;
         self.schema_checked = mark.schema_checked;
+        self.schema_locked = mark.schema_locked;
     }
 }
 
@@ -278,6 +283,7 @@ impl TxContext {
                 commit_unknown: false,
                 base_generation: generation,
                 schema_checked: false,
+                schema_locked: false,
             })),
             kept: Arc::default(),
             nested: false,
@@ -323,6 +329,9 @@ impl TxContext {
             })
         })?;
         let mut state = self.state.lock().expect("state lock");
+        // (held until the transaction ends, or the savepoint it was taken in is rolled back,
+        // whatever the comparison below says)
+        state.schema_locked = true;
         let staged = &state.registry;
         let same = stored.all().len() == staged.all().len()
             && stored.all().iter().all(|c| staged.by_id(&c.id) == Some(c));
@@ -693,7 +702,7 @@ pub(super) fn call_in_tx(
         // a backup waits until no collection change is under way, and a restore replaces
         // them all: once this transaction changed one, either would wait for it for ever
         "createBackup" | "restoreBackup" => {
-            if !ctx.state.lock().expect("state lock").schema_checked {
+            if !ctx.state.lock().expect("state lock").schema_locked {
                 return None;
             }
             Err(bad(

@@ -259,3 +259,64 @@ routerAdd("POST", "/change-and-back-up", (e) => {
     assert!(body.to_string().contains("backup"), "{body}");
     tdb.drop_db().await;
 }
+
+/// A transaction whose collection change was refused, because the collections changed while it
+/// ran, still holds what a backup waits for.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_after_a_refused_collection_change_is_refused() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks.path().join("main.pb.js"),
+        r#"
+routerAdd("POST", "/refused-then-back-up", (e) => {
+    let refused = "";
+    $app.runInTransaction((tx) => {
+        const c = tx.findCollectionByNameOrId("people");
+        // until the test has changed the collections
+        while (tx.countRecords("first") == 0) sleep(50);
+        c.fields.add(new TextField({ name: "added" }));
+        try {
+            tx.save(c);
+        } catch (err) {
+            refused = String(err);
+        }
+        $app.createBackup("inside.zip");
+    });
+    return e.string(200, refused);
+});
+"#,
+    )
+    .unwrap();
+    let mut ext = slonbase::Extensions::default();
+    slonbase::js::load(
+        &slonbase::config::HooksConfig {
+            dir: hooks.path().to_path_buf(),
+            pool_size: 2,
+            watch: false,
+            ..Default::default()
+        },
+        &mut ext,
+    )
+    .await
+    .unwrap();
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    collections(&app, &token).await;
+    let route = spawn_admin(&app, &token, "POST", "/refused-then-back-up", None);
+    // (the transaction has to have read the collections first)
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    for (uri, body) in [
+        ("/api/collections", json!({ "name": "another" })),
+        ("/api/collections/first/records", json!({})),
+    ] {
+        let (status, body) = admin(&app, &token, "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, body) = route.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("backup"), "{body}");
+    tdb.drop_db().await;
+}
