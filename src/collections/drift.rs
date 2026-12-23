@@ -271,6 +271,16 @@ async fn remake(
         .iter()
         .map(|(name, _)| drop_constraint(&table, name))
         .collect();
+    // (an index of that name that PostgreSQL holds on another column outlives the drop)
+    for index in &with_column {
+        if index_of(tx, &table, &index.name).await?.is_some() {
+            statements.push(format!(
+                "DROP INDEX {}.{}",
+                schema::DATA_SCHEMA,
+                quote_ident(&index.name)
+            ));
+        }
+    }
     for field in &drift.generated {
         statements.push(format!(
             "ALTER TABLE {table} DROP COLUMN IF EXISTS {}",

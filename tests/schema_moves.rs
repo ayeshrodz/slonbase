@@ -472,3 +472,43 @@ async fn a_generated_column_with_a_broken_check_is_left_as_it_is() {
     assert_eq!(catalog(&tdb).await[0], left[0]);
     tdb.drop_db().await;
 }
+
+/// An index of the generated column whose name is found on another column is made again with
+/// the column.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_repairs_an_index_of_a_generated_column_that_is_on_another() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let c = pairs(&app, &token).await;
+    let mut indexes = c["indexes"].clone();
+    indexes
+        .as_array_mut()
+        .unwrap()
+        .push(json!("CREATE INDEX idx_double ON pairs (double)"));
+    let uri = "/api/collections/pairs";
+    let body = json!({ "indexes": indexes });
+    let (status, body) = admin(&app, &token, "PATCH", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let right = catalog(&tdb).await;
+    let definition = async || {
+        let client = tdb.pool().get().await.unwrap();
+        client
+            .query_one(
+                "SELECT pg_get_indexdef(to_regclass('slonbase.idx_double'))",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, Option<String>>(0)
+    };
+    let on_double = definition().await;
+    sql(&tdb, LEFT_BY_AN_EARLIER_VERSION).await;
+    sql(&tdb, "CREATE INDEX idx_double ON slonbase.pairs (b)").await;
+
+    start_again(&tdb).await;
+    assert_eq!(catalog(&tdb).await, right);
+    assert_eq!(definition().await, on_double);
+    tdb.drop_db().await;
+}
