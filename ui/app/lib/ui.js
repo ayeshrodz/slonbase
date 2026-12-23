@@ -21,8 +21,8 @@ export function Button({ variant = "", size = "", icon, iconRight, loading, clas
   return html`<button
     type="button"
     class=${cx("btn", variant, size, { loading, "icon-only": icon && !children }, cls)}
-    disabled=${rest.disabled || loading}
     ...${rest}
+    disabled=${rest.disabled || loading}
   >
     ${loading && html`<span class="spinner"></span>`}
     ${icon && html`<${Icon} name=${icon} size=${size === "xs" ? 14 : 16} />`}
@@ -57,6 +57,52 @@ export function Input({ value, onInput, invalid, class: cls, ...rest }) {
     class=${cx("input", { invalid }, cls)}
     value=${value ?? ""}
     onInput=${(e) => onInput && onInput(e.target.value, e)}
+    ...${rest}
+  />`;
+}
+
+// A number input for a value kept as a number. The typed text stays the input's own, since
+// writing the parsed number back on each key would drop an unfinished "-" or "1.": it is replaced
+// only when the value from outside differs from what the text means. `empty` is the value of an
+// empty input; `parse` and `format` convert where the input shows another unit than the value's.
+export function NumberInput({ value, onInput, empty = 0, parse = (text) => (text === "" ? empty : Number(text)), format = String, invalid, class: cls, ...rest }) {
+  const ref = useRef();
+  const mounted = useRef(false);
+  const show = () => {
+    ref.current.value = value === null || value === undefined ? "" : format(value);
+  };
+  useLayoutEffect(() => {
+    if (!mounted.current || parse(ref.current.value) !== (value ?? empty)) show();
+    mounted.current = true;
+  });
+  return html`<input
+    ref=${ref}
+    type="number"
+    class=${cx("input", { invalid }, cls)}
+    onInput=${(e) => onInput(parse(e.target.value))}
+    onBlur=${(e) => e.target.value === "" && show()}
+    ...${rest}
+  />`;
+}
+
+const splitList = (text) =>
+  text
+    .split(/[,\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+// A list typed as text, separated by commas or lines. As with NumberInput, the text is kept as
+// typed (a separator stays while you type) until the list from outside says something else.
+export function ListInput({ value, onChange, separator = ", ", as: Control = Input, ...rest }) {
+  const list = value || [];
+  const [text, setText] = useState(() => list.join(separator));
+  const kept = JSON.stringify(splitList(text)) === JSON.stringify(list);
+  return html`<${Control}
+    value=${kept ? text : list.join(separator)}
+    onInput=${(v) => {
+      setText(v);
+      onChange(splitList(v));
+    }}
     ...${rest}
   />`;
 }
@@ -229,11 +275,12 @@ export function Portal({ children }) {
   return null;
 }
 
-// focuses the first [autofocus] element (the attribute only works on page load)
+// focuses the first [autofocus] element (the attribute only works on page load), unless the focus
+// is in there already: by now the person may be typing in another of its fields
 export function useAutofocus(ref) {
   useEffect(() => {
     const el = ref.current && ref.current.querySelector("[autofocus]");
-    if (el) setTimeout(() => el.focus(), 30);
+    if (el) setTimeout(() => ref.current?.contains(document.activeElement) || el.focus(), 30);
   }, []);
 }
 
@@ -250,7 +297,8 @@ const useTitleId = () => {
   return id.current;
 };
 
-export function Modal({ onClose, size = "", children, dismissable = true }) {
+// `confirmClose` answers, at once or later, whether the sheet may close (unsaved edits)
+export function Modal({ onClose, size = "", children, dismissable = true, confirmClose }) {
   const [closing, setClosing] = useState(false);
   const titleId = useTitleId();
   // how many titles are mounted (one can replace another in the same render)
@@ -259,16 +307,20 @@ export function Modal({ onClose, size = "", children, dismissable = true }) {
   const self = useRef({}).current;
   const sheetRef = useRef();
   useAutofocus(sheetRef);
-  const close = () => {
+  const close = async () => {
     if (closing) return;
+    if (confirmClose && !(await confirmClose())) return;
     setClosing(true);
     setTimeout(onClose, 180);
   };
+  // the latest render's: the Escape listener stays
+  const latest = useRef(close);
+  latest.current = close;
   useEffect(() => {
     const fn = (e) => {
       if (e.key === "Escape" && dismissable && openModals[openModals.length - 1] === self) {
         e.stopPropagation();
-        close();
+        latest.current();
       }
     };
     window.addEventListener("keydown", fn);
@@ -391,7 +443,7 @@ export function Toasts() {
 // ------------------------------------------------------------------ confirm
 
 // resolves true when confirmed; `typed` asks to type a word first
-export function confirmDialog({ title, message, confirm = "Confirm", danger = false, typed }) {
+export function confirmDialog({ title, message, confirm = "Confirm", cancel = "Cancel", danger = false, typed, focusCancel = false }) {
   return new Promise((resolve) => {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -410,9 +462,20 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
     function Confirm() {
       const [text, setText] = useState("");
       const ok = !typed || text === typed;
+      // The shortcuts of what it is asked over listen on the window: while it is there, no key
+      // but the Escape that closes it gets past (and none saves the page in the browser).
+      useLayoutEffect(() => {
+        const block = (e) => {
+          if (e.key === "Escape") return;
+          if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "Enter")) e.preventDefault();
+          e.stopPropagation();
+        };
+        window.addEventListener("keydown", block, true);
+        return () => window.removeEventListener("keydown", block, true);
+      }, []);
       return html`<${Modal} size="narrow" onClose=${remove}>
         ${(close) => html`
-          <div class="sheet-body stack">
+          <div class="sheet-body stack ask">
             <div class="row top">
               <div class="field-type-badge" style=${danger ? "color:var(--danger)" : ""}>
                 <${Icon} name=${danger ? "warning" : "info"} />
@@ -429,14 +492,14 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
           </div>
           <div class="sheet-foot">
             <span class="spacer"></span>
-            <${Button} variant="ghost" onClick=${() => {
+            <${Button} variant="ghost" autofocus=${focusCancel} onClick=${() => {
               resolve(false);
               close();
-            }}>Cancel</${Button}>
+            }}>${cancel}</${Button}>
             <${Button}
               variant=${danger ? "danger" : "primary"}
               disabled=${!ok}
-              autofocus=${!typed}
+              autofocus=${!typed && !focusCancel}
               onClick=${() => {
                 resolve(true);
                 close();

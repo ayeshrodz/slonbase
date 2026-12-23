@@ -15,11 +15,14 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
+use axum::extract::multipart::MultipartError;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use image::DynamicImage;
 use serde_json::{Map, Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::access::rule_sql;
 use super::store::{self, ALIAS};
@@ -33,6 +36,7 @@ use crate::db::TextQuery;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestContext, RequestInfo};
 use crate::hooks::DataEvent;
+use crate::http_policy::WriteGate;
 use crate::storage::Storage;
 use crate::validation::Errors;
 
@@ -222,7 +226,7 @@ pub struct RecordBody {
     /// Form values are strings; JSON fields are parsed from them.
     pub from_form: bool,
     /// Held while the uploads are in memory (see [`UploadBudget`]).
-    pub _budget: Option<tokio::sync::OwnedSemaphorePermit>,
+    pub _budget: Option<UploadShare>,
 }
 
 /// The largest size a file of this request may have (a request extension set for the record
@@ -237,10 +241,13 @@ pub struct UploadCap(pub u64);
 pub struct UploadLimitMb(pub u32);
 
 /// How many bytes of uploads may be held in memory at the same time, by all requests together:
-/// 8 times the largest request, and at least 512 MB. A request takes its share (its length, one
-/// permit per MB) before its body is read and keeps it while its uploads are in memory, so
-/// several large uploads at once don't add up without end; one that can't get its share in a
-/// minute is refused with 503.
+/// 8 times the largest request, and at least 512 MB. A request's share grows with what has
+/// arrived of its body and is kept while its uploads are in memory, so several large uploads at
+/// once don't add up without end, and one that is only announced holds nothing.
+///
+/// When the budget is used up, one request at a time goes on past it, so that uploads that each
+/// hold a part of it can't wait for each other: one more request's worth of memory at most. The
+/// others wait, and one that can't go on in a minute is refused with 503.
 ///
 /// Memory is the process's, so the budget is too, shared by every project: it follows the
 /// largest `security.maxUploadMb` in use, growing when a larger one is set (in the settings, or
@@ -248,24 +255,36 @@ pub struct UploadLimitMb(pub u32);
 /// the room another project may still need.
 pub struct UploadBudget;
 
-/// The longest a request waits for its share of [`UploadBudget`].
+/// The longest a request waits for more of [`UploadBudget`].
 const BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The permits of an upload budget (one per MB), and how many there are in all.
-struct Budget(std::sync::Mutex<(Arc<tokio::sync::Semaphore>, u32)>);
+/// What a permit of the budget stands for.
+const BUDGET_UNIT: usize = 64 * 1024;
+
+/// The permits of an upload budget (one per [`BUDGET_UNIT`]), how many there are in all, and
+/// the one place past them.
+struct Budget {
+    permits: std::sync::Mutex<(Arc<Semaphore>, u32)>,
+    past: Arc<Semaphore>,
+}
 
 impl Budget {
     fn new() -> Self {
-        Self(std::sync::Mutex::new((
-            Arc::new(tokio::sync::Semaphore::new(0)),
-            0,
-        )))
+        Self {
+            permits: std::sync::Mutex::new((Arc::new(Semaphore::new(0)), 0)),
+            past: Arc::new(Semaphore::new(1)),
+        }
     }
 
     /// The semaphore, with room for requests of up to `limit_mb`, and its size.
-    fn for_limit(&self, limit_mb: u32) -> (Arc<tokio::sync::Semaphore>, u32) {
-        let wanted = limit_mb.max(1).saturating_mul(8).max(512);
-        let mut budget = self.0.lock().expect("upload budget");
+    fn for_limit(&self, limit_mb: u32) -> (Arc<Semaphore>, u32) {
+        let per_mb = ((1 << 20) / BUDGET_UNIT) as u32;
+        let wanted = limit_mb
+            .max(1)
+            .saturating_mul(8)
+            .max(512)
+            .saturating_mul(per_mb);
+        let mut budget = self.permits.lock().expect("upload budget");
         if wanted > budget.1 {
             budget.0.add_permits((wanted - budget.1) as usize);
             budget.1 = wanted;
@@ -273,36 +292,106 @@ impl Budget {
         (budget.0.clone(), budget.1)
     }
 
-    async fn reserve(
-        &self,
-        limit_mb: u32,
-        length: Option<u64>,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-        let (semaphore, total) = self.for_limit(limit_mb);
-        let wanted = length
-            .map(|l| l.div_ceil(1 << 20))
-            .unwrap_or(u64::from(limit_mb.max(1)));
-        let wanted = wanted.clamp(1, u64::from(total)) as u32;
-        match tokio::time::timeout(BUDGET_WAIT, semaphore.acquire_many_owned(wanted)).await {
-            Ok(Ok(permit)) => Ok(permit),
-            _ => Err(ApiError::unavailable(
-                "Too many uploads are being received right now: try again in a moment.",
-            )),
-        }
+    fn share(&self, limit_mb: u32) -> UploadShare {
+        let (permits, total) = self.for_limit(limit_mb);
+        UploadShare(Arc::new(tokio::sync::Mutex::new(Share {
+            permits,
+            total,
+            past: self.past.clone(),
+            received: 0,
+            held: None,
+            over: None,
+        })))
     }
 }
 
 impl UploadBudget {
-    /// A share for `length` bytes (None: as large as a request may be).
-    pub async fn reserve(
-        limit_mb: u32,
-        length: Option<u64>,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    /// The share of one request, of at most `limit_mb`: nothing until bytes arrive.
+    pub fn share(limit_mb: u32) -> UploadShare {
         static BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();
-        BUDGET
-            .get_or_init(Budget::new)
-            .reserve(limit_mb, length)
-            .await
+        BUDGET.get_or_init(Budget::new).share(limit_mb)
+    }
+}
+
+/// A request's share of [`UploadBudget`], held until the last clone is dropped.
+#[derive(Clone)]
+pub struct UploadShare(Arc<tokio::sync::Mutex<Share>>);
+
+struct Share {
+    permits: Arc<Semaphore>,
+    total: u32,
+    past: Arc<Semaphore>,
+    received: usize,
+    held: Option<OwnedSemaphorePermit>,
+    /// Set when this request is the one going on past the budget.
+    over: Option<OwnedSemaphorePermit>,
+}
+
+/// The error of a body there was no room in [`UploadBudget`] for.
+#[derive(Debug, thiserror::Error)]
+#[error("too many uploads are being received")]
+struct NoRoom;
+
+impl Share {
+    /// Takes room for `bytes` more, waiting for it if need be.
+    async fn grow(&mut self, bytes: usize) -> Result<(), NoRoom> {
+        self.received = self.received.saturating_add(bytes);
+        if self.over.is_some() {
+            return Ok(());
+        }
+        let held = self.held.as_ref().map_or(0, |h| h.num_permits());
+        let wanted = self.received.div_ceil(BUDGET_UNIT).min(self.total as usize);
+        let more = wanted.saturating_sub(held) as u32;
+        if more == 0 {
+            return Ok(());
+        }
+        let permit = match self.permits.clone().try_acquire_many_owned(more) {
+            Ok(permit) => permit,
+            Err(_) => {
+                let waiting = async {
+                    tokio::select! {
+                        biased;
+                        permit = self.permits.clone().acquire_many_owned(more) => {
+                            (permit.ok(), None)
+                        }
+                        over = self.past.clone().acquire_owned() => (None, over.ok()),
+                    }
+                };
+                match tokio::time::timeout(BUDGET_WAIT, waiting).await {
+                    Ok((Some(permit), _)) => permit,
+                    Ok((None, Some(over))) => {
+                        self.over = Some(over);
+                        return Ok(());
+                    }
+                    _ => return Err(NoRoom),
+                }
+            }
+        };
+        match &mut self.held {
+            Some(held) => held.merge(permit),
+            None => self.held = Some(permit),
+        }
+        Ok(())
+    }
+}
+
+impl UploadShare {
+    /// `body`, taking room for each part of it as it arrives, before it is handed on.
+    pub(crate) fn follow(&self, body: Body) -> Body {
+        let share = self.0.clone();
+        Body::from_stream(body.into_data_stream().then(move |chunk| {
+            let share = share.clone();
+            async move {
+                let chunk = chunk?;
+                share
+                    .lock()
+                    .await
+                    .grow(chunk.len())
+                    .await
+                    .map_err(axum::Error::new)?;
+                Ok::<_, axum::Error>(chunk)
+            }
+        }))
     }
 }
 
@@ -333,9 +422,7 @@ async fn read_file(
     field: &mut axum::extract::multipart::Field<'_>,
     cap: Option<u64>,
 ) -> Result<Bytes, ApiError> {
-    let fail = |e: axum::extract::multipart::MultipartError| {
-        ApiError::bad_request(format!("Failed to read an upload: {e}"))
-    };
+    let fail = |e: MultipartError| body_error(&e, format!("Failed to read an upload: {e}"));
     let keep = cap.map_or(usize::MAX, |cap| cap.saturating_add(1) as usize);
     let mut data = Vec::new();
     while let Some(chunk) = field.chunk().await.map_err(fail)? {
@@ -347,10 +434,45 @@ async fn read_file(
     Ok(Bytes::from(data))
 }
 
+/// The answer for a body that couldn't be read: 408 when the client was too slow to send it
+/// (see [`crate::request_body`]), else 400 with `message`.
+pub(crate) fn body_error(
+    error: &(dyn std::error::Error + 'static),
+    message: impl Into<String>,
+) -> ApiError {
+    if std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<NoRoom>()) {
+        ApiError::unavailable(
+            "Too many uploads are being received right now: try again in a moment.",
+        )
+    } else if crate::request_body::is_too_slow(error) {
+        ApiError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "The request body arrived too slowly.",
+        )
+    } else {
+        ApiError::bad_request(message)
+    }
+}
+
 impl<S: Send + Sync> FromRequest<S> for RecordBody {
     type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        // a heavy write (see `http_policy::heavy_turn`)
+        let gate = req.extensions().get::<WriteGate>().cloned();
+        if let Some(gate) = &gate {
+            gate.admit()?;
+        }
+        let body = Self::read(req, state).await?;
+        if let Some(gate) = &gate {
+            gate.take_turn().await?;
+        }
+        Ok(body)
+    }
+}
+
+impl RecordBody {
+    async fn read<S: Send + Sync>(req: Request, state: &S) -> Result<Self, ApiError> {
         let content_type = req
             .headers()
             .get(header::CONTENT_TYPE)
@@ -361,7 +483,7 @@ impl<S: Send + Sync> FromRequest<S> for RecordBody {
         if !content_type.starts_with("multipart/form-data") {
             let bytes = axum::body::to_bytes(req.into_body(), MAX_JSON_SIZE)
                 .await
-                .map_err(|_| ApiError::bad_request("The request body is too large."))?;
+                .map_err(|e| body_error(&e, "The request body is too large."))?;
             if bytes.iter().all(u8::is_ascii_whitespace) {
                 return Ok(Self {
                     data: Map::new(),
@@ -391,28 +513,25 @@ impl<S: Send + Sync> FromRequest<S> for RecordBody {
 
         // memory for the uploads: a share of the budget, and a cap on each file
         let cap = req.extensions().get::<UploadCap>().map(|c| c.0);
-        let budget = match req.extensions().get::<UploadLimitMb>() {
-            Some(limit) => {
-                let length = req
-                    .headers()
-                    .get(header::CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok());
-                Some(UploadBudget::reserve(limit.0, length).await?)
+        let budget = req
+            .extensions()
+            .get::<UploadLimitMb>()
+            .map(|limit| UploadBudget::share(limit.0));
+        let req = match &budget {
+            Some(share) => {
+                let (parts, body) = req.into_parts();
+                Request::from_parts(parts, share.follow(body))
             }
-            None => None,
+            None => req,
         };
         let mut multipart = Multipart::from_request(req, state)
             .await
             .map_err(|e| ApiError::bad_request(format!("Invalid multipart body: {e}")))?;
+        let invalid = |e: MultipartError| body_error(&e, format!("Invalid multipart body: {e}"));
         let mut values: Vec<(String, String)> = Vec::new();
         let mut data = Map::new();
         let mut uploads = Vec::new();
-        while let Some(mut field) = multipart
-            .next_field()
-            .await
-            .map_err(|e| ApiError::bad_request(format!("Invalid multipart body: {e}")))?
-        {
+        while let Some(mut field) = multipart.next_field().await.map_err(invalid)? {
             let key = field.name().unwrap_or_default().to_string();
             match field.file_name().map(str::to_string) {
                 Some(original_name) => {
@@ -428,7 +547,7 @@ impl<S: Send + Sync> FromRequest<S> for RecordBody {
                     let text = field
                         .text()
                         .await
-                        .map_err(|e| ApiError::bad_request(format!("Invalid form value: {e}")))?;
+                        .map_err(|e| body_error(&e, format!("Invalid form value: {e}")))?;
                     if key == "@jsonPayload" {
                         match serde_json::from_str::<Value>(&text) {
                             Ok(Value::Object(map)) => data.extend(map),
@@ -603,8 +722,7 @@ pub fn apply(
         // `field`: kept names and/or replacement uploads
         let set_uploads = uploads_by_key.remove(name.as_str()).unwrap_or_default();
         if let Some(value) = body.get(name.as_str()) {
-            let keep: HashSet<String> = values::as_strings(value).into_iter().collect();
-            list.retain(|n| keep.contains(n));
+            list = named(value, &existing, name, errors);
         } else if !set_uploads.is_empty() {
             list.clear();
         }
@@ -640,6 +758,40 @@ pub fn apply(
         values.insert(name.clone(), value);
     }
     plan
+}
+
+/// The files of the field that `value` names, in the order it names them (each once). An empty
+/// value (`null`, `""`, `[]`) names none. Anything else that isn't one of `existing` is an
+/// error: ignoring it would remove files the sender didn't mean to (a name that another write
+/// replaced meanwhile, say).
+fn named(value: &Value, existing: &[String], field: &str, errors: &mut Errors) -> Vec<String> {
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for item in items {
+        match item {
+            Value::Null => {}
+            Value::String(name) if name.is_empty() => {}
+            Value::String(name) if existing.contains(name) => {
+                if !kept.contains(name) {
+                    kept.push(name.clone());
+                }
+            }
+            other => {
+                let shown = other
+                    .as_str()
+                    .map_or_else(|| other.to_string(), String::from);
+                errors.add(
+                    field,
+                    "validation_invalid_file",
+                    format!("Invalid file {shown:?}: the record doesn't have it."),
+                );
+            }
+        }
+    }
+    kept
 }
 
 /// Writes new files, each added to `written` before it is stored (so that a write that is
@@ -1809,8 +1961,6 @@ async fn presigned_redirect(
     Ok(response)
 }
 
-use futures_util::StreamExt;
-
 /// Bytes read to detect a file's type.
 const SNIFF_BYTES: u64 = 8192;
 
@@ -2739,34 +2889,35 @@ mod tests {
     #[tokio::test]
     async fn the_upload_budget_follows_a_larger_limit() {
         let budget = Budget::new();
-        assert_eq!(budget.for_limit(1).1, 512);
-        assert_eq!(budget.for_limit(128).1, 1024);
-        // a 600 MB request didn't fit a budget made for 1 MB requests; with a 100 MB limit set
-        // since, it does
-        let first = budget.reserve(100, Some(600 << 20)).await.unwrap();
-        assert_eq!(first.num_permits(), 600);
+        let mb = ((1 << 20) / BUDGET_UNIT) as u32;
+        assert_eq!(budget.for_limit(1).1, 512 * mb);
+        assert_eq!(budget.for_limit(128).1, 1024 * mb);
         // and a lower limit later doesn't take the room back
-        assert_eq!(budget.for_limit(1).1, 1024);
+        assert_eq!(budget.for_limit(1).1, 1024 * mb);
     }
 
     #[tokio::test]
     async fn uploads_in_memory_share_a_budget() {
-        // two requests of 300 MB don't fit in 512 MB at the same time: the second waits for the
-        // first to be done with its uploads
-        let first = UploadBudget::reserve(1, Some(300 << 20)).await.unwrap();
-        let mut second = Box::pin(UploadBudget::reserve(1, Some(300 << 20)));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(150), &mut second)
+        const MB: usize = 1 << 20;
+        let budget = Budget::new();
+        let grow = async |share: &UploadShare, bytes| share.0.lock().await.grow(bytes).await;
+        let waits = async |share: &UploadShare, bytes| {
+            tokio::time::timeout(std::time::Duration::from_millis(100), grow(share, bytes))
                 .await
-                .is_err(),
-            "the second didn't wait"
-        );
-        drop(first);
-        assert!(second.await.is_ok());
-        // a small one fits next to a large one
-        let large = UploadBudget::reserve(1, Some(300 << 20)).await.unwrap();
-        let small = UploadBudget::reserve(1, Some(1 << 20)).await.unwrap();
-        drop((large, small));
+                .is_err()
+        };
+        let first = budget.share(1);
+        let second = budget.share(1);
+        let third = budget.share(1);
+        grow(&first, 400 * MB).await.unwrap();
+        grow(&second, 100 * MB).await.unwrap();
+        // past the budget's 512 MB, one request goes on
+        grow(&second, 100 * MB).await.unwrap();
+        // and the next one waits, for it or for room
+        assert!(waits(&third, 100 * MB).await);
+        drop(second);
+        grow(&third, 0).await.unwrap();
+        grow(&third, 1).await.unwrap();
     }
 
     #[test]

@@ -4,28 +4,8 @@ import { html, useStore, useState, useEffect } from "../../lib/core.js";
 import { api } from "../../lib/api.js";
 import { app } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
-import { Button, IconButton, Field, Input, TextArea, Switch, Select, Callout } from "../../lib/ui.js";
+import { Button, IconButton, Field, Input, TextArea, NumberInput, ListInput, Switch, Select, Callout } from "../../lib/ui.js";
 import { Card } from "./shared.js";
-
-const list = (v) =>
-  v
-    .split(/[,\n]/)
-    .map((x) => x.trim())
-    .filter(Boolean);
-
-// a list edited one item per line, kept as typed (a new line stays while you type)
-function ListArea({ value, onChange, ...rest }) {
-  const [text, setText] = useState((value || []).join("\n"));
-  return html`<${TextArea}
-    code
-    value=${text}
-    onInput=${(v) => {
-      setText(v);
-      onChange(list(v));
-    }}
-    ...${rest}
-  />`;
-}
 
 function CurrentIp() {
   const health = useStore(app, (st) => st.health);
@@ -136,12 +116,12 @@ export function Security({ s }) {
             </div>
             <div style="width:110px">
               <${Field} error=${ruleError(i, "maxRequests")}>
-                <${Input} type="number" value=${r.maxRequests} onInput=${(v) => setRule(i, { maxRequests: Number(v) })} aria-label=${`Rule ${i + 1}: max requests`} invalid=${!!ruleError(i, "maxRequests")} />
+                <${NumberInput} value=${r.maxRequests} onInput=${(v) => setRule(i, { maxRequests: v })} aria-label=${`Rule ${i + 1}: max requests`} invalid=${!!ruleError(i, "maxRequests")} />
               </${Field}>
             </div>
             <div style="width:110px">
               <${Field} error=${ruleError(i, "duration")}>
-                <${Input} type="number" value=${r.duration} onInput=${(v) => setRule(i, { duration: Number(v) })} aria-label=${`Rule ${i + 1}: per seconds`} invalid=${!!ruleError(i, "duration")} />
+                <${NumberInput} value=${r.duration} onInput=${(v) => setRule(i, { duration: v })} aria-label=${`Rule ${i + 1}: per seconds`} invalid=${!!ruleError(i, "duration")} />
               </${Field}>
             </div>
             <${IconButton} icon="trash" label="Remove" onClick=${() => s.removeAt("rateLimits.rules", i)} />
@@ -161,7 +141,7 @@ export function Security({ s }) {
         <div style="padding-top:8px"><${RuleTester} dirty=${s.dirty} /></div>
       </details>
       <${Field} label="Never limit these IPs" help="IPs or CIDR ranges, separated by commas">
-        <${Input} class="mono" value=${(d.rateLimits.excludedIPs || []).join(", ")} onInput=${(v) => s.set("rateLimits.excludedIPs", list(v))} />
+        <${ListInput} key=${s.version} class="mono" value=${d.rateLimits.excludedIPs} onChange=${(v) => s.set("rateLimits.excludedIPs", v)} />
       </${Field}>
     </${Card}>
     <${Card} title="Browsers (CORS)" subtitle=${anyOrigin ? "Pages on any site may call the API" : sec.allowedOrigins.length ? `Pages on ${sec.allowedOrigins.length} site(s) may call the API` : "Only pages served from the API's own address"} icon="globe">
@@ -170,29 +150,29 @@ export function Security({ s }) {
       </div>
       ${!anyOrigin &&
       html`<${Field} label="Allowed origins" error=${Object.keys(s.errors).find((k) => k.startsWith("security.allowedOrigins")) && "Each must be an origin such as https://app.example.com (no path)."} help="One per line, e.g. https://app.example.com or http://localhost:5173">
-        <${ListArea} rows=${4} value=${sec.allowedOrigins} onChange=${(v) => s.set("security.allowedOrigins", v)} placeholder="https://app.example.com" />
+        <${ListInput} key=${s.version} as=${TextArea} separator=${"\n"} code rows=${4} value=${sec.allowedOrigins} onChange=${(v) => s.set("security.allowedOrigins", v)} placeholder="https://app.example.com" />
       </${Field}>`}
       <div class="small muted">Apps that aren't browsers (servers, mobile apps) aren't concerned: they can always call the API.</div>
     </${Card}>
     <${Card} title="Superuser access" subtitle="Restrict where superusers can work from" icon="shield">
       <${Field} label="Allowed IPs" error=${s.errors.superuserIPs} help="IPs or CIDR ranges, separated by commas; empty allows any. Don't lock yourself out.">
-        <${Input} class="mono" value=${(d.superuserIPs || []).join(", ")} onInput=${(v) => s.set("superuserIPs", list(v))} placeholder="10.0.0.0/8, 203.0.113.7" />
+        <${ListInput} key=${s.version} class="mono" value=${d.superuserIPs} onChange=${(v) => s.set("superuserIPs", v)} placeholder="10.0.0.0/8, 203.0.113.7" />
       </${Field}>
       <${CurrentIp} />
     </${Card}>
     <${Card} title="Signing in and auth emails" subtitle="Slowing down password guessing and email floods" icon="key">
       <div class="grid-3">
         <${Field} label="Lock out after (failures)" error=${s.errors["security.loginLockout.attempts"]} help="Password sign-ins for one account from one address; 0 is off">
-          <${Input} type="number" min="0" max="1000" value=${sec.loginLockout.attempts} onInput=${(v) => s.set("security.loginLockout.attempts", Number(v))} />
+          <${NumberInput} min="0" max="1000" value=${sec.loginLockout.attempts} onInput=${(v) => s.set("security.loginLockout.attempts", v)} />
         </${Field}>
         <${Field} label="For (minutes)" error=${s.errors["security.loginLockout.minutes"]} help="The window failures are counted in, and how long the lockout lasts">
-          <${Input} type="number" min="1" max="60" value=${sec.loginLockout.minutes} onInput=${(v) => s.set("security.loginLockout.minutes", Number(v))} />
+          <${NumberInput} min="1" max="60" value=${sec.loginLockout.minutes} onInput=${(v) => s.set("security.loginLockout.minutes", v)} />
         </${Field}>
         <${Field} label="Lock an account after (failures, any address)" error=${s.errors["security.loginLockout.accountAttempts"]} help="Failures for one account from all addresses together, so changing address doesn't help a guesser; 0 is off. Anyone can use it to lock a user out for the window, and superusers are never locked this way. Must be higher than the limit per address">
-          <${Input} type="number" min="0" max="10000" value=${sec.loginLockout.accountAttempts || 0} onInput=${(v) => s.set("security.loginLockout.accountAttempts", Number(v))} />
+          <${NumberInput} min="0" max="10000" value=${sec.loginLockout.accountAttempts || 0} onInput=${(v) => s.set("security.loginLockout.accountAttempts", v)} />
         </${Field}>
         <${Field} label="One auth email per (seconds)" error=${s.errors["security.authEmailInterval"]} help="Verification, password reset, email change and one-time passwords, per account">
-          <${Input} type="number" min="5" max="86400" value=${sec.authEmailInterval} onInput=${(v) => s.set("security.authEmailInterval", Number(v))} />
+          <${NumberInput} min="5" max="86400" value=${sec.authEmailInterval} onInput=${(v) => s.set("security.authEmailInterval", v)} />
         </${Field}>
       </div>
     </${Card}>
@@ -201,10 +181,10 @@ export function Security({ s }) {
     </${Card}>
     <${Card} title="Trusted proxy" subtitle="Read the client IP from proxy headers" icon="server">
       <${Field} label="Headers" help="e.g. X-Forwarded-For, CF-Connecting-IP — only set these behind a proxy you control">
-        <${Input} class="mono" value=${(d.trustedProxy.headers || []).join(", ")} onInput=${(v) => s.set("trustedProxy.headers", list(v))} />
+        <${ListInput} key=${s.version} class="mono" value=${d.trustedProxy.headers} onChange=${(v) => s.set("trustedProxy.headers", v)} />
       </${Field}>
       <${Field} label="Proxy addresses" help="IPs or ranges of your proxies, e.g. 10.0.0.0/8, 192.168.1.5. The headers are believed only from connections coming from these, so a client that reaches slonbase directly can't forge its address.">
-        <${Input} class="mono" value=${(d.trustedProxy.peers || []).join(", ")} onInput=${(v) => s.set("trustedProxy.peers", list(v))} />
+        <${ListInput} key=${s.version} class="mono" value=${d.trustedProxy.peers} onChange=${(v) => s.set("trustedProxy.peers", v)} />
       </${Field}>
       ${(d.trustedProxy.headers || []).length > 0 && !(d.trustedProxy.peers || []).length && html`<${Callout} kind="warn">The headers are believed from any connection. List your proxies' addresses above unless nothing but the proxy can reach slonbase.</${Callout}>`}
       <${Switch} checked=${d.trustedProxy.useLeftmostIP} onChange=${(v) => s.set("trustedProxy.useLeftmostIP", v)} label="Use the leftmost IP (the original client) instead of the rightmost" />
@@ -212,9 +192,9 @@ export function Security({ s }) {
     <${Card} title="Batch requests" subtitle="Several record writes in one transaction" icon="layers" actions=${html`<${Switch} checked=${d.batch.enabled} onChange=${(v) => s.set("batch.enabled", v)} label=${d.batch.enabled ? "On" : "Off"} />`}>
       ${d.batch.enabled &&
       html`<div class="grid-3 enter">
-        <${Field} label="Max requests"><${Input} type="number" value=${d.batch.maxRequests} onInput=${(v) => s.set("batch.maxRequests", Number(v))} /></${Field}>
-        <${Field} label="Timeout (seconds)"><${Input} type="number" value=${d.batch.timeout} onInput=${(v) => s.set("batch.timeout", Number(v))} /></${Field}>
-        <${Field} label="Max body (bytes)" help="0 for 128 MB"><${Input} type="number" value=${d.batch.maxBodySize} onInput=${(v) => s.set("batch.maxBodySize", Number(v))} /></${Field}>
+        <${Field} label="Max requests"><${NumberInput} value=${d.batch.maxRequests} onInput=${(v) => s.set("batch.maxRequests", v)} /></${Field}>
+        <${Field} label="Timeout (seconds)"><${NumberInput} value=${d.batch.timeout} onInput=${(v) => s.set("batch.timeout", v)} /></${Field}>
+        <${Field} label="Max body (bytes)" help="0 for 128 MB"><${NumberInput} value=${d.batch.maxBodySize} onInput=${(v) => s.set("batch.maxBodySize", v)} /></${Field}>
       </div>`}
     </${Card}>
   </div>`;
@@ -226,22 +206,22 @@ export function LogsSettings({ s }) {
   return html`<div class="stack loose">
     <${Card} title="Request logs" subtitle=${off ? "Off: requests aren't logged" : `Kept ${d.logs.maxDays} day(s)${d.logs.maxRows ? `, at most ${d.logs.maxRows.toLocaleString()} entries` : ""}`} icon="logs" actions=${html`<a class="btn sm" href="#/logs"><${Icon} name="logs" size=${15} /><span>Open the logs</span></a>`}>
       <div class="grid-3">
-        <${Field} label="Keep for (days)" help="0 turns request logging off"><${Input} type="number" min="0" value=${d.logs.maxDays} onInput=${(v) => s.set("logs.maxDays", Number(v))} /></${Field}>
-        <${Field} label="At most (entries)" help="0 for no limit; the oldest go first"><${Input} type="number" min="0" value=${d.logs.maxRows} onInput=${(v) => s.set("logs.maxRows", Number(v))} /></${Field}>
+        <${Field} label="Keep for (days)" help="0 turns request logging off"><${NumberInput} min="0" value=${d.logs.maxDays} onInput=${(v) => s.set("logs.maxDays", v)} /></${Field}>
+        <${Field} label="At most (entries)" help="0 for no limit; the oldest go first"><${NumberInput} min="0" value=${d.logs.maxRows} onInput=${(v) => s.set("logs.maxRows", v)} /></${Field}>
         <${Field} label="Minimum level" help="Requests that succeed are Info; those that fail, Error">
           <${Select} value=${String(d.logs.minLevel)} onChange=${(v) => s.set("logs.minLevel", Number(v))} options=${[{ value: "-4", label: "Debug" }, { value: "0", label: "Info" }, { value: "4", label: "Warning" }, { value: "8", label: "Error" }]} />
         </${Field}>
       </div>
       <div class="grid-3">
         <${Field} label="Slow requests (ms)" help="Slower ones are logged as warnings, whatever the level. 0 is off.">
-          <${Input} type="number" min="0" value=${d.logs.slowRequestMs} onInput=${(v) => s.set("logs.slowRequestMs", Number(v))} placeholder="1000" />
+          <${NumberInput} min="0" value=${d.logs.slowRequestMs} onInput=${(v) => s.set("logs.slowRequestMs", v)} placeholder="1000" />
         </${Field}>
         <${Field} label="Largest entry data (bytes)" help="Bigger entries keep what fits. 0 is 16 KiB.">
-          <${Input} type="number" min="0" value=${d.logs.maxDataSize || 0} onInput=${(v) => s.set("logs.maxDataSize", Number(v))} />
+          <${NumberInput} min="0" value=${d.logs.maxDataSize || 0} onInput=${(v) => s.set("logs.maxDataSize", v)} />
         </${Field}>
       </div>
       <${Field} label="Don't log these paths" error=${Object.keys(s.errors).find((k) => k.startsWith("logs.excludePaths")) && "Each must start with /."} help="Paths starting so, one per line (server errors are logged all the same), e.g. /api/realtime">
-        <${ListArea} rows=${3} value=${d.logs.excludePaths} onChange=${(v) => s.set("logs.excludePaths", v)} placeholder="/api/realtime" />
+        <${ListInput} key=${s.version} as=${TextArea} separator=${"\n"} code rows=${3} value=${d.logs.excludePaths} onChange=${(v) => s.set("logs.excludePaths", v)} placeholder="/api/realtime" />
       </${Field}>
       <div class="row wrap" style="gap:22px">
         <${Switch} checked=${d.logs.logIP} onChange=${(v) => s.set("logs.logIP", v)} label="Record IP addresses" />

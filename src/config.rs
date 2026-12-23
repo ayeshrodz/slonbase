@@ -349,6 +349,25 @@ pub struct ServerConfig {
     /// of `maxTimeout`); 0 (the default): never.
     #[serde(skip_serializing_if = "is_zero")]
     pub realtime_max_timeout_seconds: u64,
+    /// Seconds a request body may stop arriving before the request is refused, and the window
+    /// the minimum rate is measured over (30 by default; 0: no limit on reading bodies).
+    #[serde(skip_serializing_if = "is_default_body_timeout")]
+    pub request_body_timeout_seconds: u64,
+    /// The bytes a second a request body must arrive at, on average over every such window of
+    /// waiting for it (1024 by default; 0: no minimum).
+    #[serde(skip_serializing_if = "is_default_body_rate")]
+    pub request_body_min_bytes_per_second: u64,
+}
+
+const DEFAULT_BODY_TIMEOUT: u64 = 30;
+const DEFAULT_BODY_RATE: u64 = 1024;
+
+fn is_default_body_timeout(seconds: &u64) -> bool {
+    *seconds == DEFAULT_BODY_TIMEOUT
+}
+
+fn is_default_body_rate(rate: &u64) -> bool {
+    *rate == DEFAULT_BODY_RATE
 }
 
 fn is_true(value: &bool) -> bool {
@@ -382,6 +401,8 @@ impl Default for ServerConfig {
             realtime_max_connections_per_ip: 0,
             realtime_idle_timeout_seconds: 0,
             realtime_max_timeout_seconds: 0,
+            request_body_timeout_seconds: DEFAULT_BODY_TIMEOUT,
+            request_body_min_bytes_per_second: DEFAULT_BODY_RATE,
         }
     }
 }
@@ -933,6 +954,8 @@ mod tests {
             "realtime_max_connections_per_ip",
             "realtime_idle_timeout_seconds",
             "realtime_max_timeout_seconds",
+            "request_body_timeout_seconds",
+            "request_body_min_bytes_per_second",
             "db_wait_seconds",
             "files_dir",
             "job_connections",

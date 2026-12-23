@@ -62,6 +62,7 @@ pub mod cron_jobs;
 pub mod datetime;
 #[doc(hidden)]
 pub mod db;
+mod detach;
 #[doc(hidden)]
 pub mod error;
 #[doc(hidden)]
@@ -129,6 +130,7 @@ pub mod queue;
 pub mod realtime;
 #[doc(hidden)]
 pub mod records;
+mod request_body;
 #[doc(hidden)]
 pub mod roles;
 #[doc(hidden)]

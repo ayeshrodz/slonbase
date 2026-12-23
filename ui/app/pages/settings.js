@@ -22,6 +22,7 @@ import {
 } from "../lib/ui.js";
 import { bytes, formatDate, relativeTime, plural } from "../lib/format.js";
 import { Card, useSettings } from "./settings/shared.js";
+import { useUnsaved } from "../lib/guard.js";
 import { Backups } from "./settings/operations.js";
 import { Storage } from "./settings/storage.js";
 import { Security, LogsSettings } from "./settings/security.js";
@@ -82,6 +83,9 @@ const SECTIONS = GROUPS.flatMap((g) => g.items);
 
 export function Settings({ section }) {
   const s = useSettings();
+  // the draft lasts while any section of the settings is shown
+  // (the old address of the cron jobs leads out of them)
+  useUnsaved(!!s.dirty, (path) => !path.startsWith("/settings") || path.startsWith("/settings/crons"));
   const active = SECTIONS.find((x) => x.id === section) || SECTIONS[0];
   const needsDraft = !["transfer", "users", "app-users", "extensions"].includes(active.id);
   return html`<div class="page enter">
@@ -113,7 +117,7 @@ export function Settings({ section }) {
               ${active.id === "logs" && html`<${LogsSettings} s=${s} />`}
               ${active.id === "users" && html`<${Team} />`}
               ${active.id === "app-users" && html`<${AppUsers} />`}
-              ${active.id === "transfer" && html`<${Transfer} />`}
+              ${active.id === "transfer" && html`<${Transfer} apply=${s.apply} />`}
               ${active.id === "extensions" && html`<${Extensions} />`}
             `}
         ${s.dirty &&

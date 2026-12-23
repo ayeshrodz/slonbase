@@ -10,16 +10,23 @@ superuser can do the same from a script.
 
 Sign in with the email and password of a superuser. The first superuser is made when you install
 (see the [quick start](quickstart.md)) or at `/_/setup`, which asks for the setup token the server
-prints (see [the platform setups](platforms.md)).
+prints (see [the platform setups](platforms.md)). The page offers what the `_superusers`
+collection's sign-in options allow.
 
-- **MFA:** when multi-factor auth is on for superusers, a correct password is followed by a
-  one-time password sent by email.
+- **One-time passwords:** with password sign-in off, the page emails a code. A code made with
+  `slonbase superuser otp <email>` is entered with the id the command prints: choose "I have a
+  code from the command line".
+- **MFA:** when multi-factor auth is on for superusers, the first method is followed by a second
+  one: after a password, a one-time password sent by email.
 - **OAuth2:** a button for each provider set on the `_superusers` collection, in a pop-up
   window.
 - **Forgot?** sends a link by email that opens a page to choose a new password. It answers the
   same whether or not the address belongs to a superuser.
 
-A session is renewed while the dashboard is open. The sign-in page can be changed under
+A session is renewed while the dashboard is open. When it ends all the same (revoked, or expired
+while the computer slept) the sign-in page says so, and a page with unsaved changes is kept
+behind it until you sign in again. Closing an editor, leaving a page, signing out or closing
+the tab asks before unsaved changes are discarded. The sign-in page can be changed under
 [Settings → Login screen](#branding-and-the-sign-in-page).
 
 ## Moving around
@@ -82,7 +89,9 @@ auth or view. Open a collection to get its tabs:
 | Settings | The collection's name and other settings; delete it. | |
 
 Changes to the schema, the rules, the sign-in options, the indexes and the settings of a
-collection are one draft, saved from the bar that appears at the bottom.
+collection are one draft, saved from the bar that appears at the bottom. Only what you edited is
+saved; when the collection changed since the page loaded it, the dashboard says what changed and
+asks first.
 
 ![The records of a collection](assets/screenshots/records-light.png)
 
@@ -163,7 +172,7 @@ something is unsaved, to save or discard it, and the menu marks the pages with u
 | Backups | Create, upload, download, restore and delete backups; the schedule, what to keep, encryption, S3; the history of backup runs; the time zone for schedules | [configuration](configuration.md#backups) |
 | Logs | What the request log keeps | [configuration](configuration.md#logs) |
 | Security & limits | Rate limits, CORS, superuser IPs, the trusted proxy, HTTPS only, batch requests and maintenance mode | [configuration](configuration.md#rate-limits) |
-| Import & export | Collections' schemas as JSON (no records) and the settings (without secrets); an import shows what it would change, collection by collection, before it is applied | [Migrating from PocketBase](migrating-from-pocketbase.md) |
+| Import & export | Collections' schemas as JSON (no records) and the settings (without secrets); an import shows what it would change, collection by collection (rules with their old and new value), before it is applied, and asks to confirm what it deletes | [Migrating from PocketBase](migrating-from-pocketbase.md) |
 | Extensions | What this instance has loaded (hook files and their handlers, routes and cron jobs, step functions, the kinds of background jobs, settings sections), and the settings pages that hook files declare with `settingsAdd()`, which admins and owners edit there | [Extending](extending.md#what-an-instance-has-loaded) |
 
 ![Settings](assets/screenshots/settings-light.png)

@@ -85,7 +85,8 @@ pub fn email_visible_sql(
     if let Some(manage) = manage_rule_sql(c, request, params)? {
         parts.push(manage);
     }
-    Ok(Some(format!("({})", parts.join(" OR "))))
+    // (NULL when a manage rule can't tell, as with an empty relation: not visible)
+    Ok(Some(format!("COALESCE({}, FALSE)", parts.join(" OR "))))
 }
 
 /// Drops what a client that isn't a superuser sends for a hidden field, in any form (`plan`,

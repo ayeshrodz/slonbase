@@ -45,6 +45,41 @@ struct Progress {
     commit_lost: std::sync::atomic::AtomicBool,
 }
 
+/// The jobs of a [`TxHandle`] to a transaction its owner keeps (see [`TxHandle::lent`]).
+#[cfg(feature = "js")]
+pub(crate) struct Lent(mpsc::Receiver<TxMessage>);
+
+#[cfg(feature = "js")]
+impl Lent {
+    /// Runs `work`, and meanwhile the jobs sent to the handle, on `tx`.
+    pub(crate) async fn serve<F: std::future::Future>(
+        mut self,
+        tx: &Transaction<'_>,
+        work: F,
+    ) -> F::Output {
+        use futures_util::StreamExt;
+        use futures_util::stream::FuturesUnordered;
+        let mut running: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
+        let mut work = std::pin::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                // (only the owner commits)
+                Some(message) = self.0.recv() => {
+                    if let TxMessage::Job(job) = message {
+                        running.push(Box::pin(async move {
+                            let mut effects = Ledger::default();
+                            job(tx, &mut effects).await;
+                        }));
+                    }
+                }
+                Some(()) = running.next() => {}
+                output = &mut work => return output,
+            }
+        }
+    }
+}
+
 /// Whether a transaction's commit is left unknown, readable after its handles are gone.
 #[derive(Clone)]
 pub(crate) struct CommitWatch(Arc<Progress>);
@@ -130,6 +165,7 @@ impl TxHandle {
         // (and at the same depth of nested handlers, see [`crate::nest`])
         let work = crate::nest::scope(crate::nest::current(), work);
         let work = crate::origin::scope_actor(crate::origin::actor(), work);
+        let work = crate::origin::carry(work);
         let worker = match crate::origin::current() {
             Some(chain) => tokio::spawn(crate::origin::scope(chain, work)),
             None => tokio::spawn(work),
@@ -144,6 +180,21 @@ impl TxHandle {
             effects,
             worker,
         )
+    }
+
+    /// A handle to a transaction that stays with its owner, who runs the jobs sent to it with
+    /// [`Lent::serve`]. It can't be committed or killed through the handle.
+    #[cfg(feature = "js")]
+    pub(crate) fn lent() -> (TxHandle, Lent) {
+        let (sender, receiver) = mpsc::channel(1);
+        let (_, ended) = tokio::sync::watch::channel(());
+        let handle = TxHandle {
+            sender,
+            kill: Arc::default(),
+            ended,
+            progress: Arc::default(),
+        };
+        (handle, Lent(receiver))
     }
 
     /// Runs `f` in the transaction and returns its result.

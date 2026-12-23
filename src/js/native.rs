@@ -426,6 +426,11 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
                 .map(|c| collection_json(c))
                 .collect(),
         )),
+        "knownRecord" => Ok(
+            crate::records::marks::stored_on_thread(&a.str(0), &a.str(1))
+                .map(Value::Object)
+                .unwrap_or(Value::Null),
+        ),
         "findRecordById" => {
             Ok(
                 block(shared, handle, core.find_record_by_id(&a.str(0), &a.str(1)))?

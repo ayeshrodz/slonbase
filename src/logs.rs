@@ -647,13 +647,14 @@ pub async fn list(
 
     let client = core.db().get().await?;
     let rows = client
-        .query(
+        // (typed: a filter can bind a value that its SQL doesn't use)
+        .query_typed(
             &format!(
                 "SELECT {COLUMNS} FROM _slonbase.logs {ALIAS} WHERE {condition} ORDER BY {} LIMIT {per_page} OFFSET {}",
                 order.join(", "),
                 paging.offset()
             ),
-            &sort_params.as_refs(),
+            &sort_params.typed(),
         )
         .await?;
     let items: Vec<Value> = rows.iter().map(row_json).collect();
@@ -662,11 +663,11 @@ pub async fn list(
         (-1, -1)
     } else {
         let total: i64 = client
-            .query_one(
+            .query_typed(
                 &format!("SELECT count(*) FROM _slonbase.logs {ALIAS} WHERE {condition}"),
-                &params.as_refs(),
+                &params.typed(),
             )
-            .await?
+            .await?[0]
             .get(0);
         (total, (total + per_page - 1) / per_page)
     };
@@ -710,7 +711,7 @@ pub async fn stats(
     let condition = filter_sql(&query, &mut params)?;
     let client = core.db().get().await?;
     let rows = client
-        .query(
+        .query_typed(
             &format!(
                 // truncated in UTC, whatever the session's time zone
                 "SELECT to_char(date_trunc('hour', {ALIAS}.created AT TIME ZONE 'UTC'),
@@ -718,7 +719,7 @@ pub async fn stats(
                         count(*)
                  FROM _slonbase.logs {ALIAS} WHERE {condition} GROUP BY 1 ORDER BY 1"
             ),
-            &params.as_refs(),
+            &params.typed(),
         )
         .await?;
     Ok(Json(Value::Array(

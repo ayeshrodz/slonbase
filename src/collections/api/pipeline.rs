@@ -292,10 +292,10 @@ pub(super) async fn run(
     if planned.validated_by_hook() {
         // changes are ignored: the collection is validated
         let validating = Checkpoint::now(core, failed);
-        before_hook(
+        validate_hook(
             core,
             &core.hooks.on_collection_validate,
-            planned.collection().clone(),
+            planned.collection(),
         )
         .await?;
         if let Some(registry) = validating.refresh().await? {

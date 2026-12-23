@@ -289,6 +289,11 @@ A project's `status` is one of:
 - `setup`;
 - `degraded`, only in the overview: its numbers couldn't be read in time.
 
+A project whose hook files don't load (a syntax error, an invalid cron expression, a route added
+twice) is never served without them: its requests answer 503 until the files are corrected, which
+restarts it (with `hooks.watch = false`, restart it yourself). It can't be created or connected
+while they are broken, and it can still be backed up and deleted.
+
 **Deleting a project drops its database**, so the name must be repeated (`confirm`). Before
 that, slonbase backs the project up (`pre-delete-<time>.zip`). If the backup fails, nothing is
 deleted. The project's files and backups are kept, renamed to `<name>.deleted-<time>` in the

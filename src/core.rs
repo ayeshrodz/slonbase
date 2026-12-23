@@ -31,7 +31,9 @@ pub struct Core {
     /// How many heavy writes (`/api/batch`, uploads, upserts) may run at once: the pool's size
     /// less one.
     /// The others wait here rather than for a connection (see `http_policy`).
-    pub(crate) heavy_writes: tokio::sync::Semaphore,
+    pub(crate) heavy_writes: Arc<tokio::sync::Semaphore>,
+    /// The requests whose work runs on even when their client leaves (see [`crate::detach`]).
+    pub(crate) detached: crate::detach::Running,
     /// How many writes that set a password may hold a connection at once: half of the API pool.
     /// Hashing is slow on purpose and waits for a free CPU, so a burst of sign-ups would
     /// otherwise take every connection; the others wait here (see
@@ -211,6 +213,12 @@ impl Published {
 }
 
 impl Core {
+    /// Takes a turn of the heavy writes until the guard is dropped, so a test can make one wait.
+    #[doc(hidden)]
+    pub async fn hold_heavy_turn(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.heavy_writes.clone().acquire_owned().await.ok()
+    }
+
     /// Loads the core and starts the listener that delivers realtime events and keeps
     /// collections and settings in sync with other instances.
     pub async fn start(
@@ -301,8 +309,9 @@ impl Core {
         tracing::info!(storage = %storage.describe(), "file storage");
         // heavy writes (batches, uploads, upserts) hold a connection for a long time: they may use
         // all but one, so everything else (the dashboard, health checks) always finds one free
-        let heavy_writes =
-            tokio::sync::Semaphore::new(pool.status().max_size.saturating_sub(1).max(1));
+        let heavy_writes = Arc::new(tokio::sync::Semaphore::new(
+            pool.status().max_size.saturating_sub(1).max(1),
+        ));
         let password_writes = tokio::sync::Semaphore::new((pool.status().max_size / 2).max(1));
         let hook_transaction_slots = pool.status().max_size / 2;
         let mut handlers = crate::queue::Handlers::default();
@@ -318,6 +327,7 @@ impl Core {
             queue: crate::queue::Queue::new(handlers),
             maintenance_ticks: Default::default(),
             heavy_writes,
+            detached: Default::default(),
             password_writes,
             hook_transactions: Arc::new(tokio::sync::Semaphore::new(hook_transaction_slots)),
             hook_transaction_slots,
@@ -513,6 +523,46 @@ impl Core {
         *self.auth_secret.write().expect("secret lock") = Arc::new(secret.into_bytes());
         self.set_registry(registry);
         Ok(settings)
+    }
+
+    /// Reads again what differs in the database from what is held: the collections with their
+    /// rules, and the signing secret. Other instances say when they change these, but a notice
+    /// can be missed and the read it asks for can fail.
+    pub(crate) async fn follow_database(self: &Arc<Self>) -> Result<()> {
+        let client = self.db().get().await.map_err(describe_pool_error)?;
+        let row = client
+            .query_one(
+                &format!(
+                    "SELECT (SELECT {} FROM _slonbase.collections),
+                            (SELECT value FROM _slonbase.params WHERE key = 'auth_secret')",
+                    store::FINGERPRINT
+                ),
+                &[],
+            )
+            .await?;
+        drop(client);
+        // the collections first: whatever is wrong with the secret mustn't keep the rules
+        // from being followed
+        if !self.registry().matches(row.get(0)) {
+            crate::realtime::reload_collections(self).await;
+        }
+        let Some(stored) = row.get::<_, Option<serde_json::Value>>(1) else {
+            return Ok(());
+        };
+        let stored = crate::secrets::from_stored(
+            stored,
+            self.secrets_key(),
+            "auth_secret",
+            "token signing secret",
+        )?;
+        // another secret: a backup was restored
+        if stored
+            .as_str()
+            .is_some_and(|s| s.as_bytes() != self.auth_secret().as_slice())
+        {
+            self.reload_and_notify_hooks().await?;
+        }
+        Ok(())
     }
 
     /// What follows a restore, once its settings are published.

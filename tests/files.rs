@@ -838,3 +838,101 @@ async fn concurrent_requests_for_one_thumbnail_make_it_once() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_file_name_the_record_does_not_have_is_an_error_and_names_set_the_order() {
+    let Some(env) = setup().await else { return };
+    let (status, record) = env
+        .upload(
+            "POST",
+            "/api/collections/docs/records",
+            &[("title", "public")],
+            &[
+                ("secret", "one.txt", b"first"),
+                ("files", "a.txt", b"a"),
+                ("files", "b.txt", b"b"),
+                ("files", "c.txt", b"c"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    let id = record["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/collections/docs/records/{id}");
+    let auth = env.auth();
+    let secret = record["secret"].as_str().unwrap().to_string();
+    let names: Vec<String> = record["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap().to_string())
+        .collect();
+    let stored = env.stored_files();
+
+    let patch = async |body: Value| {
+        request(
+            &env.app,
+            "PATCH",
+            &uri,
+            &[("authorization", auth.as_str())],
+            Some(body),
+        )
+        .await
+    };
+
+    // a stale name, a URL, a number, and one unknown name among known ones
+    for (field, value) in [
+        ("secret", json!("replaced_elsewhere.txt")),
+        (
+            "secret",
+            json!(format!("http://localhost/api/files/docs/{id}/{secret}")),
+        ),
+        ("secret", json!(5)),
+        ("files", json!([names[0], "unknown.txt"])),
+        ("files", json!("unknown.txt")),
+    ] {
+        let (status, body) = patch(json!({ "title": "changed", field: value })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field} {value}: {body}");
+        assert_eq!(
+            body["data"][field]["code"], "validation_invalid_file",
+            "{body}"
+        );
+    }
+    // a create with a name is refused as well
+    let (status, body) = request(
+        &env.app,
+        "POST",
+        "/api/collections/docs/records",
+        &[("authorization", auth.as_str())],
+        Some(json!({ "secret": secret })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["data"]["secret"]["code"], "validation_invalid_file");
+    assert_eq!(env.stored_files(), stored, "nothing was stored or removed");
+
+    // the names set the order, a repeated name counts once
+    let (status, body) = patch(json!({ "files": [names[2], names[0], names[1], names[2]] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["files"], json!([names[2], names[0], names[1]]));
+    assert_eq!(body["secret"], json!(secret));
+    assert_eq!(env.stored_files(), stored);
+
+    // the same from a form, with an upload after the names
+    let (status, body) = env
+        .upload(
+            "PATCH",
+            &uri,
+            &[("files", names[1].as_str()), ("files", names[2].as_str())],
+            &[],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["files"], json!([names[1], names[2]]));
+
+    // empty values still clear
+    for value in [json!(""), json!(null), json!([])] {
+        let (status, body) = patch(json!({ "secret": value })).await;
+        assert_eq!(status, StatusCode::OK, "{value}: {body}");
+        assert_eq!(body["secret"], json!(""));
+    }
+}

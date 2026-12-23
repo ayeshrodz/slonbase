@@ -1,8 +1,9 @@
 // Inputs for each field type in the record editor.
 import { html, useState, useEffect, useRef, cx, useDebounced } from "../lib/core.js";
 import { api, qs, enc, fileUrl, getFileToken } from "../lib/api.js";
+import { parse, stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, TextArea, Switch, Modal, SheetHead, Check, Skeleton, Empty, Segmented } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, NumberInput, TextArea, Switch, Modal, SheetHead, Check, Skeleton, Empty, Segmented } from "../lib/ui.js";
 import { isImage, bytes, recordLabel, truncate } from "../lib/format.js";
 import { collectionByName } from "../lib/state.js";
 
@@ -20,8 +21,9 @@ function fromLocalInput(value) {
   return isNaN(d) ? "" : d.toISOString().replace("T", " ");
 }
 
-function JsonInput({ value, onChange, invalid }) {
-  const [text, setText] = useState(() => (value === undefined || value === null ? "" : JSON.stringify(value, null, 2)));
+// the text stays the input's own; `onInvalid` says whether it can be saved
+function JsonInput({ value, onChange, onInvalid, invalid }) {
+  const [text, setText] = useState(() => (value === undefined || value === null ? "" : stringify(value, null, 2)));
   const [bad, setBad] = useState(false);
   return html`<div class="stack tight">
     <${TextArea}
@@ -31,20 +33,21 @@ function JsonInput({ value, onChange, invalid }) {
       invalid=${invalid || bad}
       onInput=${(t) => {
         setText(t);
-        if (!t.trim()) {
-          setBad(false);
-          onChange(null);
-          return;
+        let parsed = null;
+        let broken = false;
+        if (t.trim()) {
+          try {
+            parsed = parse(t);
+          } catch (_) {
+            broken = true;
+          }
         }
-        try {
-          onChange(JSON.parse(t));
-          setBad(false);
-        } catch (_) {
-          setBad(true);
-        }
+        setBad(broken);
+        onInvalid(broken);
+        if (!broken) onChange(parsed);
       }}
     />
-    <span class=${"tiny " + (bad ? "" : "faint")} style=${bad ? "color:var(--danger)" : ""}>${bad ? "Not valid JSON yet — the last valid value is kept." : "JSON"}</span>
+    <span class=${"tiny " + (bad ? "" : "faint")} style=${bad ? "color:var(--danger)" : ""}>${bad ? "Not valid JSON: the record can't be saved until it is." : "JSON"}</span>
   </div>`;
 }
 
@@ -117,7 +120,7 @@ export function FileInput({ field, record, state, onChange }) {
   const previewOf = (file) => previews.urls[previews.files.indexOf(file)] || "";
   useEffect(() => {
     if (field.protected && existing.length) getFileToken().then(setToken).catch(() => {});
-  }, []);
+  }, [record]);
   const keep = existing.filter((n) => !removed.includes(n));
   const room = (field.maxSelect || 1) - keep.length - added.length;
   const add = (files) => {
@@ -194,14 +197,24 @@ function RelationPicker({ field, value, onClose, onPick }) {
   const [query, setQuery] = useState("");
   const q = useDebounced(query, 250);
   const [items, setItems] = useState(null);
+  const [error, setError] = useState(null);
   useEffect(() => {
     if (!target) return;
+    // a later search replaces this one: its answer is dropped
+    let current = true;
     const text = target.fields.filter((f) => ["text", "email", "url", "editor"].includes(f.type) && !f.hidden).map((f) => f.name);
     const filter = q ? text.map((n) => `${n} ~ ${JSON.stringify(q)}`).join(" || ") : "";
     api
       .get(`/api/collections/${enc(target.name)}/records` + qs({ perPage: 50, filter, sort: target.fields.some((f) => f.name === "created") ? "-created" : "" }))
-      .then((r) => setItems(r.items))
-      .catch(() => setItems([]));
+      .then((r) => {
+        if (!current) return;
+        setItems(r.items);
+        setError(null);
+      })
+      .catch((err) => current && setError(err));
+    return () => {
+      current = false;
+    };
   }, [q]);
   const toggle = (id) => {
     if (!multi) {
@@ -216,7 +229,9 @@ function RelationPicker({ field, value, onClose, onPick }) {
       <div class="sheet-body stack">
         <div class="filter-box" style="flex:none"><${Icon} name="search" size=${15} /><input autofocus placeholder="Search" value=${query} onInput=${(e) => setQuery(e.target.value)} style="font-family:var(--font)" /></div>
         <div class="picker-list">
-          ${items === null
+          ${error
+            ? html`<div class="small" style="padding:12px;color:var(--danger)">${error.message}</div>`
+            : items === null
             ? [0, 1, 2].map(() => html`<${Skeleton} height=${36} />`)
             : items.length === 0
             ? html`<div class="small muted" style="padding:12px">No records found.</div>`
@@ -290,15 +305,15 @@ function GeoInput({ value, onChange }) {
   const v = value || { lat: 0, lon: 0 };
   return html`<div class="stack tight">
     <div class="grid-2">
-      <${Field} label="Longitude"><${Input} type="number" step="any" min="-180" max="180" value=${v.lon} onInput=${(x) => onChange({ ...v, lon: Number(x) })} /></${Field}>
-      <${Field} label="Latitude"><${Input} type="number" step="any" min="-90" max="90" value=${v.lat} onInput=${(x) => onChange({ ...v, lat: Number(x) })} /></${Field}>
+      <${Field} label="Longitude"><${NumberInput} step="any" min="-180" max="180" value=${v.lon} onInput=${(x) => onChange({ ...v, lon: x })} /></${Field}>
+      <${Field} label="Latitude"><${NumberInput} step="any" min="-90" max="90" value=${v.lat} onInput=${(x) => onChange({ ...v, lat: x })} /></${Field}>
     </div>
     ${(v.lat !== 0 || v.lon !== 0) && html`<${MapPreview} lat=${v.lat} lon=${v.lon} />`}
   </div>`;
 }
 
 // the input for one field; file fields use `files` state instead of `value`
-export function FieldInput({ field, value, record, onChange, error, files, onFiles, isNew }) {
+export function FieldInput({ field, value, record, onChange, onInvalid, error, files, onFiles, isNew }) {
   const meta = fieldMeta(field.type);
   const required = field.required && field.type !== "bool";
   const label = html`<span class="row" style="gap:6px"><${Icon} name=${meta.icon} size=${14} />${field.name}</span>`;
@@ -322,7 +337,7 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
         input = html`<${Input} inputmode="decimal" class="mono" value=${value} invalid=${!!error} onInput=${(v) => onChange(v === "" ? "0" : v)} />`;
         break;
       }
-      input = html`<${Input} type="number" step=${field.onlyInt ? 1 : "any"} min=${field.min ?? undefined} max=${field.max ?? undefined} value=${value} invalid=${!!error} onInput=${(v) => onChange(v === "" ? 0 : Number(v))} />`;
+      input = html`<${NumberInput} step=${field.onlyInt ? 1 : "any"} min=${field.min ?? undefined} max=${field.max ?? undefined} value=${value} invalid=${!!error} onInput=${onChange} />`;
       break;
     case "email":
       input = html`<${Input} type="email" value=${value} invalid=${!!error} onInput=${onChange} />`;
@@ -341,7 +356,7 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
       input = html`<${SelectInput} field=${field} value=${value} onChange=${onChange} />`;
       break;
     case "json":
-      input = html`<${JsonInput} value=${value} onChange=${onChange} invalid=${!!error} />`;
+      input = html`<${JsonInput} value=${value} onChange=${onChange} onInvalid=${onInvalid} invalid=${!!error} />`;
       break;
     case "editor":
       input = html`<${EditorInput} value=${value} onChange=${onChange} invalid=${!!error} />`;

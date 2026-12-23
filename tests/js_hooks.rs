@@ -595,3 +595,32 @@ async fn hooks_publish_to_custom_topics() {
     drop(client);
     tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn routes_that_clash_are_load_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = HooksConfig {
+        dir: dir.path().to_path_buf(),
+        pool_size: 1,
+        watch: false,
+        ..Default::default()
+    };
+    let route = |method: &str, path: &str| {
+        format!("routerAdd('{method}', '{path}', (e) => e.noContent(204));\n")
+    };
+    for (first, second) in [
+        (("GET", "/api/x"), ("GET", "/api/x")),
+        (("ANY", "/api/x"), ("*", "/api/x")),
+        (("GET", "/api/f/{path...}"), ("GET", "/api/f/{*path}")),
+        (("GET", "/api/x/{id}"), ("POST", "/api/x/{name}")),
+    ] {
+        std::fs::write(dir.path().join("a.pb.js"), route(first.0, first.1)).unwrap();
+        std::fs::write(dir.path().join("b.pb.js"), route(second.0, second.1)).unwrap();
+        let err = slonbase::js::load(&config, &mut slonbase::Extensions::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("routerAdd"), "{err}");
+        assert!(err.contains("b.pb.js") && err.contains("/api/"), "{err}");
+    }
+}

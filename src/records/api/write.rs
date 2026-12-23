@@ -73,15 +73,22 @@ pub(crate) fn may_set_password(
 /// A turn to write a password, when the write may hash one (see [`may_set_password`]): taken
 /// before any connection, and kept until the write is committed (see `Core::password_writes`).
 /// Writes made from inside another one (by a hook) don't ask for one, as they already hold a
-/// connection.
+/// connection. A client that leaves while its write waits takes the write with it: nothing has
+/// begun, and the queue for turns isn't held to any length.
 pub(crate) async fn password_turn(
     core: &Core,
     may_set_password: bool,
-) -> Option<tokio::sync::SemaphorePermit<'_>> {
+) -> Result<Option<tokio::sync::SemaphorePermit<'_>>, ApiError> {
     if !may_set_password {
-        return None;
+        return Ok(None);
     }
-    core.password_writes.acquire().await.ok()
+    match crate::detach::while_client_waits(core.password_writes.acquire()).await {
+        Some(turn) => Ok(turn.ok()),
+        None => Err(ApiError::new(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            "The client left before the write began.",
+        )),
+    }
 }
 
 /// Hashes the changed passwords into `values` and rotates the token key when needed.
@@ -658,6 +665,7 @@ pub(super) async fn insert_record<C: TextQuery>(
         .to_string();
     let mut record = output_record(c, &fields, &row, &email_visible);
     read_stored(tx, c, &id, values).await?;
+    super::marks::remember(c, values);
     // a record created verified by someone the manage rule doesn't let manage it is left
     // unverified, as when there is no manage rule (before the create rule is checked, so that
     // it is checked against the record as it is kept; in the create's transaction, so that
@@ -935,6 +943,7 @@ pub(super) async fn update_record(
         .await
         .map_err(|e| write_error(e, c, failed))?;
     read_stored(tx, c, id, values).await?;
+    super::marks::remember(c, values);
     Ok(output_record(c, &fields, &row, &email_visible))
 }
 

@@ -172,6 +172,8 @@ pub(crate) async fn import_definitions(
 pub(super) enum Importer {
     /// The server itself: hooks, `import-pocketbase`, a definition saved by code.
     Server,
+    /// The server saving the one definition that code gave it (`$app.save(collection)`).
+    Save,
     /// A request: an owner's (`owner`) may write view queries, as the console's role when one is
     /// set; a restricted role's may not.
     Request { owner: bool },
@@ -337,14 +339,15 @@ pub(super) async fn import_locked(
     // transaction once the tables it imports exist
     let reads_as = match importer {
         Importer::Request { .. } => crate::sql_console::role_switch(core),
-        Importer::Server => None,
+        Importer::Server | Importer::Save => None,
     };
     let imported = super::super::tx::import(
         &tx,
         &registry,
         definitions,
         delete_missing,
-        false,
+        // (one collection saved by code is a save of it, not an import)
+        importer == Importer::Save,
         core.secrets_key(),
         reads_as.as_deref(),
     )

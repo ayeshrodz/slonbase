@@ -20,11 +20,20 @@ pub(super) async fn before_hook(
         core: core.clone(),
         collection,
     };
-    let e = hook.trigger(Some(&c), e, |e| async { Ok(e) }).await?;
+    let (e, ran) = hook
+        .trigger_through(Some(&c), e, |e| async { Ok(e) })
+        .await?;
+    if !ran {
+        return Err(cancelled());
+    }
     let mut changed = parse(e.collection)?;
     // the identity stays
     changed.id = c.id.clone();
     Ok(changed)
+}
+
+fn cancelled() -> ApiError {
+    ApiError::bad_request("The change was cancelled by a hook.")
 }
 
 /// Runs a collection validate hook on `c`: a handler's error fails the change, and what the
@@ -92,7 +101,7 @@ where
         Some(Ok(value)) => hooked.map(|_| value),
         None => {
             hooked?;
-            Err(ApiError::bad_request("The change was cancelled by a hook."))
+            Err(cancelled())
         }
     }
 }

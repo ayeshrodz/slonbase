@@ -107,7 +107,7 @@ async fn filters_on_multiple_values_select_the_same_records() {
         (format!("members = '{ann}'"), vec![1]),
         (format!("members.id ?= '{ann}'"), vec![1, 2]),
         (format!("members.id = '{ann}'"), vec![1]),
-        ("members.id ?= ''".into(), vec![]),
+        ("members.id ?= ''".into(), vec![0]),
         ("members.name ?= 'ann'".into(), vec![1, 2]),
     ];
     for (filter, expected) in cases {

@@ -135,7 +135,9 @@ default sorting and pagination:
 | `id` | `TEXT PRIMARY KEY` |
 
 **Schema changes** run the DDL and the metadata update in one transaction under the schema
-advisory lock. Fields are matched by id, so renames keep the data. Renames go through temporary
+advisory lock. Fields are matched by id, so renames keep the data (a submitted field with no
+id the collection has takes that of the field of the same name; see the
+[API guide](api.md#collections)). Renames go through temporary
 names, so two fields can swap names. Switching a select or relation between single and multiple
 values converts the column in place. Changing a field's type is rejected, as in PocketBase.
 Before validating a change, the registry is reloaded from the database, so changes made by
@@ -157,7 +159,20 @@ compiler gives each comparison one type:
   failing on non-numbers.
 - Text ordering uses `COLLATE "C"`, matching SQLite's byte order.
 - Multi-valued fields follow PocketBase: plain operators must match all items, `?` operators any
-  item, and an empty list behaves like `[""]`.
+  item, and an empty list behaves like `[""]`. A list on its own (not `:each`, nor a path
+  through several records) is read as a whole by `~` (any item), `!~` (no item) and `"[]"`.
+  Two lists, one of them from the request, are compared as arrays (two lists on their own) or
+  pair by pair (two lists of items); one of each matches nothing, as in PocketBase. In pairs,
+  `=` and `~` never hold on a list without items.
+- An empty value of the request is not ordered against a number or bool: it is no bound or limit.
+  A literal `""` of the rule is (the number is the lower).
+- A missing operand (`Val::Null`: `null`, a request value that isn't there) makes every
+  comparison but `=` and `!=` false. A stored NULL is SQL's: `""` asks for it with `IS NULL`
+  (except on JSON paths), and two columns or paths that may be NULL are compared so that two
+  empty values are equal. Check constraints keep comparing columns as they are, and so do the
+  items of a list on its own, so that an empty list gains nothing from a missing value.
+- `mfa.rule` is the one rule that protects by holding. It holds when this reading of it holds,
+  or the reading of releases up to 2.8.1 does, and when a part of it can't be followed.
 
 A test runs every combination of field type, literal kind and operator (over 12,000 filters)
 against PostgreSQL and requires that none fails with a database error.
@@ -442,6 +457,14 @@ If the listener's connection drops, it reconnects with backoff, reloads collecti
 settings, and wakes the poller, whose snapshot still covers what happened meanwhile (within the
 five minutes events are kept). A test kills the listener's backend mid-stream to check this.
 
+**A stream that stays open has missed nothing.** A step of the delivery that fails because the
+database is unavailable (no connection, a lost one, a timeout) is tried again for up to 30
+seconds, holding up the events behind it; then the clients concerned are disconnected, all of
+them if the events couldn't be read. They are disconnected as well when events are gone before
+they were read: a row missing from a batch, or a poller that couldn't read for nearly the five
+minutes events are kept. A check that fails for another reason (a filter that can't be
+evaluated) is made for each subscriber alone and counts as "no" for that one.
+
 **Access checks.** Each subscriber is checked against:
 - the `listRule` (collection topics) or `viewRule` (record topics)
 - the topic's `filter`
@@ -484,9 +507,11 @@ over the related tables, never JOINs, so they can't duplicate rows or skew count
 - If every hop is single-valued, the path is a scalar subquery.
 - If any hop or the final field is multi-valued, the path is a set compared with the usual
   all/any (`?`) semantics.
-- A missing related record behaves like a single empty value, so `author.name = null` matches
-  records without an author.
+- A missing related record behaves like a single empty value, so `author.name = null` and
+  `author.name = ""` match records without an author; `~`, `!~` and ordering don't match them.
 - Paths can end in a JSON path (`author.meta.key`) and have up to 6 hops.
+- `@request.body.relation.field` paths start from the submitted ids in the same way (a relation
+  that wasn't sent is missing).
 - `@request.auth.relation.field` paths start from the caller's relation value, bound as a
   parameter (a JSON array for multiple relations), and then join like a record's path. A guest,
   or a caller whose collection doesn't have the field, gets null. When a rule is saved there is
@@ -583,6 +608,14 @@ between text formats, so a text file named `x.png` is rejected by an `image/png`
 - The files of dropped collections and removed file fields are still removed only inline, after
   the commit.
 - Deleting a collection deletes its files.
+
+**A client that leaves** doesn't stop a write. The server drops a request when its connection
+closes, so once a request that writes records or collections, signs in with OAuth2, confirms an
+account change, manages a project, or makes or restores a backup has reached its handler, what is
+left of it goes on in a task of its own if the client leaves (`detach.rs`), and is still logged
+and counted. A heavy write keeps its turn until it ends, and a stop waits for it. Before the
+handler, and while a password write waits for its turn, the request goes with its client, so
+abandoned requests don't queue up.
 
 **Serving** (`/api/files/...`):
 - Images, video, audio and PDF are served inline. Everything else is an attachment (as in
@@ -976,6 +1009,10 @@ responses are `[{"status", "body"}]`, and a failure answers `400` with
   wouldn't. Update and delete read the record for the hook without `FOR UPDATE` and take the row
   lock afterwards: a handler that writes the record through another connection doesn't wait on
   its own transaction (that read is a moment older than the locked one).
+- The database calls of a JavaScript model hook run in the write's transaction. The write lends
+  it (`js::lend`): a `TxHandle` over the borrowed transaction, whose jobs are served while the
+  write is awaited, and which the handlers find as they find a `runInTransaction`'s. What the
+  calls stored or changed is added to the write's ledger once it ends, whatever the outcome.
 - `on_record_validate` runs in the write functions once the record's own validation passed, on
   the final values (no secrets); its changes are ignored, an error rejects the write.
 - Execute hooks (`on_record_create_execute`, ...) wrap the statement that writes the record

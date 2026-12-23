@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use common::*;
@@ -133,5 +133,44 @@ async fn stopping_leaves_a_job_that_outlasts_the_limit() {
         eventually(async || state(&tdb, "stuck").await.as_deref() == Some("done")).await,
         "the job ends once released"
     );
+    tdb.drop_db().await;
+}
+
+/// A stop waits for a heavy write that still waits for its turn, as for the one that has it.
+#[tokio::test]
+async fn stopping_counts_a_heavy_write_waiting_for_its_turn() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // two connections: one turn
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.max_connections = Some(2)).await;
+    let core = app.core().unwrap();
+    let auth = [("authorization", token.as_str())];
+    let collection = json!({ "name": "held", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, body) = request(&app, "POST", "/api/collections", &auth, Some(collection)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // the only turn is taken, by nothing a stop counts
+    let turn = core.hold_heavy_turn().await;
+    let write = tokio::spawn({
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let (content_type, body) = multipart(&[("title", "t")], &[]);
+            let headers = [
+                ("authorization", token.as_str()),
+                ("content-type", content_type.as_str()),
+            ];
+            let uri = "/api/collections/held/records";
+            raw_request(&app, "POST", uri, &headers, body).await.0
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!write.is_finished(), "it waits for its turn");
+    assert!(!slonbase::queue::drain(&core, Duration::from_millis(300)).await);
+
+    drop(turn);
+    assert_eq!(write.await.unwrap(), StatusCode::OK);
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(5)).await);
     tdb.drop_db().await;
 }

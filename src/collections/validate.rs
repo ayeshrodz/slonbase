@@ -7,7 +7,8 @@ use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, Scope, to_sql};
+use crate::filter::compile::{check_list_comparisons, compile_saving};
+use crate::filter::{CompileError, Params, RequestInfo, Scope, parse};
 use crate::records::decimal;
 use crate::validation::Errors;
 use crate::{datetime, ids};
@@ -64,7 +65,49 @@ pub(crate) fn deletable(registry: &Registry, c: &Collection) -> Result<(), ApiEr
 /// Normalizes `c` (ids, defaults, canonical indexes) and validates it.
 /// `old` is the stored version when updating.
 pub fn prepare(c: &mut Collection, old: Option<&Collection>, registry: &Registry) -> Errors {
+    keep_field_ids(c, old, Source::Save);
     prepare_inner(c, old, registry, false)
+}
+
+/// Like [`prepare`], for a definition that is imported, which may come from another
+/// installation: a field that keeps its name but not its type is refused, not replaced.
+pub fn prepare_import(c: &mut Collection, old: Option<&Collection>, registry: &Registry) -> Errors {
+    keep_field_ids(c, old, Source::Import);
+    prepare_inner(c, old, registry, false)
+}
+
+/// Where a changed definition comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Save,
+    Import,
+}
+
+/// Columns belong to field ids. A submitted field with no id, or with one the collection
+/// doesn't have (written by hand, or exported by another installation), is the stored field of
+/// the same name, and takes its id so that the values stay. That isn't so when another
+/// submitted field has that id, or, in a save, when the type differs or the field turns into a
+/// generated one: the field is then a new one in place of the old.
+fn keep_field_ids(c: &mut Collection, old: Option<&Collection>, source: Source) {
+    // (a view's fields come from its query)
+    let Some(old) = old.filter(|_| !c.is_view()) else {
+        return;
+    };
+    let mut claimed: HashSet<String> = c.fields.iter().map(|f| f.id.clone()).collect();
+    for field in &mut c.fields {
+        if old.field_by_id(&field.id).is_some() {
+            continue;
+        }
+        let Some(stored) = old.field(field.name.trim()) else {
+            continue;
+        };
+        let replaces = source == Source::Save
+            && (stored.type_name() != field.type_name()
+                || (field.is_generated() && !stored.is_generated()));
+        if !replaces && claimed.insert(stored.id.clone()) {
+            field.id = stored.id.clone();
+        }
+    }
 }
 
 /// Like [`prepare`], for a new system collection (whose name starts with `_`).
@@ -359,7 +402,7 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         ("mfa.rule", Some(auth.mfa.rule.as_str())),
     ] {
         if let Some(rule) = rule.filter(|r| !r.trim().is_empty()) {
-            if let Err(e) = to_sql(rule, &scope, &mut Params::default()) {
+            if let Err(e) = check_rule(rule, &scope) {
                 errors.invalid(key, format!("Invalid rule: {e}."));
             }
         }
@@ -1117,6 +1160,13 @@ fn validate_time_series(
 /// The longest history retention, in days (a hundred years).
 const MAX_RETENTION_DAYS: u32 = 36_500;
 
+/// Whether a rule compiles, and compares nothing that has no meaning.
+fn check_rule(rule: &str, scope: &Scope) -> Result<(), CompileError> {
+    let expr = parse(rule).map_err(|e| CompileError(e.0))?;
+    compile_saving(&expr, scope, &mut Params::default())?;
+    check_list_comparisons(&expr, scope)
+}
+
 fn validate_history(c: &Collection, scope: &Scope, errors: &mut Errors) {
     let Some(history) = &c.history else {
         return;
@@ -1132,7 +1182,7 @@ fn validate_history(c: &Collection, scope: &Scope, errors: &mut Errors) {
         );
     }
     if let Some(rule) = history.rule.as_deref().filter(|r| !r.trim().is_empty())
-        && let Err(e) = to_sql(rule, scope, &mut Params::default())
+        && let Err(e) = check_rule(rule, scope)
     {
         errors.invalid("history.rule", format!("Invalid rule: {e}."));
     }
@@ -1174,7 +1224,7 @@ fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
             if rule.trim().is_empty() {
                 continue;
             }
-            if let Err(e) = to_sql(rule, &scope, &mut Params::default()) {
+            if let Err(e) = check_rule(rule, &scope) {
                 errors.invalid(action.json_name(), format!("Invalid rule: {e}."));
             }
         }

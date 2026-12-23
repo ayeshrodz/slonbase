@@ -1266,15 +1266,17 @@ async fn serve(
             });
         }
     }
+    let router = server::try_router(app.clone())
+        .map_err(|clash| anyhow::anyhow!("failed to add the routes: {clash}"))?;
     std::sync::LazyLock::force(&crate::metrics::STARTED);
     if let Some(metrics_bind) = metrics_bind {
         let listener = tokio::net::TcpListener::bind(&metrics_bind)
             .await
             .with_context(|| format!("failed to listen on {metrics_bind} (metrics)"))?;
         tracing::info!(address = %metrics_bind, "serving metrics at /metrics");
-        let router = crate::metrics::router(app.clone());
+        let metrics = crate::metrics::router(app.clone());
         tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, router).await {
+            if let Err(err) = axum::serve(listener, metrics).await {
                 tracing::error!(error = %err, "the metrics server stopped");
             }
         });
@@ -1343,7 +1345,7 @@ async fn serve(
     let terminating = app.clone();
     let serve = axum::serve(
         listener,
-        server::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown);
     tokio::select! {

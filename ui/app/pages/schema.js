@@ -1,19 +1,8 @@
 // The schema editor: fields as cards that can be reordered, configured and removed.
 import { html, useState, useRef, useEffect, useStore, cx } from "../lib/core.js";
 import { Icon, FIELD_TYPES, fieldMeta } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, TextArea, Switch, Modal, SheetHead, Menu, Callout, Select } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, TextArea, NumberInput, ListInput, Switch, Modal, SheetHead, Menu, Callout, Select } from "../lib/ui.js";
 import { app } from "../lib/state.js";
-
-function list(text) {
-  return text
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function num(v) {
-  return v === "" || v === null || v === undefined ? null : Number(v);
-}
 
 function defaults(type) {
   const base = { id: "", name: "", type, system: false, hidden: false, presentable: false, help: "" };
@@ -68,13 +57,13 @@ const GENERATABLE = ["text", "number", "bool", "date"];
 
 function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
   const n = (key, label, help, attrs = {}) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
-    <${Input} type="number" value=${field[key] ?? ""} onInput=${(v) => set({ [key]: attrs.nullable ? num(v) : Number(v || 0) })} ...${attrs} />
+    <${NumberInput} value=${field[key]} onInput=${(v) => set({ [key]: v })} ...${attrs} />
   </${Field}>`;
   const t = (key, label, help, attrs = {}) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
     <${Input} class=${attrs.mono ? "mono" : ""} value=${field[key] ?? ""} onInput=${(v) => set({ [key]: v })} placeholder=${attrs.placeholder} />
   </${Field}>`;
   const l = (key, label, help, placeholder) => html`<${Field} label=${label} help=${help} error=${errs[key]}>
-    <${Input} value=${(field[key] || []).join(", ")} onInput=${(v) => set({ [key]: list(v) })} placeholder=${placeholder} />
+    <${ListInput} value=${field[key]} onChange=${(v) => set({ [key]: v })} placeholder=${placeholder} />
   </${Field}>`;
   switch (field.type) {
     case "text":
@@ -89,7 +78,7 @@ function TypeOptions({ field, set, collections, collectionId, errs = {} }) {
       return html`<div class="grid-2">${n("maxSize", "Max size (bytes)", "0 for the default")}
         <div class="field"><span class="label">URLs</span><${Switch} checked=${field.convertURLs} onChange=${(v) => set({ convertURLs: v })} label="Convert to relative" /></div></div>`;
     case "number":
-      return html`<div class="stack"><div class="grid-3">${n("min", "Min", "", { nullable: true, step: "any" })}${n("max", "Max", "", { nullable: true, step: "any" })}
+      return html`<div class="stack"><div class="grid-3">${n("min", "Min", "", { empty: null, step: "any" })}${n("max", "Max", "", { empty: null, step: "any" })}
         <div class="field"><span class="label">Integers</span><${Switch} checked=${field.onlyInt} onChange=${(v) => set({ onlyInt: v })} label="Only integers" /></div></div>
       <div class="grid-3">
         <${Field} label="Storage" help="Fixed once the field is saved" error=${errs.storage}>
@@ -238,11 +227,10 @@ function TypePicker({ onPick, onClose, auth }) {
   </${Modal}>`;
 }
 
-export function Schema({ draft, setDraft, collection, errors }) {
+export function Schema({ draft, setDraft, collection, errors, removedFields }) {
   const collections = useStore(app, (s) => s.collections);
   const [open, setOpen] = useState(null);
   const [picking, setPicking] = useState(false);
-  const [removed, setRemoved] = useState([]);
   const [dragState, setDragState] = useState({ handle: null, dragging: null, over: null });
   const fields = draft.fields;
 
@@ -264,19 +252,15 @@ export function Schema({ draft, setDraft, collection, errors }) {
       }
     }, 60);
   };
-  // removed fields stay listed (struck through) until saved
   const remove = (i) => {
-    const f = fields[i];
-    if (!f.id) {
-      setDraft({ ...draft, fields: fields.filter((_, j) => j !== i) });
-      return;
-    }
-    setRemoved([...removed, f]);
+    if (fields[i].id) removedFields.set(fields[i].id, fields[i]);
     setDraft({ ...draft, fields: fields.filter((_, j) => j !== i) });
   };
+  // back where it was among the saved ones, with what had been edited in it
   const restore = (f) => {
-    setRemoved(removed.filter((r) => r.id !== f.id));
-    setDraft({ ...draft, fields: [...fields, f] });
+    const next = [...fields];
+    next.splice(collection.fields.indexOf(f), 0, JSON.parse(JSON.stringify(removedFields.get(f.id) || f)));
+    setDraft({ ...draft, fields: next });
   };
 
   const drag = {
@@ -296,7 +280,12 @@ export function Schema({ draft, setDraft, collection, errors }) {
     end: () => setDragState({ handle: null, dragging: null, over: null }),
   };
 
-  const stillRemoved = removed.filter((r) => !fields.some((f) => f.id === r.id) && collection.fields.some((f) => f.id === r.id));
+  // The saved fields the draft no longer has stay listed (struck through) until saved. Worked
+  // out from the two, so it holds whatever tab was shown meanwhile. (A new field with the name
+  // and type of a removed one takes its place, values and all.)
+  const stillRemoved = collection.fields.filter(
+    (r) => !fields.some((f) => f.id === r.id || (!f.id && f.type === r.type && f.name.toLowerCase() === r.name.toLowerCase()))
+  );
   const fieldErrors = (i) => {
     const prefix = `fields.${i}.`;
     const out = {};

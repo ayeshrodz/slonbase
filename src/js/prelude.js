@@ -172,6 +172,9 @@
     return String(v);
   }
 
+  // [`Record._rules`] by collection, for the handler that is running
+  const collectionRules = new Map();
+
   class Record {
     // `collection` is a collection from $app.findCollectionByNameOrId() (or its name)
     constructor(collection, data) {
@@ -183,6 +186,11 @@
       // fields left out of publicExport() (hide), and hidden ones to send (unhide)
       Object.defineProperty(this, "_hidden", { value: new Set(), writable: true });
       Object.defineProperty(this, "_unhidden", { value: new Set(), writable: true });
+      Object.defineProperty(this, "_ignoreEmail", { value: false, writable: true });
+      // for a record holding what the request's caller sees of it: the keys it came with
+      // (null: the whole record). The rest is read when a handler asks for it.
+      Object.defineProperty(this, "_shown", { value: null, writable: true });
+      Object.defineProperty(this, "_rest", { value: null, writable: true });
       if (typeof collection === "string") {
         this._ref = { id: "", name: collection };
       } else if (collection) {
@@ -200,6 +208,55 @@
       return record;
     }
 
+    // what was asked of `other`, the record this one takes the place of
+    _keepMarks(other) {
+      this._hidden = other._hidden;
+      this._unhidden = other._unhidden;
+      this._ignoreEmail = other._ignoreEmail;
+      return this;
+    }
+    // `data` as what the caller sees of a stored record
+    _partial() {
+      this._shown = new Set(Object.keys(this._data));
+      return this;
+    }
+    _withheld(key) {
+      if (!this.id || !this._ref) return undefined;
+      // (all a caller's view of a record leaves out)
+      const rules = this._rules();
+      if (!rules.hidden.has(key) && !(rules.auth && key === "email")) return undefined;
+      // (what the server already has of it: the record may be gone, or not committed yet. One
+      // that can't be found is an error, never a record of empty values)
+      if (this._rest === null) {
+        this._rest = call("knownRecord", rules.id, this.id) ||
+          call("findRecordById", this._ref.name || this._ref.id, this.id) || {};
+      }
+      return this._rest[key];
+    }
+    // the collection's hidden fields, and whether it holds auth records
+    _rules() {
+      const name = this._ref && (this._ref.name || this._ref.id);
+      let rules = name && collectionRules.get(name);
+      if (!rules) {
+        let c = null;
+        if (name) {
+          try {
+            c = this.collection();
+          } catch (err) {
+            // (a record of no collection hides nothing)
+            if (!(err instanceof NotFoundError)) throw err;
+          }
+        }
+        const fields = (c && c.fields) || [];
+        rules = {
+          id: c ? c.id : "",
+          hidden: new Set(fields.filter((f) => f.hidden).map((f) => f.name)),
+          auth: !!c && c.type === "auth",
+        };
+        if (c) collectionRules.set(name, rules);
+      }
+      return rules;
+    }
     collection() {
       if (!this._c && this._ref) this._c = $app.findCollectionByNameOrId(this._ref.name || this._ref.id);
       return this._c;
@@ -219,7 +276,8 @@
     get(key) {
       // (as in PocketBase, for backward compatibility)
       if (key === "expand") return this.expand();
-      const v = this._data[key];
+      let v = this._data[key];
+      if (v === undefined && this._shown) v = this._withheld(key);
       return v === undefined ? null : v;
     }
     // as PocketBase's Record.set: `expand` sets the expand, modifiers (`tags+`, `+tags`,
@@ -422,17 +480,54 @@
     withCustomData(_state) {
       return this;
     }
-    ignoreEmailVisibility(_state) {
+    ignoreEmailVisibility(state) {
+      this._ignoreEmail = !!state;
       return this;
     }
-    publicExport() {
+    _exported(keys, left, hide = true) {
       const out = { collectionId: this._ref ? this._ref.id : "", collectionName: this._ref ? this._ref.name : "" };
-      for (const key of Object.keys(this._data)) {
-        if (this._hidden.has(key)) continue;
-        if (key !== "password" && key !== "passwordConfirm" && key !== "oldPassword") out[key] = this._data[key];
+      for (const key of keys) {
+        if (key === "password" || key === "passwordConfirm" || key === "oldPassword") continue;
+        if ((hide && this._hidden.has(key)) || left(key)) continue;
+        const value = key in this._data ? this._data[key] : this._shown ? this._withheld(key) : undefined;
+        if (value !== undefined) out[key] = value;
       }
       if (Object.keys(this._expand).length) out.expand = clone(this._expand);
       return out;
+    }
+    // as PocketBase: without the hidden fields, and without the address of someone who keeps
+    // it private, unless unhidden
+    publicExport() {
+      const rules = this._rules();
+      const keys = new Set([...Object.keys(this._data), ...this._unhidden]);
+      if (rules.auth && this._ignoreEmail) keys.add("email");
+      return this._exported(keys, (key) => {
+        if (this._unhidden.has(key)) return false;
+        if (rules.hidden.has(key)) return true;
+        return rules.auth && key === "email" && !this.emailVisibility() && !this._ignoreEmail;
+      });
+    }
+    // what is sent for the record a hook leaves: for a partial one, what the caller sees of
+    // it, with what was added to it. What was hidden stays in unless `hide`: the server takes
+    // it out by the record's marks (superusers see every field)
+    _answer(hide = !this.id) {
+      if (!this._shown) return this.publicExport();
+      const rules = this._rules();
+      return this._exported(Object.keys(this._data), (key) => {
+        if (this._shown.has(key) || this._unhidden.has(key)) return false;
+        return rules.hidden.has(key) || (rules.auth && key === "email");
+      }, hide);
+    }
+    // every value the record holds, but what was hidden
+    _raw() {
+      return this._exported(Object.keys(this._data), () => false);
+    }
+    // what `hide`, `unhide` and `ignoreEmailVisibility` asked for, or null
+    _marks() {
+      const unhide = Array.from(this._unhidden);
+      if (this._ignoreEmail) unhide.push("email");
+      if (!this._hidden.size && !unhide.length) return null;
+      return { id: this.id, hide: Array.from(this._hidden), unhide };
     }
     toJSON() {
       return this.publicExport();
@@ -441,6 +536,10 @@
       const r = new Record(this._c || (this._ref && this._ref.name), this._data);
       r._ref = this._ref;
       r._original = clone(this._original);
+      r._shown = this._shown;
+      r._hidden = new Set(this._hidden);
+      r._unhidden = new Set(this._unhidden);
+      r._ignoreEmail = this._ignoreEmail;
       return r;
     }
   }
@@ -1471,23 +1570,32 @@
     e.collection = raw.collection;
     e.record = new Record(raw.collection, raw.record);
     if (raw.stored) e.record._original = clone(e.record._data);
+    if (raw.partial) e.record._partial();
+    let written = false;
+    const state = () => ({
+      // (before `next`, a whole record is what will be written)
+      record: written || e.record._shown ? e.record._answer() : e.record._fields(),
+      marks: e.record._marks(),
+    });
     e.next = () => {
-      const res = callNext({ record: e.record._fields() });
-      e.record = new Record(raw.collection, res.record);
+      const res = callNext(state());
+      written = true;
+      e.record = new Record(raw.collection, res.record)._partial()._keepMarks(e.record);
       e.record._original = clone(e.record._data);
     };
-    e._state = () => ({ record: e.record._fields(), response: e._response });
+    e._state = () => Object.assign(state(), { response: e._response });
     return e;
   }
 
   function listRequestEvent(raw) {
     const e = requestEvent(raw);
     e.collection = raw.collection;
-    e.records = raw.records.map((r) => Record._stored(r));
+    e.records = raw.records.map((r) => Record._stored(r)._partial());
     e.result = { page: raw.page, perPage: raw.perPage, totalItems: raw.totalItems, totalPages: raw.totalPages };
     Object.defineProperty(e.result, "items", { get: () => e.records, set: (v) => (e.records = v), enumerable: true });
     const state = () => ({
-      records: e.records.map((r) => (r instanceof Record ? r.publicExport() : r)),
+      records: e.records.map((r) => (r instanceof Record ? r._answer() : r)),
+      marks: e.records.map((r) => (r instanceof Record ? r._marks() : null)).filter(Boolean),
       page: e.result.page,
       perPage: e.result.perPage,
       totalItems: e.result.totalItems,
@@ -1495,7 +1603,7 @@
     });
     e.next = () => {
       const res = callNext(state());
-      e.records = res.records.map((r) => Record._stored(r));
+      e.records = res.records.map((r) => Record._stored(r)._partial());
       Object.assign(e.result, { page: res.page, perPage: res.perPage, totalItems: res.totalItems, totalPages: res.totalPages });
     };
     e._state = () => Object.assign(state(), { response: e._response });
@@ -1525,10 +1633,10 @@
     e.next = () => {
       const res = callNext({ record: e.record._fields() });
       const original = e.record._original;
-      e.record = new Record(raw.collection, res.record);
+      e.record = new Record(raw.collection, res.record)._keepMarks(e.record);
       e.record._original = original;
     };
-    e._state = () => ({ record: e.record._fields() });
+    e._state = () => ({ record: e.record._fields(), marks: e.record._marks() });
     return e;
   }
 
@@ -1577,7 +1685,7 @@
 
   // a record about to be sent to a client: changes to e.record (set, hide, unhide) are sent
   function enrichEvent(raw) {
-    const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record) };
+    const e = { app: $app, collection: raw.collection, record: Record._stored(raw.record)._partial() };
     const info = raw.requestInfo || {};
     const auth = raw.auth ? stored(raw.auth) : null;
     e.requestInfo = () => ({
@@ -1588,10 +1696,13 @@
       auth,
       context: info.context || "default",
     });
-    const state = () => ({ record: e.record.publicExport(), unhide: Array.from(e.record._unhidden) });
+    const state = () => {
+      const marks = e.record._marks();
+      return { record: e.record._answer(true), unhide: (marks || { unhide: [] }).unhide, marks };
+    };
     e.next = () => {
       const res = callNext(state());
-      e.record = Record._stored(res.record);
+      e.record = Record._stored(res.record)._partial();
     };
     e._state = state;
     return e;
@@ -1617,7 +1728,8 @@
       const data = {};
       for (const key of keys) data[key] = e[key];
       const record = e.record instanceof Record ? e.record._fields() : e.record || null;
-      return { record, data };
+      const marks = e.record instanceof Record ? e.record._marks() : null;
+      return { record, data, marks };
     };
     e.next = () => {
       const res = callNext(state());
@@ -1678,7 +1790,7 @@
     };
     const valueOut = (key, v) => {
       if (key === "client") return v && v._raw ? v._raw : v;
-      if (v instanceof Record) return v.publicExport();
+      if (v instanceof Record) return v._raw();
       if (v instanceof Collection) return JSON.parse(JSON.stringify(v));
       if (Array.isArray(v)) return v.map((x) => (x instanceof Collection ? JSON.parse(JSON.stringify(x)) : x));
       return v === undefined ? null : v;
@@ -1746,6 +1858,9 @@
 
   // ------------------------------------------------------------------ registration
 
+  function isThenable(v) {
+    return !!v && typeof v.then === "function";
+  }
   const handlers = [];
   const registrations = [];
   // registered after all others, so they run inside the record and collection hooks' next()
@@ -1916,19 +2031,28 @@
     const list = middlewares.map((m) => (typeof m === "function" ? m : m && m.func)).filter(Boolean);
     return (e) => {
       const run = (i) => {
-        if (i < list.length) {
-          e.next = () => run(i + 1);
-          return list[i](e);
+        if (i >= list.length) {
+          e.next = () => {};
+          return handler(e);
         }
-        e.next = () => {};
-        return handler(e);
+        // what the rest of the chain gave stands for a middleware that returns nothing, so that
+        // the error of an async handler isn't lost
+        let rest;
+        e.next = () => {
+          rest = run(i + 1);
+          if (rest instanceof Error) throw rest;
+          return rest;
+        };
+        const result = list[i](e);
+        return result === undefined ? rest : result;
       };
       return run(0);
     };
   }
   g.routerAdd = (method, path, handler, ...middlewares) => {
     if (typeof handler !== "function") throw new TypeError("routerAdd: the handler must be a function");
-    register("route", "route", middlewareChain(handler, middlewares), { method: String(method).toUpperCase(), path: String(path) });
+    const extra = { method: String(method).toUpperCase(), path: String(path), file: g.__file };
+    register("route", "route", middlewareChain(handler, middlewares), extra);
   };
   // global middleware for every request (the API, the dashboard and routerAdd routes)
   g.routerUse = (...fns) => {
@@ -1949,7 +2073,15 @@
   // a function automations can run as a step: fn(input, context) returns the step's result
   g.automationStep = (name, fn) => {
     if (typeof fn !== "function") throw new TypeError("automationStep: the handler must be a function");
-    register("automationStep", "step", (e) => { e.result = fn(e.input, e.context); }, { id: String(name) });
+    const step = (e) => {
+      const keep = (result) => {
+        if (result instanceof Error) return result;
+        e.result = result;
+      };
+      const result = fn(e.input, e.context);
+      return isThenable(result) ? result.then(keep) : keep(result);
+    };
+    register("automationStep", "step", step, { id: String(name) });
   };
 
   const $filesystem = {
@@ -1997,6 +2129,7 @@
   g.__runMigration = (direction) => {
     const m = migration;
     migration = null;
+    collectionRules.clear();
     try {
       if (!m) throw new Error("the file doesn't call migrate()");
       const fn = direction === "down" ? m.down : m.up;
@@ -2011,16 +2144,47 @@
     }
   };
 
-  // called by the runtime: runs handler `index` with the event JSON, returns {ok}/{err} JSON
-  g.__dispatch = (index, json) => {
+  // the {ok}/{err} JSON of a handler that returned `result`: an error it returns counts as
+  // thrown
+  function outcomeOf(e, result) {
+    if (result instanceof Error) return JSON.stringify({ err: errorJson(result) });
     try {
-      const handler = handlers[index];
-      const e = builders[handler.event](JSON.parse(json));
-      handler.fn(e);
       return JSON.stringify({ ok: e._state() });
     } catch (err) {
       return JSON.stringify({ err: errorJson(err) });
     }
+  }
+  let settle = null;
+  // called by the runtime: runs handler `index` with the event JSON, returns {ok}/{err} JSON,
+  // or null for an async handler, whose answer __settle gives once the pending jobs ran
+  g.__dispatch = (index, json) => {
+    try {
+      collectionRules.clear();
+      const handler = handlers[index];
+      const e = builders[handler.event](JSON.parse(json));
+      const result = handler.fn(e);
+      if (!isThenable(result)) return outcomeOf(e, result);
+      let settled = null;
+      result.then(
+        (value) => (settled = { value }),
+        (error) => (settled = { error }),
+      );
+      settle = () => {
+        if (!settled) {
+          return JSON.stringify({ err: errorJson(new Error("an async handler didn't finish")) });
+        }
+        if ("error" in settled) return JSON.stringify({ err: errorJson(settled.error) });
+        return outcomeOf(e, settled.value);
+      };
+      return null;
+    } catch (err) {
+      return JSON.stringify({ err: errorJson(err) });
+    }
+  };
+  g.__settle = () => {
+    const answer = settle;
+    settle = null;
+    return answer();
   };
   g.__registrations = () => JSON.stringify(registrations.concat(modelRegistrations));
 

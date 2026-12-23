@@ -477,6 +477,13 @@ As in PocketBase, the keys of a body name fields exactly: `Title` is not `title`
 | `password` (auth collections) | `min`, `max`, `pattern`, `cost` | `TEXT` (the hash) |
 | `geography`, `vector` | see [Places](#places) and [Vector fields](#vector-fields) | |
 
+**Changing fields.** A field's values belong to its `id`: a field sent with another `name` is
+renamed and keeps them, and a field left out of `fields` is removed with them. A field sent without
+an `id`, or with one the collection doesn't have (a definition written by hand, or exported by
+another installation), is the existing field of the same name and type, and keeps its values and
+files. With another type it is a new field in place of the old one, whose values are lost, except
+in an import (`PUT /api/collections/import`, `app.importCollections`), which refuses it.
+
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's
 `autogeneratePattern` (any regular expression, e.g. `INV-[0-9]{6}`) fills it on create when
@@ -538,6 +545,13 @@ replaces the password while password sign-in is off.
 
 **Indexes** are given as `CREATE [UNIQUE] INDEX` statements, including partial
 indexes with a `WHERE` clause; see [Indexes](#indexes).
+
+**A name that moves to another field.** Indexes, constraints and generated fields name fields.
+When one save gives a name to another field (two fields exchange their names, or one is renamed
+or removed and another takes its name), those that read it are made again on the field that has
+the name now, and the save is refused if the records break them. A start of the server does the
+same for any that PostgreSQL holds differently from the collection's definition; one that the
+records break is left as it is and reported in the log.
 
 ### Generated fields
 
@@ -629,7 +643,8 @@ so they hold for the API, hooks, batches, imports and SQL alike:
 
 - **`check`**: an expression written like a filter, over the record's own fields and literals
   (`discount <= price`, `tags:length < 4`). It can't read other records, the request, the time or
-  JSON fields, and can't call functions. A comparison with an empty date doesn't break it.
+  JSON fields, and can't call functions. A comparison with an empty date doesn't break it,
+  except one that asks for a date (`end != ""` or `end != null`).
 - **`exclude`**: refuses two records with the same `equal` fields whose ranges overlap, from the
   first `overlap` field up to, not including, the second (two dates or two numbers), as for
   bookings. A record with an empty start or end date, or an empty `equal` text field, isn't
@@ -733,7 +748,12 @@ by superusers only. Password fields and an auth collection's `email` and `tokenK
 - **OTP:** a numeric code sent with the `otp.emailTemplate` (`{OTP}`, `{OTP_ID}`). It's
   single-use, it expires, and it's invalidated after 5 wrong attempts.
 - **MFA:** with `mfa.enabled`, the first sign-in answers `401 {"mfaId"}`, and a sign-in with
-  another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records.
+  another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records. It
+  is read against the record signing in (also as `@request.auth`), and it holds, asking for the
+  second method, when it holds either without the sign-in request's query, headers and body or
+  with them. So a request value can add the requirement and never waive it:
+  `@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for the second
+  method even when the header is sent.
 
 Emails (verification, password reset, email change, OTP, new-device alerts) are sent through the
 SMTP server in the settings. While SMTP is disabled, they're written to the log.
@@ -783,8 +803,54 @@ Filters and rules share one small expression language:
   or Unix time with `'unixepoch'`), and the current time if left out. It returns `''` when the
   time or a modifier isn't valid.
 
+A function's arguments are fields and values: a function can't be an argument of another
+function.
+
 A rule of `null` allows superusers only, and `""` allows anyone. Filters are compiled to
 parameterized SQL, so PostgreSQL's planner and your indexes do the work.
+
+**Values that aren't there.** An operand is *missing* when the request doesn't give it: `null`,
+any `@request.auth.*` of a guest, an auth field the caller's collection doesn't have, a
+`@request.query.*`, `@request.headers.*` or `@request.body.*` value that wasn't sent, or a JSON
+`null` in the body. Every comparison with a missing operand is false except `=` and `!=`, which
+take it as empty: `title = @request.query.q` matches an empty title when `q` isn't sent, so
+`@request.auth.id != "" && members ?= @request.auth.id` is how to say "signed in and a member".
+
+**Empty values.** `""` and `null` match an empty text, an empty date, and a field of a related
+record that isn't there (`author.name = ""`), and two empty values are equal. A key of a JSON
+field is different: `meta.k = ""` matches the key that holds `""`, not a missing key. `~` and
+`!~` never match a missing related record or JSON key, and read an empty date as `""`. Ordering
+comparisons (`<`, `>`, ...) don't match an empty date. A number or bool ordered against a text
+that isn't a number is the lower one (`price < ""` matches, `price > ""` doesn't); an
+[exact number](#exact-numbers) matches neither. That holds for any such text except one: an empty
+value the request gives (`@request.auth.*`, `.query.*`, `.headers.*`, `.body.*`) orders nothing
+against a number or bool, a `:length` or a `geoDistance()`, so `amount <= @request.auth.limit`
+matches nothing for a caller whose `limit` is `""`. PocketBase matches there.
+
+**Lists.** `~` on a multiple field (`tags ~ "a"`) holds when any item contains the text, `!~` and
+`?!~` when none does, and `"[]"` is the empty list. The other operators ask for every item, and
+with `?` for any. With `:each`, and for paths through a multiple relation (`rel.name` where `rel`
+takes several), every operator without `?` asks for every item.
+
+A list of the request (`@request.auth.teams`, `@request.body.tags`, `@request.auth.teams.name`)
+can be compared with another list. Two lists on their own are compared with `=` and `!=` as a
+whole, in order, and with `?=` for an item in common; other operators are refused, and a path
+that leads to nothing is not the same list as an empty one. Two lists of items (paths, or with
+`:each`) are compared in pairs (numbers and texts have no order between them there): every pair,
+or with `?` any. A list without items, the caller's or a related record's, has nothing to be
+equal to or contained in: `=`, `~` and their `?` forms don't match it, though another such list
+is just as empty (PocketBase takes the two as equal). `!=` still holds where the other side has
+a value, so `projects.id != @request.auth.teams.id` matches every record with projects for a
+guest. A guest's value is missing altogether, not an empty list, so `=` and `?=` take it as
+empty and match records without related items: add `@request.auth.id != ""` to a rule that
+compares with the caller's values where guests mustn't match. A list on its own compared with a
+list of items (`projects ?= @request.auth.teams.id`) matches nothing: write both sides the same
+way.
+
+**Submitted relations.** `@request.body.<relation>.<field>` reads the records the request names,
+e.g. `@request.body.project.locked != true`. It is missing when the relation isn't sent, so add
+`@request.body.project:isset = true` where the request has to send it. Modifiers (`:isset`,
+`:length`, `:lower`, `:each`) can't follow a submitted relation: a rule with one is refused.
 
 **Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
 `@rank` orders by [full-text](#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
@@ -849,6 +915,9 @@ Files are uploaded with `multipart/form-data` on create and update:
 
 - `avatar` replaces a field's files, `files+` appends, and `files-` (or a list of the names to
   keep) removes.
+- A list of names keeps those files in the order sent; an empty value removes all. A name that
+  isn't one of the record's files (a stale one, or a URL) is refused with
+  `validation_invalid_file`, on create and update, and nothing changes.
 - Other fields are sent as form values, or as JSON in `@jsonPayload`.
 - Types are detected from the content (never the name) and checked against `mimeTypes`.
 - Thumbnails (`?thumb=100x100`, `0x300`, `200x100t`/`b`/`f`) are generated on first request and kept;
@@ -916,6 +985,20 @@ Every change of a collection table is announced, whatever makes it: the records 
 or other programs writing to the tables. A trigger on each table writes the event in the
 change's transaction, so rolled-back changes are never announced. A session can skip events for
 a bulk load with `SET slonbase.realtime = off`.
+
+While a stream stays open, its client has not missed an event it subscribed to. When the database
+can't be reached, delivery waits and tries again, for up to 30 seconds at each step. After that, or
+when events are known to be lost (events are kept for five minutes), the server ends the streams
+concerned. A client that reconnects should load its data again, as after any lost connection:
+events are not sent again.
+
+A subscription whose own access check runs past `database.statement_timeout`, or waits that long
+for a lock (a costly filter), has its client's stream ended too. It delays delivery meanwhile:
+events are sent in order, so the ones behind it wait while the checks run, usually for about two
+statement timeouts, since a client's own checks are made one at a time and none after the one that
+ends its stream. Several such clients, or one that keeps reconnecting, add to the delay. Events are
+kept for five minutes: should delivery fall further behind than that, every stream that may have
+missed one is ended.
 
 ## Upsert
 

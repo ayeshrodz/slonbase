@@ -100,9 +100,12 @@ fn placeholder(value: &serde_json::Value) -> Operand {
     }
 }
 
+/// `in_call`: the input is a function's argument, where another call isn't allowed. That bounds
+/// the recursion with [`call_args`], and the SQL a call compiles to.
 fn tokenize(
     input: &str,
     params: Option<&serde_json::Map<String, serde_json::Value>>,
+    in_call: bool,
 ) -> Result<Vec<Token>, ParseError> {
     let chars: Vec<char> = input.chars().collect();
     let mut tokens = Vec::new();
@@ -207,6 +210,9 @@ fn tokenize(
                 }
                 let ident: String = chars[start..i].iter().collect();
                 if chars.get(i) == Some(&'(') {
+                    if in_call {
+                        return err("a function can't be an argument of a function");
+                    }
                     let (args, end) = call_args(&chars, i, params)?;
                     tokens.push(Token::Operand(Operand::Call { name: ident, args }));
                     i = end;
@@ -275,7 +281,7 @@ fn call_args(
     }
     let mut args = Vec::with_capacity(parts.len());
     for part in parts {
-        match tokenize(&part, params)?.as_slice() {
+        match tokenize(&part, params, true)?.as_slice() {
             [Token::Operand(operand)] => args.push(operand.clone()),
             _ => return err(format!("invalid function argument {:?}", part.trim())),
         }
@@ -284,7 +290,7 @@ fn call_args(
 }
 
 pub fn parse(input: &str) -> Result<Expr, ParseError> {
-    parse_tokens(tokenize(input, None)?)
+    parse_tokens(tokenize(input, None, false)?)
 }
 
 /// Parses an expression with `{:name}` placeholders, replaced by the values in `params`
@@ -293,7 +299,7 @@ pub fn parse_with_params(
     input: &str,
     params: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Expr, ParseError> {
-    parse_tokens(tokenize(input, Some(params))?)
+    parse_tokens(tokenize(input, Some(params), false)?)
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> Result<Expr, ParseError> {
@@ -424,6 +430,26 @@ mod tests {
             }
         );
         assert_eq!(cmp.op, Op::Lt);
+    }
+
+    #[test]
+    fn a_call_is_no_argument_of_a_call() {
+        for input in [
+            "geoDistance(1, geoDistance(1, 2, 3, 4), 1, 1) < 1",
+            "strftime('%Y', strftime('%F', created)) = '2026'",
+            "1 < geoDistance(a, b, c, f())",
+        ] {
+            assert_eq!(
+                parse(input).unwrap_err().0,
+                "a function can't be an argument of a function",
+                "{input}"
+            );
+        }
+        // text is text, whatever it looks like
+        assert!(parse("strftime('f(g(1))', created) = 'f()'").is_ok());
+        // deep enough to overflow a test thread's stack if the parser recursed into it
+        let deep = format!("{}1{} = 1", "f(".repeat(5_000), ")".repeat(5_000));
+        assert!(parse(&deep).is_err());
     }
 
     #[test]

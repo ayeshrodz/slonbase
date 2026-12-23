@@ -1,10 +1,12 @@
 // The data workspace: the collections panel and a collection's tabs. Schema, rules,
 // indexes, auth options and settings edit one draft, saved from the floating save bar.
-import { html, useState, useEffect, useMemo, useStore, navigate, route, cx, lazy } from "../lib/core.js";
+import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, match, cx, lazy } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
-import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
+import { app, loadCollections, upsertCollection, removeCollection, collectionByName } from "../lib/state.js";
+import { useUnsaved } from "../lib/guard.js";
 import { Icon } from "../lib/icons.js";
-import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
+import { mergeCollection } from "../lib/merge.js";
+import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
 import { DataOverview, groupCollections } from "./collections.js";
 import { Records } from "./records.js";
 import { Schema } from "./schema.js";
@@ -351,12 +353,12 @@ function CollectionSettings({ draft, setDraft, collection }) {
       <div class="card-head"><h3>Time series</h3><span class="small muted">${hypertable ? "A TimescaleDB hypertable" : "Partitioned"} by <code>${draft.timeSeries.field}</code>, one ${hypertable ? "chunk" : "partition"} a ${draft.timeSeries.interval}</span></div>
       <div class="card-body stack">
         <${Field} label="Keep records for (days)" help=${`Older ${hypertable ? "chunks" : "partitions"} are dropped, without events or history. 0 keeps records for good.`}>
-          <${Input} type="number" min="0" value=${draft.timeSeries.retentionDays} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, retentionDays: Number(v) || 0 } })} />
+          <${NumberInput} min="0" value=${draft.timeSeries.retentionDays} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, retentionDays: v } })} />
         </${Field}>
         ${hypertable &&
         ((timescaledb && timescaledb.compression) || draft.timeSeries.compressAfterDays > 0) &&
         html`<${Field} label="Compress after (days)" help="Chunks whose records are all older are compressed. A field's type can't change, nor a computed field be added, while it is on. 0 turns it off, decompressing the table.">
-          <${Input} type="number" min="0" value=${draft.timeSeries.compressAfterDays || 0} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, compressAfterDays: Number(v) || 0 } })} />
+          <${NumberInput} min="0" value=${draft.timeSeries.compressAfterDays || 0} onInput=${(v) => setDraft({ ...draft, timeSeries: { ...draft.timeSeries, compressAfterDays: v } })} />
         </${Field}>`}
       </div>
     </div>`}
@@ -369,7 +371,7 @@ function CollectionSettings({ draft, setDraft, collection }) {
         ${draft.history &&
         html`<div class="row wrap" style="align-items:flex-start;gap:12px">
           <${Field} label="Keep for (days)" help="0 keeps changes for good.">
-            <${Input} type="number" min="0" value=${draft.history.retentionDays} onInput=${(v) => setHistory({ ...draft.history, retentionDays: Number(v) || 0 })} />
+            <${NumberInput} min="0" value=${draft.history.retentionDays} onInput=${(v) => setHistory({ ...draft.history, retentionDays: v })} />
           </${Field}>
           <${Field} label="Who else can read it" help="A rule applied to the record. Empty: only superusers.">
             <${Input} class="mono" value=${draft.history.rule || ""} onInput=${(v) => setHistory({ ...draft.history, rule: v.trim() ? v : null })} placeholder="owner = @request.auth.id" />
@@ -406,41 +408,117 @@ function CollectionSettings({ draft, setDraft, collection }) {
   </div>`;
 }
 
+function confirmChanged(collection, theirs, conflicts) {
+  const both = conflicts.length ? ` Both of you changed ${conflicts.join(", ")}: your version replaces the other one.` : "";
+  return confirmDialog({
+    title: `“${collection.name}” changed since you opened it`,
+    message: `Changed meanwhile: ${theirs.join(", ")}. Your changes are saved on top, and the rest stays as it is now.${both}`,
+    confirm: "Save my changes",
+    danger: conflicts.length > 0,
+  });
+}
+
+// The server numbers `fields.N.` errors by the list that was sent, which after a merge is not the
+// draft's: they are renumbered for the editor's cards (-1: a field the draft doesn't have).
+function draftErrors(errors, sent, draft) {
+  return Object.fromEntries(
+    Object.entries(errors).map(([key, message]) => [
+      key.replace(/^fields\.(\d+)\./, (_, n) => {
+        const field = sent[n] || {};
+        // (by name for a field the draft has no id for: one added here)
+        const byId = draft.findIndex((f) => field.id && f.id === field.id);
+        return `fields.${byId >= 0 ? byId : draft.findIndex((f) => !f.id && f.name === field.name)}.`;
+      }),
+      message,
+    ])
+  );
+}
+
 function CollectionView({ collection, tab, recordId }) {
   const [draft, setDraft] = useState(() => clone(collection));
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
+  // the draft starts over when the stored collection changes, not when the view appears: that
+  // effect runs a moment later, over what may already have been typed
+  const started = useRef(collection.updated);
   useEffect(() => {
+    if (started.current === collection.updated) return;
+    started.current = collection.updated;
     setDraft(clone(collection));
     setErrors({});
-  }, [collection.id, collection.updated]);
+  }, [collection.updated]);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(collection), [draft, collection]);
+  // the draft lasts as long as this collection is shown (one deleted meanwhile has none)
+  useUnsaved(
+    () => dirty && !!collectionByName(collection.id),
+    (path) => {
+      const to = match("/data/:collection?/:tab?/:record?", path);
+      return !(to && to.collection && collectionByName(to.collection)?.id === collection.id);
+    }
+  );
   const locked = useStore(app, (s) => s.hideControls);
   const collections = useStore(app, (s) => s.collections);
   const tabs = TABS(collection, locked);
   const active = tabs.some((t) => t.id === tab) ? tab : "records";
 
+  // one save at a time, also while it asks
+  const busy = useRef(false);
+  // the collection may have changed since this page loaded it (someone else, another tab, a
+  // script): only what was edited here is sent, on top of what is stored now, and after asking
   const save = async () => {
+    if (busy.current) return;
+    busy.current = true;
     setSaving(true);
     setErrors({});
+    let sent = draft;
     try {
-      const saved = await api.patch(`/api/collections/${enc(collection.id)}`, draft);
+      const url = `/api/collections/${enc(collection.id)}`;
+      const stored = await api.get(url);
+      const { body, theirs, conflicts } = mergeCollection(collection, draft, stored);
+      if (stored.updated !== collection.updated && theirs.length && !(await confirmChanged(collection, theirs, conflicts))) return;
+      sent = { ...draft, ...body };
+      const saved = await api.patch(url, body);
       upsertCollection(saved);
       toast("Changes saved.");
       if (saved.name !== collection.name) navigate(`/data/${enc(saved.name)}/${active}`, true);
     } catch (err) {
       const fields = err.fieldErrors ? err.fieldErrors() : {};
-      setErrors(fields);
+      setErrors(draftErrors(fields, sent.fields, draft.fields));
       const key = Object.keys(fields)[0];
       if (key) {
         const m = /^fields\.(\d+)\.(.+)$/.exec(key);
-        const where = m ? `${(draft.fields[Number(m[1])] || {}).name || "field"} → ${m[2]}` : key === "viewQuery" ? "Query" : key;
+        const where = m ? `${(sent.fields[Number(m[1])] || {}).name || "field"} → ${m[2]}` : key === "viewQuery" ? "Query" : key;
         toast.error(`${where}: ${fields[key]}`);
       } else {
         toast.error(err);
       }
     } finally {
+      busy.current = false;
       setSaving(false);
+    }
+  };
+
+  // drops the edits, and shows the collection as it is stored now: nothing can be edited until
+  // it is here, or it would replace what was typed meanwhile
+  const [discarding, setDiscarding] = useState(false);
+  // counts the discards: the tabs start over, with what they keep of their own
+  const [discards, setDiscards] = useState(0);
+  // the removed saved fields as they were edited, by id, for Restore
+  const removedFields = useRef(new Map());
+  const discard = async () => {
+    setDiscards((n) => n + 1);
+    setDraft(clone(collection));
+    setErrors({});
+    setDiscarding(true);
+    try {
+      const stored = await api.get(`/api/collections/${enc(collection.id)}`);
+      started.current = stored.updated;
+      setDraft(clone(stored));
+      upsertCollection(stored);
+      if (stored.name !== collection.name) navigate(`/data/${enc(stored.name)}/${active}`, true);
+    } catch (_) {
+    } finally {
+      setDiscarding(false);
     }
   };
 
@@ -448,7 +526,7 @@ function CollectionView({ collection, tab, recordId }) {
     const fn = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s" && dirty) {
         e.preventDefault();
-        save();
+        if (!e.repeat) save();
       }
     };
     window.addEventListener("keydown", fn);
@@ -474,9 +552,9 @@ function CollectionView({ collection, tab, recordId }) {
     </div>
     ${locked && html`<div style="margin-bottom:14px"><${Callout} icon="lock">Schema editing is locked in Settings → Application.</${Callout}></div>`}
     <${Tabs} tabs=${tabs} active=${active} onChange=${(id) => navigate(`/data/${enc(collection.name)}/${id}`)} />
-    <div key=${active} class="enter">
+    <div key=${`${active}:${discards}`} class="enter" inert=${discarding}>
       ${active === "records" && html`<${Records} collection=${collection} recordId=${recordId} />`}
-      ${active === "schema" && html`<${Schema} ...${props} />`}
+      ${active === "schema" && html`<${Schema} ...${props} removedFields=${removedFields.current} />`}
       ${active === "rules" && html`<${Rules} ...${props} />`}
       ${active === "auth" && html`<${AuthOptions} ...${props} />`}
       ${active === "indexes" && html`<${Indexes} ...${props} />`}
@@ -488,10 +566,7 @@ function CollectionView({ collection, tab, recordId }) {
     html`<div class="savebar">
       <${Icon} name="edit" size=${16} />
       <span class="grow">Unsaved changes to <b>${collection.name}</b></span>
-      <${Button} variant="ghost" size="sm" icon="undo" onClick=${() => {
-        setDraft(clone(collection));
-        setErrors({});
-      }}>Discard</${Button}>
+      <${Button} variant="ghost" size="sm" icon="undo" onClick=${discard}>Discard</${Button}>
       <${Button} variant="primary" size="sm" loading=${saving} onClick=${save}>Save changes</${Button}>
     </div>`}
   </div>`;

@@ -23,6 +23,7 @@ use super::access::{
 };
 use super::expand;
 use super::files::{self, RecordBody};
+use super::marks;
 use super::store::{ALIAS, all_fields, row_values, select_list, visible_fields};
 use super::unit;
 use super::values::{self, Changes, Values};
@@ -56,6 +57,7 @@ pub use aggregate::aggregate;
 use cascade::*;
 pub use history::history;
 use hooks::*;
+pub(crate) use hooks::{apply_hook_changes, request_record};
 pub use read::*;
 pub(crate) use write::*;
 
@@ -214,7 +216,7 @@ pub(crate) async fn enrich(
     records: &mut [Value],
 ) -> Result<(), ApiError> {
     let hook = &core.hooks.on_record_enrich;
-    if records.is_empty() || !hook.has_handlers(Some(c)) {
+    if records.is_empty() || !(hook.has_handlers(Some(c)) || marks::any(&c.id)) {
         return Ok(());
     }
     // superusers see every field, whatever the handlers hide (like PocketBase)
@@ -239,7 +241,65 @@ pub(crate) async fn enrich(
                 e.record.entry(key).or_insert(value);
             }
         }
+        if !superuser {
+            apply_marks(core, c, &mut e.record).await?;
+        }
         *record = Value::Object(e.record);
+    }
+    Ok(())
+}
+
+/// Applies what the request's hooks hid and unhid to a record about to be sent.
+async fn apply_marks(
+    core: &Core,
+    c: &Collection,
+    record: &mut Map<String, Value>,
+) -> Result<(), ApiError> {
+    let id = record.get("id").and_then(Value::as_str).unwrap_or_default();
+    let marks = marks::of(&c.id, id);
+    for name in &marks.hide {
+        record.shift_remove(name);
+    }
+    add_values(core, c, record, &marks.unhide).await
+}
+
+/// Adds to a record the stored values of the named fields it was sent without (secrets
+/// never).
+pub(crate) async fn add_values<'a>(
+    core: &Core,
+    c: &Collection,
+    record: &mut Map<String, Value>,
+    names: impl IntoIterator<Item = &'a String>,
+) -> Result<(), ApiError> {
+    let id = record.get("id").and_then(Value::as_str).unwrap_or_default();
+    let seen = marks::stored(&c.id, id).unwrap_or_default();
+    let mut missing: Vec<&str> = names
+        .into_iter()
+        .filter_map(|name| c.field(name))
+        .filter(|f| !f.is_secret() && !record.contains_key(&f.name))
+        .map(|f| f.name.as_str())
+        .collect();
+    let id = id.to_string();
+    missing.retain(|name| match seen.get(*name) {
+        Some(value) => {
+            record.insert(name.to_string(), value.clone());
+            false
+        }
+        None => true,
+    });
+    if missing.is_empty() || id.is_empty() {
+        return Ok(());
+    }
+    let client = core.db().get().await?;
+    if let Some(values) = crate::records::store::find_by_id(&client, c, &id)
+        .await
+        .map_err(|err| ApiError::internal(err.into()))?
+    {
+        for name in missing {
+            if let Some(value) = values.get(name) {
+                record.insert(name.to_string(), value.clone());
+            }
+        }
     }
     Ok(())
 }
@@ -379,19 +439,31 @@ pub(crate) async fn create_request(
     let mut request = request_info(method, query, headers, Some(&input.data), &auth, &registry);
     request.context = context;
     let request = Arc::new(request);
+    let hook = &core.hooks.on_record_create_request;
+    // hooks see the record as it would be written
+    let (record, sent) = if hook.has_handlers(Some(&c)) {
+        let record = request_record(&c, values::defaults(&c), &input.data);
+        (record.clone(), Some((input.data, record)))
+    } else {
+        (input.data, None)
+    };
     let e = RecordRequestEvent {
         core: core.clone(),
         collection: c.clone(),
-        record: input.data,
+        record,
         auth,
         request,
         response: None,
     };
     let uploads = input.uploads;
-    core.hooks
-        .on_record_create_request
-        .trigger(Some(&c), e, move |mut e| async move {
-            let body = std::mem::take(&mut e.record);
+    let (mut e, ran) = hook
+        .trigger_through(Some(&c), e, move |mut e| async move {
+            let mut body = std::mem::take(&mut e.record);
+            if let Some((mut sent, before)) = sent {
+                // what was sent, with what the hooks changed
+                apply_hook_changes(&mut sent, &before, body);
+                body = sent;
+            }
             let ctx = WriteContext {
                 core: &e.core,
                 registry: &registry,
@@ -428,14 +500,24 @@ pub(crate) async fn create_request(
             e.record = into_map(record);
             Ok(e)
         })
-        .await
+        .await?;
+    answer_nothing_without_next(&mut e, ran);
+    Ok(e)
+}
+
+/// A request whose hooks didn't call `next` sends no record: an empty 200, unless a handler
+/// answered.
+pub(crate) fn answer_nothing_without_next(e: &mut RecordRequestEvent, ran: bool) {
+    if !ran && e.response.is_none() {
+        e.response = Some(StatusCode::OK.into_response());
+    }
 }
 
 /// Whether a create writes with one statement and nothing after it that could undo it, so
 /// it can run outside a transaction (autocommit is the same as BEGIN, the statement, COMMIT,
 /// minus two round trips). Its reads before the INSERT (relation checks) see the same
-/// committed data either way. Not when an execute hook runs around the INSERT (it can fail
-/// after it) or the create rule is checked against the inserted record (a failed check rolls
+/// committed data either way. Not when a model hook runs (its database calls are part of the
+/// write), an execute hook runs around the INSERT (it can fail after it) or the create rule is checked against the inserted record (a failed check rolls
 /// the INSERT back).
 fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) -> bool {
     let rule_checked = !auth.is_superuser()
@@ -453,6 +535,8 @@ fn creates_without_transaction(core: &Core, c: &Collection, auth: &RequestAuth) 
     !rule_checked
         && !manager_checked
         && !recorded
+        && !core.hooks.on_record_create.has_handlers(Some(c))
+        && !core.hooks.on_record_validate.has_handlers(Some(c))
         && !core.hooks.on_record_create_execute.has_handlers(Some(c))
 }
 
@@ -497,9 +581,8 @@ pub async fn update(
             &input.uploads,
         )
         .await?;
-        let mut record = current.clone();
-        record.extend(input.data);
-        (record, Some(current))
+        let record = request_record(&c, current, &input.data);
+        (record.clone(), Some((input.data, record)))
     } else {
         (input.data, None)
     };
@@ -512,12 +595,13 @@ pub async fn update(
         response: None,
     };
     let uploads = input.uploads;
-    let e = hook
-        .trigger(Some(&c), e, move |mut e| async move {
+    let (mut e, ran) = hook
+        .trigger_through(Some(&c), e, move |mut e| async move {
             let mut body = std::mem::take(&mut e.record);
-            if let Some(current) = current {
-                // only what the request or the hooks changed
-                body.retain(|k, v| current.get(k) != Some(v));
+            if let Some((mut sent, before)) = current {
+                // what was sent, with what the hooks changed
+                apply_hook_changes(&mut sent, &before, body);
+                body = sent;
             }
             let ctx = WriteContext {
                 core: &e.core,
@@ -549,6 +633,7 @@ pub async fn update(
             Ok(e)
         })
         .await?;
+    answer_nothing_without_next(&mut e, ran);
     record_response(&core, e, &query, true).await
 }
 

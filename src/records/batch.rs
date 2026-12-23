@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use super::txtask::TxHandle;
+use super::unit::{HookWrites, lend, take_writes};
 
 use super::api::{Staging, WriteContext, create_in, delete_in, plan_staging, update_in};
 use super::files::{FilePlan, RecordBody, Upload};
@@ -466,7 +467,9 @@ pub(super) async fn transact(
             Action::Delete(_) => false,
         }
     });
-    let turn = super::api::password_turn(core, may_set_password).await;
+    let turn = super::api::password_turn(core, may_set_password)
+        .await
+        .map_err(|e| Box::new((None, e)))?;
 
     let (tx, effects, worker) = TxHandle::start(core);
 
@@ -488,13 +491,15 @@ pub(super) async fn transact(
     // removes them)
     effects.lock().await.stage(staged.hand_over());
 
+    // (what the model hooks of the requests did in the transaction)
+    let writes = HookWrites::default();
     let outcome = match locked {
         Err(e) => Err(Box::new((None, e))),
         Ok(()) => {
             let run = async {
                 let mut done = Vec::with_capacity(requests.len());
                 for (i, request) in requests.into_iter().enumerate() {
-                    let item = run_request(core, registry, auth, &tx, request, from_form)
+                    let item = run_request(core, registry, auth, &tx, &writes, request, from_form)
                         .await
                         .map_err(|e| Box::new((Some(i), e)))?;
                     done.push(item);
@@ -543,7 +548,8 @@ pub(super) async fn transact(
         failed = index;
         e
     });
-    let effects = std::mem::take(&mut *effects.lock().await);
+    let mut effects = std::mem::take(&mut *effects.lock().await);
+    effects.append(take_writes(&writes));
     effects
         .apply(core, outcome)
         .await
@@ -624,6 +630,7 @@ async fn run_request(
     registry: &Arc<Registry>,
     auth: &RequestAuth,
     tx: &TxHandle,
+    writes: &HookWrites,
     request: SubRequest,
     from_form: bool,
 ) -> Result<Done, ApiError> {
@@ -740,23 +747,33 @@ async fn run_request(
     };
     // as in single requests, hooks see the current record (with an update's data applied)
     let mut current = None;
+    let mut sent = None;
     let record = match &target {
         Some(id) if hook.has_handlers(Some(&c)) => {
             super::api::ensure_allowed(&c, rule, auth)?;
-            let (c, id, auth, request) = (c.clone(), id.clone(), auth.clone(), request.clone());
-            let uploads = uploads.clone();
-            let found = tx
-                .run(move |tx, _| {
+            let found = {
+                let (c, id, auth, request) = (c.clone(), id.clone(), auth.clone(), request.clone());
+                let uploads = uploads.clone();
+                tx.run(move |tx, _| {
                     Box::pin(async move {
                         super::api::current_in(tx, &c, &id, rule, &auth, &request, &uploads).await
                     })
                 })
-                .await?;
+                .await?
+            };
             current = Some(found.clone());
-            let mut record = found;
-            if rule == RuleAction::Update {
-                record.extend(body);
+            match rule {
+                RuleAction::Update => {
+                    let record = super::api::request_record(&c, found, &body);
+                    sent = Some((body, record.clone()));
+                    record
+                }
+                _ => found,
             }
+        }
+        None if hook.has_handlers(Some(&c)) && matches!(action, Action::Create) => {
+            let record = super::api::request_record(&c, super::values::defaults(&c), &body);
+            sent = Some((body, record.clone()));
             record
         }
         _ => body,
@@ -769,16 +786,15 @@ async fn run_request(
         request,
         response: None,
     };
-    let (registry, tx) = (registry.clone(), tx.clone());
+    let (registry, tx, writes) = (registry.clone(), tx.clone(), writes.clone());
     let deleted = matches!(action, Action::Delete(_));
-    let event = hook
-        .trigger(Some(&c), event, move |mut e| async move {
+    let (mut event, ran) = hook
+        .trigger_through(Some(&c), event, move |mut e| async move {
             let mut body = std::mem::take(&mut e.record);
-            if let Some(current) = &current {
-                if rule == RuleAction::Update {
-                    // only what the request or the hooks changed
-                    body.retain(|k, v| current.get(k) != Some(v));
-                }
+            if let Some((mut sent, before)) = sent {
+                // what was sent, with what the hooks changed
+                super::api::apply_hook_changes(&mut sent, &before, body);
+                body = sent;
             }
             let (core, auth, request, c) = (
                 e.core.clone(),
@@ -795,20 +811,23 @@ async fn run_request(
                             auth: &auth,
                             request: &request,
                         };
-                        match action {
-                            Action::Create => create_in(&ctx, tx, &c, body, uploads, effects)
-                                .await
-                                .map(Some),
-                            Action::Update(id) => {
-                                update_in(&ctx, tx, &c, &id, body, uploads, effects)
+                        let write = async {
+                            match action {
+                                Action::Create => create_in(&ctx, tx, &c, body, uploads, effects)
                                     .await
-                                    .map(Some)
+                                    .map(Some),
+                                Action::Update(id) => {
+                                    update_in(&ctx, tx, &c, &id, body, uploads, effects)
+                                        .await
+                                        .map(Some)
+                                }
+                                Action::Delete(id) => {
+                                    delete_in(&ctx, tx, &c, &id, effects).await.map(|_| None)
+                                }
+                                Action::Upsert => unreachable!("resolved above"),
                             }
-                            Action::Delete(id) => {
-                                delete_in(&ctx, tx, &c, &id, effects).await.map(|_| None)
-                            }
-                            Action::Upsert => unreachable!("resolved above"),
-                        }
+                        };
+                        lend(&core, tx, &writes, write).await
                     })
                 })
                 .await?;
@@ -819,6 +838,9 @@ async fn run_request(
             Ok(e)
         })
         .await?;
+    if !deleted {
+        super::api::answer_nothing_without_next(&mut event, ran);
+    }
     Ok(Done {
         query,
         event,

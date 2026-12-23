@@ -515,10 +515,7 @@ pub(super) fn delete_with_references<'b>(
                                 collection: other.clone(),
                                 record,
                             };
-                            core.hooks
-                                .on_record_delete
-                                .trigger(Some(&other), e, |e| async { Ok(e) })
-                                .await?;
+                            run_to_the_write(&core.hooks.on_record_delete, &other, e).await?;
                         }
                     }
                     let hook = &hooks.on_record_delete_execute;

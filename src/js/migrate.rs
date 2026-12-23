@@ -27,6 +27,7 @@ use crate::error::ApiError;
 use crate::ledger::Ledger;
 use crate::records::service;
 use crate::records::txtask::{BoxFuture, TxHandle};
+use crate::records::unit::HookWrites;
 use crate::settings::Settings;
 
 /// Advisory lock key for applying migrations ("slonmigr" in ASCII).
@@ -70,6 +71,8 @@ struct TxState {
     /// The collections were compared with the stored ones under the schema lock (see
     /// `schema_unchanged`).
     schema_checked: bool,
+    /// The transaction holds the schema lock, also when that comparison failed.
+    schema_locked: bool,
 }
 
 /// What a savepoint's rollback brings back of [`TxState`].
@@ -79,6 +82,7 @@ struct StateMark {
     /// (a check made inside a savepoint that is rolled back is undone with it: the lock it took
     /// is released by the rollback, so the check is made again)
     schema_checked: bool,
+    schema_locked: bool,
 }
 
 /// `sql` without the space and the comments (`--` to the end of the line, `\n` or `\r`, and
@@ -146,6 +150,7 @@ impl TxState {
             registry: self.registry.clone(),
             settings: self.settings.clone(),
             schema_checked: self.schema_checked,
+            schema_locked: self.schema_locked,
         }
     }
 
@@ -154,6 +159,7 @@ impl TxState {
         self.registry = mark.registry;
         self.settings = mark.settings;
         self.schema_checked = mark.schema_checked;
+        self.schema_locked = mark.schema_locked;
     }
 }
 
@@ -211,6 +217,37 @@ pub(super) fn in_call() -> Option<TxContext> {
     IN_CALL.try_with(Clone::clone).ok()
 }
 
+/// The [`TxState`] of a transaction that writes are lent to: a batch runs several in one, and
+/// what the hooks of one saw and locked holds for those of the next.
+#[derive(Clone, Default)]
+pub(crate) struct LentState(Arc<std::sync::OnceLock<Arc<Mutex<TxState>>>>);
+
+/// Runs `work`, a write in `tx`, so that the database calls of the handlers it starts (its
+/// model hooks) run in that transaction. What those calls did is left in `writes`, for the
+/// write's owner to act on once the transaction has ended.
+pub(crate) async fn lend<F: std::future::Future>(
+    core: &Arc<Core>,
+    tx: &Transaction<'_>,
+    writes: &HookWrites,
+    work: F,
+) -> F::Output {
+    let (handle, lent) = TxHandle::lent();
+    let mut ctx = TxContext {
+        kept: writes.ledger.clone(),
+        // (what a call did is handed to `writes` as soon as it is done)
+        nested: true,
+        ..TxContext::new(
+            core,
+            handle,
+            core.registry_generation(),
+            core.registry(),
+            None,
+        )
+    };
+    ctx.state = writes.state.0.get_or_init(|| ctx.state.clone()).clone();
+    lent.serve(tx, IN_CALL.scope(ctx, work)).await
+}
+
 /// Makes the transaction of a call the one the database calls of this thread run in (a
 /// handler that the call started), or none.
 pub(super) fn set_current(ctx: Option<TxContext>) {
@@ -252,6 +289,7 @@ impl TxContext {
                 commit_unknown: false,
                 base_generation: generation,
                 schema_checked: false,
+                schema_locked: false,
             })),
             kept: Arc::default(),
             nested: false,
@@ -297,6 +335,9 @@ impl TxContext {
             })
         })?;
         let mut state = self.state.lock().expect("state lock");
+        // (held until the transaction ends, or the savepoint it was taken in is rolled back,
+        // whatever the comparison below says)
+        state.schema_locked = true;
         let staged = &state.registry;
         let same = stored.all().len() == staged.all().len()
             && stored.all().iter().all(|c| staged.by_id(&c.id) == Some(c));
@@ -370,70 +411,78 @@ impl TxContext {
             nested: true,
             ..self.clone()
         };
+        // (the handlers this call starts are one level below the one that made it, though the
+        // call runs on the transaction's task)
+        let depth = crate::nest::current();
         let call = self.tx.run(move |tx, effects| {
-            Box::pin(IN_CALL.scope(for_handlers, async move {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                // (a name of its own: a nested call that failed must not leave its savepoint
-                // for the rollback of the call that ran it to find)
-                let savepoint = format!(
-                    "slonbase_call_{}",
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                );
-                let mut own = KeepOnDrop {
-                    effects,
-                    kept: kept.clone(),
-                    nested,
-                    done: false,
-                };
-                let (mark, kept_mark) = (own.effects.mark(), kept_files(&kept).mark());
-                let staged = state.lock().expect("state lock").mark();
-                // (no transaction in progress: something ended it, and what it did is not known)
-                let lost = |e: &tokio_postgres::Error| {
-                    if e.code() == Some(&tokio_postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
-                    {
-                        state.lock().expect("state lock").commit_unknown = true;
-                    }
-                };
-                tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
-                    .await
-                    .inspect_err(lost)
-                    .map_err(db_error)?;
-                // (`f` records what it did, collections and settings included, before the
-                // savepoint is released: if the release or the rollback to it fails, the call
-                // fails and what it recorded is kept, but the transaction can't commit then (the
-                // connection is gone or the transaction ended), so it is applied only as a
-                // transaction that failed, which acts on none of it, or as one whose commit isn't
-                // known, which reads the collections and settings again from the database)
-                let result = f(tx, &mut *own.effects).await;
-                let end = if result.is_ok() {
-                    format!("RELEASE SAVEPOINT {savepoint}")
-                } else {
-                    format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
-                };
-                tx.batch_execute(&end)
-                    .await
-                    .inspect_err(lost)
-                    .map_err(db_error)?;
-                if result.is_err() {
-                    // (what the handlers of the call kept was rolled back with it: forgotten
-                    // under the lock, its files removed once it is let go)
-                    let mut doomed = Doomed {
-                        files: kept_files(&kept).rewind_forgetting_files(&kept_mark),
+            Box::pin(crate::nest::scope(
+                depth,
+                IN_CALL.scope(for_handlers, async move {
+                    static NEXT: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    // (a name of its own: a nested call that failed must not leave its savepoint
+                    // for the rollback of the call that ran it to find)
+                    let savepoint = format!(
+                        "slonbase_call_{}",
+                        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    );
+                    let mut own = KeepOnDrop {
+                        effects,
                         kept: kept.clone(),
+                        nested,
+                        done: false,
                     };
-                    crate::records::files::discard_from(&core.storage(), &mut doomed.files, 0)
-                        .await;
-                    own.effects.rewind(&core, &mark).await;
-                    state.lock().expect("state lock").rewind(staged);
-                } else if nested {
-                    // (this call's own effects wait for the call that started the handler)
-                    kept_files(&kept).append(std::mem::take(own.effects));
-                } else {
-                    own.effects.append(std::mem::take(&mut *kept_files(&kept)));
-                }
-                own.done = true;
-                result
-            }))
+                    let (mark, kept_mark) = (own.effects.mark(), kept_files(&kept).mark());
+                    let staged = state.lock().expect("state lock").mark();
+                    // (no transaction in progress: something ended it, and what it did is not known)
+                    let lost = |e: &tokio_postgres::Error| {
+                        if e.code()
+                            == Some(&tokio_postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
+                        {
+                            state.lock().expect("state lock").commit_unknown = true;
+                        }
+                    };
+                    tx.batch_execute(&format!("SAVEPOINT {savepoint}"))
+                        .await
+                        .inspect_err(lost)
+                        .map_err(db_error)?;
+                    // (`f` records what it did, collections and settings included, before the
+                    // savepoint is released: if the release or the rollback to it fails, the call
+                    // fails and what it recorded is kept, but the transaction can't commit then (the
+                    // connection is gone or the transaction ended), so it is applied only as a
+                    // transaction that failed, which acts on none of it, or as one whose commit isn't
+                    // known, which reads the collections and settings again from the database)
+                    let result = f(tx, &mut *own.effects).await;
+                    let end = if result.is_ok() {
+                        format!("RELEASE SAVEPOINT {savepoint}")
+                    } else {
+                        format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}")
+                    };
+                    tx.batch_execute(&end)
+                        .await
+                        .inspect_err(lost)
+                        .map_err(db_error)?;
+                    if result.is_err() {
+                        // (what the handlers of the call kept was rolled back with it: forgotten
+                        // under the lock, its files removed once it is let go)
+                        let mut doomed = Doomed {
+                            files: kept_files(&kept).rewind_forgetting_files(&kept_mark),
+                            kept: kept.clone(),
+                        };
+                        crate::records::files::discard_from(&core.storage(), &mut doomed.files, 0)
+                            .await;
+                        own.effects.rewind(&core, &mark).await;
+                        state.lock().expect("state lock").rewind(staged);
+                    } else if nested {
+                        // (this call's own effects wait for the call that started the handler)
+                        kept_files(&kept).append(std::mem::take(own.effects));
+                    } else {
+                        own.effects.append(std::mem::take(&mut *kept_files(&kept)));
+                    }
+                    own.done = true;
+                    result
+                }),
+            ))
         });
         match self.db_wait {
             None => handle.block_on(call),
@@ -656,6 +705,16 @@ pub(super) fn call_in_tx(
             ctx.state.lock().expect("state lock").settings = Some(settings);
             Ok(value)
         })(),
+        // a backup waits until no collection change is under way, and a restore replaces
+        // them all: once this transaction changed one, either would wait for it for ever
+        "createBackup" | "restoreBackup" => {
+            if !ctx.state.lock().expect("state lock").schema_locked {
+                return None;
+            }
+            Err(bad(
+                "A backup can't be made or restored in a transaction that changed collections.",
+            ))
+        }
         "saveCollection" | "importCollections" => (|| {
             let (items, delete_missing) = if name == "saveCollection" {
                 (vec![a.value(0)], false)
@@ -1145,6 +1204,7 @@ impl MigrationRuntime {
         let (jobs, receiver) = std::sync::mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("slonbase-migrations".into())
+            .stack_size(super::THREAD_STACK)
             .spawn(move || {
                 let started = new_runtime(&shared);
                 for job in receiver {
@@ -1184,7 +1244,7 @@ impl MigrationRuntime {
 /// A runtime with the prelude (and no hooks).
 fn new_runtime(shared: &Arc<Shared>) -> Result<(Runtime, Context), String> {
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_max_stack_size(4 << 20);
+    rt.set_max_stack_size(super::STACK_LIMIT);
     let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
     ctx.with(|ctx| -> Result<(), String> {
         let globals = ctx.globals();

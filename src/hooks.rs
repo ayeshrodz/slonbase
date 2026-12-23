@@ -19,6 +19,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::response::Response;
 use serde_json::{Map, Value};
@@ -127,6 +128,28 @@ impl<E: Send + 'static> Hook<E> {
             last: Box::new(move |e| Box::pin(last(e))),
         };
         next.run(e).await
+    }
+
+    /// [`Hook::trigger`], with whether `last` ran: every handler called `next`.
+    pub(crate) async fn trigger_through<L, LF>(
+        &self,
+        c: Option<&Collection>,
+        e: E,
+        last: L,
+    ) -> Result<(E, bool), ApiError>
+    where
+        L: FnOnce(E) -> LF + Send + 'static,
+        LF: Future<Output = HookResult<E>> + Send + 'static,
+    {
+        let ran = Arc::new(AtomicBool::new(false));
+        let reached = ran.clone();
+        let e = self
+            .trigger(c, e, move |e| {
+                reached.store(true, Ordering::SeqCst);
+                last(e)
+            })
+            .await?;
+        Ok((e, ran.load(Ordering::SeqCst)))
     }
 }
 

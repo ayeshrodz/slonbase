@@ -95,7 +95,9 @@ database are connected.** Each one writes a row about itself to the table `_slon
 every 20 seconds (a heartbeat: its id, host name, version, uptime, memory, pool use and whether it
 hears the others) and reads the rows of the others from the same table. Changes travel the same
 way, through PostgreSQL's `LISTEN`/`NOTIFY`, so every instance needs a connection that can
-`LISTEN` (see [D](#d-several-instances-behind-pgbouncer) for poolers). To add an instance:
+`LISTEN` (see [D](#d-several-instances-behind-pgbouncer) for poolers). A connection that stops
+delivering is replaced, and independently of it every instance compares its collections and
+signing secret with the database every 5 seconds, and reads the list of projects every 10. To add an instance:
 
 1. Start it with the **same database**: the same `database.url` (`SLONBASE_DATABASE_URL`).
 2. Give it the **same settings encryption key** (`SLONBASE_ENCRYPTION_KEY`), if you use one.

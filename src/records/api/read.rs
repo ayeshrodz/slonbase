@@ -205,13 +205,17 @@ pub async fn list(
         request: Arc::new(request),
         response: None,
     };
-    let mut e = core
+    let (mut e, ran) = core
         .hooks
         .on_records_list_request
-        .trigger(Some(&c), e, |e| async { Ok(e) })
+        .trigger_through(Some(&c), e, |e| async { Ok(e) })
         .await?;
     if let Some(response) = e.response {
         return Ok(response);
+    }
+    // a handler that didn't call `next` sends no records
+    if !ran {
+        return Ok(StatusCode::OK.into_response());
     }
     enrich(&core, &e.request, &c, &mut e.records).await?;
     expand_records(
@@ -341,11 +345,12 @@ pub async fn view(
         request: Arc::new(request),
         response: None,
     };
-    let e = core
+    let (mut e, ran) = core
         .hooks
         .on_record_view_request
-        .trigger(Some(&c), e, |e| async { Ok(e) })
+        .trigger_through(Some(&c), e, |e| async { Ok(e) })
         .await?;
+    answer_nothing_without_next(&mut e, ran);
     record_response(&core, e, &query, false).await
 }
 /// The request's parsed `fields` parameter; a 400 like PocketBase's when it can't be parsed.

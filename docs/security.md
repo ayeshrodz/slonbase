@@ -40,7 +40,11 @@ thousands of filters full of SQL and filter metacharacters and checks that none 
 the collection, the token's kind and the record's own token key, and every request checks the
 record in the database. So changing a password, deleting the record or
 `POST .../records/{id}/revoke-tokens` ("sign out everywhere") ends all of its tokens at once, on
-every instance. That database lookup is deliberate: a cache would delay revocation.
+every instance. That database lookup is deliberate: a cache would delay revocation. Collections,
+with their rules, are kept in memory: another instance is told of a change and applies it within
+milliseconds, and each instance also compares what it holds (the signing secret too) with the
+database every 5 seconds, so a notice that was missed, or a read that failed, delays a changed
+rule by seconds while the instance can reach the database.
 Passwords are hashed with bcrypt, or with Argon2id if you turn it on (`security.password_hash`, see
 [password hashes](#password-hashes)); OTPs and MFA are available; an encryption key seals the
 signing secret and the settings' secrets at rest.
