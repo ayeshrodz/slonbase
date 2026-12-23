@@ -3328,3 +3328,51 @@ async fn a_slow_filter_ends_only_its_own_stream() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// A token that expires while its subscriber's check is being made again gets nothing.
+#[tokio::test]
+async fn a_token_that_expires_during_the_retries_receives_nothing() {
+    let Some((tdb, app, admin, stream, locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    drop(stream);
+    let users = json!({ "name": "people", "type": "auth", "authToken": { "duration": 10 } });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let body = json!({ "email": "a@example.com", "password": "secret-password",
+        "passwordConfirm": "secret-password" });
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections/people/records",
+        Some(body),
+    )
+    .await;
+    let login = json!({ "identity": "a@example.com", "password": "secret-password" });
+    let uri = "/api/collections/people/auth-with-password";
+    let (status, body) = request(&app, "POST", uri, &[], Some(login)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = body["token"].as_str().unwrap().to_string();
+    let mut stream = Stream::open(&app).await;
+    let status = subscribe(&app, Some(&token), &stream.client_id, &["posts/*"]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let longer = Duration::from_secs(11);
+    post_delivered_while_locked(&app, &admin, &locks, "slonbase.members", "late", longer).await;
+    // (the stream ends without the event having been sent on it)
+    let received = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut seen = String::new();
+        while let Some(Ok(frame)) = stream.body.frame().await {
+            if let Some(data) = frame.data_ref() {
+                seen.push_str(&String::from_utf8_lossy(data));
+            }
+        }
+        seen
+    })
+    .await
+    .expect("the stream ends");
+    assert!(!received.contains("late"), "{received}");
+
+    drop(app);
+    tdb.drop_db().await;
+}

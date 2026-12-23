@@ -1401,9 +1401,10 @@ fn overran(err: &anyhow::Error) -> bool {
 }
 
 /// The SQLSTATEs of [`overran`]: canceled (the statement timeout), out of memory, over a
-/// configured limit, and internal errors (which extensions raise for some values).
+/// configured limit, a lock not to be had in time, and internal errors (which extensions raise
+/// for some values).
 fn costly(code: &str) -> bool {
-    matches!(code, "57014" | "53200" | "53400") || code.starts_with("XX")
+    matches!(code, "57014" | "55P03" | "53200" | "53400") || code.starts_with("XX")
 }
 
 /// How long the steps of one delivery are tried again, all together.
@@ -1859,7 +1860,14 @@ fn credential_ended(core: &Core) -> impl Fn(&Target) -> bool {
 
 /// Sends prepared messages to their clients.
 fn send(core: &Core, messages: Vec<(Target, Message)>) {
+    // (looked at again here: the checks may have waited, or been made again, long enough for a
+    // token to expire or a key to be deleted)
+    let ended = credential_ended(core);
     for (target, message) in messages {
+        if ended(&target) {
+            core.realtime.remove(&target.client_id);
+            continue;
+        }
         if target.client.sender.try_send(message).is_err() {
             // a client that can't keep up (or is gone) is disconnected
             tracing::warn!(client = %target.client_id, "realtime client too slow, disconnecting");
@@ -2940,6 +2948,13 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
 
 #[cfg(test)]
 mod tests {
+    /// A lock that wasn't had in time may be one subscriber's filter: it is checked alone.
+    #[test]
+    fn a_lock_timeout_is_looked_into_for_each_subscriber() {
+        assert!(super::costly("55P03") && super::costly("57014"));
+        assert!(!super::costly("57P01") && !super::costly("08006"));
+    }
+
     /// Once a step of a delivery has given up on the database, the others don't wait again.
     #[tokio::test]
     async fn the_steps_of_a_delivery_share_their_patience() {
