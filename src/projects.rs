@@ -1645,7 +1645,8 @@ pub async fn database_of(core: &Core, name: &str) -> anyhow::Result<Option<Proje
     }))
 }
 
-/// Project names: lowercase letters, digits and dashes, starting with a letter.
+/// Project names: lowercase letters, digits and dashes, starting with a letter and not ending
+/// with a dash.
 pub fn validate_name(name: &str) -> Result<(), &'static str> {
     let valid = (2..=MAX_NAME_LENGTH).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -1656,7 +1657,9 @@ pub fn validate_name(name: &str) -> Result<(), &'static str> {
     if valid {
         Ok(())
     } else {
-        Err("Use 2 to 32 lowercase letters, digits and dashes, starting with a letter.")
+        Err(
+            "Use 2 to 32 lowercase letters, digits and dashes, starting with a letter and not ending with a dash.",
+        )
     }
 }
 

@@ -805,8 +805,9 @@ exports what it owns itself:
   the restored collections and loads their data. Local files are swapped in by renaming the
   directory. Missing system collections are created, and every instance reloads collections,
   settings and the auth secret (a `restored` notification) and drops its realtime clients.
-- **Locking:** a backup or restore holds the instance's lock and a PostgreSQL session advisory
-  lock, so only one runs across all instances; the health check reports `canBackup` to superusers
+- **Locking:** a backup or restore holds the instance's lock and a PostgreSQL advisory lock of a
+  transaction kept open on one connection (a session lock wouldn't work through a pooler in
+  transaction mode), so only one runs across all instances; the health check reports `canBackup` to superusers
   like PocketBase.
 - **Schedule:** `backups.cron` is a 5-field cron expression read on the clocks of
   `schedule.timezone` (UTC by default; an IANA name, with the time zone database built into the
