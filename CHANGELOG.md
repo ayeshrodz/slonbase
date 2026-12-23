@@ -149,6 +149,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   stopped there (#475).
 - With several instances, a relation can no longer be added to a collection while another
   instance deletes it: the later of the two answers 409 (#489).
+- Saving a table collection no longer runs the query of every materialized view again (and makes
+  its readers wait) unless a table is deleted or renamed, or its fields change (#482).
 
 ## [2.8.1] - 2026-12-21
 

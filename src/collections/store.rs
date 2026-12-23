@@ -719,9 +719,12 @@ pub async fn apply_checked_with_views_pending(
     // Table changes run with the other view collections dropped, so PostgreSQL's view
     // dependencies never block them; the views are then recreated from their queries
     // (and their fields re-inferred). A view the change breaks fails the whole change.
+    // (only a table that goes, or whose name or columns change, can change what a view reads
+    // or holds; a save of its rules or indexes, or a new table, leaves the views as they are)
     let touches_tables = changes.iter().any(|change| match change {
-        Change::Create(c) | Change::Delete(c) => !c.is_view(),
-        Change::Update { new, .. } => !new.is_view(),
+        Change::Create(_) => false,
+        Change::Delete(c) => !c.is_view(),
+        Change::Update { old, new } => !new.is_view() && changes_columns(old, new),
     });
     let mut rebuild: Vec<(Collection, bool)> = Vec::new();
     let mut unbuilt_views: Vec<String> = Vec::new();
@@ -1051,6 +1054,12 @@ fn without_comments_and_strings(sql: &str) -> String {
         }
     }
     out
+}
+
+/// Whether the change from `old` to `new` renames the table or changes its fields (also in
+/// what needs no DDL, a field that becomes hidden say: the views built on it follow).
+pub(super) fn changes_columns(old: &Collection, new: &Collection) -> bool {
+    old.name != new.name || old.fields != new.fields || old.time_series != new.time_series
 }
 
 /// The stored files that the change from `old` to `new` leaves without a record: those of the

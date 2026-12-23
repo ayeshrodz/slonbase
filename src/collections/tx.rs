@@ -276,8 +276,9 @@ pub async fn import(
     // (when the tables change, the views are dropped meanwhile: those of the import are made
     // again below, from their new queries)
     let touches_tables = changes.iter().any(|change| match change {
-        Change::Create(c) | Change::Delete(c) => !c.is_view(),
-        Change::Update { new, .. } => !new.is_view(),
+        Change::Create(_) => false,
+        Change::Delete(c) => !c.is_view(),
+        Change::Update { old, new } => !new.is_view() && store::changes_columns(old, new),
     });
     // (the views that exist may wait for the import's own views: one the import doesn't mention
     // can read a view it changes, and is made again after it)
