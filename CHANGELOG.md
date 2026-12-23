@@ -357,6 +357,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   failed one shows its error. Thumbnails of protected files get a fresh token with each load of
   the list. Collections past the first 500 are loaded too. Integers beyond JavaScript's exact
   range are shown and saved as they are, so "Duplicate" copies them unrounded.
+- Dashboard: a password typed as the sign-in page appears no longer lands in the email field,
+  which took the focus back.
 
 ## [2.8.1] - 2026-12-21
 

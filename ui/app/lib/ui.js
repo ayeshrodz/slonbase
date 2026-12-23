@@ -275,11 +275,12 @@ export function Portal({ children }) {
   return null;
 }
 
-// focuses the first [autofocus] element (the attribute only works on page load)
+// focuses the first [autofocus] element (the attribute only works on page load), unless the focus
+// is in there already: by now the person may be typing in another of its fields
 export function useAutofocus(ref) {
   useEffect(() => {
     const el = ref.current && ref.current.querySelector("[autofocus]");
-    if (el) setTimeout(() => el.focus(), 30);
+    if (el) setTimeout(() => ref.current?.contains(document.activeElement) || el.focus(), 30);
   }, []);
 }
 
