@@ -166,7 +166,8 @@ $app.db().newQuery("DELETE FROM {{posts}} WHERE [[status]] = {:s}").bind({ s: "s
 Model hooks (`onRecordCreate`, `onRecordValidate`, `onRecordCreateExecute` and the like) belong
 to the write that runs them: what they do through `$app` happens in the write's transaction. They
 see its uncommitted rows, and what they write is committed with it, or undone when the write (or
-the batch it is part of) fails. Elsewhere, every `$app.save()` and `$app.delete()` in a handler
+the batch it is part of) fails. That is the database: a backup such a hook makes, like an email
+or an HTTP call, is not taken back (see below). Elsewhere, every `$app.save()` and `$app.delete()` in a handler
 commits on its own. To make several writes apply together, run them in `$app.runInTransaction`:
 
 ```js
@@ -293,7 +294,10 @@ functions.
   `hooks.db_wait_seconds`. Two exceptions: the hooks of a cascade that a collection truncate
   runs are in its transaction, which has no statement timeout; and a write saved inside
   `$app.runInTransaction` is part of that call's transaction, so `hooks.db_wait_seconds` bounds
-  its hooks' calls too. This holds for JavaScript hooks: the record service calls a Rust
+  its hooks' calls too (a `runInTransaction` called by a model hook joins the write's
+  transaction instead, and adds no bound). Saving, deleting or importing collections from a hook
+  waits for the schema lock and changes the schema without the statement timeout, so in a record
+  write neither setting ends that wait. This holds for JavaScript hooks: the record service calls a Rust
   model hook makes (`core.save_record` and the others) still run on connections of their own,
   outside the write. The record is written once the
   handlers return, so code after `e.next()` still sees it unsaved; use
