@@ -180,7 +180,7 @@ function Import() {
 }
 
 // the settings, without passwords and secrets, to set up another installation alike
-function SettingsTransfer() {
+function SettingsTransfer({ onSettings }) {
   const [busy, setBusy] = useState(false);
   const exportSettings = async () => {
     try {
@@ -201,7 +201,7 @@ function SettingsTransfer() {
       if (s.meta) for (const k of ["logo", "logoDark", "favicon"]) delete s.meta[k];
       if (s.login) for (const k of ["logo", "backgroundAsset"]) delete s.login[k];
       if (s.login && s.login.background === "asset") s.login.background = "none";
-      await api.patch("/api/settings", s);
+      onSettings(await api.patch("/api/settings", s));
       toast("Settings applied. Reload to see them everywhere.");
     } catch (err) {
       toast.error(err);
@@ -218,6 +218,6 @@ function SettingsTransfer() {
   </${Card}>`;
 }
 
-export function Transfer() {
-  return html`<div class="stack loose"><${Export} /><${Import} /><${SettingsTransfer} /></div>`;
+export function Transfer({ onSettings }) {
+  return html`<div class="stack loose"><${Export} /><${Import} /><${SettingsTransfer} onSettings=${onSettings} /></div>`;
 }

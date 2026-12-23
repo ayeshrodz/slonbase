@@ -102,7 +102,7 @@ export function Settings({ section }) {
           </div>`
         )}
       </nav>
-      <div key=${active.id}>
+      <div key=${`${active.id}-${s.version}`}>
         ${needsDraft && !s.draft
           ? html`<div class="stack"><${Skeleton} height=${160} /><${Skeleton} height=${120} /></div>`
           : html`
@@ -116,7 +116,7 @@ export function Settings({ section }) {
               ${active.id === "logs" && html`<${LogsSettings} s=${s} />`}
               ${active.id === "users" && html`<${Team} />`}
               ${active.id === "app-users" && html`<${AppUsers} />`}
-              ${active.id === "transfer" && html`<${Transfer} />`}
+              ${active.id === "transfer" && html`<${Transfer} onSettings=${s.imported} />`}
               ${active.id === "extensions" && html`<${Extensions} />`}
             `}
         ${s.dirty &&
