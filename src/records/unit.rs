@@ -14,12 +14,20 @@ use crate::records::api::password_turn;
 use crate::records::files::HeldFiles;
 use crate::records::txtask::commit_error;
 
-/// What the database calls of a write's model hooks did in its transaction (see [`lend`]).
-pub(crate) type HookWrites = Arc<std::sync::Mutex<Ledger>>;
+/// What the database calls of model hooks keep for one transaction, from one write to the next
+/// (see [`lend`]).
+#[derive(Clone, Default)]
+pub(crate) struct HookWrites {
+    /// What they did, to be acted on once the transaction has ended.
+    pub(crate) ledger: Arc<std::sync::Mutex<Ledger>>,
+    /// What they see of the collections and settings the transaction changed.
+    #[cfg(feature = "js")]
+    pub(crate) state: crate::js::LentState,
+}
 
 /// Takes what [`lend`] left in `writes`.
 pub(crate) fn take_writes(writes: &HookWrites) -> Ledger {
-    std::mem::take(&mut *writes.lock().unwrap_or_else(|e| e.into_inner()))
+    std::mem::take(&mut *writes.ledger.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 #[cfg(feature = "js")]

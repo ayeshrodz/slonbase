@@ -10,7 +10,7 @@
 
 pub mod migrate;
 mod native;
-pub(crate) use migrate::lend;
+pub(crate) use migrate::{LentState, lend};
 pub mod types;
 
 use std::cell::RefCell;

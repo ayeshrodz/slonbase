@@ -217,6 +217,11 @@ pub(super) fn in_call() -> Option<TxContext> {
     IN_CALL.try_with(Clone::clone).ok()
 }
 
+/// The [`TxState`] of a transaction that writes are lent to: a batch runs several in one, and
+/// what the hooks of one saw and locked holds for those of the next.
+#[derive(Clone, Default)]
+pub(crate) struct LentState(Arc<std::sync::OnceLock<Arc<Mutex<TxState>>>>);
+
 /// Runs `work`, a write in `tx`, so that the database calls of the handlers it starts (its
 /// model hooks) run in that transaction. What those calls did is left in `writes`, for the
 /// write's owner to act on once the transaction has ended.
@@ -227,8 +232,8 @@ pub(crate) async fn lend<F: std::future::Future>(
     work: F,
 ) -> F::Output {
     let (handle, lent) = TxHandle::lent();
-    let ctx = TxContext {
-        kept: writes.clone(),
+    let mut ctx = TxContext {
+        kept: writes.ledger.clone(),
         // (what a call did is handed to `writes` as soon as it is done)
         nested: true,
         ..TxContext::new(
@@ -239,6 +244,7 @@ pub(crate) async fn lend<F: std::future::Future>(
             None,
         )
     };
+    ctx.state = writes.state.0.get_or_init(|| ctx.state.clone()).clone();
     lent.serve(tx, IN_CALL.scope(ctx, work)).await
 }
 

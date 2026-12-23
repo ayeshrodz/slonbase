@@ -44,6 +44,16 @@ onRecordUpdateExecute((e) => {
   const stored = e.app.findRecordById("posts", e.record.id);
   if (stored.get("title") === "read me") log(e.app, "read:" + stored.get("title"));
 }, "posts");
+
+// one record makes a collection, the next of the same batch finds it
+onRecordCreate((e) => {
+  if (e.record.get("message") === "make") {
+    e.app.save(new Collection({ type: "base", name: "made", fields: [{ name: "t", type: "text" }] }));
+  }
+  if (e.record.get("message") === "find") e.app.findCollectionByNameOrId("made");
+  if (e.record.get("message") === "backup") e.app.createBackup("never.zip");
+  e.next();
+}, "audit");
 "#;
 
 async fn setup() -> Option<(TestDb, Arc<App>, String, Vec<tempfile::TempDir>)> {
@@ -261,6 +271,53 @@ async fn a_write_and_its_hooks_succeed_or_fail_together() {
         started.elapsed()
     );
     assert_eq!(count(&app, &admin, "comments").await, 0);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// The writes of a batch share what their hooks see of the transaction: a collection one saved
+/// is there for the next, and what one locked stays locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_hooks_of_a_batch_share_its_transaction() {
+    let Some((tdb, app, admin, _dirs)) = setup().await else {
+        return;
+    };
+    let settings = json!({ "batch": { "enabled": true, "maxRequests": 10, "timeout": 10 } });
+    let (status, body) = send(&app, &admin, "PATCH", "/api/settings", Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let batch = |messages: [&str; 2]| {
+        let requests = messages.map(|message| {
+            json!({ "method": "POST", "url": "/api/collections/audit/records",
+                    "body": { "message": message } })
+        });
+        json!({ "requests": requests })
+    };
+
+    let (status, body) = send(
+        &app,
+        &admin,
+        "POST",
+        "/api/batch",
+        Some(batch(["make", "backup"])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string().contains("changed collections"),
+        "the backup is refused: {body}"
+    );
+
+    let (status, body) = send(
+        &app,
+        &admin,
+        "POST",
+        "/api/batch",
+        Some(batch(["make", "find"])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(count(&app, &admin, "made").await, 0);
+
     drop(app);
     tdb.drop_db().await;
 }
