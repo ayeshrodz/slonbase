@@ -25,6 +25,40 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
+  sort order or page size, or a record leaving the list, now unselects it, and emptying the last
+  page shows the one before.
+- **Dashboard: an emptied custom rule stays custom, and invalid JSON is an error (#510).**
+  Clearing a rule to type another switched it to "Everyone" and closed its editor. A record with
+  invalid text in a JSON field was saved with its last valid value: nothing is saved now.
+- **Dashboard: one record per save (#506).** A double click, a repeated Enter or a held
+  shortcut during a slow save created the record several times. Buttons that are loading are now
+  disabled everywhere.
+- **Dashboard: a slow save no longer closes another record or replaces what was typed (#507).**
+  The end of a save affects only the editor it was started from, and the form is locked while
+  it runs.
+- **Dashboard: unsaved edits are no longer lost without a question (#505).** Closing an editor,
+  leaving a page, signing out or closing the tab now asks. When the session ends the page says
+  so, and unsaved edits are kept until you sign in again. A removed field's warning and its
+  Restore button stay across a change of tab.
+- **Dashboard: signing out stays signed out (#517).** A session renewal still under way signed
+  the dashboard back in. Other tabs now follow a sign-out.
+- **Dashboard: saving settings no longer undoes changes made elsewhere (#509).** Whole sections
+  were sent, so a value another administrator had changed meanwhile (CORS origins, maintenance
+  mode) was put back. Only the changed keys are sent now, lists still whole. The form shows
+  imported settings at once, "Discard" clears typed list text, and a previewed accent goes when
+  you leave the page.
+- **Dashboard: the import plan shows changed rules and deleted data (#469).** It could say a
+  collection doesn't change while the import changed `authRule` or `manageRule`, or removed a
+  field. It now matches fields by id and then name, as the server does, compares every property,
+  shows each rule's old and new value, and asks to confirm when data would be deleted.
+- **Dashboard: late answers, expired file tokens, long lists and large numbers (#511).** A slow
+  earlier search no longer replaces the current one in the relation picker or the logs, and a
+  failed one shows its error. Thumbnails of protected files get a fresh token with each load of
+  the list. Collections past the first 500 are loaded too. Integers beyond JavaScript's exact
+  range are shown and saved as they are, so "Duplicate" copies them unrounded.
+- Dashboard: a password typed as the sign-in page appears no longer lands in the email field,
+  which took the focus back.
 - Relations stay whole when writes and deletes meet: a record can no longer be saved with a
   relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
   record that was moved to another parent meanwhile, and deleting several records that the same

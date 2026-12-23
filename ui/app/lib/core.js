@@ -73,13 +73,54 @@ function currentRoute() {
 }
 
 export const route = createStore(currentRoute());
-window.addEventListener("hashchange", () => route.set(currentRoute()));
+// the address of the page that is shown, and its place in the history (kept in the entry's
+// state, which tells going back or forward from going to a new address)
+let shown = location.hash;
+let position = history.state?.at ?? 0;
+history.replaceState({ at: position }, "");
+
+// `block(path)`: null to go there, or a promise of whether to (see guard.js)
+let block = () => null;
+export function setBlocker(fn) {
+  block = fn;
+}
+
+function show() {
+  shown = location.hash;
+  position = history.state.at;
+  route.set(currentRoute());
+}
+
+// Back or forward between entries of the shown address changes no hash: the page stays, at
+// another place
+window.addEventListener("popstate", () => {
+  if (location.hash === shown && history.state?.at !== undefined) position = history.state.at;
+});
+
+window.addEventListener("hashchange", () => {
+  // (an entry without a place is a new one: a link, or the hash was set)
+  if (history.state?.at === undefined) history.replaceState({ at: position + 1 }, "");
+  const at = history.state.at;
+  // back on what is shown, after asking: nothing changes
+  if (at === position && location.hash === shown) return;
+  const ask = block(currentRoute().path);
+  if (!ask) return show();
+  // Back to what is shown while it asks, by moving through the history, so that no entry is
+  // written over; then on to where it was going.
+  history.go(position - at);
+  ask.then((ok) => ok && history.go(at - position));
+});
 
 export function navigate(path, replace = false) {
-  const target = "#" + path;
-  if (replace) history.replaceState(null, "", target);
-  else history.pushState(null, "", target);
-  route.set(currentRoute());
+  const go = () => {
+    const target = "#" + path;
+    if (replace) history.replaceState({ at: position }, "", target);
+    else history.pushState({ at: position + 1 }, "", target);
+    show();
+  };
+  const ask = block(path.split("?")[0] || "/");
+  if (ask) ask.then((ok) => ok && go());
+  else go();
 }
 
 // matches "/collections/:name/:tab?" against a path

@@ -18,6 +18,7 @@ import { chromium } from "playwright";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { flows } from "./flows.mjs";
+import { edits } from "./edits.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const base = (process.argv[2] || "http://127.0.0.1:8090").replace(/\/$/, "");
@@ -214,6 +215,10 @@ for (const theme of ["light", "dark"]) {
   await page.getByRole("button", { name: "Run a hook function" }).click();
   await page.waitForTimeout(800);
   await check(page, "automation editor", { screenshot: false }, theme, failures);
+  // (closed: leaving with it filled in asks first)
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await page.locator(".sheet.drawer").waitFor({ state: "detached" });
   // a record open in the drawer
   await page.goto(`${base}/_/#/data/tasks/records`);
   await page.waitForSelector("tbody tr[data-row]");
@@ -566,6 +571,7 @@ for (const theme of ["light", "dark"]) {
   await context.close();
 }
 await flows({ browser, base, api, email, password, viewport: VIEWPORT, failures, errors });
+await edits({ browser, base, api, email, password, viewport: VIEWPORT, failures, errors });
 await browser.close();
 for (const e of errors) failures.push(`page error: ${e}`);
 if (failures.length) {

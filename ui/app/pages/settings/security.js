@@ -141,7 +141,7 @@ export function Security({ s }) {
         <div style="padding-top:8px"><${RuleTester} dirty=${s.dirty} /></div>
       </details>
       <${Field} label="Never limit these IPs" help="IPs or CIDR ranges, separated by commas">
-        <${ListInput} class="mono" value=${d.rateLimits.excludedIPs} onChange=${(v) => s.set("rateLimits.excludedIPs", v)} />
+        <${ListInput} key=${s.version} class="mono" value=${d.rateLimits.excludedIPs} onChange=${(v) => s.set("rateLimits.excludedIPs", v)} />
       </${Field}>
     </${Card}>
     <${Card} title="Browsers (CORS)" subtitle=${anyOrigin ? "Pages on any site may call the API" : sec.allowedOrigins.length ? `Pages on ${sec.allowedOrigins.length} site(s) may call the API` : "Only pages served from the API's own address"} icon="globe">
@@ -150,13 +150,13 @@ export function Security({ s }) {
       </div>
       ${!anyOrigin &&
       html`<${Field} label="Allowed origins" error=${Object.keys(s.errors).find((k) => k.startsWith("security.allowedOrigins")) && "Each must be an origin such as https://app.example.com (no path)."} help="One per line, e.g. https://app.example.com or http://localhost:5173">
-        <${ListInput} as=${TextArea} separator=${"\n"} code rows=${4} value=${sec.allowedOrigins} onChange=${(v) => s.set("security.allowedOrigins", v)} placeholder="https://app.example.com" />
+        <${ListInput} key=${s.version} as=${TextArea} separator=${"\n"} code rows=${4} value=${sec.allowedOrigins} onChange=${(v) => s.set("security.allowedOrigins", v)} placeholder="https://app.example.com" />
       </${Field}>`}
       <div class="small muted">Apps that aren't browsers (servers, mobile apps) aren't concerned: they can always call the API.</div>
     </${Card}>
     <${Card} title="Superuser access" subtitle="Restrict where superusers can work from" icon="shield">
       <${Field} label="Allowed IPs" error=${s.errors.superuserIPs} help="IPs or CIDR ranges, separated by commas; empty allows any. Don't lock yourself out.">
-        <${ListInput} class="mono" value=${d.superuserIPs} onChange=${(v) => s.set("superuserIPs", v)} placeholder="10.0.0.0/8, 203.0.113.7" />
+        <${ListInput} key=${s.version} class="mono" value=${d.superuserIPs} onChange=${(v) => s.set("superuserIPs", v)} placeholder="10.0.0.0/8, 203.0.113.7" />
       </${Field}>
       <${CurrentIp} />
     </${Card}>
@@ -181,10 +181,10 @@ export function Security({ s }) {
     </${Card}>
     <${Card} title="Trusted proxy" subtitle="Read the client IP from proxy headers" icon="server">
       <${Field} label="Headers" help="e.g. X-Forwarded-For, CF-Connecting-IP — only set these behind a proxy you control">
-        <${ListInput} class="mono" value=${d.trustedProxy.headers} onChange=${(v) => s.set("trustedProxy.headers", v)} />
+        <${ListInput} key=${s.version} class="mono" value=${d.trustedProxy.headers} onChange=${(v) => s.set("trustedProxy.headers", v)} />
       </${Field}>
       <${Field} label="Proxy addresses" help="IPs or ranges of your proxies, e.g. 10.0.0.0/8, 192.168.1.5. The headers are believed only from connections coming from these, so a client that reaches slonbase directly can't forge its address.">
-        <${ListInput} class="mono" value=${d.trustedProxy.peers} onChange=${(v) => s.set("trustedProxy.peers", v)} />
+        <${ListInput} key=${s.version} class="mono" value=${d.trustedProxy.peers} onChange=${(v) => s.set("trustedProxy.peers", v)} />
       </${Field}>
       ${(d.trustedProxy.headers || []).length > 0 && !(d.trustedProxy.peers || []).length && html`<${Callout} kind="warn">The headers are believed from any connection. List your proxies' addresses above unless nothing but the proxy can reach slonbase.</${Callout}>`}
       <${Switch} checked=${d.trustedProxy.useLeftmostIP} onChange=${(v) => s.set("trustedProxy.useLeftmostIP", v)} label="Use the leftmost IP (the original client) instead of the rightmost" />
@@ -221,7 +221,7 @@ export function LogsSettings({ s }) {
         </${Field}>
       </div>
       <${Field} label="Don't log these paths" error=${Object.keys(s.errors).find((k) => k.startsWith("logs.excludePaths")) && "Each must start with /."} help="Paths starting so, one per line (server errors are logged all the same), e.g. /api/realtime">
-        <${ListInput} as=${TextArea} separator=${"\n"} code rows=${3} value=${d.logs.excludePaths} onChange=${(v) => s.set("logs.excludePaths", v)} placeholder="/api/realtime" />
+        <${ListInput} key=${s.version} as=${TextArea} separator=${"\n"} code rows=${3} value=${d.logs.excludePaths} onChange=${(v) => s.set("logs.excludePaths", v)} placeholder="/api/realtime" />
       </${Field}>
       <div class="row wrap" style="gap:22px">
         <${Switch} checked=${d.logs.logIP} onChange=${(v) => s.set("logs.logIP", v)} label="Record IP addresses" />
