@@ -527,9 +527,9 @@ struct Compiler<'a, 'p> {
     dates_as_text: bool,
     /// Whether an empty date is below every date, as in PocketBase. Not for a job's filter.
     empty_dates_below: bool,
-    /// The items of lists of dates reached through a relation, which have a `there` column:
-    /// false for the placeholder of a list without related records.
-    set_items: Vec<(String, String)>,
+    /// The values whose SQL doesn't tell whether the record they are read from exists (items
+    /// of lists, lowercased values), each with the condition that does.
+    presence: Vec<(String, String)>,
     /// The date values that are compared without the case of an empty one: of fields filled
     /// for every record.
     filled_dates: Vec<String>,
@@ -552,7 +552,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             from_request: (false, false),
             dates_as_text: false,
             empty_dates_below: true,
-            set_items: Vec::new(),
+            presence: Vec::new(),
             filled_dates: Vec::new(),
             asked_dates: Vec::new(),
             ignoring_case: Vec::new(),
@@ -1225,7 +1225,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     self.filled_dates.push(sql.clone());
                 }
                 // (`there` tells the placeholder from a related record's empty value)
-                self.set_items.push((sql.clone(), format!("{alias}.there")));
+                self.presence.push((sql.clone(), format!("{alias}.there")));
                 let from = format!(
                     "(SELECT v, TRUE FROM ({rows}) AS __x UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS ({rows})) AS {alias}(v, there)"
                 );
@@ -1501,7 +1501,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if sql.starts_with("(SELECT ") {
             return Some(format!("EXISTS (SELECT 1 FROM {sql} AS __r)"));
         }
-        if let Some((_, there)) = self.set_items.iter().find(|(item, _)| item == sql) {
+        if let Some((_, there)) = self.presence.iter().find(|(item, _)| item == sql) {
             return Some(there.clone());
         }
         // a `@collection` lookup
@@ -2454,11 +2454,23 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ty: Ty::Text | Ty::Dyn,
                     nullable,
                 },
-            ) => Ok(Val::Scalar {
-                sql: format!("lower({sql})"),
-                ty: Ty::Text,
-                nullable,
-            }),
+            ) => {
+                let lowered = format!("lower({sql})");
+                // what may not be there may not be there lowercased either
+                let read = Val::Scalar {
+                    sql,
+                    ty: Ty::Text,
+                    nullable,
+                };
+                if let Some(there) = self.there(&read) {
+                    self.presence.push((lowered.clone(), there));
+                }
+                Ok(Val::Scalar {
+                    sql: lowered,
+                    ty: Ty::Text,
+                    nullable,
+                })
+            }
             (Some("lower"), Val::Lit(Lit::Text(s))) => Ok(Val::Lit(Lit::Text(s.to_lowercase()))),
             (
                 Some("length"),

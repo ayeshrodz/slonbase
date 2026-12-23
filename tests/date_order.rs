@@ -114,6 +114,11 @@ async fn an_empty_date_is_below_every_date_in_a_filter() {
         ("d > \"\"", "ab"),
         ("d < d", ""),
         ("d <= d", "abce"),
+        // a lookup without a row has no value, lowercased or not
+        (
+            "@collection.events.name ?= \"none\" && d <= @collection.events.name:lower",
+            "",
+        ),
     ] {
         let got = matched(&app, &token, "events", filter).await;
         assert_eq!(got, expected, "{filter}");
@@ -128,6 +133,7 @@ async fn an_empty_date_is_below_every_date_in_a_filter() {
         // nor has it any other value
         (format!("ev.name {BEFORE_2025}"), ""),
         ("evs.name ?< @now".to_string(), ""),
+        ("ev.name:lower < @now".to_string(), ""),
         (
             format!("@collection.events.id ?= ev && @collection.events.d ?{BEFORE_2025}"),
             "pq",
@@ -140,6 +146,19 @@ async fn an_empty_date_is_below_every_date_in_a_filter() {
         let got = matched(&app, &token, "notes", &filter).await;
         assert_eq!(got, expected, "{filter}");
     }
+
+    // a related record that is there with an empty value still matches
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("UPDATE slonbase.events SET name = '' WHERE name = 'c'")
+        .await
+        .unwrap();
+    let got = matched(&app, &token, "notes", "ev.name:lower < @now").await;
+    assert_eq!(got, "p");
+    client
+        .batch_execute("UPDATE slonbase.events SET name = 'c' WHERE name = ''")
+        .await
+        .unwrap();
 
     // an empty value of the request is no limit, and matches no empty date
     for (query, expected) in [("until=", ""), ("until=2024-06-01", "ace")] {
