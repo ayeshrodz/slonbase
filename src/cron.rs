@@ -1,7 +1,8 @@
 //! Cron expressions (`minute hour day-of-month month day-of-week`) for scheduled jobs such as
 //! automatic backups. Each field takes `*`, numbers, ranges (`1-5`), lists (`1,15`) and steps
 //! (`*/15`, `0-30/10`); `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly` are
-//! shortcuts. Day of week 0 or 7 is Sunday.
+//! shortcuts. Day of week 0 or 7 is Sunday. With both day fields set, a day has to match both, as
+//! in PocketBase (`0 0 13 * 5` is Friday the 13th).
 //!
 //! A schedule is read as the wall-clock time of a time zone (the `schedule.timezone` setting,
 //! UTC by default), so `0 3 * * *` in `Pacific/Auckland` fires at 03:00 there all year, whatever
@@ -24,8 +25,6 @@ pub struct Schedule {
     days: u64,
     months: u64,
     weekdays: u64,
-    /// Both day fields restricted: a day matches either (standard cron behavior).
-    day_or: bool,
     /// The hour field isn't `*`: the job is "at" certain hours, which matters when the clocks
     /// change (see the module's notes).
     hours_restricted: bool,
@@ -89,9 +88,9 @@ impl Schedule {
         };
         let (minutes, _) = parse_field(minute, 0, 59)?;
         let (hours, hours_restricted) = parse_field(hour, 0, 23)?;
-        let (days, days_restricted) = parse_field(day, 1, 31)?;
+        let (days, _) = parse_field(day, 1, 31)?;
         let (months, _) = parse_field(month, 1, 12)?;
-        let (mut weekdays, weekdays_restricted) = parse_field(weekday, 0, 7)?;
+        let (mut weekdays, _) = parse_field(weekday, 0, 7)?;
         if weekdays & (1 << 7) != 0 {
             weekdays |= 1; // 7 is Sunday too
         }
@@ -101,7 +100,6 @@ impl Schedule {
             days,
             months,
             weekdays,
-            day_or: days_restricted && weekdays_restricted,
             hours_restricted,
         })
     }
@@ -110,12 +108,7 @@ impl Schedule {
         let bit = |set: u64, v: u32| set & (1 << v) != 0;
         let day = bit(self.days, date.day());
         let weekday = bit(self.weekdays, date.weekday().num_days_from_sunday());
-        bit(self.months, date.month())
-            && if self.day_or {
-                day || weekday
-            } else {
-                day && weekday
-            }
+        bit(self.months, date.month()) && day && weekday
     }
 
     /// Whether the fields match this wall-clock minute.
@@ -232,13 +225,13 @@ impl Schedule {
         ];
         match (*mi, *h, *d, *mo, *wd) {
             ("*", "*", "*", "*", "*") => Some("every minute".into()),
-            (m, "*", "*", "*", "*") if step(m).is_some() => {
+            (m, "*", "*", "*", "*") if step(m).is_some_and(|n| 60 % n == 0) => {
                 Some(format!("every {} minutes", step(m)?))
             }
             (m, "*", "*", "*", "*") if num(m).is_some() => {
                 Some(format!("every hour at minute {}", num(m)?))
             }
-            (m, hh, "*", "*", "*") if num(m).is_some() && step(hh).is_some() => {
+            (m, hh, "*", "*", "*") if num(m).is_some() && step(hh).is_some_and(|n| 24 % n == 0) => {
                 Some(format!("every {} hours at minute {}", step(hh)?, num(m)?))
             }
             (m, hh, "*", "*", "*") if num(m).is_some() && num(hh).is_some() => {
@@ -364,22 +357,22 @@ mod tests {
             Schedule::parse("0 0 * * *")
         );
         assert_eq!(Schedule::parse("0 */1 * * *"), Schedule::parse("0 * * * *"));
-        // both day fields restricted: either matches, as in standard cron
+        // both day fields set: a day has to match both
         assert_eq!(
             runs("0 0 1 * 1"),
             vec![
-                at(2026, 11, 23, 0, 0),
-                at(2026, 11, 30, 0, 0),
-                at(2026, 12, 1, 0, 0)
+                at(2027, 2, 1, 0, 0),
+                at(2027, 3, 1, 0, 0),
+                at(2027, 11, 1, 0, 0)
             ]
         );
-        // a larger step still restricts its field
+        // and so with a step: the Mondays that fall on day 1, 11, 21 or 31
         assert_eq!(
             runs("0 0 */10 * 1"),
             vec![
-                at(2026, 11, 21, 0, 0),
-                at(2026, 11, 23, 0, 0),
-                at(2026, 11, 30, 0, 0)
+                at(2026, 12, 21, 0, 0),
+                at(2027, 1, 11, 0, 0),
+                at(2027, 2, 1, 0, 0)
             ]
         );
     }
@@ -396,6 +389,10 @@ mod tests {
             ("0 4 1 * *", Some("on day 1 of every month at 04:00")),
             ("@hourly", Some("every hour")),
             ("0 3 * 1-6 *", None),
+            // (not even steps: 0 and 45 past, then 15 minutes later again)
+            ("*/45 * * * *", None),
+            ("*/90 * * * *", None),
+            ("0 */7 * * *", None),
         ] {
             assert_eq!(Schedule::describe(expr).as_deref(), words, "{expr}");
         }
@@ -422,11 +419,11 @@ mod tests {
                 .matches(&at(2026, 10, 18, 0, 0), Tz::UTC)
         );
 
-        // both day fields: either matches
-        let either = Schedule::parse("0 0 1 * 0").unwrap();
-        assert!(either.matches(&at(2026, 10, 1, 0, 0), Tz::UTC));
-        assert!(either.matches(&at(2026, 10, 18, 0, 0), Tz::UTC));
-        assert!(!either.matches(&at(2026, 10, 13, 0, 0), Tz::UTC));
+        // both day fields: both must match (2026-11-01 is a Sunday)
+        let both = Schedule::parse("0 0 1 * 0").unwrap();
+        assert!(both.matches(&at(2026, 11, 1, 0, 0), Tz::UTC));
+        assert!(!both.matches(&at(2026, 10, 1, 0, 0), Tz::UTC));
+        assert!(!both.matches(&at(2026, 10, 18, 0, 0), Tz::UTC));
 
         let list = Schedule::parse("0,30 2-4/2 * 1,6 *").unwrap();
         assert!(list.matches(&at(2026, 6, 3, 4, 30), Tz::UTC));

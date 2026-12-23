@@ -72,7 +72,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `onBootstrap`, `onServe` | Once the app is ready (`onServe` is the same hook) |
 | `routerAdd(method, path, handler, ...middlewares)` | A custom route. Middlewares: `$apis.requireAuth(...collections)`, `requireSuperuserAuth()`, `requireSuperuserOrOwnerAuth(param)`, `requireGuestOnly()`. A route added twice, or one that clashes with another (`/a/{id}` and `/a/{name}`) or with a built-in one, is an error that stops the files from loading. |
 | `routerUse(handler)` | Middleware around every request; `e.next()` continues |
-| `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). They run on one instance per minute and show in the dashboard. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
+| `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). With both the day of the month and the day of the week set, a day has to match both, as in PocketBase. They run on one instance per minute and show in the dashboard. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
 
 Record and file hooks take collection names (or ids) after the handler to limit them to
 those collections.
