@@ -328,6 +328,28 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await page.locator(".savebar", { hasText: "Unsaved settings" }).getByRole("button", { name: "Discard" }).click();
     expect((await page.getByLabel("Subject").inputValue({ timeout: 1000 }).catch(() => "")) === "Still being written", "leaving: discarding the settings drops the email template's edits");
   });
+  await open("leaving: the back button keeps the history", async (page) => {
+    await visit(page, "/");
+    await visit(page, "/data/kept/records");
+    await rows(page).first().click();
+    await input(page, "title").fill("edited");
+    for (const [how, leave] of [
+      ["back", () => page.goBack()],
+      ["back again", () => page.goBack()],
+      ["a link", () => page.evaluate(() => (location.hash = "#/logs"))],
+    ]) {
+      await leave();
+      await keep(page, how);
+      await page.waitForTimeout(200);
+    }
+    await page.goBack();
+    await button(page, "Discard changes").click();
+    await page.waitForFunction(() => location.hash === "#/data/kept/records").catch(() => failures.push("history: discarding doesn't go back to the list"));
+    await page.goBack();
+    await page.waitForTimeout(500);
+    const hash = await page.evaluate(() => location.hash);
+    expect(hash === "#/", `history: the entry before the list is ${hash}`);
+  });
   // a session revoked while a record is being edited
   const other = "leaver@example.com";
   const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });
