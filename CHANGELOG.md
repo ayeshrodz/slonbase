@@ -180,6 +180,17 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   to match at the first start, which takes a while on a large table; those of a materialized
   view follow when the view is next made again. Text still sorts by the database's collation,
   which [filters don't use](docs/api.md) (#479).
+- **During a database outage requests answer 503, and signed-in callers aren't treated as
+  guests (#498).** A connection that couldn't be made or was lost is answered `503`
+  ("The database is unavailable; try again.") instead of `500`. When a token or API key can't
+  be checked for that reason, the answer is that `503` too: before, the caller counted as a
+  guest, so a valid session got a `401`, and a collection open to guests answered with a
+  guest's view. `/api/health` takes its connection as requests do, the jobs' reserve included.
+- **Realtime requests forwarded between instances keep their credentials (#488).** A subscribe
+  request made with an API key was treated as a guest's when another instance held the stream,
+  and with three or more instances one that took over two seconds answered `404` although it was
+  applied. A subscription with a line break is now refused with `400`: the first event sent for
+  it ended the stream.
 
 ## [2.8.1] - 2026-12-21
 

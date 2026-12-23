@@ -63,11 +63,11 @@ pub(crate) async fn resolve_credentials(
     core: &Core,
     token: &str,
     ip: Option<IpAddr>,
-) -> RequestAuth {
+) -> Result<RequestAuth, ApiError> {
     if !crate::roles::is_api_key(token) {
         return authenticate(core, token).await;
     }
-    match crate::roles::authenticate_key(core, token, ip).await {
+    Ok(match crate::roles::authenticate_key(core, token, ip).await? {
         Some((record, role, key)) => RequestAuth {
             superuser: Some(record),
             record: None,
@@ -78,7 +78,7 @@ pub(crate) async fn resolve_credentials(
             },
         },
         None => RequestAuth::default(),
-    }
+    })
 }
 
 /// Whether a superuser may act from `ip` (always, when the allowlist is empty).
@@ -880,7 +880,10 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     let early = request.extensions_mut().remove::<EarlyAuth>();
     let mut auth = match (early, token) {
         (Some(EarlyAuth(auth)), _) => auth,
-        (None, Some(token)) => resolve_credentials(&core, &token, ip).await,
+        (None, Some(token)) => match resolve_credentials(&core, &token, ip).await {
+            Ok(auth) => auth,
+            Err(err) => return err.into_response(),
+        },
         (None, None) => RequestAuth::default(),
     };
     // held until the response is ready when a superuser is deleted (see below)

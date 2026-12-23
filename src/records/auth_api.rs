@@ -958,7 +958,7 @@ pub async fn confirm_verification(
 
     let (record, claims) =
         verify_record_token(&core, body_str(&body, "token"), TokenType::Verification)
-            .await
+            .await?
             .filter(|(r, _)| r.collection.id == c.id)
             .ok_or_else(invalid)?;
     let claimed = claims
@@ -1077,7 +1077,7 @@ pub async fn confirm_password_reset(
     }
     let token_result =
         verify_record_token(&core, body_str(&body, "token"), TokenType::PasswordReset)
-            .await
+            .await?
             .filter(|(r, _)| r.collection.id == c.id)
             .filter(|(r, claims)| {
                 claims
@@ -1266,7 +1266,7 @@ pub async fn confirm_email_change(
     let mut errors = Errors::new();
 
     let token_result = verify_record_token(&core, body_str(&body, "token"), TokenType::EmailChange)
-        .await
+        .await?
         .filter(|(r, _)| r.collection.id == c.id)
         .filter(|(r, claims)| {
             claims

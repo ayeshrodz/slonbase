@@ -139,9 +139,10 @@ fn a_pool_timeout_kept_in_an_error_chain_is_unavailable_and_retryable() {
     let err = ApiError::internal(chain);
     assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(err.retryable);
+    // a connection that couldn't be made: the database is unavailable, not busy
     let create = anyhow::Error::new(PoolError::Timeout(deadpool_postgres::TimeoutType::Create));
-    assert_eq!(
-        ApiError::internal(create).status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
+    let err = ApiError::internal(create);
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(err.message, "The database is unavailable; try again.");
+    assert!(err.retryable);
 }

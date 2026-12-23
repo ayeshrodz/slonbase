@@ -292,7 +292,7 @@ pub struct Hub {
     instance: String,
     /// Subscribe requests forwarded to the other instances, waiting for their answers: `true`
     /// from the one holding the client, `false` from each one that doesn't.
-    forwards: Mutex<HashMap<i64, mpsc::UnboundedSender<bool>>>,
+    forwards: Mutex<HashMap<i64, mpsc::UnboundedSender<Answer>>>,
     /// The other live instances, as of the last heartbeat.
     others: std::sync::atomic::AtomicUsize,
     /// Whether this instance told the others it started (so they count it right away).
@@ -889,6 +889,7 @@ fn same_auth(a: &RequestAuth, b: &RequestAuth) -> bool {
 pub async fn subscribe(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
+    client_ip: Option<axum::Extension<crate::guard::ClientIp>>,
     headers: HeaderMap,
     JsonObject(body): JsonObject,
 ) -> Result<Response, ApiError> {
@@ -905,7 +906,8 @@ pub async fn subscribe(
             .iter()
             .filter_map(|k| Some((k.to_string(), body.get(*k)?.clone())))
             .collect();
-        if let Some(response) = forward(&core, client_id, &headers, &sent).await? {
+        let ip = client_ip.and_then(|e| e.0.0);
+        if let Some(response) = forward(&core, client_id, &headers, ip, &sent).await? {
             return Ok(response);
         }
     }
@@ -926,14 +928,24 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the other instances are waited for after one has answered "not mine".
 const FORWARD_OVERDUE: Duration = Duration::from_secs(2);
 
+/// What an instance says about a forwarded request.
+enum Answer {
+    /// It holds the client, and is running the request.
+    Holding,
+    /// Whether it held the client (and has run the request).
+    Done(bool),
+}
+
 /// Forwards a subscribe request for a client this instance doesn't hold to the other live
 /// instances, through the database: the request goes to `_slonbase.realtime_forwards` and is
-/// announced; the instance holding the client runs it (authenticating its `Authorization`
-/// itself) and writes the response back. `None` when no instance holds the client.
+/// announced; the instance holding the client says so, runs it (authenticating its
+/// `Authorization` itself, for the caller's address `ip`) and writes the response back. `None`
+/// when no instance holds the client.
 async fn forward(
     core: &Arc<Core>,
     client_id: &str,
     headers: &HeaderMap,
+    ip: Option<std::net::IpAddr>,
     body: &serde_json::Map<String, Value>,
 ) -> Result<Option<Response>, ApiError> {
     if client_id.is_empty() {
@@ -953,7 +965,7 @@ async fn forward(
             ))
         })
         .collect();
-    let request = json!({ "headers": headers, "body": body });
+    let request = json!({ "headers": headers, "body": body, "ip": ip });
     let (id, others) = {
         let client = core.db().get().await?;
         let others: i64 = client
@@ -995,19 +1007,23 @@ async fn forward(
         },
     )
     .await;
+    // set once the instance that holds the client has said so
+    let mut holder = false;
     let held = match announced {
         Ok(()) => tokio::time::timeout(FORWARD_TIMEOUT, async {
             let mut missing = 0;
             // once some instance has said the client isn't its own, the others are given
             // only a little longer: an instance that died still counts as live for a minute,
-            // and must not make every request wait the full time
+            // and must not make every request wait the full time. (The one that holds the
+            // client has said so by then, and is waited for.)
             let overdue = tokio::time::sleep(FORWARD_OVERDUE);
             tokio::pin!(overdue);
             loop {
                 tokio::select! {
-                    held = answers.recv() => match held {
-                        Some(true) => return true,
-                        Some(false) => {
+                    answer = answers.recv() => match answer {
+                        Some(Answer::Holding) => holder = true,
+                        Some(Answer::Done(true)) => return true,
+                        Some(Answer::Done(false)) => {
                             missing += 1;
                             if missing >= others {
                                 return false;
@@ -1015,7 +1031,7 @@ async fn forward(
                         }
                         None => return false,
                     },
-                    _ = &mut overdue, if missing > 0 => return false,
+                    _ = &mut overdue, if missing > 0 && !holder => return false,
                 }
             }
         })
@@ -1023,6 +1039,7 @@ async fn forward(
         .unwrap_or(false),
         Err(_) => false,
     };
+    let held = held || holder;
     let client = core.db().get().await?;
     let response: Option<Value> = client
         .query_opt(
@@ -1091,6 +1108,9 @@ fn handle_forward(core: &Arc<Core>, id: i64, instance: &str, client_id: String) 
     tokio::spawn(async move {
         let held = core.realtime.get(&client_id).is_some();
         if held {
+            if let Err(err) = send_from_pool(&core, &ClusterMessage::Holding { id }).await {
+                tracing::error!(error = %format!("{err:#}"), "failed to answer a forwarded realtime request");
+            }
             if let Err(err) = run_forwarded(&core, id).await {
                 tracing::error!(error = %format!("{err:#}"), "failed to run a forwarded realtime request");
             }
@@ -1123,17 +1143,32 @@ async fn run_forwarded(core: &Arc<Core>, id: i64) -> anyhow::Result<()> {
             headers.insert(name, value);
         }
     }
-    // the original request's auth, checked here
+    // the original request's auth, checked here as the request handlers check it
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(crate::auth::token_from_header);
+    let ip = request["ip"].as_str().and_then(|ip| ip.parse().ok());
     let auth = match token {
-        Some(token) => crate::auth::authenticate(core, token).await,
-        None => RequestAuth::default(),
-    };
+        Some(token) => crate::guard::resolve_credentials(core, token, ip).await,
+        None => Ok(RequestAuth::default()),
+    }
+    .map(|mut auth| {
+        if let Some(superuser) = &auth.superuser {
+            let role = auth
+                .role
+                .unwrap_or_else(|| crate::roles::role_of(core, superuser.id()));
+            if role != crate::roles::Role::Owner {
+                auth.role = Some(role);
+            }
+        }
+        auth
+    });
     let body = request["body"].as_object().cloned().unwrap_or_default();
-    let response = match subscribe_here(core, auth, &headers, body).await {
+    let response = match match auth {
+        Ok(auth) => subscribe_here(core, auth, &headers, body).await,
+        Err(err) => Err(err),
+    } {
         Ok(response) => response,
         Err(err) => err.into_response(),
     };
@@ -1313,6 +1348,12 @@ fn parse_topics(value: &Value) -> Result<Vec<Topic>, ApiError> {
     if raw.len() > MAX_SUBSCRIPTIONS || raw.iter().any(|t| t.len() > MAX_TOPIC_LENGTH) {
         return Err(ApiError::bad_request("Too many or too long subscriptions."));
     }
+    // a topic names the events sent for it, and a line break would end the client's stream
+    if raw.iter().any(|t| t.contains(['\r', '\n'])) {
+        return Err(ApiError::bad_request(
+            "Subscriptions can't contain line breaks.",
+        ));
+    }
     // a topic sent again is the same subscription (one event for it, not one per copy: a client
     // sending one a thousand times would cost a thousand checks of every write)
     let mut seen = std::collections::HashSet::new();
@@ -1361,24 +1402,12 @@ struct Target {
     account_read: bool,
 }
 
-/// No connection could be had from the pool.
-#[derive(Debug)]
-struct NoConnection(anyhow::Error);
-
-impl std::fmt::Display for NoConnection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:#}", self.0)
-    }
-}
-
-impl std::error::Error for NoConnection {}
-
 /// A connection for a step of the delivery.
 async fn delivery_connection(core: &Core) -> anyhow::Result<deadpool_postgres::Object> {
     core.db()
         .get()
         .await
-        .map_err(|e| anyhow::Error::new(NoConnection(db::describe_pool_error(e))))
+        .map_err(db::describe_pool_error)
 }
 
 /// Whether a step failed for want of the database or its resources (so that it may work later),
@@ -1401,23 +1430,10 @@ fn unavailable(err: &anyhow::Error) -> bool {
 /// out, waited for a lock or was refused for its values says nothing of that: it may be one
 /// subscriber's own doing.
 fn unreachable_database(err: &anyhow::Error) -> bool {
-    if err.is::<NoConnection>() {
-        return true;
-    }
-    let Some(err) = err.downcast_ref::<tokio_postgres::Error>() else {
-        return false;
-    };
-    match err.code() {
-        // connection lost, too many connections, the server stopping or starting
-        Some(code) => {
-            let code = code.code();
-            code.starts_with("08") || code.starts_with("57P") || code == "53300"
-        }
-        None => {
-            err.is_closed()
-                || std::error::Error::source(err).is_some_and(|s| s.is::<std::io::Error>())
-        }
-    }
+    err.is::<db::NoConnection>()
+        || err
+            .downcast_ref::<tokio_postgres::Error>()
+            .is_some_and(db::connection_failed)
 }
 
 /// Runs a step of the delivery, again while `again` says its failure may pass, for up to
@@ -2883,6 +2899,11 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
             instance,
             client,
         } => handle_forward(core, id, &instance, client),
+        ClusterMessage::Holding { id } => {
+            if let Some(waiting) = core.realtime.forwards.lock().expect("forwards lock").get(&id) {
+                let _ = waiting.send(Answer::Holding);
+            }
+        }
         ClusterMessage::Forwarded { id, held } => {
             let waiting = core
                 .realtime
@@ -2892,7 +2913,7 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
                 .get(&id)
                 .cloned();
             if let Some(waiting) = waiting {
-                let _ = waiting.send(held);
+                let _ = waiting.send(Answer::Done(held));
             }
         }
     }
@@ -2995,9 +3016,11 @@ mod tests {
     /// leaves the next all of its own.
     #[tokio::test]
     async fn a_later_failure_is_retried_after_an_earlier_one_gave_up() {
-        use super::{NoConnection, retried, unreachable_database};
+        use super::{retried, unreachable_database};
         let retry_for = std::time::Duration::from_millis(300);
-        let refused = || anyhow::Error::new(NoConnection(anyhow::anyhow!("none")));
+        let refused = || {
+            crate::db::describe_pool_error(deadpool_postgres::PoolError::Closed)
+        };
         retried(retry_for, "a step", unreachable_database, || async {
             Err::<(), _>(refused())
         })

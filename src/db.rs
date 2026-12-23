@@ -597,13 +597,46 @@ pub async fn check_server(pool: &Pool) -> Result<ServerInfo> {
     })
 }
 
+/// No connection could be had from the pool: it couldn't be made or checked, or (`busy`) none
+/// came free in time.
+#[derive(Debug)]
+pub struct NoConnection {
+    pub busy: bool,
+    message: String,
+}
+
+impl std::fmt::Display for NoConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NoConnection {}
+
 /// Turns pool errors into messages a person can act on.
 pub fn describe_pool_error(err: deadpool_postgres::PoolError) -> anyhow::Error {
-    use deadpool_postgres::PoolError;
-    match err {
-        PoolError::Backend(e) => anyhow::anyhow!(describe_pg_error(&e)),
-        PoolError::Timeout(_) => anyhow::anyhow!("timed out connecting to the database"),
-        other => anyhow::anyhow!("database connection failed: {other}"),
+    use deadpool_postgres::{PoolError, TimeoutType};
+    let busy = matches!(err, PoolError::Timeout(TimeoutType::Wait));
+    let message = match err {
+        PoolError::Backend(e) => describe_pg_error(&e),
+        PoolError::Timeout(_) => "timed out connecting to the database".to_string(),
+        other => format!("database connection failed: {other}"),
+    };
+    anyhow::Error::new(NoConnection { busy, message })
+}
+
+/// Whether a statement failed because its connection did: it was lost, the server is stopping,
+/// starting or has no connection to spare.
+pub fn connection_failed(err: &tokio_postgres::Error) -> bool {
+    match err.code() {
+        Some(code) => {
+            let code = code.code();
+            code.starts_with("08") || code.starts_with("57P") || code == "53300"
+        }
+        None => {
+            err.is_closed()
+                || std::error::Error::source(err).is_some_and(|s| s.is::<std::io::Error>())
+        }
     }
 }
 
