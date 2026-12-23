@@ -871,8 +871,23 @@ fn resolve_module(shared: &Shared, path: &str) -> Result<Value, ApiError> {
     if !inside(&shared.dir, &resolved) {
         return Err(bad("Modules must be inside the hooks directory."));
     }
-    let source = std::fs::read_to_string(&resolved)
-        .map_err(|_| bad(format!("Cannot read module {path:?}.")))?;
+    let read = || {
+        std::fs::read_to_string(&resolved).map_err(|_| bad(format!("Cannot read module {path:?}.")))
+    };
+    let source = match &shared.modules {
+        Some(modules) => {
+            let mut modules = modules.lock().unwrap_or_else(|e| e.into_inner());
+            match modules.get(&resolved) {
+                Some(source) => source.clone(),
+                None => {
+                    let source = read()?;
+                    modules.insert(resolved.clone(), source.clone());
+                    source
+                }
+            }
+        }
+        None => read()?,
+    };
     Ok(json!({ "path": resolved.to_string_lossy(), "source": source }))
 }
 
