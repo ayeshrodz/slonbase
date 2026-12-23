@@ -88,7 +88,7 @@ function CreateProject({ onClose, onCreated }) {
                 label="Name"
                 error=${errors.name}
                 help=${name && !nameOk
-                  ? "Lowercase letters, digits and dashes, starting with a letter (2–32 characters)."
+                  ? "Lowercase letters, digits and dashes, starting with a letter and not ending with a dash (2–32 characters)."
                   : html`Served at <code>/p/${name || "name"}/</code>`}
               >
                 <${Input} value=${name} onInput=${(v) => setName(v.toLowerCase())} autofocus placeholder="blog" class="mono" invalid=${!!name && !nameOk} required />

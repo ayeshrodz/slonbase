@@ -841,3 +841,43 @@ async fn clearing_a_relation_sets_the_update_date() {
     }
     tdb.drop_db().await;
 }
+
+/// A back-relation expand goes by the list rule of the records it lists, a relation field's
+/// by their view rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn back_relations_are_listed_by_the_list_rule() {
+    let Some(mut env) = setup().await else {
+        return;
+    };
+    let topics = env
+        .collection(json!({ "name": "topics", "listRule": "", "viewRule": "", "fields": [{ "name": "title", "type": "text" }] }))
+        .await;
+    for (name, list, view) in [
+        ("listed", json!(""), json!(null)),
+        ("viewed", json!(null), json!("")),
+    ] {
+        env.collection(json!({
+            "name": name, "listRule": list, "viewRule": view,
+            "fields": [{ "name": "topic", "type": "relation", "collectionId": topics, "maxSelect": 1 }],
+        }))
+        .await;
+    }
+    let topic = env.record("topics", "topic", json!({ "title": "t" })).await;
+    env.record("listed", "listed", json!({ "topic": topic }))
+        .await;
+    env.record("viewed", "viewed", json!({ "topic": topic }))
+        .await;
+
+    let res = env
+        .ok(
+            false,
+            "GET",
+            &format!(
+                "/api/collections/topics/records/{topic}?expand=listed_via_topic,viewed_via_topic"
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(res["expand"]["listed_via_topic"][0]["id"], env.id("listed"));
+    assert!(res["expand"]["viewed_via_topic"].is_null(), "{res}");
+}

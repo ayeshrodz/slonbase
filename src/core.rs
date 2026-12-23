@@ -481,8 +481,9 @@ impl Core {
         self.auth_secret.read().expect("secret lock").clone()
     }
 
-    /// Reloads everything a restored backup replaced: the auth secret (so tokens issued
-    /// before the restore stop working), collections and settings. Realtime clients are
+    /// Reloads everything a restored backup replaced: the auth secret, collections and
+    /// settings. (A token issued before the restore stops working only if the backup has
+    /// another secret or token key: a restore is no way to revoke tokens.) Realtime clients are
     /// disconnected, since their auth may no longer exist. (This does not run `onSettingsReload`,
     /// which needs the `Arc` of the core: the restore itself does.)
     pub async fn reload_after_restore(&self) -> Result<()> {

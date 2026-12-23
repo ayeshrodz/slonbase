@@ -273,7 +273,8 @@ curl -X POST localhost:8090/api/projects -H "Authorization: $TOKEN" -H 'content-
   -d '{"name": "blog", "superuserEmail": "owner@example.com", "superuserPassword": "a-long-password"}'
 ```
 
-Names are 2 to 32 lowercase letters, digits and dashes, starting with a letter.
+Names are 2 to 32 lowercase letters, digits and dashes, starting with a letter and not ending
+with a dash.
 
 Creating a project:
 1. creates its database and slonbase's system tables in it;

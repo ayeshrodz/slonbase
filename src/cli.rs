@@ -229,8 +229,8 @@ struct Cli {
     #[arg(long, global = true, env = "SLONBASE_PROJECTS_PATH")]
     projects_path: Option<PathBuf>,
 
-    /// Run `superuser`, `import-pocketbase`, `migrate` or `types` on this project instead of the main
-    /// installation.
+    /// Run `superuser`, `import-pocketbase`, `import-records`, `migrate` or `types` on this project
+    /// instead of the main installation.
     #[arg(long, global = true, env = "SLONBASE_PROJECT")]
     project: Option<String>,
 
@@ -280,7 +280,8 @@ enum ProjectAction {
     List,
     /// Create a project: a new database on the same server, with its first superuser.
     Create {
-        /// The project's name (2 to 32 lowercase letters, digits and dashes, starting with a letter);
+        /// The project's name (2 to 32 lowercase letters, digits and dashes, starting with a letter and
+        /// not ending with a dash);
         /// it's served at /p/{name}/.
         name: String,
         /// Email of the project's first superuser.

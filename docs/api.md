@@ -37,7 +37,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `POST /api/collections/{collection}/request-password-reset`, `confirm-password-reset` | Password reset by email |
 | PB | `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
 | PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
-| SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser (a superuser's own, or by another superuser) |
+| SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser. A superuser's tokens are revoked by that superuser or an owner |
 | PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
 | SB | `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
 | PB | `POST /api/settings/test/email` | Send a test email of a template |
@@ -114,8 +114,9 @@ the role doesn't allow gets `403`. There's always at least one owner.
 The role applies however a request is made: a collection's id means the same as its name, and
 each request inside a batch or an import is held to the role too (a batch that contains one the
 role forbids fails, and nothing in it is committed). **API keys** act for their superuser with at
-most their own role, and never change the credentials of that account or end its sessions: a
-read-only key can't take over the account it belongs to. A key, an owner's too, may expire and be
+most their own role. They never change the credentials of that account, and only a key with the
+owner role may end its sessions (`revoke-tokens`): a read-only key can't take over the account it
+belongs to. A key, an owner's too, may expire and be
 limited to some addresses, so it can't do what would open a way in without those limits: write
 the superusers or their OAuth2 links, impersonate a user, restore a backup or add one to restore,
 change a member's role, run SQL by any route (the **SQL console**, a view's query, an SQL job or an
@@ -868,7 +869,8 @@ a filter). Records with nothing at the path come first ascending.
 
 **Expand** loads related records into each record's `expand` key. It follows relation fields
 (`expand=author.org,editors`) and back-relations (`expand=comments_via_post`), up to 6 levels,
-and checks each record against its collection's view rule. A request names at most 24
+and checks each record against its collection's rules: the view rule for records a relation field
+names, the list rule for those of a back-relation. A request names at most 24
 relations (the rest are left out) and loads at most 5000 records per path, and is refused when
 the answer would hold more than 50,000 records, counting each copy of a record that many others refer to.
 

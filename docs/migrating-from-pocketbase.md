@@ -147,7 +147,7 @@ A few answers differ on purpose:
 - **Emails are unique without regard to case** in auth collections (`Ann@example.com` and
   `ann@example.com` are the same address); PocketBase compares them as written.
 - **Settings have more sections.** `GET /api/settings` also returns `login`, `security`,
-  `mailLayout`, `files` and `schedule`, which PocketBase doesn't have.
+  `mailLayout`, `files`, `schedule` and `realtime`, which PocketBase doesn't have.
 - **OAuth2 sign-in verifies a record only when its email is the provider's** (compared without
   regard to case). An unverified record that matches is marked verified and, unless you are
   signed in as that record, its password is replaced with a random one and its sessions end. A
@@ -158,6 +158,9 @@ A few answers differ on purpose:
   compares the field's whole JSON text, so there these match nothing (or everything, for `!=`).
   For the same reason a guest's `rooms = @request.auth.rooms` matches records with no rooms
   here, and none in PocketBase.
+- **Expanded back-relations** (`expand=comments_via_post`) are checked against the list rule of
+  their collection, where PocketBase uses the view rule. Records a relation field names are checked
+  against the view rule on both.
 - **A bool field compared with `""`** reads it as false (`active = ""` matches the false
   ones); PocketBase matches none.
 - **Sorting text** uses the database's collation, while `<` and `>` in filters compare byte by

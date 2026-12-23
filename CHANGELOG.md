@@ -299,6 +299,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   on the side before they replace the running hooks. When they don't load, the error is logged,
   the hooks loaded before keep running and the files are watched further; a start with a broken
   file still fails.
+- **Documentation and help corrected (#504, #518).** Among other things: expanded back-relations
+  go by the list rule, only an owner revokes another superuser's tokens, a restore doesn't sign
+  everyone out, and `security.hsts` is off by default.
 
 ## [2.8.1] - 2026-12-21
 
