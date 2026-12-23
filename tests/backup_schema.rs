@@ -284,9 +284,13 @@ routerAdd("POST", "/refused-then-back-up", (e) => {
         } catch (err) {
             refused = String(err);
         }
-        $app.createBackup("inside.zip");
+        try {
+            $app.createBackup("inside.zip");
+        } catch (err) {
+            refused += "\n" + String(err);
+        }
     });
-    return e.string(200, refused);
+    return e.json(200, { said: refused });
 });
 "#,
     )
@@ -306,8 +310,25 @@ routerAdd("POST", "/refused-then-back-up", (e) => {
     let (app, token, _dir) = ready_app_with(&tdb, ext).await;
     collections(&app, &token).await;
     let route = spawn_admin(&app, &token, "POST", "/refused-then-back-up", None);
-    // (the transaction has to have read the collections first)
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // until the hook's transaction has read the collections and is waiting
+    let client = tdb.pool().get().await.unwrap();
+    let waiting = "SELECT count(*) FROM pg_stat_activity
+                   WHERE datname = current_database() AND pid <> pg_backend_pid()
+                     AND xact_start IS NOT NULL AND query LIKE '%\"first\"%'";
+    let started = std::time::Instant::now();
+    while client
+        .query_one(waiting, &[])
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+        == 0
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the hook didn't start"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     for (uri, body) in [
         ("/api/collections", json!({ "name": "another" })),
         ("/api/collections/first/records", json!({})),
@@ -316,7 +337,8 @@ routerAdd("POST", "/refused-then-back-up", (e) => {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     let (status, body) = route.await.unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.to_string().contains("backup"), "{body}");
-    tdb.drop_db().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let said = body.to_string();
+    assert!(said.contains("collections were changed"), "{said}");
+    assert!(said.contains("A backup can't be made"), "{said}");
 }
