@@ -245,6 +245,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   to the database failed just as a restore committed, the files staged for it were removed,
   leaving the restored records without their files. The database is now asked whether the restore
   committed, once its transaction has ended: if it did, the restore is finished and succeeds.
+- **`rekey` that can't finish no longer leaves two keys in use for good (#472).** It now checks
+  that every database can be reached and its secrets read before changing any, names what was
+  changed if it stops part-way, and can be run again with the same current key to finish.
 
 ## [2.8.1] - 2026-12-21
 
