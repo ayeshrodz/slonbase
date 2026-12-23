@@ -1,6 +1,7 @@
 // Inputs for each field type in the record editor.
 import { html, useState, useEffect, useRef, cx, useDebounced } from "../lib/core.js";
 import { api, qs, enc, fileUrl, getFileToken } from "../lib/api.js";
+import { parse, stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, NumberInput, TextArea, Switch, Modal, SheetHead, Check, Skeleton, Empty, Segmented } from "../lib/ui.js";
 import { isImage, bytes, recordLabel, truncate } from "../lib/format.js";
@@ -22,7 +23,7 @@ function fromLocalInput(value) {
 
 // the text stays the input's own; `onInvalid` says whether it can be saved
 function JsonInput({ value, onChange, onInvalid, invalid }) {
-  const [text, setText] = useState(() => (value === undefined || value === null ? "" : JSON.stringify(value, null, 2)));
+  const [text, setText] = useState(() => (value === undefined || value === null ? "" : stringify(value, null, 2)));
   const [bad, setBad] = useState(false);
   return html`<div class="stack tight">
     <${TextArea}
@@ -36,7 +37,7 @@ function JsonInput({ value, onChange, onInvalid, invalid }) {
         let broken = false;
         if (t.trim()) {
           try {
-            parsed = JSON.parse(t);
+            parsed = parse(t);
           } catch (_) {
             broken = true;
           }
@@ -112,7 +113,7 @@ export function FileInput({ field, record, state, onChange }) {
   const previewOf = (file) => previews.urls[previews.files.indexOf(file)] || "";
   useEffect(() => {
     if (field.protected && existing.length) getFileToken().then(setToken).catch(() => {});
-  }, []);
+  }, [record]);
   const keep = existing.filter((n) => !removed.includes(n));
   const room = (field.maxSelect || 1) - keep.length - added.length;
   const add = (files) => {
@@ -189,14 +190,24 @@ function RelationPicker({ field, value, onClose, onPick }) {
   const [query, setQuery] = useState("");
   const q = useDebounced(query, 250);
   const [items, setItems] = useState(null);
+  const [error, setError] = useState(null);
   useEffect(() => {
     if (!target) return;
+    // a later search replaces this one: its answer is dropped
+    let current = true;
     const text = target.fields.filter((f) => ["text", "email", "url", "editor"].includes(f.type) && !f.hidden).map((f) => f.name);
     const filter = q ? text.map((n) => `${n} ~ ${JSON.stringify(q)}`).join(" || ") : "";
     api
       .get(`/api/collections/${enc(target.name)}/records` + qs({ perPage: 50, filter, sort: target.fields.some((f) => f.name === "created") ? "-created" : "" }))
-      .then((r) => setItems(r.items))
-      .catch(() => setItems([]));
+      .then((r) => {
+        if (!current) return;
+        setItems(r.items);
+        setError(null);
+      })
+      .catch((err) => current && setError(err));
+    return () => {
+      current = false;
+    };
   }, [q]);
   const toggle = (id) => {
     if (!multi) {
@@ -211,7 +222,9 @@ function RelationPicker({ field, value, onClose, onPick }) {
       <div class="sheet-body stack">
         <div class="filter-box" style="flex:none"><${Icon} name="search" size=${15} /><input autofocus placeholder="Search" value=${query} onInput=${(e) => setQuery(e.target.value)} style="font-family:var(--font)" /></div>
         <div class="picker-list">
-          ${items === null
+          ${error
+            ? html`<div class="small" style="padding:12px;color:var(--danger)">${error.message}</div>`
+            : items === null
             ? [0, 1, 2].map(() => html`<${Skeleton} height=${36} />`)
             : items.length === 0
             ? html`<div class="small muted" style="padding:12px">No records found.</div>`

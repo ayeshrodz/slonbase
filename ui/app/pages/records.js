@@ -1,6 +1,7 @@
 // A collection's records: filter, sort, paginate, select, live updates.
 import { html, useState, useEffect, useLayoutEffect, useRef, navigate, cx, route, useStore } from "../lib/core.js";
 import { api, qs, enc, fileUrl, realtime, getFileToken, remembered, scopedKey } from "../lib/api.js";
+import { stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
 import { Button, IconButton, Check, Skeleton, Empty, Menu, Switch, toast, confirmDialog, CopyButton, Portal, tone } from "../lib/ui.js";
 import { formatDate, relativeTime, truncate, stripHtml, isImage, plural, recordLabel } from "../lib/format.js";
@@ -72,7 +73,7 @@ export function Cell({ field, record, collections, fileToken }) {
     case "bool":
       return html`<span class="cell-bool"><span class=${"dot " + (v ? "ok" : "")}></span>${v ? "True" : "False"}</span>`;
     case "number":
-      return html`<span class="mono">${v ?? 0}</span>`;
+      return html`<span class="mono">${String(v ?? 0)}</span>`;
     case "date":
     case "autodate":
       return v ? html`<span class="tip" data-tip=${v}>${formatDate(v)}</span>` : empty;
@@ -107,7 +108,7 @@ export function Cell({ field, record, collections, fileToken }) {
       </span>`;
     }
     case "json":
-      return v === null || v === undefined ? empty : html`<span class="cell-json">${truncate(JSON.stringify(v), 60)}</span>`;
+      return v === null || v === undefined ? empty : html`<span class="cell-json">${truncate(stringify(v), 60)}</span>`;
     case "editor":
       return v ? truncate(stripHtml(v), 70) : empty;
     case "email":
@@ -152,12 +153,10 @@ export function Records({ collection: c, recordId }) {
   const isView = c.type === "view";
 
   useEffect(() => {
-    if (c.fields.some((f) => f.type === "file" && f.protected)) getFileToken().then(setFileToken).catch(() => {});
-  }, [c.id]);
-
-  useEffect(() => {
     let alive = true;
     setLoading(true);
+    // the token protected files are shown with is short-lived: renewed with the list
+    if (c.fields.some((f) => f.type === "file" && f.protected)) getFileToken().then(setFileToken).catch(() => {});
     const known = remembered.get(listUrl);
     if (known) setResult(known);
     const controller = new AbortController();
