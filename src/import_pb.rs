@@ -402,7 +402,8 @@ async fn copy_records(
                 savepoint.rollback().await?;
                 warnings.push(format!(
                     "collection {:?}, record {record:?}: not imported, as the change makes a \
-                     value that must be unique the same as another record's",
+                     value that must be unique the same as another record's (its files are \
+                     still copied, and relations or sign-in links that name it find nothing)",
                     c.name
                 ));
             }

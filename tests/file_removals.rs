@@ -695,6 +695,25 @@ async fn single_values_store_only_the_file_they_keep() {
     env.tdb.drop_db().await;
 }
 
+#[tokio::test]
+async fn a_collection_change_that_removes_its_files_leaves_no_row() {
+    let Some(env) = Env::new().await else { return };
+    env.record_with(&["a.txt", "b.txt"]).await;
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let uri = "/api/collections/docs";
+    let (_, mut docs) = request(&env.app, "GET", uri, &headers, None).await;
+    for field in docs["fields"].as_array_mut().unwrap() {
+        if field["name"] == "files" {
+            field["maxSelect"] = json!(1);
+        }
+    }
+    let (status, res) = request(&env.app, "PATCH", uri, &headers, Some(docs)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(env.stored_files().len(), 1);
+    assert_eq!(env.pending().await, 0);
+}
+
 /// The files a lowered `maxSelect` drops are recorded with the change: what the server could not
 /// remove, the cleanup does.
 #[tokio::test]
