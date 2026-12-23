@@ -1051,6 +1051,12 @@ mod tests {
         ("POST", "/api/sql", Some(Role::Owner)),
         ("POST", "/api/team/keys", Some(Role::Admin)),
         ("PUT", "/api/collections/import", Some(Role::Developer)),
+        // (the collection and the project named like a route)
+        ("GET", "/api/collections/import", Some(Role::Viewer)),
+        ("PATCH", "/api/collections/import", Some(Role::Developer)),
+        ("DELETE", "/api/collections/import", Some(Role::Developer)),
+        ("PATCH", "/api/projects/overview", Some(Role::Admin)),
+        ("DELETE", "/api/projects/overview", Some(Role::Owner)),
     ];
 
     /// The `(method, path)` of every `/api/` route registered in `server.rs`.
@@ -1385,6 +1391,12 @@ mod tests {
             "/api/collections/import",
             Key::Checked("key_may_not"),
         ),
+        // (the collection and the project named like a route: neither is a system one)
+        ("GET", "/api/collections/import", Key::Allowed),
+        ("PATCH", "/api/collections/import", Key::Allowed),
+        ("DELETE", "/api/collections/import", Key::Allowed),
+        ("PATCH", "/api/projects/overview", Key::Allowed),
+        ("DELETE", "/api/projects/overview", Key::Allowed),
     ];
 
     /// What an API key may do on a route, whatever its role, for a collection of one kind (the

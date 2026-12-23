@@ -372,6 +372,9 @@ impl Projects {
         let mut errors = FieldErrors::new();
         if let Err(message) = validate_name(name) {
             errors.insert("name", message.to_string());
+        } else if name == "overview" {
+            // (`/api/projects/overview` is the overview of them all)
+            errors.insert("name", "The name is reserved.".to_string());
         }
         let database_url = database_url.map(str::trim).filter(|u| !u.is_empty());
         if let Some(url) = database_url {

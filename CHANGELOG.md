@@ -159,6 +159,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   autodate fields set, so that clients that sync by `updated` see the change (#502).
 - Upserts (`PUT`) of the same new id that arrive together all succeed: one creates the record,
   the others update it. Before, they were answered `validation_not_unique` (#486).
+- A collection named `import` can be viewed, changed and deleted by name, and a project named
+  `overview` changed and deleted. New projects can't be named `overview`, and fields can't be
+  named `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`, which answered 500 (#487).
 
 ## [2.8.1] - 2026-12-21
 

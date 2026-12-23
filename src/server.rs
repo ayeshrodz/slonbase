@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::extract::Path;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -72,7 +73,17 @@ fn project_api(app: &Arc<App>) -> Router<Arc<App>> {
     use crate::projects;
     Router::new()
         .route("/api/projects", get(projects::list).post(projects::create))
-        .route("/api/projects/overview", get(crate::fleet::overview))
+        .route(
+            "/api/projects/overview",
+            // (a project of that name made before it was reserved can still be managed)
+            get(crate::fleet::overview)
+                .patch(|app, auth, headers, uri, body| {
+                    projects::update(app, auth, headers, uri, Path("overview".into()), body)
+                })
+                .delete(|app, auth, query| {
+                    projects::delete(app, auth, Path("overview".into()), query)
+                }),
+        )
         .route(
             "/api/projects/{name}/settings",
             get(crate::fleet::settings).patch(crate::fleet::update_settings),
@@ -216,7 +227,19 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/import",
-            axum::routing::put(collections::api::import).layer(finish()),
+            // (and the collection named `import`, whose path this is)
+            axum::routing::put(collections::api::import)
+                .get(|app, query, headers, auth| {
+                    collections::api::view(app, Path("import".into()), query, headers, auth)
+                })
+                .patch(|app, query, headers, auth, body| {
+                    let name = Path("import".into());
+                    collections::api::update(app, name, query, headers, auth, body)
+                })
+                .delete(|app, query, headers, auth| {
+                    collections::api::delete(app, Path("import".into()), query, headers, auth)
+                })
+                .layer(finish()),
         )
         .route(
             "/api/collections/{collection}/import",
