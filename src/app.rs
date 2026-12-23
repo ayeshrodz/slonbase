@@ -35,6 +35,19 @@ pub struct SetupMode {
     pub pool: Option<Pool>,
 }
 
+/// Why the extensions of a project's app couldn't be loaded. Such an app doesn't start: it
+/// would be served without its hooks, and the checks they make.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadError(pub(crate) String);
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the project's hooks failed to load: {}", self.0)
+    }
+}
+
+impl std::error::Error for LoadError {}
+
 pub struct App {
     mode: RwLock<Mode>,
     config: Mutex<Loaded>,
@@ -54,6 +67,8 @@ pub struct App {
     /// A project's start running in a task of its own ([`App::spawn_bootstrap`]), to stop it
     /// when the project is stopped or replaced before it is ready.
     bootstrap_task: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Set when a project's hooks failed to load: [`App::bootstrap`] then refuses.
+    load_error: Option<LoadError>,
 }
 
 /// How many failed attempts to reach the database before it is reported as an error.
@@ -132,7 +147,7 @@ impl App {
         setup_token: Option<String>,
         extensions: crate::Extensions,
     ) -> Result<Arc<Self>> {
-        Self::build(config, setup_token, extensions, None)
+        Self::build(config, setup_token, extensions, None, None)
     }
 
     /// Creates the app of a project.
@@ -140,8 +155,13 @@ impl App {
         name: &str,
         config: Loaded,
         extensions: crate::Extensions,
+        load_error: Option<LoadError>,
     ) -> Result<Arc<Self>> {
-        Self::build(config, None, extensions, Some(name.to_string()))
+        Self::build(config, None, extensions, Some(name.to_string()), load_error)
+    }
+
+    pub(crate) fn load_error(&self) -> Option<&LoadError> {
+        self.load_error.as_ref()
     }
 
     fn build(
@@ -149,6 +169,7 @@ impl App {
         setup_token: Option<String>,
         extensions: crate::Extensions,
         project: Option<String>,
+        load_error: Option<LoadError>,
     ) -> Result<Arc<Self>> {
         let token = match setup_token {
             Some(t) if t.len() < MIN_SETUP_TOKEN_LENGTH => {
@@ -166,7 +187,9 @@ impl App {
 
         Ok(Arc::new_cyclic(|app| Self {
             mode: RwLock::new(Mode::Starting {
-                status: "starting".into(),
+                status: load_error
+                    .as_ref()
+                    .map_or_else(|| "starting".into(), LoadError::to_string),
             }),
             config: Mutex::new(config),
             setup_token: token.into(),
@@ -177,6 +200,7 @@ impl App {
             project: project.clone(),
             projects: crate::projects::Projects::new(app.clone()),
             bootstrap_task: Mutex::new(None),
+            load_error,
         }))
     }
 
@@ -285,6 +309,15 @@ impl App {
     /// with backoff (useful when the database starts after the app); only errors
     /// that a retry can't fix are returned.
     pub async fn bootstrap(&self) -> Result<()> {
+        if let Some(err) = &self.load_error {
+            return Err(err.clone().into());
+        }
+        self.bootstrap_unchecked().await
+    }
+
+    /// [`App::bootstrap`] even for an app whose hooks failed to load, which nothing may
+    /// serve: the backup made before its project is deleted.
+    pub(crate) async fn bootstrap_unchecked(&self) -> Result<()> {
         let config = self.config();
         let Some(url) = config.effective.database.url.clone() else {
             self.enter_setup(None);

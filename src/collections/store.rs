@@ -20,13 +20,21 @@ use crate::secrets::SecretsKey;
 #[derive(Debug, Default, Clone)]
 pub struct Registry {
     items: Vec<Arc<Collection>>,
+    /// What [`FINGERPRINT`] gave when these were read; none for a registry put together here.
+    fingerprint: Option<String>,
 }
 
 impl Registry {
     pub fn new(items: Vec<Collection>) -> Self {
         Self {
             items: items.into_iter().map(Arc::new).collect(),
+            fingerprint: None,
         }
+    }
+
+    /// Whether the stored collections are still the ones this was read from.
+    pub(crate) fn matches(&self, fingerprint: Option<&str>) -> bool {
+        self.fingerprint.as_deref() == fingerprint
     }
 
     pub fn all(&self) -> &[Arc<Collection>] {
@@ -62,13 +70,18 @@ impl Registry {
     }
 }
 
+/// Changes with every collection added, changed or removed (a row's `xmin` is the
+/// transaction that wrote it). Over `_slonbase.collections`.
+pub(crate) const FINGERPRINT: &str = "encode(sha256(convert_to(string_agg(id || ':' || xmin::text, ',' ORDER BY id), 'UTF8')), 'hex')";
+
 /// Loads every collection, decrypting their OAuth2 client secrets with `key` (see
 /// [`crate::secrets`]).
 pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) -> Result<Registry> {
     let rows = client
         .query(
             &format!(
-                "SELECT data, {}, {}, id FROM _slonbase.collections ORDER BY created, id",
+                "SELECT data, {}, {}, id, (SELECT {FINGERPRINT} FROM _slonbase.collections)
+                 FROM _slonbase.collections ORDER BY created, id",
                 datetime::sql_format("created"),
                 datetime::sql_format("updated")
             ),
@@ -76,6 +89,7 @@ pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) ->
         )
         .await?;
 
+    let fingerprint = rows.first().and_then(|row| row.get(4));
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let mut data: serde_json::Value = row.get(0);
@@ -106,7 +120,10 @@ pub async fn load_with(client: &impl GenericClient, key: Option<&SecretsKey>) ->
         }
         items.push(c);
     }
-    Ok(Registry::new(items))
+    Ok(Registry {
+        fingerprint,
+        ..Registry::new(items)
+    })
 }
 
 pub async fn load_from_pool_with(pool: &Pool, key: Option<&SecretsKey>) -> Result<Registry> {

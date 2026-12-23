@@ -27,6 +27,23 @@ fn upload_limit() -> DefaultBodyLimit {
     DefaultBodyLimit::disable()
 }
 
+/// [`router`], with a route of an extension that clashes with another as an error.
+pub(crate) fn try_router(app: Arc<App>) -> Result<Router, String> {
+    unless_it_panics(|| router(app))
+}
+
+/// What `build` returns, or the message of its panic: routes that clash panic in the router.
+pub(crate) fn unless_it_panics<T>(build: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).map_err(|panic| {
+        panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("the router refused a route")
+            .to_string()
+    })
+}
+
 pub fn router(app: Arc<App>) -> Router {
     let main = app_router(app.clone());
     if app.project().is_some() {

@@ -15,6 +15,7 @@
 
 use std::cell::RefCell;
 use std::future::Future;
+use std::net::IpAddr;
 
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -22,11 +23,13 @@ use axum::response::Response;
 use serde_json::json;
 
 use crate::auth::RequestAuth;
+use crate::guard::ClientIp;
 
 /// The most automations a chain of changes goes through.
 pub const MAX_DEPTH: usize = 3;
 
 tokio::task_local! {
+    static CLIENT_IP: Option<IpAddr>;
     static CHAIN: String;
     static ACTOR: RefCell<Option<String>>;
 }
@@ -89,9 +92,28 @@ pub fn signed_in(auth: &RequestAuth) {
     let _ = ACTOR.try_with(|slot| *slot.borrow_mut() = Some(actor.to_string()));
 }
 
-/// Gives each request a place for who it signed in as.
+/// The address of the client of the running request, as the guard worked it out.
+pub(crate) fn client_ip() -> Option<IpAddr> {
+    CLIENT_IP.try_with(|ip| *ip).ok().flatten()
+}
+
+/// `work` with the running request's client address and what its hooks hid and saw, for a
+/// task of its own that does the request's work.
+pub(crate) fn carry<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    let (ip, seen) = (client_ip(), crate::records::marks::current());
+    CLIENT_IP.scope(ip, crate::records::marks::within(seen, work))
+}
+
+/// Gives each request a place for who it signed in as and for what its hooks hide, and keeps
+/// its client's address.
 pub async fn layer(request: Request, next: Next) -> Response {
-    scope_actor(None, next.run(request)).await
+    let ip = request.extensions().get::<ClientIp>().and_then(|ip| ip.0);
+    CLIENT_IP
+        .scope(
+            ip,
+            crate::records::marks::scope(scope_actor(None, next.run(request))),
+        )
+        .await
 }
 
 /// `chain` with `automation` added.

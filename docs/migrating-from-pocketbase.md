@@ -85,7 +85,8 @@ everything that's available. The differences to watch for:
   loads, so you'll know right away.
 - **Record writes run in a transaction**, so throwing in `onRecordCreateExecute` after
   `e.next()` rolls the insert back; PocketBase's records API keeps it. A handler that doesn't
-  call `e.next()` fails the write, where PocketBase skips it and answers as if it happened.
+  call `e.next()` fails the write (model and collection hooks, too), where PocketBase skips it
+  and answers as if it happened.
 - **After-error hooks run in the background**, after the rollback, like the after-success
   hooks; their errors are logged and don't change the response.
 - **`onRealtimeConnectRequest`'s `e.next()` returns once the connection is open**, where
@@ -144,6 +145,28 @@ A few answers differ on purpose:
   signed in as that record, its password is replaced with a random one and its sessions end. A
   record with another email isn't marked verified; the [design notes](design.md#phase-3-oauth2-otp-and-mfa)
   say PocketBase does mark it.
+- **`=` and `!=` on a multiple field** compare its items (`members = "x"`: every item is `x`;
+  `members ?= "x"`: one is), and `members = ""` or `= null` matches an empty list. PocketBase
+  compares the field's whole JSON text, so there these match nothing (or everything, for `!=`).
+  For the same reason a guest's `rooms = @request.auth.rooms` matches records with no rooms
+  here, and none in PocketBase.
+- **A bool field compared with `""`** reads it as false (`active = ""` matches the false
+  ones); PocketBase matches none.
+- **Ordering against an empty date.** `<`, `<=`, `>` and `>=` don't match a record without a
+  date. PocketBase stores it as `""`, below every date, so there `due < @now` includes it. Write
+  `due = "" || due < @now` for that.
+- **An empty value of the request isn't ordered against a number.** `amount <=
+  @request.auth.limit` matches nothing when `limit` is `""`; in PocketBase every number is below
+  it, so the same rule there matches every record.
+- **A list without items equals nothing in a comparison of two lists.** `members.tags ?=
+  @request.auth.teams.tags` doesn't match because a caller's team and a record's member both
+  have no tags, nor `projects.id ?= @request.auth.teams.id` because neither has any; PocketBase
+  matches both.
+- **Lists at the end of two paths** (`members.tags ?= @request.auth.teams.tags`) are compared
+  item by item; PocketBase compares each record's whole list.
+- **A rule with `:lower` or `:each` on a submitted relation**
+  (`@request.body.project.name:lower`) is refused.
+- **`json.key = null`** also matches a key that holds `""`.
 - **A number field given something that isn't a number** (`"x"`): PocketBase stores 0, slonbase
   refuses it with a validation error on that field.
 - **Computed view columns** (`count(*)`, `a + b`, `CASE ...`) get a field of their PostgreSQL

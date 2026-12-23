@@ -31,7 +31,8 @@ use crate::core::Core;
 use crate::db::TextQuery;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
-use crate::filter::{Params, RequestContext, RequestInfo, Scope, quote_ident, to_sql};
+use crate::filter::compile::compile_protection;
+use crate::filter::{Params, RequestContext, RequestInfo, Scope, parse, quote_ident, to_sql};
 use crate::hooks::AuthRequestEvent;
 use crate::ip::Client;
 use crate::mail;
@@ -138,7 +139,16 @@ pub(super) async fn auth_rule_allows(
         .collection
         .auth_options()
         .and_then(|a| a.auth_rule.clone());
-    record_matches(core, record, rule.as_deref(), ctx).await
+    record_matches(core, record, rule.as_deref(), ctx, Effect::Allows).await
+}
+
+/// What a sign-in rule does when it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// `authRule`: the sign-in goes on.
+    Allows,
+    /// `mfa.rule`: a second method is asked for, so the rule errs on the side of holding.
+    Protects,
 }
 
 /// Whether a record matches a rule (`None`: no record does, `""`: every record does).
@@ -147,6 +157,7 @@ async fn record_matches(
     record: &AuthRecord,
     rule: Option<&str>,
     ctx: &Ctx,
+    effect: Effect,
 ) -> Result<bool, ApiError> {
     let c = &record.collection;
     let rule = match rule {
@@ -166,8 +177,23 @@ async fn record_matches(
     };
     let mut params = Params::default();
     let id_param = params.push(record.id());
-    let condition = to_sql(rule, &scope, &mut params)
-        .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}")))?;
+    let invalid = |e: String| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}"));
+    let condition = match effect {
+        Effect::Allows => to_sql(rule, &scope, &mut params).map_err(|e| invalid(e.0))?,
+        Effect::Protects => {
+            // as PocketBase has it, the rule sees the request's query, headers and body
+            let mut sent = request.clone();
+            sent.query.clone_from(&ctx.request.query);
+            sent.headers.clone_from(&ctx.request.headers);
+            sent.body.clone_from(&ctx.request.body);
+            let now = Scope {
+                request: &sent,
+                ..scope
+            };
+            let expr = parse(rule).map_err(|e| invalid(e.0))?;
+            compile_protection(&expr, &now, &scope, &mut params).map_err(|e| invalid(e.0))?
+        }
+    };
     let client = core.db().get().await?;
     let row = client
         .query_text_opt(
@@ -237,7 +263,8 @@ pub(super) async fn check_mfa(
     let mfa_id = ctx.mfa_id.as_str();
     let c = &record.collection;
     let mfa = &c.auth_options().expect("auth collection").mfa;
-    if !mfa.enabled || !record_matches(core, record, Some(&mfa.rule), ctx).await? {
+    if !mfa.enabled || !record_matches(core, record, Some(&mfa.rule), ctx, Effect::Protects).await?
+    {
         return Ok(None);
     }
     let client = core.db().get().await?;

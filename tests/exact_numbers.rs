@@ -296,7 +296,12 @@ async fn rules_compare_submitted_values_exactly() {
         (json!({ "low": -5 }), true),
         (json!({ "low": "-5.01" }), true),
     ] {
-        let (status, res) = request(&app, "POST", uri, &[], Some(body.clone())).await;
+        // (the rule orders all three, and a value that isn't sent orders with nothing)
+        let mut sent = json!({ "amount": 0, "big": 0, "low": -5 });
+        for (key, value) in body.as_object().unwrap() {
+            sent[key] = value.clone();
+        }
+        let (status, res) = request(&app, "POST", uri, &[], Some(sent)).await;
         let expected = if allowed {
             StatusCode::OK
         } else {

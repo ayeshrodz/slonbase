@@ -941,6 +941,117 @@ async fn project_hooks_reload() {
     tdb.drop_db().await;
 }
 
+/// A project whose hooks can't be loaded isn't served without them: after a restart, when it
+/// is created and when its routes clash, it stays unavailable, and the others keep working.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_with_broken_hooks_is_not_served() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let create = |name: &str| json!({ "name": name, "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD });
+    let hooks_of = |name: &str| dir.path().join("projects").join(name).join("hooks");
+    let write = |name: &str, source: &str| {
+        std::fs::create_dir_all(hooks_of(name)).unwrap();
+        std::fs::write(hooks_of(name).join("main.pb.js"), source).unwrap();
+    };
+    let guarded = "routerAdd('GET', '/api/hello', (e) => e.json(200, { hello: true }));";
+    let broken = "routerAdd('GET', '/api/hello', (e) => {";
+
+    // a project isn't created with hooks that don't load
+    write("early", broken);
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("early"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"].as_str().unwrap().contains("main.pb.js"),
+        "{res}"
+    );
+    write("early", guarded);
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("early"))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    for name in ["broken", "twice", "taken"] {
+        let (status, res) =
+            request(&app, "POST", "/api/projects", &admin, Some(create(name))).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    drop(app);
+
+    write("broken", broken);
+    write("twice", &format!("{guarded}\n{guarded}"));
+    write(
+        "taken",
+        "routerAdd('GET', '/api/health', (e) => e.noContent(204));",
+    );
+    let app = new_app(&dir.path().join("config.toml"), Some(tdb.url.clone()));
+    app.bootstrap().await.unwrap();
+    assert!(
+        eventually(
+            async || request(&app, "GET", "/p/early/api/hello", &[], None)
+                .await
+                .0
+                == StatusCode::OK
+        )
+        .await,
+        "the other project is served"
+    );
+    for name in ["broken", "twice", "taken"] {
+        let (status, res) = request(&app, "GET", &format!("/p/{name}/api/health"), &[], None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {res}");
+        let (status, res) = request(
+            &app,
+            "POST",
+            &format!("/api/projects/{name}/restart"),
+            &admin,
+            None,
+        )
+        .await;
+        assert!(status.is_success(), "{name}: {res}");
+        let (status, res) = request(&app, "GET", &format!("/p/{name}/api/health"), &[], None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {res}");
+    }
+
+    // it can still be backed up and deleted
+    let (status, res) = request(
+        &app,
+        "DELETE",
+        "/api/projects/twice?confirm=twice",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // corrected, it starts with its hooks
+    write("broken", guarded);
+    assert!(
+        eventually(
+            async || request(&app, "GET", "/p/broken/api/hello", &[], None)
+                .await
+                .1["hello"]
+                == true
+        )
+        .await,
+        "the corrected project started"
+    );
+
+    for name in ["early", "broken", "taken"] {
+        request(
+            &app,
+            "DELETE",
+            &format!("/api/projects/{name}?confirm={name}&backup=false"),
+            &admin,
+            None,
+        )
+        .await;
+    }
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// Takes a database's server for PostgreSQL 14 until it is dropped (only that database: the
 /// tests run side by side). The switch exists in debug builds only.
 #[cfg(debug_assertions)]
@@ -1823,5 +1934,44 @@ async fn a_restart_stops_the_start_it_replaces() {
         matches!(replaced.mode(), slonbase::app::Mode::Starting { .. }),
         "the replaced app went on starting"
     );
+    tdb.drop_db().await;
+}
+
+/// The list of projects is read again on its own, so a change whose notice never arrived (here:
+/// made without one) is followed.
+#[tokio::test]
+async fn a_project_change_nobody_announced_is_followed() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &[("authorization", &bearer)],
+        Some(json!({
+            "name": "shop", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let by_host = || request(&app, "GET", "/api/health", &[("host", "shop.test")], None);
+
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute("UPDATE _slonbase.projects SET hosts = '{shop.test}'", &[])
+        .await
+        .unwrap();
+    let followed = tokio::time::timeout(Duration::from_secs(20), async {
+        while app.projects().by_host("shop.test").is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    assert!(followed.await.is_ok());
+    assert_eq!(by_host().await.0, StatusCode::OK);
+
+    drop(app);
     tdb.drop_db().await;
 }

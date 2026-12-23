@@ -8,6 +8,60 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Security
+
+Read these before upgrading: several change what a rule, a filter or a hook does.
+
+- **Rules that compare with a missing or empty value (GHSA-5v5f-8hgq-c9v2).** A comparison with a
+  value that isn't there no longer matches, except with `=` and `!=`. `date != ""` and
+  `relation.field != ""` are no longer true for empty values, an empty value from the request is
+  no longer a limit or a level (`amount <= @request.auth.limit` matches nothing when `limit` is
+  empty), and `@request.body.<relation>.<field>` reads the submitted record. `mfa.rule` sees the
+  request's query, headers and body, and asks for the second factor when in doubt: a request
+  value can add the requirement and never waive it.
+  **Check your rules, some now match more:** `multi ~ x` matches when any item contains `x`;
+  `date = ""` and `relation.field = ""` match the empty ones; two values that are both empty
+  are equal, so `team = @request.auth.team.id` now gives a signed-in user without a team the
+  records without one (add `@request.auth.team != ""` where that isn't wanted); a number or bool
+  orders below a text that isn't a number, unless that text is an empty value from the request;
+  `multi = "[]"` matches empty lists; and rules
+  comparing two lists answer instead of failing. Cron cleanup and automation filters follow the
+  same rules, so they may act on different records.
+  **Action may be needed:** a saved rule that compares two whole lists with `~` or an ordering
+  operator, nests a function call inside another, or uses `:isset`, `:length`, `:lower` or
+  `:each` through a submitted relation, no
+  longer matches (`mfa.rule` asks for the second factor), and has to be changed before its
+  collection can be saved or imported (a stored nested call answers 500 until then, to all but
+  superusers). Check constraints keep their old behaviour until they are made again; after
+  that, comparisons with missing values follow the new one.
+- **A record with an empty relation no longer makes an auth collection unreadable
+  (GHSA-85w5-c2xf-6939).** A manage rule through such a relation made the request fail for
+  signed-in users. It now counts as not managing.
+- **Function calls in filters and rules are bounded (GHSA-3m26-w86p-9v47).** A small filter of
+  nested calls could exhaust the server's memory. A function can no longer be nested inside
+  another function.
+- **Slow request bodies no longer hold the server up (GHSA-jwp9-g527-hvc8).** A body that is
+  idle for 30 seconds or arrives slower than 1 KB/s is refused with 408
+  (`server.request_body_timeout_seconds`, `server.request_body_min_bytes_per_second`), upload
+  memory is taken as the bytes arrive, and a write waits for its turn only once its body is here.
+- **Instances no longer keep rules that were changed elsewhere (GHSA-wp3c-qqfw-xj43).** An
+  instance that missed the notification kept applying the old collections and signing secret.
+  Every instance now compares them with the database every 5 seconds.
+- **Deeply nested values in JavaScript hooks no longer crash the server (GHSA-j7h9-jqqq-wwvg).**
+  They raise a `RangeError`.
+- **A project whose hooks fail to load is no longer served without them (GHSA-mh8f-7jw7-jfx6).**
+  It answers 503, and creating or connecting one is refused. Adding the same route twice with
+  `routerAdd` is a load error.
+- **Hooks show what an API response would show (GHSA-2qxc-jxqr-694g).** JSON made by hooks and
+  routes leaves out hidden fields and private emails; use `record.unhide(...)` or
+  `record.ignoreEmailVisibility(true)` where you need them. `hide` and `unhide` apply to
+  responses, what `onRecordEnrich` marks takes precedence, a realtime event that the hook
+  refuses isn't sent, and `e.realIP()` works.
+- **Hooks that guard a change are no longer passed over (GHSA-fggq-3rxg-c552).** A record,
+  model or collection create, update or delete hook that doesn't call `e.next()` now fails the
+  change (validate hooks excepted, as in PocketBase), a view, list, create or update request hook without it sends an empty 200, a returned
+  error or a rejected promise refuses, and hooks see values as they will be written.
+
 ### Fixed
 
 - **Dashboard: saving from a page loaded earlier no longer removes fields and collections added

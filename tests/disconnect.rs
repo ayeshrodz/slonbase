@@ -346,3 +346,66 @@ async fn a_backup_started_by_hand_goes_on_when_its_client_leaves() {
     drop(env.app);
     env.tdb.drop_db().await;
 }
+
+/// The turn of a heavy write goes on with it when its client leaves, and one whose client
+/// leaves while it waits for the turn isn't made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_heavy_write_keeps_its_turn_when_its_client_leaves() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // two connections: one turn
+    let (app, admin, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.max_connections = Some(2)).await;
+    let bearer = format!("Bearer {admin}");
+    let auth = [("authorization", bearer.as_str())];
+    for name in ["held", "other"] {
+        let collection = json!({ "name": name, "fields": [{ "name": "title", "type": "text" }] });
+        let uri = "/api/collections";
+        let (status, body) = request(&app, "POST", uri, &auth, Some(collection)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (content_type, body) = multipart(&[("title", "t")], &[]);
+    let headers = [
+        ("authorization", bearer.as_str()),
+        ("content-type", content_type.as_str()),
+    ];
+    let leaves = async |collection: &str, after: u64| {
+        let uri = format!("/api/collections/{collection}/records");
+        let sent = raw_request(&app, "POST", &uri, &headers, body.clone());
+        tokio::time::timeout(Duration::from_millis(after), sent)
+            .await
+            .is_err()
+    };
+
+    let mut client = tdb.pool().get().await.unwrap();
+    let lock = client.transaction().await.unwrap();
+    lock.batch_execute("LOCK TABLE slonbase.held IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    assert!(leaves("held", 2000).await, "waiting for the lock");
+    // the turn is still taken by the write whose client left: this one waits, and leaves
+    assert!(leaves("other", 2000).await, "waiting for the turn");
+    lock.commit().await.unwrap();
+
+    let total = async |collection: &str| {
+        let uri = format!("/api/collections/{collection}/records");
+        let (status, body) = request(&app, "GET", &uri, &auth, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["totalItems"].as_u64().unwrap()
+    };
+    for _ in 0..600 {
+        if total("held").await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(total("held").await, 1, "the write that had its turn");
+    let core = app.core().unwrap();
+    assert!(slonbase::queue::drain(&core, Duration::from_secs(10)).await);
+    assert_eq!(total("other").await, 0, "the write that was still waiting");
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}

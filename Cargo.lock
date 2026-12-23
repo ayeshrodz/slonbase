@@ -2353,6 +2353,7 @@ dependencies = [
  "hex",
  "hmac",
  "html5ever",
+ "http-body",
  "http-body-util",
  "image",
  "infer",

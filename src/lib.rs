@@ -130,6 +130,7 @@ pub mod queue;
 pub mod realtime;
 #[doc(hidden)]
 pub mod records;
+mod request_body;
 #[doc(hidden)]
 pub mod roles;
 #[doc(hidden)]

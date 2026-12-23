@@ -6,12 +6,16 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::app::App;
+use crate::auth::RequestAuth;
+use crate::collections::model::RuleAction;
+use crate::core::Core;
 use crate::error::ApiError;
 use crate::settings::Security;
 
@@ -74,6 +78,15 @@ fn hsts_on(settings: &crate::settings::Settings, request: &Request) -> bool {
 }
 
 pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    // every body, whoever reads it: see [`crate::request_body`]
+    let server = &app.config().effective.server;
+    let (parts, body) = request.into_parts();
+    let body = crate::request_body::limited(
+        body,
+        std::time::Duration::from_secs(server.request_body_timeout_seconds),
+        server.request_body_min_bytes_per_second,
+    );
+    let request = Request::from_parts(parts, body);
     if !request.uri().path().starts_with("/api/") {
         // the dashboard and its assets get the header as well (the rest is for the API)
         let hsts = app
@@ -297,10 +310,108 @@ fn heavy(request: &Request) -> Option<Heavy> {
     (form && matches!(*method, Method::POST | Method::PATCH)).then_some(Heavy::Form)
 }
 
+/// What a heavy write's handler does around reading its body: refuse first what needs no
+/// body to be refused, and take its turn once the body has arrived, so that a client still
+/// sending holds no turn. An extension of the request, used by
+/// [`RecordBody`](crate::records::files::RecordBody).
+#[derive(Clone)]
+pub(crate) struct WriteGate(Arc<Gate>);
+
+struct Gate {
+    turns: Arc<Semaphore>,
+    refusal: Option<ApiError>,
+    turn: std::sync::Mutex<Option<OwnedSemaphorePermit>>,
+}
+
+impl WriteGate {
+    /// Before the body is read, and before any memory is set aside for it.
+    pub(crate) fn admit(&self) -> Result<(), ApiError> {
+        match &self.0.refusal {
+            Some(refusal) => Err(refusal.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// Once the body is read: waits for a turn, held until the request is answered (by the
+    /// task that takes the request on, if its client leaves: see [`crate::detach`]). Fails,
+    /// for nothing to be written, when the client leaves before the turn comes.
+    pub(crate) async fn take_turn(&self) -> Result<(), ApiError> {
+        let turn = crate::detach::while_client_waits(self.0.turns.clone().acquire_owned())
+            .await
+            .ok_or_else(|| ApiError::bad_request("The client left before the write began."))?;
+        *self.0.turn.lock().expect("write turn") = turn.ok();
+        Ok(())
+    }
+
+    fn release(&self) {
+        self.0.turn.lock().expect("write turn").take();
+    }
+}
+
+/// What is wrong with a write whatever its body says: a collection that doesn't exist or
+/// can't be written, or a rule that allows superusers only.
+async fn refused_without_body(app: &Arc<App>, request: Request) -> (Request, Option<ApiError>) {
+    let (mut parts, body) = request.into_parts();
+    let refusal = match (
+        app.core(),
+        RequestAuth::from_request_parts(&mut parts, app).await,
+    ) {
+        (Ok(core), Ok(auth)) => {
+            let path = parts
+                .extensions
+                .get::<crate::guard::CanonicalPath>()
+                .and_then(|p| p.path.as_deref())
+                .unwrap_or_else(|| parts.uri.path());
+            check_write(&core, &parts.method, path, &auth).err()
+        }
+        _ => None,
+    };
+    (Request::from_parts(parts, body), refusal)
+}
+
+fn check_write(
+    core: &Core,
+    method: &Method,
+    path: &str,
+    auth: &RequestAuth,
+) -> Result<(), ApiError> {
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let (collection, actions): (&str, &[RuleAction]) = match segments[..] {
+        ["api", "collections", c, "records"] if method == Method::POST => {
+            (c, &[RuleAction::Create])
+        }
+        // an upsert creates or updates: refused only when it may do neither
+        ["api", "collections", c, "records"] if method == Method::PUT => {
+            (c, &[RuleAction::Create, RuleAction::Update])
+        }
+        ["api", "collections", c, "records", _] if method == Method::PATCH => {
+            (c, &[RuleAction::Update])
+        }
+        ["api", "collections", c, "import"] => {
+            auth.require_superuser()?;
+            (c, &[RuleAction::Create])
+        }
+        _ => return Ok(()),
+    };
+    let collection = percent_encoding::percent_decode_str(collection).decode_utf8_lossy();
+    let registry = core.registry();
+    let c = crate::records::api::find_collection(&registry, &collection)?;
+    let mut refusal = Ok(());
+    for action in actions {
+        refusal = crate::records::api::ensure_allowed(&c, *action, auth);
+        if refusal.is_ok() {
+            break;
+        }
+    }
+    refusal
+}
+
 /// Heavy writes (a batch, a multipart form, an upsert) take turns, leaving one connection free for
 /// everything else (a signed-in superuser's bulk import included: it's the pool, not the
 /// caller, that has to stay usable). Inside the guard: a request refused for its credentials, its
 /// address or its rate takes no turn, and a batch that's off is refused before its body is read.
+/// An import holds its connection while it reads, so it takes its turn first; the others take
+/// theirs once their body has arrived (see [`WriteGate`]).
 pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let Ok(core) = app.core() else {
         return next.run(request).await;
@@ -343,8 +454,24 @@ pub async fn heavy_turn(State(app): State<Arc<App>>, request: Request, next: Nex
     }
     // (counted while it waits too, so that a stop doesn't end the process just as it starts)
     let _queued = core.detached.enter();
-    let _turn = core.heavy_writes.acquire().await.ok();
-    next.run(request).await
+    let (mut request, refusal) = refused_without_body(&app, request).await;
+    if kind == Heavy::Import {
+        // (a refused one is answered by the handler, which reads nothing)
+        let _turn = match refusal {
+            Some(_) => None,
+            None => core.heavy_writes.acquire().await.ok(),
+        };
+        return next.run(request).await;
+    }
+    let gate = WriteGate(Arc::new(Gate {
+        turns: core.heavy_writes.clone(),
+        refusal,
+        turn: Default::default(),
+    }));
+    request.extensions_mut().insert(gate.clone());
+    let response = next.run(request).await;
+    gate.release();
+    response
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use crate::app::LoadError;
 use crate::app::{App, Mode};
 use crate::auth::RequestAuth;
 use crate::config::Loaded;
@@ -32,6 +33,8 @@ pub const PATH_PREFIX: &str = "/p/";
 /// The notification channel announcing changes to the list of projects.
 pub const CHANNEL: &str = "slonbase_projects";
 const MAX_NAME_LENGTH: usize = 32;
+/// How often the list of projects is read again, whatever notices arrived.
+const RELOAD_EVERY: Duration = Duration::from_secs(10);
 
 /// A running project.
 pub struct Project {
@@ -222,7 +225,13 @@ impl Projects {
                     }
                 };
                 delay = Duration::from_secs(1);
-                while notifications.recv().await.is_some() {
+                // read again on a notice, and regularly: a notice can be missed, and a read
+                // can fail
+                loop {
+                    tokio::select! {
+                        notice = notifications.recv() => if notice.is_none() { break },
+                        () = tokio::time::sleep(RELOAD_EVERY) => {}
+                    }
                     let Some(app) = root.upgrade() else { return };
                     if let Err(err) = app.projects.reload().await {
                         tracing::error!(error = %format!("{err:#}"), "failed to reload the projects");
@@ -255,6 +264,8 @@ impl Projects {
                 self.stop(&name);
             }
         }
+        // (one that can't be started doesn't keep the others from following)
+        let mut failed = Ok(());
         for row in rows {
             let existing = self.get(&row.name);
             match existing {
@@ -273,14 +284,16 @@ impl Projects {
                         self.insert(updated);
                     }
                 }
-                _ => {
-                    let project = start(&root, row).await?;
-                    project.app.spawn_bootstrap();
-                    self.insert(project);
-                }
+                _ => match start(&root, row).await {
+                    Ok(project) => {
+                        project.app.spawn_bootstrap();
+                        self.insert(project);
+                    }
+                    Err(err) => failed = Err(err),
+                },
             }
         }
-        Ok(())
+        failed
     }
 
     /// Restarts a project on this instance (its hooks changed, or a superuser asked): the new
@@ -295,15 +308,12 @@ impl Projects {
             return Ok(());
         };
         let project = start(&root, old.row()).await?;
-        if !matches!(project.app.mode(), Mode::Starting { ref status } if status.contains("hooks"))
-        {
-            // in a task of its own: a start that takes longer than the wait goes on (dropped, it
-            // would leave the project starting for good)
-            let mut bootstrap = project.app.spawn_bootstrap();
-            let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
-            if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
-                tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
-            }
+        // in a task of its own: a start that takes longer than the wait goes on (dropped, it
+        // would leave the project starting for good)
+        let mut bootstrap = project.app.spawn_bootstrap();
+        let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
+        if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
+            tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
         }
         self.insert(project);
         // (the old app's own start, if it never ended, has nothing left to start)
@@ -523,6 +533,9 @@ impl Projects {
                 url: None,
             };
             let project = start(&root, row).await?;
+            if let Some(err) = project.app.load_error() {
+                return Err(err.clone().into());
+            }
             let pool = crate::db::connect(
                 project
                     .app
@@ -607,9 +620,12 @@ impl Projects {
                         .batch_execute(&format!("DROP ROLE IF EXISTS {}", quote_ident(role)))
                         .await;
                 }
-                Err(ApiError::internal(
-                    err.context("failed to create the project"),
-                ))
+                Err(match err.downcast_ref::<LoadError>() {
+                    Some(err) => {
+                        ApiError::bad_request(format!("The project wasn't created: {err}"))
+                    }
+                    None => ApiError::internal(err.context("failed to create the project")),
+                })
             }
         }
     }
@@ -655,7 +671,12 @@ impl Projects {
                         url: url.clone(),
                     };
                     let project = start(&root, row).await.map_err(ApiError::internal)?;
-                    project.app.bootstrap().await.map_err(ApiError::internal)?;
+                    // (it serves nobody: broken hooks don't stand in the way of the backup)
+                    project
+                        .app
+                        .bootstrap_unchecked()
+                        .await
+                        .map_err(ApiError::internal)?;
                     project.app.core().map_err(|e| {
                         ApiError::bad_request(format!(
                             "The project can't be backed up ({}). Delete it without a backup \
@@ -904,6 +925,10 @@ impl Projects {
         };
         let connected = async {
             let project = start(root, row).await?;
+            // (before anything is written to the database)
+            if let Some(err) = project.app.load_error() {
+                return Err(err.clone().into());
+            }
             let key = crate::secrets::from_config(&project.app.config().effective)?;
             crate::app::prepare(&pool, key.as_ref()).await?;
             let first = crate::superusers::create_first(&pool, email, password).await?;
@@ -977,6 +1002,9 @@ impl Projects {
                 );
                 Err(ApiError::validation(errors))
             }
+            Err(err) if err.is::<LoadError>() => Err(ApiError::bad_request(format!(
+                "The project wasn't connected: {err}"
+            ))),
             // the database isn't slonbase's: whatever was applied to it stays
             Err(err) => Err(ApiError::internal(
                 err.context("failed to connect the project"),
@@ -1243,26 +1271,41 @@ async fn start(root: &App, row: Row) -> anyhow::Result<Project> {
 
     #[allow(unused_mut)]
     let mut extensions = crate::Extensions::default();
+    // a project's hooks failing to load leaves the project unavailable, not the server
     #[cfg(feature = "js")]
-    let hooks_error = {
-        // a project's hooks failing to load leaves the project unavailable, not the server
-        let hooks = config.effective.hooks.clone();
-        crate::js::load(&hooks, &mut extensions).await.err()
-    };
+    let load_error = crate::js::load(&config.effective.hooks, &mut extensions)
+        .await
+        .err()
+        .map(|err| format!("{err:#}"));
     #[cfg(not(feature = "js"))]
-    let hooks_error: Option<anyhow::Error> = None;
+    let load_error: Option<String> = None;
 
-    let app = App::for_project(&row.name, config.clone(), extensions)?;
-    let router = crate::server::router(app.clone());
+    let build = |extensions, load_error: Option<String>| {
+        // (without the watcher, correcting the files isn't enough to start the project)
+        let load_error = load_error.map(|err| match config.effective.hooks.watch {
+            true => LoadError(err),
+            false => LoadError(format!("{err} (restart the project once it is corrected)")),
+        });
+        let failed = load_error.is_some();
+        // (hooks that failed to load may be there in part)
+        let extensions = if failed {
+            crate::Extensions::default()
+        } else {
+            extensions
+        };
+        App::for_project(&row.name, config.clone(), extensions, load_error)
+    };
+    let app = build(extensions, load_error)?;
+    let (app, router) = match crate::server::try_router(app.clone()) {
+        Ok(router) => (app, router),
+        Err(clash) => {
+            let app = build(Default::default(), Some(format!("routerAdd: {clash}")))?;
+            (app.clone(), crate::server::router(app))
+        }
+    };
     #[cfg(feature = "js")]
     if config.effective.hooks.watch {
         watch_hooks(root, &row.name, &app, config.effective.hooks.dir.clone());
-    }
-    if let Some(err) = hooks_error {
-        tracing::error!(project = %row.name, error = %format!("{err:#}"), "failed to load the project's hooks");
-        app.set_mode(Mode::Starting {
-            status: format!("the project's hooks failed to load: {err:#}"),
-        });
     }
     Ok(Project {
         name: row.name,

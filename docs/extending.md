@@ -40,8 +40,8 @@ cronAdd("cleanup", "0 3 * * *", () => {
 
 | Hook | When it runs |
 |---|---|
-| `onRecord{Create,Update,Delete,View}Request`, `onRecordsListRequest` | Around record API requests. A handler can change `e.record`, throw, or answer itself instead of calling `e.next()`. |
-| `onRecord{Create,Update,Delete}` | Model hooks: every write (API, batches, `$app.save`, the Rust record service), inside its transaction, before the record is written |
+| `onRecord{Create,Update,Delete,View}Request`, `onRecordsListRequest` | Around record API requests. `e.record` is the record as it would be written (on create with the fields' defaults), casts and modifiers applied (files of a multipart upload aren't in it yet), and `e.realIP()` the caller's address. A handler can change `e.record`, throw, or answer itself instead of calling `e.next()`. Without `e.next()` and without an answer nothing is written and no records are sent: the response is an empty 200 (204 for a delete). |
+| `onRecord{Create,Update,Delete}` | Model hooks: every write (API, batches, `$app.save`, the Rust record service), inside its transaction, before the record is written. A handler that doesn't call `e.next()` cancels the write, which fails. |
 | `onRecordValidate` | Every create and update, after the built-in validation passed |
 | `onRecord{Create,Update,Delete}Execute` | The write itself, after validation, inside its transaction: `e.next()` writes the record, and code after it sees it as written. Field changes before `e.next()` are written (checked like the request's; files and passwords can't change here). Throwing, before or after `e.next()`, rolls the write back; a handler that doesn't call `e.next()` cancels it, and the write fails. Cascaded deletes run them too. |
 | `onRecordAfter{Create,Update,Delete}Success` | After the change is committed, in the background |
@@ -52,7 +52,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `onRecordAuthRequest` | Every sign-in, token refresh and impersonation, before the MFA check. A handler can change `e.record` (in the response only), `e.token` and `e.meta` (`e.authMethod` says how the record signed in), or throw. |
 | `onRecordAuthWithPasswordRequest`, `onRecordAuthWithOAuth2Request`, `onRecordAuthWithOTPRequest`, `onRecordAuthRefreshRequest` | Around each sign-in. `e.record` is null when no record matched the identity, and a handler can set it, to find records its own way. Password: `e.identity`, `e.identityField`, `e.password`; OAuth2: `e.providerName`, `e.oauth2User`, `e.createData`, `e.isNewRecord`; OTP: `e.otp`. |
 | `onRecordRequestOTPRequest`, `onRecordRequest{Verification,PasswordReset,EmailChange}Request`, `onRecordConfirm{Verification,PasswordReset,EmailChange}Request` | Around the email flows. `e.password` is the one-time password about to be sent, `e.newEmail` the new address. A handler that doesn't call `e.next()` skips the action (and the email). |
-| `onRecordEnrich` | Every record sent to a client: in responses, batches, auth responses, expanded relations and realtime messages. `e.record.set()` adds keys, `hide()` and `unhide()` change which fields are sent (superusers always get every field). |
+| `onRecordEnrich` | Every record sent to a client: in responses, batches, auth responses, expanded relations and realtime messages. `e.record.set()` adds keys, `hide()` and `unhide()` change which fields are sent (superusers always get every field). `hide()` and `unhide()` work in record request, view, list and auth hooks too; what an enrich handler hides or shows comes after them. A realtime event whose record a handler refuses, or fails on, isn't sent to that subscriber. |
 | `onMailerSend`, `onMailerRecord{Verification,PasswordReset,EmailChange,OTP,AuthAlert}Send` | Before an email is sent |
 | `onRealtimeConnectRequest` | A realtime connection being opened: `e.client` (`id()`, `subscriptions()`, `get("auth")`), `e.idleTimeout`, `e.maxTimeout` (nanoseconds, like Go's durations; 0, the default, means none). Throw to refuse it. Unlike PocketBase, `e.next()` returns once the connection is open, not when it closes. |
 | `onRealtimeSubscribeRequest` | A client setting its subscriptions: change `e.subscriptions` (topic strings) or throw |
@@ -70,7 +70,7 @@ cronAdd("cleanup", "0 3 * * *", () => {
 | `onBootstrapClear` | When the server stops, with `onTerminate` |
 | `onTerminate` | When the server stops, after it stopped taking requests: `e.isRestart` (a restart after the hook files changed). Handlers get at most 5 seconds. |
 | `onBootstrap`, `onServe` | Once the app is ready (`onServe` is the same hook) |
-| `routerAdd(method, path, handler, ...middlewares)` | A custom route. Middlewares: `$apis.requireAuth(...collections)`, `requireSuperuserAuth()`, `requireSuperuserOrOwnerAuth(param)`, `requireGuestOnly()`. |
+| `routerAdd(method, path, handler, ...middlewares)` | A custom route. Middlewares: `$apis.requireAuth(...collections)`, `requireSuperuserAuth()`, `requireSuperuserOrOwnerAuth(param)`, `requireGuestOnly()`. A route added twice, or one that clashes with another (`/a/{id}` and `/a/{name}`) or with a built-in one, is an error that stops the files from loading. |
 | `routerUse(handler)` | Middleware around every request; `e.next()` continues |
 | `cronAdd(id, expression, fn)`, `cronRemove(id)` | Scheduled jobs, read on the clocks of the `schedule.timezone` setting (UTC by default; Settings → Backups → Time zone). They run on one instance per minute and show in the dashboard. A run is waited for up to an hour: one that takes longer is recorded as failed. For a plain chore, such as deleting old records or calling a URL, you can make an [automation](automations.md) instead, with no hook file; `cronAdd` is for anything that needs code. |
 
@@ -93,7 +93,12 @@ those collections.
   collection's), `newVerificationToken`, `newPasswordResetToken`, `newEmailChangeToken(newEmail)`, `newFileToken`. As in
   PocketBase, `set()` takes modifiers: `tags+` / `+tags` / `tags-` on select, relation and file
   fields, `views+` / `views-` on numbers, `code:autogenerate` on text fields; `set("expand", ...)`
-  and `get("expand")` are the expand, and other keys are kept as given.
+  and `get("expand")` are the expand, and other keys are kept as given. A hook's record holds
+  every value (`get` reads hidden fields and private addresses too), but its JSON form
+  (`e.json(200, record)`, `publicExport()`, `JSON.stringify(record)`) leaves out, as PocketBase
+  does, the `hidden` fields and the email of an auth record whose `emailVisibility` is off, for
+  superusers and the record's owner too: `record.unhide("field")` and
+  `record.ignoreEmailVisibility(true)` put them back.
 - `$mails`: `sendRecordVerification($app, record)`, `sendRecordPasswordReset`,
   `sendRecordChangeEmail(app, record, newEmail)`, `sendRecordOTP(app, record, otpId, password)`,
   `sendRecordAuthAlert(app, record, info)`: the emails the auth endpoints send, with the
@@ -288,9 +293,9 @@ functions.
   When all of them are busy, extra runtimes start, and they stop again when idle. Handlers can
   nest: a `routerUse` handler waits while the route runs, and the route may run a model hook.
 - **Model hooks** run before the record is written, inside its transaction. Changes to
-  `e.record` are written, and throwing cancels the write. Their `$app` calls (finds, saves,
-  deletes, `$app.db()`) run in the same transaction and use no other database connection; a
-  statement of theirs is bounded by `database.statement_timeout`, not by
+  `e.record` are written; throwing, or not calling `e.next()`, cancels the write. Their `$app`
+  calls (finds, saves, deletes, `$app.db()`) run in the same transaction and use no other
+  database connection; a statement of theirs is bounded by `database.statement_timeout`, not by
   `hooks.db_wait_seconds`. Two exceptions: the hooks of a cascade that a collection truncate
   runs are in its transaction, which has no statement timeout; and a write saved inside
   `$app.runInTransaction` is part of that call's transaction, so `hooks.db_wait_seconds` bounds
@@ -299,7 +304,9 @@ functions.
   waits for the schema lock and changes the schema without the statement timeout, so in a record
   write neither setting ends that wait. This holds for JavaScript hooks: the record service calls a Rust
   model hook makes (`core.save_record` and the others) still run on connections of their own,
-  outside the write. The record is written once the
+  outside the write. A field the handlers don't change is written as it was sent, so `views+`
+  still counts from the stored value: check a final number in `onRecordUpdateExecute`. The
+  record is written once the
   handlers return, so code after `e.next()` still sees it unsaved; use
   `onRecordAfter*Success` for work after the write. Don't write the same record through `$app`
   from its own model hook; change `e.record` instead. Records deleted by a cascade run
@@ -307,7 +314,11 @@ functions.
 - **Validation hooks** run after the built-in validation passed. Throw (e.g. a
   `BadRequestError` with field data) to reject the record.
 - **Collection hooks** see `e.collection`, a `Collection` with the collection's JSON. Create and update handlers
-  may change it before it's validated and applied.
+  may change it before it's validated and applied. Except in `onCollectionValidate`, a handler that
+  doesn't call `e.next()` cancels the change.
+- **Errors:** a handler refuses by throwing or by returning an error (`return e.forbiddenError()`).
+  An `async` handler is waited for: its rejection refuses too, and one whose promise never settles
+  fails.
 - **Mail hooks** see `e.message` (`to`, `subject`, `html`) and, for auth emails, `e.record` and
   `e.kind`. A handler that doesn't call `e.next()` skips the email.
 - **Files:** uploaded and `$filesystem` files can be set on a file field before

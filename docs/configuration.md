@@ -46,6 +46,8 @@ file, and then the defaults.
 | | | `server.realtime_max_connections_per_ip` | `0` (most from one client address; set the trusted proxy settings first when behind a proxy; `0`: no limit) |
 | | | `server.realtime_idle_timeout_seconds` | `0` (closes a connection that got no event for this long; the default of the hook's `idleTimeout`; `0`: never) |
 | | | `server.realtime_max_timeout_seconds` | `0` (closes a connection after this long; the default of `maxTimeout`; `0`: never) |
+| | | `server.request_body_timeout_seconds` | `30` (a request body that stops arriving for this long is refused, and `request_body_min_bytes_per_second` is measured over it; `0`: no limit on reading bodies; see [slow request bodies](#slow-request-bodies)) |
+| | | `server.request_body_min_bytes_per_second` | `1024` (the average rate a request body must keep, over every such window; `0`: no minimum) |
 | `--hooks-dir` | `SLONBASE_HOOKS_DIR` | `hooks.dir` | `slonbase_hooks` |
 | `--hooks-pool` | `SLONBASE_HOOKS_POOL` | `hooks.pool_size` | `10` |
 | `--hooks-watch=false` | `SLONBASE_HOOKS_WATCH` | `hooks.watch` | `true` (the flag takes a value: `--hooks-watch=false`) |
@@ -90,6 +92,8 @@ sql_console = false
 # realtime_max_connections_per_ip = 0     # most from one client address (0: no limit)
 # realtime_idle_timeout_seconds = 0       # close a stream with no event for this long (0: never)
 # realtime_max_timeout_seconds = 0        # close a stream after this long (0: never)
+# request_body_timeout_seconds = 30       # refuse a body that stops arriving (0: no limit)
+# request_body_min_bytes_per_second = 1024  # and one that trickles in (0: no minimum)
 
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
@@ -148,6 +152,15 @@ or use a pooler. Health warns from 80% of the limit. Of `max_connections`,
 `database.job_connections` (by default 2, 1 of a project's) are reserved for background jobs
 while they run, and requests have the others, so neither waits for the other in the usual case;
 0 reserves none. See [the connection budget](scaling.md#the-connection-budget).
+
+### Slow request bodies
+
+A request whose body stops arriving for `server.request_body_timeout_seconds` (30), or arrives
+at less than `server.request_body_min_bytes_per_second` (1024) on average over that time, is
+cut off and refused, with `408` for record writes, uploads and custom routes (other endpoints
+may answer `400`). Only the time spent waiting for the client counts, so an import or a backup
+upload of any size takes as long as it takes. A script that pipes an import from a source that
+pauses for longer than the timeout needs a higher one.
 
 ### Behind a pooler
 

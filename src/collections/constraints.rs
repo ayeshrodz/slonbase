@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::error::{DbError, SqlState};
 
 use super::model::{Collection, Field, Storage};
-use crate::filter::{Expr, Operand, Params, RequestInfo, Scope, compile, parse, quote_ident};
+use crate::filter::compile::compile_check;
+use crate::filter::{Expr, Operand, Params, RequestInfo, Scope, parse, quote_ident};
 use crate::validation::Errors;
 
 /// The most constraints a collection has.
@@ -315,7 +316,7 @@ fn check_sql(c: &Collection, expression: &str) -> Result<String, String> {
         allow_hidden: true,
     };
     let mut params = Params::default();
-    let sql = compile(&expr, &scope, &mut params).map_err(|e| e.to_string())?;
+    let sql = compile_check(&expr, &scope, &mut params).map_err(|e| e.to_string())?;
     // a check reads its own row, and unqualified the definition stays the same when the
     // collection is renamed (the literals are still parameters here, so only columns match)
     let sql = sql.replace(&format!("{table}."), "");

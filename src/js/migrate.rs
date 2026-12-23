@@ -1204,6 +1204,7 @@ impl MigrationRuntime {
         let (jobs, receiver) = std::sync::mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("slonbase-migrations".into())
+            .stack_size(super::THREAD_STACK)
             .spawn(move || {
                 let started = new_runtime(&shared);
                 for job in receiver {
@@ -1243,7 +1244,7 @@ impl MigrationRuntime {
 /// A runtime with the prelude (and no hooks).
 fn new_runtime(shared: &Arc<Shared>) -> Result<(Runtime, Context), String> {
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_max_stack_size(4 << 20);
+    rt.set_max_stack_size(super::STACK_LIMIT);
     let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
     ctx.with(|ctx| -> Result<(), String> {
         let globals = ctx.globals();

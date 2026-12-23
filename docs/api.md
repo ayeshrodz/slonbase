@@ -643,7 +643,8 @@ so they hold for the API, hooks, batches, imports and SQL alike:
 
 - **`check`**: an expression written like a filter, over the record's own fields and literals
   (`discount <= price`, `tags:length < 4`). It can't read other records, the request, the time or
-  JSON fields, and can't call functions. A comparison with an empty date doesn't break it.
+  JSON fields, and can't call functions. A comparison with an empty date doesn't break it,
+  except one that asks for a date (`end != ""` or `end != null`).
 - **`exclude`**: refuses two records with the same `equal` fields whose ranges overlap, from the
   first `overlap` field up to, not including, the second (two dates or two numbers), as for
   bookings. A record with an empty start or end date, or an empty `equal` text field, isn't
@@ -747,7 +748,12 @@ by superusers only. Password fields and an auth collection's `email` and `tokenK
 - **OTP:** a numeric code sent with the `otp.emailTemplate` (`{OTP}`, `{OTP_ID}`). It's
   single-use, it expires, and it's invalidated after 5 wrong attempts.
 - **MFA:** with `mfa.enabled`, the first sign-in answers `401 {"mfaId"}`, and a sign-in with
-  another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records.
+  another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records. It
+  is read against the record signing in (also as `@request.auth`), and it holds, asking for the
+  second method, when it holds either without the sign-in request's query, headers and body or
+  with them. So a request value can add the requirement and never waive it:
+  `@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for the second
+  method even when the header is sent.
 
 Emails (verification, password reset, email change, OTP, new-device alerts) are sent through the
 SMTP server in the settings. While SMTP is disabled, they're written to the log.
@@ -797,8 +803,54 @@ Filters and rules share one small expression language:
   or Unix time with `'unixepoch'`), and the current time if left out. It returns `''` when the
   time or a modifier isn't valid.
 
+A function's arguments are fields and values: a function can't be an argument of another
+function.
+
 A rule of `null` allows superusers only, and `""` allows anyone. Filters are compiled to
 parameterized SQL, so PostgreSQL's planner and your indexes do the work.
+
+**Values that aren't there.** An operand is *missing* when the request doesn't give it: `null`,
+any `@request.auth.*` of a guest, an auth field the caller's collection doesn't have, a
+`@request.query.*`, `@request.headers.*` or `@request.body.*` value that wasn't sent, or a JSON
+`null` in the body. Every comparison with a missing operand is false except `=` and `!=`, which
+take it as empty: `title = @request.query.q` matches an empty title when `q` isn't sent, so
+`@request.auth.id != "" && members ?= @request.auth.id` is how to say "signed in and a member".
+
+**Empty values.** `""` and `null` match an empty text, an empty date, and a field of a related
+record that isn't there (`author.name = ""`), and two empty values are equal. A key of a JSON
+field is different: `meta.k = ""` matches the key that holds `""`, not a missing key. `~` and
+`!~` never match a missing related record or JSON key, and read an empty date as `""`. Ordering
+comparisons (`<`, `>`, ...) don't match an empty date. A number or bool ordered against a text
+that isn't a number is the lower one (`price < ""` matches, `price > ""` doesn't); an
+[exact number](#exact-numbers) matches neither. That holds for any such text except one: an empty
+value the request gives (`@request.auth.*`, `.query.*`, `.headers.*`, `.body.*`) orders nothing
+against a number or bool, a `:length` or a `geoDistance()`, so `amount <= @request.auth.limit`
+matches nothing for a caller whose `limit` is `""`. PocketBase matches there.
+
+**Lists.** `~` on a multiple field (`tags ~ "a"`) holds when any item contains the text, `!~` and
+`?!~` when none does, and `"[]"` is the empty list. The other operators ask for every item, and
+with `?` for any. With `:each`, and for paths through a multiple relation (`rel.name` where `rel`
+takes several), every operator without `?` asks for every item.
+
+A list of the request (`@request.auth.teams`, `@request.body.tags`, `@request.auth.teams.name`)
+can be compared with another list. Two lists on their own are compared with `=` and `!=` as a
+whole, in order, and with `?=` for an item in common; other operators are refused, and a path
+that leads to nothing is not the same list as an empty one. Two lists of items (paths, or with
+`:each`) are compared in pairs (numbers and texts have no order between them there): every pair,
+or with `?` any. A list without items, the caller's or a related record's, has nothing to be
+equal to or contained in: `=`, `~` and their `?` forms don't match it, though another such list
+is just as empty (PocketBase takes the two as equal). `!=` still holds where the other side has
+a value, so `projects.id != @request.auth.teams.id` matches every record with projects for a
+guest. A guest's value is missing altogether, not an empty list, so `=` and `?=` take it as
+empty and match records without related items: add `@request.auth.id != ""` to a rule that
+compares with the caller's values where guests mustn't match. A list on its own compared with a
+list of items (`projects ?= @request.auth.teams.id`) matches nothing: write both sides the same
+way.
+
+**Submitted relations.** `@request.body.<relation>.<field>` reads the records the request names,
+e.g. `@request.body.project.locked != true`. It is missing when the relation isn't sent, so add
+`@request.body.project:isset = true` where the request has to send it. Modifiers (`:isset`,
+`:length`, `:lower`, `:each`) can't follow a submitted relation: a rule with one is refused.
 
 **Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
 `@rank` orders by [full-text](#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a

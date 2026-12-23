@@ -747,23 +747,33 @@ async fn run_request(
     };
     // as in single requests, hooks see the current record (with an update's data applied)
     let mut current = None;
+    let mut sent = None;
     let record = match &target {
         Some(id) if hook.has_handlers(Some(&c)) => {
             super::api::ensure_allowed(&c, rule, auth)?;
-            let (c, id, auth, request) = (c.clone(), id.clone(), auth.clone(), request.clone());
-            let uploads = uploads.clone();
-            let found = tx
-                .run(move |tx, _| {
+            let found = {
+                let (c, id, auth, request) = (c.clone(), id.clone(), auth.clone(), request.clone());
+                let uploads = uploads.clone();
+                tx.run(move |tx, _| {
                     Box::pin(async move {
                         super::api::current_in(tx, &c, &id, rule, &auth, &request, &uploads).await
                     })
                 })
-                .await?;
+                .await?
+            };
             current = Some(found.clone());
-            let mut record = found;
-            if rule == RuleAction::Update {
-                record.extend(body);
+            match rule {
+                RuleAction::Update => {
+                    let record = super::api::request_record(&c, found, &body);
+                    sent = Some((body, record.clone()));
+                    record
+                }
+                _ => found,
             }
+        }
+        None if hook.has_handlers(Some(&c)) && matches!(action, Action::Create) => {
+            let record = super::api::request_record(&c, super::values::defaults(&c), &body);
+            sent = Some((body, record.clone()));
             record
         }
         _ => body,
@@ -778,14 +788,13 @@ async fn run_request(
     };
     let (registry, tx, writes) = (registry.clone(), tx.clone(), writes.clone());
     let deleted = matches!(action, Action::Delete(_));
-    let event = hook
-        .trigger(Some(&c), event, move |mut e| async move {
+    let (mut event, ran) = hook
+        .trigger_through(Some(&c), event, move |mut e| async move {
             let mut body = std::mem::take(&mut e.record);
-            if let Some(current) = &current {
-                if rule == RuleAction::Update {
-                    // only what the request or the hooks changed
-                    body.retain(|k, v| current.get(k) != Some(v));
-                }
+            if let Some((mut sent, before)) = sent {
+                // what was sent, with what the hooks changed
+                super::api::apply_hook_changes(&mut sent, &before, body);
+                body = sent;
             }
             let (core, auth, request, c) = (
                 e.core.clone(),
@@ -829,6 +838,9 @@ async fn run_request(
             Ok(e)
         })
         .await?;
+    if !deleted {
+        super::api::answer_nothing_without_next(&mut event, ran);
+    }
     Ok(Done {
         query,
         event,

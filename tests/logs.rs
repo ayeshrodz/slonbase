@@ -34,10 +34,13 @@ async fn wait_for(app: &Arc<App>, token: &str, filter: &str, count: usize) -> Ve
             app,
             token,
             "GET",
-            // the polling requests themselves are logged too
+            // the polling requests themselves are logged too (and an entry cut to
+            // `maxDataSize` can be without its url)
             &format!(
                 "/api/logs?perPage=100&sort=-@rowid&filter={}",
-                encode(&format!("({filter}) && data.url !~ '/api/logs'"))
+                encode(&format!(
+                    "({filter}) && (data.url = null || data.url !~ '/api/logs')"
+                ))
             ),
             None,
         )

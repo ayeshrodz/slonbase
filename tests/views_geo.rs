@@ -147,6 +147,19 @@ async fn geo_points() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // a call is no argument of a call
+    let (status, _) = call(
+        &app,
+        None,
+        "GET",
+        &format!(
+            "/api/collections/places/records?filter={}",
+            q("geoDistance(geoDistance(1, 2, 3, 4), 1, 1, 1) < 1")
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     drop(app);
     tdb.drop_db().await;

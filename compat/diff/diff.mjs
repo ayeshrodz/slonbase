@@ -398,6 +398,189 @@ function cases() {
   return out;
 }
 
+// What rules and filters make of values that aren't there, of empty ones and of lists, over
+// records with nothing set (e), with values (a, and b with two items in its lists) and with
+// nothing set but an empty related record (c). Each row says which records it matches.
+const PW = "password-0123";
+const relId = (n) => "rvrel000000000" + n;
+
+async function seedRules(url) {
+  const token = await login(url);
+  const must = async (path, body) => {
+    const r = await call(url, token, "POST", path, body);
+    if (r.status !== 200) throw new Error(`${url} ${path}: ${JSON.stringify(r.json)}`);
+    return r.json;
+  };
+  for (const name of ["rvitems", "rvusers", "rvrel"]) {
+    await call(url, token, "DELETE", `/api/collections/${name}`);
+  }
+  const rel = await must("/api/collections", {
+    name: "rvrel", type: "base", listRule: "", viewRule: "",
+    fields: [{ name: "name", type: "text" }, { name: "num", type: "number" }, { name: "flag", type: "bool" },
+      { name: "dt", type: "date" }, { name: "tags", type: "select", values: ["a", "b", "c"], maxSelect: 3 }],
+  });
+  const relation = (name, maxSelect) => ({ name, type: "relation", collectionId: rel.id, maxSelect });
+  await must("/api/collections", {
+    name: "rvusers", type: "auth",
+    fields: [{ name: "role", type: "text" }, { name: "lvl", type: "number" }, { name: "since", type: "date" },
+      relation("team", 1), relation("teams", 5)],
+  });
+  await must("/api/collections", {
+    name: "rvitems", type: "base", listRule: "", viewRule: "", createRule: "",
+    fields: [{ name: "t", type: "text" }, { name: "n", type: "number" }, { name: "b", type: "bool" },
+      { name: "d", type: "date" }, { name: "sm", type: "select", values: ["a", "b", "c"], maxSelect: 3 },
+      relation("r", 1), relation("rm", 5), { name: "j", type: "json" }],
+  });
+  for (const r of [
+    { id: relId(1), name: "a", num: 1, flag: true, dt: "2024-01-01 00:00:00.000Z", tags: ["a"] },
+    { id: relId(2), name: "b", num: 2, flag: false, dt: "2025-01-01 00:00:00.000Z", tags: ["a", "b"] },
+    { id: relId(3) },
+  ]) await must("/api/collections/rvrel/records", r);
+  for (const [name, values] of [
+    ["u1", { role: "a", lvl: 1, since: "2024-01-01 00:00:00.000Z", team: relId(1), teams: [relId(1), relId(2)] }],
+    ["u2", { role: "b", lvl: 2, teams: [relId(2)] }],
+    ["u3", {}],
+  ]) {
+    await must("/api/collections/rvusers/records",
+      { ...values, email: `${name}@example.com`, password: PW, passwordConfirm: PW });
+  }
+  for (const [letter, values] of [
+    ["e", {}],
+    ["a", { t: "a", n: 1, b: true, d: "2024-01-01 00:00:00.000Z", sm: ["a"], r: relId(1), rm: [relId(1)], j: { k: "a" } }],
+    ["b", { t: "b", n: 2, b: false, d: "2025-01-01 00:00:00.000Z", sm: ["a", "b"], r: relId(2), rm: [relId(1), relId(2)], j: { k: "b" } }],
+    ["c", { r: relId(3), rm: [relId(3)], j: { k: "" } }],
+  ]) await must("/api/collections/rvitems/records", { id: "rvitem00000000" + letter, ...values });
+}
+
+const RULE_FIELDS = ["t", "n", "b", "d", "sm", "r", "rm", "r.name", "r.num", "r.flag", "r.dt", "r.tags", "rm.name", "rm.id", "j.k", "j"];
+
+// [filter, records], the same on both servers
+function ruleRows() {
+  const rows = [];
+  // a value that isn't there matches nothing but `=` and `!=`
+  for (const op of ["~", "!~", ">", ">=", "<", "<=", "?~", "?!~", "?>", "?>=", "?<", "?<="]) {
+    for (const missing of ["null", "@request.query.miss", "@request.body.miss"]) {
+      for (const field of RULE_FIELDS) {
+        rows.push([`${field} ${op} ${missing}`, "-"], [`${missing} ${op} ${field}`, "-"]);
+      }
+      rows.push([`${missing} ${op} "zz"`, "-"], [`"zz" ${op} ${missing}`, "-"]);
+    }
+  }
+  const table = `
+    t = @request.query.miss|ce ; t != @request.query.miss|ab ; d = ""|ce ; d != ""|ab ; d ~ ""|abce ; d !~ ""|- ; d !~ "2024"|bce
+    r.name = ""|ce ; r.name != ""|ab ; r.name !~ ""|- ; r.name !~ "a"|bc ; r.num = ""|e ; r.num != ""|abc ; r.flag = ""|e
+    r.flag != ""|abc ; r.dt = ""|ce ; r.dt != ""|ab ; rm.name = ""|ce ; rm.name != ""|ab ; rm.id = ""|e ; rm.id != ""|abc
+    n > ""|- ; n >= ""|- ; n < ""|abce ; n <= "abc"|abce ; "" < n|- ; "" > n|abce ; n = ""|- ; b > ""|- ; b <= ""|abce
+    r.num > ""|- ; r.num < ""|abc ; j.k = ""|c ; j.k != ""|abe ; j.k !~ "a"|bc ; j !~ "a"|bc
+    r.name = t|abce ; r.name != t|- ; d = r.dt|abce ; d = t|ce ; d != t|ab ; j.k = t|abc ; j.k != t|e
+    sm ~ "a"|ab ; sm !~ "a"|ce ; sm ?~ "a"|ab ; sm ?!~ "a"|ce ; sm = "[]"|ce ; sm != "[]"|ab ; sm:length = 2|b
+    sm:each ~ "a"|a ; rm.name ~ "a"|a ; r.tags ~ "b"|b ; r.tags !~ "b"|ac`;
+  for (const row of table.trim().split(/\n|;/)) {
+    const [filter, records] = row.trim().split("|");
+    rows.push([filter, records]);
+  }
+  return rows;
+}
+
+// [filter, PocketBase's records, slonbase's]: differences that are meant (or, for the ordering
+// of empty dates, known), see docs/migrating-from-pocketbase.md
+const RULE_DIFFERENCES = [
+  ['sm = "a"', "-", "a"], ['sm ?= "a"', "-", "ab"], ['sm != "a"', "abce", "ce"], ['sm ?!= "a"', "abce", "bce"],
+  ['sm = ""', "-", "ce"], ['sm != ""', "abce", "ab"],
+  ['b = ""', "-", "bce"], ['b != ""', "abce", "a"],
+  ['d < "2025-01-01 00:00:00.000Z"', "ace", "a"], ['d <= ""', "ce", "-"], ['d >= ""', "abce", "ab"],
+  ["j.k = null", "e", "ce"], ["j.k != null", "abc", "ab"],
+];
+
+// rules compared through a list, as each of the three callers
+const CALLER_RULES = [
+  "rm.id ?= @request.auth.teams.id", "rm.id = @request.auth.teams.id", "rm.id != @request.auth.teams.id",
+  "rm.id ?!= @request.auth.teams.id", "rm.id ?~ @request.auth.teams.id", "rm.id ~ @request.auth.teams.id",
+  "rm.id !~ @request.auth.teams.id", "rm.id ?> @request.auth.teams.id", "rm.id > @request.auth.teams.id",
+  "rm = @request.auth.teams", "rm != @request.auth.teams", "@request.auth.teams ~ r",
+  "r.name = @request.auth.team.name", "r.name != @request.auth.team.name", "t != @request.auth.team.name",
+  "t !~ @request.auth.team.name", "d != @request.auth.since", "n >= @request.auth.lvl",
+  "@request.auth.lvl < 5", '@request.auth.role !~ "banned"',
+  "n <= @request.auth.role", "@request.auth.role >= n",
+  "rm.tags ?= @request.auth.teams.tags", "rm.tags ?~ @request.auth.teams.tags",
+];
+
+// [PocketBase's records, slonbase's] for a guest, whose list of teams slonbase reads as empty
+const GUEST_DIFFERENCES = {
+  "rm = @request.auth.teams": ["-", "e"],
+  "rm != @request.auth.teams": ["abce", "abc"],
+};
+
+// [PocketBase's records, slonbase's] by rule and caller (0 the guest, then u1 to u3): an empty
+// value of the request orders nothing against a number, a list without items equals nothing in
+// pairs, and the lists at the end of two paths are compared item by item
+const CALLER_DIFFERENCES = {
+  "rm.id ?= @request.auth.teams.id": { 3: ["e", "-"] },
+  "rm.id = @request.auth.teams.id": { 3: ["e", "-"] },
+  "n <= @request.auth.role": { 3: ["abce", "-"] },
+  "@request.auth.role >= n": { 3: ["abce", "-"] },
+  "rm.tags ?= @request.auth.teams.tags": { 0: ["e", "ce"], 2: ["b", "ab"], 3: ["e", "-"] },
+  "rm.tags ?~ @request.auth.teams.tags": { 2: ["b", "ab"] },
+};
+
+// create rules that follow a submitted relation, each tried with three bodies
+const BODY_RULES = [
+  "@request.body.r.flag != true", "@request.body.r.flag = true", '@request.body.rm.name != "a"',
+  '@request.body.rm.name ?= "a"', '@request.body.rm.name !~ "a"',
+];
+
+async function checkRules(urls, tokens) {
+  const matched = async (i, token, query) => {
+    const r = await call(urls[i], token, "GET", `/api/collections/rvitems/records?perPage=50&${query}`);
+    if (r.status !== 200) return String(r.status);
+    return r.json.items.map((x) => x.id.slice(-1)).sort().join("") || "-";
+  };
+  let failed = 0;
+  let passed = 0;
+  const check = (name, got, want) => {
+    if (got === want) passed++;
+    else {
+      failed++;
+      console.log("DIFF", name, `got ${got}, expected ${want}`);
+    }
+  };
+  const rows = [...ruleRows().map(([f, r]) => [f, r, r]), ...RULE_DIFFERENCES];
+  for (const [filter, pb, sb] of rows) {
+    const query = "e=&filter=" + encodeURIComponent(filter);
+    const [a, b] = await Promise.all([0, 1].map((i) => matched(i, tokens[i], query)));
+    check(`pocketbase ${filter}`, a, pb);
+    check(`slonbase ${filter}`, b, sb);
+  }
+
+  const setRules = (rules) => Promise.all(urls.map(async (u, i) => {
+    const r = await call(u, tokens[i], "PATCH", "/api/collections/rvitems", rules);
+    if (r.status !== 200) throw new Error(`${u} rules: ${JSON.stringify(r.json)}`);
+  }));
+  const callers = await Promise.all(["u1", "u2", "u3"].map((name) => Promise.all(urls.map(async (u) => {
+    const r = await call(u, null, "POST", "/api/collections/rvusers/auth-with-password",
+      { identity: `${name}@example.com`, password: PW });
+    return r.json.token;
+  }))));
+  for (const rule of CALLER_RULES) {
+    await setRules({ listRule: rule });
+    for (const [n, caller] of [[null, null], ...callers].entries()) {
+      const [a, b] = await Promise.all([0, 1].map((i) => matched(i, caller[i], "")));
+      const meant = (n === 0 && GUEST_DIFFERENCES[rule]) || CALLER_DIFFERENCES[rule]?.[n];
+      if (meant) check(`rule ${rule}, caller ${n}`, `${a} ${b}`, meant.join(" "));
+      else check(`rule ${rule}, caller ${n}`, b, a);
+    }
+  }
+  const bodies = [{ r: relId(1), rm: [relId(1), relId(2)] }, { r: relId(2), rm: [relId(2)] }, {}];
+  for (const rule of BODY_RULES) {
+    await setRules({ listRule: "", createRule: rule });
+    for (const body of bodies) {
+      const [a, b] = await Promise.all(urls.map((u) => call(u, null, "POST", "/api/collections/rvitems/records", body)));
+      check(`createRule ${rule} ${JSON.stringify(body)}`, b.status, a.status);
+    }
+  }
+  return { passed, failed };
+}
+
 // an error's comparable part: which fields failed, with which codes (batch errors nest them)
 function errorShape(json) {
   const codes = (d) => {
@@ -431,6 +614,8 @@ async function main() {
   if (seed) {
     await seedServer(pbURL);
     await seedServer(sbURL);
+    await seedRules(pbURL);
+    await seedRules(sbURL);
     console.log("seeded");
   }
   if (fuzzCount) {
@@ -442,6 +627,7 @@ async function main() {
   const memberTokens = [await memberLogin(pbURL), await memberLogin(sbURL)];
   let failed = 0;
   let passed = 0;
+  if (seed && (!only || only === "rules")) ({ passed, failed } = await checkRules([pbURL, sbURL], tokens));
   for (const [name, method, path, body, auth = true, shape = (j) => j] of cases()) {
     if (only && !name.includes(only)) continue;
     const token = (i) => (auth === "member" ? memberTokens[i] : auth ? tokens[i] : null);

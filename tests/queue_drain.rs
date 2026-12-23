@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use common::*;
@@ -136,43 +136,41 @@ async fn stopping_leaves_a_job_that_outlasts_the_limit() {
     tdb.drop_db().await;
 }
 
-/// A stop waits for a heavy write that still waits for its turn, not only for those that began.
+/// A stop waits for a heavy write that still waits for its turn, as for the one that has it.
 #[tokio::test]
 async fn stopping_counts_a_heavy_write_waiting_for_its_turn() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let entered = Arc::new(AtomicBool::new(false));
-    let mut extensions = slonbase::Extensions::default();
-    {
-        let entered = entered.clone();
-        extensions.route(
-            "/api/upload",
-            axum::routing::post(move || {
-                let entered = entered.clone();
-                async move { entered.store(true, Ordering::SeqCst) }
-            }),
-        );
-    }
-    let (app, _token, _dir) =
-        ready_app_configured(&tdb, extensions, |o| o.max_connections = Some(2)).await;
+    // two connections: one turn
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.max_connections = Some(2)).await;
     let core = app.core().unwrap();
+    let auth = [("authorization", token.as_str())];
+    let collection = json!({ "name": "held", "fields": [{ "name": "title", "type": "text" }] });
+    let (status, body) = request(&app, "POST", "/api/collections", &auth, Some(collection)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
     // the only turn is taken, by nothing a stop counts
     let turn = core.hold_heavy_turn().await;
-    let upload = tokio::spawn({
-        let app = app.clone();
+    let write = tokio::spawn({
+        let (app, token) = (app.clone(), token.clone());
         async move {
-            let headers = [("content-type", "multipart/form-data; boundary=x")];
-            raw_request(&app, "POST", "/api/upload", &headers, b"--x--".to_vec()).await;
+            let (content_type, body) = multipart(&[("title", "t")], &[]);
+            let headers = [
+                ("authorization", token.as_str()),
+                ("content-type", content_type.as_str()),
+            ];
+            let uri = "/api/collections/held/records";
+            raw_request(&app, "POST", uri, &headers, body).await.0
         }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!entered.load(Ordering::SeqCst), "it waits for its turn");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!write.is_finished(), "it waits for its turn");
     assert!(!slonbase::queue::drain(&core, Duration::from_millis(300)).await);
 
     drop(turn);
-    upload.await.unwrap();
-    assert!(entered.load(Ordering::SeqCst));
+    assert_eq!(write.await.unwrap(), StatusCode::OK);
     assert!(slonbase::queue::drain(&core, Duration::from_secs(5)).await);
     tdb.drop_db().await;
 }

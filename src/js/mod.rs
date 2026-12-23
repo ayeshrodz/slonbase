@@ -41,6 +41,7 @@ use crate::hooks::{
     RecordsListEvent, RequestEvent,
 };
 use crate::records::files::Upload;
+use crate::records::marks::{self, Marks};
 
 const PRELUDE: &str = concat!(include_str!("template.js"), include_str!("prelude.js"));
 /// Largest body a JavaScript route reads.
@@ -97,6 +98,8 @@ struct Job {
     depth: usize,
     out: tokio::sync::mpsc::UnboundedSender<FromJs>,
     resume: mpsc::Receiver<String>,
+    /// The request's marks and values (see [`marks`]).
+    seen: Option<marks::Shared>,
 }
 
 /// What stops a handler that runs too long. QuickJS asks its interrupt handler every so many
@@ -288,6 +291,13 @@ const MAX_RUNTIMES: usize = 256;
 /// How long an extra runtime waits for work before it stops.
 const EXTRA_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How deep the engine lets JavaScript go (recursion, parsing deeply nested data) before it
+/// throws a `RangeError`.
+const STACK_LIMIT: usize = 4 << 20;
+/// The stack of a thread that runs JavaScript: well above [`STACK_LIMIT`], as the engine
+/// measures only its own frames and native code runs on top of them.
+const THREAD_STACK: usize = 2 * STACK_LIMIT;
+
 /// The runtime threads. Handlers nest (a `routerUse` handler waits in `e.next()` while the
 /// route's handler runs, which may save a record that runs a model hook...), so when every
 /// runtime is busy or spoken for, an extra one starts for the job instead of it waiting on
@@ -330,6 +340,7 @@ impl Workers {
         let workers = self.clone();
         let spawned = std::thread::Builder::new()
             .name(name)
+            .stack_size(THREAD_STACK)
             .spawn(move || worker(workers, report, idle_timeout));
         if spawned.is_err() {
             self.total.fetch_sub(1, Ordering::SeqCst);
@@ -383,9 +394,56 @@ fn envelope(result: Result<Value, ApiError>) -> String {
     }
 }
 
-fn from_envelope(raw: &str) -> Result<Value, ApiError> {
-    let mut value: Value = serde_json::from_str(raw)
+/// The deepest a field's value may be nested: what the database's values are read with.
+const VALUE_DEPTH: usize = 127;
+
+/// JSON a handler gave. It may be nested deeper than serde_json reads by default: a record
+/// as deep as a request body may send, within the objects that carry it here.
+fn from_hook(raw: &str) -> Result<Value, ApiError> {
+    let too_deep = || ApiError::bad_request("A value is nested too deeply.");
+    // (the answer, an event and its list of records)
+    if nesting(raw) > VALUE_DEPTH + 4 {
+        return Err(too_deep());
+    }
+    let mut json = serde_json::Deserializer::from_str(raw);
+    json.disable_recursion_limit();
+    let value = Value::deserialize(&mut json)
+        .and_then(|value| json.end().map(|()| value))
         .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid hook result: {e}")))?;
+    for event in [&value, &value["ok"]] {
+        let records = event["records"].as_array().into_iter().flatten();
+        let records = records.chain([&event["record"]]);
+        for field in records.filter_map(Value::as_object).flat_map(Map::values) {
+            if nesting(&field.to_string()) > VALUE_DEPTH {
+                return Err(too_deep());
+            }
+        }
+    }
+    Ok(value)
+}
+
+/// How deeply the arrays and objects of a JSON text are nested.
+fn nesting(json: &str) -> usize {
+    let (mut depth, mut deepest, mut string, mut escaped) = (0usize, 0, false, false);
+    for byte in json.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = string,
+            b'"' => string = !string,
+            _ if string => {}
+            b'[' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+fn from_envelope(raw: &str) -> Result<Value, ApiError> {
+    let mut value = from_hook(raw)?;
     if let Some(ok) = value.get_mut("ok") {
         return Ok(ok.take());
     }
@@ -471,6 +529,7 @@ impl Pool {
                 actor: crate::origin::actor(),
                 schema: crate::collections::lock::current(),
                 tx: migrate::in_call(),
+                seen: marks::current(),
                 depth,
                 out,
                 resume,
@@ -481,10 +540,10 @@ impl Pool {
         loop {
             match from_js.recv().await {
                 Some(FromJs::Next(state)) => {
-                    let state = serde_json::from_str(&state).unwrap_or_default();
-                    let result = match next.take() {
-                        Some(next) => crate::nest::scope(depth + 1, next(state)).await,
-                        None => Err(ApiError::internal(anyhow::anyhow!(
+                    let result = match (from_hook(&state), next.take()) {
+                        (Err(err), _) => Err(err),
+                        (Ok(state), Some(next)) => crate::nest::scope(depth + 1, next(state)).await,
+                        (Ok(_), None) => Err(ApiError::internal(anyhow::anyhow!(
                             "e.next() was called more than once"
                         ))),
                     };
@@ -512,6 +571,9 @@ struct Registration {
     method: String,
     #[serde(default)]
     path: String,
+    /// Routes: the hook file that added it.
+    #[serde(default)]
+    file: String,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -543,7 +605,7 @@ fn start_runtime(
     memory_limit: usize,
 ) -> Result<(Runtime, Context, String), String> {
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_max_stack_size(4 << 20);
+    rt.set_max_stack_size(STACK_LIMIT);
     if memory_limit > 0 {
         rt.set_memory_limit(memory_limit);
     }
@@ -619,6 +681,9 @@ fn start_runtime(
             options.global = true;
             options.strict = false;
             options.filename = Some(name.clone());
+            ctx.globals()
+                .set("__file", name.as_str())
+                .map_err(|e| e.to_string())?;
             ctx.eval_with_options::<(), _>(source.as_str(), options)
                 .catch(&ctx)
                 .map_err(|e| format!("{name}: {e}"))?;
@@ -683,26 +748,40 @@ fn worker(
         crate::origin::set_thread_actor(job.actor);
         crate::collections::lock::set_thread(job.schema);
         migrate::set_current(job.tx);
+        marks::set_thread(job.seen);
         crate::nest::set_thread(job.depth + 1);
+        let failure = |e: rquickjs::CaughtError| {
+            envelope(Err(ApiError::internal(anyhow::anyhow!(
+                "JavaScript hook: {e}"
+            ))))
+        };
+        // (nothing yet from a handler that returned a promise)
         let result = ctx.with(|ctx| {
-            let run = || -> rquickjs::Result<String> {
+            let run = || -> rquickjs::Result<Option<String>> {
                 let dispatch: Function = ctx.globals().get("__dispatch")?;
                 dispatch.call((job.index as u32, job.event))
             };
-            run().catch(&ctx).unwrap_or_else(|e| {
-                envelope(Err(ApiError::internal(anyhow::anyhow!(
-                    "JavaScript hook: {e}"
-                ))))
-            })
+            run().catch(&ctx).unwrap_or_else(|e| Some(failure(e)))
         });
         // promises created by the handler
         // (one that fails leaves the others unrun and the runtime in a state nobody chose,
         // out of memory among the causes: the runtime is replaced)
         // (draining stops at the first job that throws)
         let drained = ctx.with(|ctx| ctx.drain_jobs().is_ok());
+        // what an async handler's promise came to
+        let result = result.unwrap_or_else(|| {
+            ctx.with(|ctx| {
+                let run = || -> rquickjs::Result<String> {
+                    let settle: Function = ctx.globals().get("__settle")?;
+                    settle.call(())
+                };
+                run().catch(&ctx).unwrap_or_else(failure)
+            })
+        });
         // (a transaction of `$app.runInTransaction` that the handler didn't end)
         migrate::abandon_hook_tx(shared);
         migrate::set_current(None);
+        marks::set_thread(None);
         slot.borrow_mut().take();
         native::set_uploads(Vec::new());
         crate::origin::set_thread(None);
@@ -858,7 +937,7 @@ fn register(
     });
 
     hooks.loaded.files = pool.workers.files.iter().map(|(n, _)| n.clone()).collect();
-    let mut routes: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+    let mut routes: BTreeMap<String, Vec<(String, usize, String)>> = BTreeMap::new();
     for reg in registrations {
         match reg.kind.as_str() {
             "route" => hooks
@@ -880,10 +959,18 @@ fn register(
             _ => None,
         };
         if let Some((hook, stored)) = request_hook {
+            let partial = reg.kind == "recordViewRequest";
             hook.add_boxed(
                 reg.collections,
                 Arc::new(move |e, next| {
-                    Box::pin(record_request(pool.clone(), index, e, next, stored))
+                    Box::pin(record_request(
+                        pool.clone(),
+                        index,
+                        e,
+                        next,
+                        stored,
+                        partial,
+                    ))
                 }),
             );
             continue;
@@ -1061,10 +1148,23 @@ fn register(
                 Vec::new(),
                 Arc::new(move |e, next| Box::pin(middleware(pool.clone(), index, e, next))),
             ),
-            "route" => routes
-                .entry(reg.path.clone())
-                .or_default()
-                .push((reg.method.clone(), index)),
+            "route" => {
+                let path = axum_path(&reg.path)?;
+                let added = routes.entry(path).or_default();
+                let any = |m: &str| m == "*" || m == "ANY";
+                if let Some((_, _, first)) = added
+                    .iter()
+                    .find(|(m, _, _)| *m == reg.method || (any(m) && any(&reg.method)))
+                {
+                    anyhow::bail!(
+                        "routerAdd: {} {} is added by {first} and again by {}",
+                        reg.method,
+                        reg.path,
+                        reg.file
+                    );
+                }
+                added.push((reg.method.clone(), index, reg.file.clone()));
+            }
             "cron" => hooks.add_cron(
                 &reg.id,
                 &reg.expression,
@@ -1107,7 +1207,8 @@ fn register(
 
     for (path, handlers) in routes {
         let mut router: Option<axum::routing::MethodRouter<Arc<App>>> = None;
-        for (method, index) in handlers {
+        let files: Vec<String> = handlers.iter().map(|(_, _, file)| file.clone()).collect();
+        for (method, index, _) in handlers {
             let pool = pool.clone();
             let handler = move |State(app): State<Arc<App>>, req: Request| {
                 let pool = pool.clone();
@@ -1124,11 +1225,14 @@ fn register(
             };
             router = Some(match router {
                 None => next,
-                Some(r) => r.merge(next),
+                Some(r) => crate::server::unless_it_panics(|| r.merge(next))
+                    .map_err(|clash| anyhow::anyhow!("routerAdd: {path}: {clash}"))?,
             });
         }
         if let Some(router) = router {
-            extensions.route(&axum_path(&path)?, router);
+            // (a path that clashes with another, as `/a/{id}` with `/a/{name}`, panics)
+            crate::server::unless_it_panics(|| extensions.route(&path, router))
+                .map_err(|clash| anyhow::anyhow!("routerAdd in {}: {clash}", files.join(", ")))?;
         }
     }
     Ok(())
@@ -1181,6 +1285,7 @@ fn request_info_json(request: &RequestInfo) -> Value {
         "query": request.query,
         "headers": request.headers,
         "body": request.body,
+        "realIP": crate::origin::client_ip().map(|ip| ip.to_string()).unwrap_or_default(),
     })
 }
 
@@ -1238,11 +1343,14 @@ async fn record_request(
     e: RecordRequestEvent,
     next: Next<RecordRequestEvent>,
     stored: bool,
+    // whether the record is what the caller sees of it, not the whole one
+    partial: bool,
 ) -> HookResult<RecordRequestEvent> {
     let event = json!({
         "collection": collection_json(&e.collection),
         "record": e.record,
         "stored": stored,
+        "partial": partial,
         "auth": auth_json(&e.auth),
         "requestInfo": request_info_json(&e.request),
     });
@@ -1253,14 +1361,28 @@ async fn record_request(
         e.request.clone(),
     );
     let slot = Arc::new(Mutex::new(Some(e)));
+    // (kept until the record's id is known: a create's isn't before it's written)
+    let marked = Arc::new(Mutex::new(Marks::default()));
     let next_fn: NextFn = {
         let slot = slot.clone();
+        let marked = marked.clone();
         Box::new(move |state: Value| {
             Box::pin(async move {
                 let mut e = slot.lock().expect("event lock").take().expect("event");
+                if let Some((_, marks)) = marks_of(&state["marks"]) {
+                    let hide = marks.hide.into_iter().collect();
+                    let unhide = marks.unhide.into_iter().collect();
+                    marked.lock().expect("marks lock").add(hide, unhide);
+                }
                 if let Some(Value::Object(mut record)) = state.get("record").cloned() {
                     for key in NON_FIELDS {
                         record.remove(key);
+                    }
+                    // (a view's record is sent as it is: it keeps saying what it is one of)
+                    for key in ["collectionId", "collectionName"] {
+                        if let Some(value) = e.record.get(key) {
+                            record.insert(key.into(), value.clone());
+                        }
                     }
                     e.record = record;
                 }
@@ -1286,9 +1408,23 @@ async fn record_request(
     if let Value::Object(record) = &state["record"] {
         // changes made after `next` reach the response
         for (key, value) in record {
-            e.record.insert(key.clone(), value.clone());
+            if !NON_FIELDS.contains(&key.as_str()) || key == "expand" {
+                e.record.insert(key.clone(), value.clone());
+            }
         }
     }
+    let mut marks = std::mem::take(&mut *marked.lock().expect("marks lock"));
+    if let Some((_, after)) = marks_of(&state["marks"]) {
+        let hide = after.hide.into_iter().collect();
+        let unhide = after.unhide.into_iter().collect();
+        marks.add(hide, unhide);
+    }
+    let id = e
+        .record
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    marks::add(&e.collection.id, id, marks);
     if let Some(response) = response_from(&state["response"]) {
         e.response = Some(response);
     }
@@ -1346,40 +1482,39 @@ async fn enrich_event(
     Ok(e)
 }
 
+/// The names in a JSON list.
+fn names(value: &Value) -> Vec<String> {
+    let names = value.as_array().into_iter().flatten();
+    names
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// What a handler hid and unhid of a record, with the record's id.
+fn marks_of(value: &Value) -> Option<(String, Marks)> {
+    let mut marks = Marks::default();
+    marks.add(names(&value["hide"]), names(&value["unhide"]));
+    let id = value["id"].as_str().unwrap_or_default();
+    (!marks.is_empty()).then(|| (id.to_string(), marks))
+}
+
 /// The record a handler left, plus the hidden fields it unhid (loaded from the record).
 async fn apply_enrich_state(e: &mut RecordEnrichEvent, state: &Value) -> Result<(), ApiError> {
     let Value::Object(record) = &state["record"] else {
         return Ok(());
     };
     e.record = record.clone();
-    let unhide: Vec<&crate::collections::model::Field> = state["unhide"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|name| e.collection.field(name))
-        .filter(|f| !f.is_secret() && !e.record.contains_key(&f.name))
-        .collect();
-    let id = e
-        .record
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if unhide.is_empty() || id.is_empty() {
-        return Ok(());
+    if let Some((id, marks)) = marks_of(&state["marks"]) {
+        marks::add(&e.collection.id, &id, marks);
     }
-    let client = e.core.db().get().await?;
-    if let Some(values) = crate::records::store::find_by_id(&client, &e.collection, id)
-        .await
-        .map_err(|err| ApiError::internal(err.into()))?
-    {
-        for field in unhide {
-            if let Some(value) = values.get(&field.name) {
-                e.record.insert(field.name.clone(), value.clone());
-            }
-        }
-    }
-    Ok(())
+    crate::records::api::add_values(
+        &e.core,
+        &e.collection,
+        &mut e.record,
+        &names(&state["unhide"]),
+    )
+    .await
 }
 
 /// A hook of a [`DataEvent`] (realtime, files, settings, backups, terminate): the handler
@@ -1510,6 +1645,9 @@ async fn auth_request(
 /// its secrets: changes to the same record are applied to its values, and another record
 /// (found by the handler) is loaded with them.
 async fn apply_auth_state(e: &mut AuthRequestEvent, state: &Value) -> Result<(), ApiError> {
+    if let Some((id, marks)) = marks_of(&state["marks"]) {
+        marks::add(&e.collection.id, &id, marks);
+    }
     if let Value::Object(data) = &state["data"] {
         for (key, value) in data {
             e.data.insert(key.clone(), value.clone());
@@ -1591,6 +1729,10 @@ async fn model_event(
         })
     };
     let state = pool.run(index, event, Some(next_fn)).await?;
+    if let Some((id, mut marks)) = marks_of(&state["marks"]) {
+        marks.unhide.clear();
+        marks::add(&collection.id, &id, marks);
+    }
     let mut e = slot
         .lock()
         .expect("event lock")
@@ -1719,6 +1861,14 @@ async fn list_request(
         "requestInfo": request_info_json(&e.request),
     });
     let apply = |e: &mut RecordsListEvent, state: &Value| {
+        for (id, marks) in state["marks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(marks_of)
+        {
+            marks::add(&e.collection.id, &id, marks);
+        }
         if let Value::Array(records) = &state["records"] {
             e.records = records.clone();
         }
@@ -1899,13 +2049,33 @@ async fn route(pool: Pool, index: usize, app: Arc<App>, req: Request) -> Respons
             path_params.insert(key.to_string(), Value::String(value.to_string()));
         }
     }
+    // a multipart body takes its share of the memory for uploads as it arrives, and its turn
+    // to write once it has (see `http_policy::heavy_turn`)
+    let gate = parts
+        .extensions
+        .get::<crate::http_policy::WriteGate>()
+        .cloned();
+    let budget = gate
+        .as_ref()
+        .and(
+            parts
+                .extensions
+                .get::<crate::records::files::UploadLimitMb>(),
+        )
+        .map(|limit| crate::records::files::UploadBudget::share(limit.0));
+    let body = match &budget {
+        Some(share) => share.follow(body),
+        None => body,
+    };
     let bytes = match axum::body::to_bytes(body, MAX_ROUTE_BODY).await {
         Ok(bytes) => bytes,
-        Err(_) => {
-            return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request entity too large.")
-                .into_response();
-        }
+        Err(err) => return route_body_error(&err).into_response(),
     };
+    if let Some(gate) = &gate
+        && let Err(err) = gate.take_turn().await
+    {
+        return err.into_response();
+    }
     let (body, uploads) = match read_body(&parts, bytes).await {
         Ok(read) => read,
         Err(err) => return err.into_response(),
@@ -1934,6 +2104,17 @@ async fn route(pool: Pool, index: usize, app: Arc<App>, req: Request) -> Respons
             response_from(&state["response"]).unwrap_or_else(|| StatusCode::OK.into_response())
         }
         Err(err) => err.into_response(),
+    }
+}
+
+/// The answer for a body a route or a `routerUse` handler couldn't read.
+fn route_body_error(error: &axum::Error) -> ApiError {
+    // too slow, or no room for it: anything else is its size
+    let answer = crate::records::files::body_error(error, "");
+    if answer.status == StatusCode::BAD_REQUEST {
+        ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request entity too large.")
+    } else {
+        answer
     }
 }
 
@@ -2058,9 +2239,7 @@ async fn middleware(
     let (body_json, body) = if readable {
         let bytes = axum::body::to_bytes(body, MAX_ROUTE_BODY)
             .await
-            .map_err(|_| {
-                ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request entity too large.")
-            })?;
+            .map_err(|e| route_body_error(&e))?;
         let json = match read_body(&parts, bytes.clone()).await {
             Ok((json, _)) => json,
             Err(_) => Value::Object(Map::new()), // the route reports invalid bodies

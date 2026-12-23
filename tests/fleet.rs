@@ -523,3 +523,175 @@ async fn an_import_without_events_drops_the_totals_of_the_other_instances() {
     drop((stream, first, second));
     tdb.drop_db().await;
 }
+
+/// A TCP proxy to the database that can stop passing bytes on the connections open now, without
+/// closing them (a host that vanished, a firewall that forgot them). Later ones work.
+async fn stalling_proxy(to: String) -> (u16, std::sync::Arc<tokio::sync::watch::Sender<u32>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let generation = std::sync::Arc::new(tokio::sync::watch::Sender::new(0));
+    let stalls = generation.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let to = to.clone();
+            let mut stall = stalls.subscribe();
+            stall.borrow_and_update();
+            tokio::spawn(async move {
+                let mut server = tokio::net::TcpStream::connect(to).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut client, &mut server) => return,
+                    _ = stall.changed() => {}
+                }
+                // held open, with nothing passing either way
+                std::future::pending::<()>().await;
+                drop((client, server));
+            });
+        }
+    });
+    (port, generation)
+}
+
+/// The URL of the same database through a proxy on `port`, and the address it stands for.
+fn through_proxy(url: &str, port: u16) -> (String, String) {
+    let config: tokio_postgres::Config = url.parse().unwrap();
+    let tokio_postgres::config::Host::Tcp(host) = &config.get_hosts()[0] else {
+        panic!("a TCP database URL");
+    };
+    let address = format!("{host}:{}", config.get_ports().first().unwrap_or(&5432));
+    let proxied = url.replacen(&address, &format!("127.0.0.1:{port}"), 1);
+    assert_ne!(proxied, url, "the URL names its host and port");
+    (proxied, address)
+}
+
+/// Rules and the signing secret are compared with the database on their own, so a change whose
+/// notice never arrived (here: made without one) is applied anyway.
+#[tokio::test]
+async fn a_change_nobody_announced_is_applied() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let (status, body) = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({ "name": "notes", "type": "base", "listRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list = || request(&app, "GET", "/api/collections/notes/records", &[], None);
+    assert_eq!(list().await.0, StatusCode::OK);
+
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "UPDATE _slonbase.collections SET data = data || '{\"listRule\": null}' \
+             WHERE name = 'notes'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(within_seconds(15, async || list().await.0 == StatusCode::FORBIDDEN).await);
+
+    // another signing secret ends the tokens signed with the old one
+    client
+        .execute(
+            "UPDATE _slonbase.params SET value = to_jsonb(repeat('s', 32)) WHERE key = 'auth_secret'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        within_seconds(15, async || {
+            as_admin(&app, &admin, "GET", "/api/collections", None)
+                .await
+                .0
+                == StatusCode::UNAUTHORIZED
+        })
+        .await
+    );
+
+    // a secret this instance can't open (sealed with a key it wasn't given) doesn't keep the
+    // rules from being compared
+    client
+        .batch_execute(
+            "UPDATE _slonbase.params SET value = '{\"sealed\": \"x\"}' WHERE key = 'auth_secret';
+             UPDATE _slonbase.collections SET data = data || '{\"listRule\": \"\"}' WHERE name = 'notes'",
+        )
+        .await
+        .unwrap();
+    assert!(within_seconds(15, async || list().await.0 == StatusCode::OK).await);
+
+    drop(app);
+    tdb.drop_db().await;
+}
+
+async fn within_seconds(seconds: u64, mut done: impl AsyncFnMut() -> bool) -> bool {
+    for _ in 0..seconds * 10 {
+        if done().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// A listener whose connection went silent is replaced, and hears the others again.
+#[tokio::test]
+async fn a_silent_listener_is_replaced() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (first, admin, _dir1) = ready_app(&tdb).await;
+    let config: tokio_postgres::Config = tdb.url.parse().unwrap();
+    let tokio_postgres::config::Host::Tcp(host) = &config.get_hosts()[0] else {
+        return;
+    };
+    let address = format!("{host}:{}", config.get_ports().first().unwrap_or(&5432));
+    let (port, stall) = stalling_proxy(address.clone()).await;
+    let listen_url = through_proxy(&tdb.url, port).0;
+    let (dir2, config2) = temp_config();
+    let second = new_app_configured(
+        &config2,
+        Some(tdb.url.clone()),
+        slonbase::Extensions::default(),
+        |o| o.database_listen_url = Some(listen_url.clone()),
+    );
+    second.bootstrap().await.unwrap();
+    let core = second.core().unwrap();
+    assert!(
+        within_seconds(15, async || {
+            check_sync(&core).await;
+            core.realtime.sync_state() == SyncState::Working
+        })
+        .await
+    );
+
+    stall.send_modify(|n| *n += 1);
+    check_sync(&core).await;
+    assert_eq!(core.realtime.sync_state(), SyncState::Broken);
+    check_sync(&core).await;
+    assert!(
+        within_seconds(15, async || {
+            check_sync(&core).await;
+            core.realtime.sync_state() == SyncState::Working
+        })
+        .await,
+        "a new connection hears the pings again"
+    );
+    // and what the others change arrives: settings are otherwise read once a minute
+    let (status, body) = as_admin(
+        &first,
+        &admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appName": "Heard" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(within_seconds(10, async || core.settings().meta.app_name == "Heard").await);
+
+    drop((first, second, core, dir2));
+    tdb.drop_db().await;
+}

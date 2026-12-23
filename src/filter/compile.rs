@@ -5,9 +5,16 @@
 //! literals are converted to the column's type when possible, and otherwise both sides
 //! are compared as text. All literals are bound as `text` parameters, never inlined.
 //!
-//! Multi-valued fields (multi select/relation) follow PocketBase: plain operators must
-//! match **all** items, `?`-prefixed operators match **any** item, and an empty list
-//! behaves like a single empty string.
+//! Values that aren't there follow PocketBase. An operand a request doesn't give (`null`,
+//! `@request.auth.*` of a guest, a query parameter that wasn't sent) matches nothing but `=`
+//! and `!=`, which take it as empty. A stored NULL (an empty date, a record without the
+//! relation) is empty too: it equals `""` and another empty value.
+//!
+//! Multi-valued fields (multi select/relation): plain operators must match **all** items,
+//! `?`-prefixed operators match **any** item, and an empty list behaves like a single empty
+//! string. A list on its own (a field or a request value, not `:each` or a path through
+//! several records) is as in PocketBase: `~` holds when any item matches, `!~` and `?!~` when
+//! none does, and `"[]"` is the empty list.
 
 use std::collections::HashMap;
 use std::iter::Peekable;
@@ -112,7 +119,12 @@ pub struct AuthInfo {
 /// says whether the SQL uses the request's time (`@now` and the like, `strftime()`'s now),
 /// so its result can change without any write.
 #[derive(Debug, Default, Clone)]
-pub struct Params(pub Vec<Option<String>>, bool);
+pub struct Params(
+    pub Vec<Option<String>>,
+    bool,
+    /// What `strftime()` has compiled to with `to_char()` (see [`STRFTIME_FAST_SQL`]).
+    usize,
+);
 
 impl Params {
     /// Whether the SQL depends on the request's time.
@@ -200,6 +212,117 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
     let mut compiler = Compiler::new(scope, params);
     let sql = compiler.expr(expr)?;
     Ok(compiler.finish(sql))
+}
+
+/// How an expression is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A filter, or a stored rule: what can't be read matches nothing.
+    Rule,
+    /// A rule being saved: what can't be read is an error.
+    Saving,
+    /// A check constraint. A table's definition compares its own columns as PostgreSQL does,
+    /// so that an empty date doesn't break it: neither two empty values nor the text of one
+    /// are compared.
+    Check,
+    /// A rule that adds protection when it holds (`mfa.rule`): what can't be read holds.
+    Protection,
+    /// As releases up to 2.8.1 read a rule (see [`compile_protection`]).
+    Previous,
+}
+
+fn compile_as(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+    reading: Reading,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        reading,
+        ..Compiler::new(scope, params)
+    };
+    let sql = compiler.expr(expr)?;
+    Ok(compiler.finish(sql))
+}
+
+/// Compiles a check constraint's expression.
+pub(crate) fn compile_check(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    compile_as(expr, scope, params, Reading::Check)
+}
+
+/// Compiles a rule that is being saved.
+pub(crate) fn compile_saving(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    compile_as(expr, scope, params, Reading::Saving)
+}
+
+/// Compiles a rule whose being false means less protection. It holds when it does as rules
+/// are read now, with `scope`'s request, or as releases up to 2.8.1 read it, which saw none of
+/// the request's query, headers and body (`before`): an upgrade must not drop the protection.
+pub(crate) fn compile_protection(
+    expr: &Expr,
+    scope: &Scope,
+    before: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let now = compile_as(expr, scope, params, Reading::Protection)?;
+    let bound = params.0.len();
+    Ok(match compile_as(expr, before, params, Reading::Previous) {
+        Ok(then) => format!("(({now}) OR ({then}))"),
+        // (those releases couldn't read it either)
+        Err(_) => {
+            params.0.truncate(bound);
+            now
+        }
+    })
+}
+
+/// Refuses, when a rule is saved, comparisons of two lists that have no meaning: a list of the
+/// request against another one, or against a list of the record, can only be `=`, `!=` or `?=`.
+/// (A request value is unknown then, so this reads the fields' types. A stored rule with such a
+/// comparison matches nothing.)
+pub(crate) fn check_list_comparisons(expr: &Expr, scope: &Scope) -> Result<(), CompileError> {
+    match expr {
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            check_list_comparisons(a, scope)?;
+            check_list_comparisons(b, scope)
+        }
+        Expr::Cmp(cmp) => {
+            if matches!((cmp.op, cmp.any), (Op::Eq, _) | (Op::Neq, false)) {
+                return Ok(());
+            }
+            let multi = |c: &Collection, name: &str| {
+                c.field(name).is_some_and(|f| f.storage() == Storage::Multi)
+            };
+            // (of the request, of the record)
+            let list = |operand: &Operand| {
+                let Operand::Ident(ident) = operand else {
+                    return (false, false);
+                };
+                if let Some(name) = ident.strip_prefix("@request.body.") {
+                    (multi(scope.collection, name), false)
+                } else if let Some(name) = ident.strip_prefix("@request.auth.") {
+                    let registry = scope.request.registry.iter().flat_map(|r| r.all().iter());
+                    let found = registry.filter(|c| c.is_auth()).any(|c| multi(c, name));
+                    (found, false)
+                } else {
+                    (false, multi(scope.collection, ident))
+                }
+            };
+            let (left, right) = (list(&cmp.left), list(&cmp.right));
+            if (left.0 && (right.0 || right.1)) || (right.0 && left.1) {
+                return fail("two lists can only be compared with =, != or ?=");
+            }
+            Ok(())
+        }
+    }
 }
 
 /// What `sort=@rank` orders by: how well each record matches the `fts()` calls of the
@@ -301,6 +424,8 @@ enum Val {
         source: String,
         /// NULL when an `@collection` lookup has no row.
         nullable: bool,
+        /// The field itself, rather than `:each` of it.
+        bare: bool,
     },
     /// Literal list (from `@request.body`), kept as JSON text.
     List(String),
@@ -312,8 +437,55 @@ enum Val {
         /// `rows` can return: the relation itself, for `relation.id`. (When it is NULL, `rows`
         /// is empty and any comparison with a text is false.)
         within: Option<String>,
+        /// A list field reached through single relations: a list on its own, like a field.
+        bare: bool,
+        /// Reached from the request (`@request.auth.*`, `@request.body.*`).
+        request: bool,
     },
 }
+
+impl Val {
+    /// A list on its own, which `~`, `!~` and `"[]"` read as a whole.
+    fn is_bare_list(&self) -> bool {
+        matches!(
+            self,
+            Val::List(_) | Val::Multi { bare: true, .. } | Val::Set { bare: true, .. }
+        )
+    }
+
+    fn is_list(&self) -> bool {
+        matches!(self, Val::List(_) | Val::Multi { .. } | Val::Set { .. })
+    }
+
+    fn is_from_request(&self) -> bool {
+        matches!(self, Val::List(_) | Val::Set { request: true, .. })
+    }
+
+    /// Marks values reached from the request.
+    fn of_request(self) -> Self {
+        match self {
+            Val::Set {
+                rows,
+                ty,
+                within,
+                bare,
+                ..
+            } => Val::Set {
+                rows,
+                ty,
+                within,
+                bare,
+                request: true,
+            },
+            other => other,
+        }
+    }
+}
+
+/// The most SQL the `strftime()` calls of one statement compile to with `to_char()`, which
+/// writes its time value again for each shift and computed code. Calls past it use the
+/// function, which names the time once.
+const STRFTIME_FAST_SQL: usize = 64 * 1024;
 
 struct Compiler<'a, 'p> {
     scope: &'a Scope<'a>,
@@ -327,6 +499,16 @@ struct Compiler<'a, 'p> {
     loose_text: bool,
     /// Read JSON paths as JSON rather than as text (for sorting).
     json_values: bool,
+    reading: Reading,
+    /// The comparison being compiled reads something it can't.
+    unreadable: bool,
+    /// Compare without taking two empty values as equal: the items of a list on its own with
+    /// a column or path.
+    plain_equality: bool,
+    /// Whether the left and the right side of the comparison being compiled are the request's.
+    from_request: (bool, bool),
+    /// Read dates as the text the API returns, empty for an empty one: for `~` and `!~`.
+    dates_as_text: bool,
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
@@ -337,6 +519,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             aliases: 0,
             lookups: Vec::new(),
             json_values: false,
+            reading: Reading::Rule,
+            unreadable: false,
+            plain_equality: false,
+            from_request: (false, false),
+            dates_as_text: false,
             ignoring_case: Vec::new(),
             loose_text: false,
         }
@@ -464,8 +651,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Some(sql) = self.condition_cmp(cmp)? {
             return Ok(sql);
         }
+        self.dates_as_text = matches!(cmp.op, Op::Like | Op::NotLike)
+            && !matches!(self.reading, Reading::Check | Reading::Previous);
+        self.unreadable = false;
+        self.from_request = (of_request(&cmp.left), of_request(&cmp.right));
         let left = self.operand(&cmp.left)?;
         let right = self.operand(&cmp.right)?;
+        self.dates_as_text = false;
+        if std::mem::take(&mut self.unreadable) {
+            return Ok(self.undecided());
+        }
         let sql = self.compare(left, cmp.op, cmp.any, right)?;
         Ok(match self.within_box(cmp) {
             Some(narrowed) => format!("({sql} AND {narrowed})"),
@@ -526,6 +721,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// `fts(...) = true`, `jsonContains(...) = true` and the like: the condition itself, which an index can
     /// serve, rather than a boolean compared with another.
+    /// What a comparison that can't be read comes to.
+    fn undecided(&self) -> String {
+        if self.reading == Reading::Protection {
+            "TRUE".into()
+        } else {
+            "FALSE".into()
+        }
+    }
+
     fn condition_cmp(&mut self, cmp: &Cmp) -> Result<Option<String>, CompileError> {
         let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if matches!(name.as_str(), "fts" | "jsonContains" | "jsonPath"));
         let (call, other) = match (&cmp.left, &cmp.right) {
@@ -692,6 +896,73 @@ impl<'a, 'p> Compiler<'a, 'p> {
         any: bool,
         right: Val,
     ) -> Result<String, CompileError> {
+        // a value that isn't there matches nothing but `=` and `!=`, which take it as empty
+        let previous = self.reading == Reading::Previous;
+        if !previous
+            && !matches!(op, Op::Eq | Op::Neq)
+            && (matches!(left, Val::Null) || matches!(right, Val::Null))
+        {
+            return Ok("FALSE".into());
+        }
+        // a lookup without a row has no list: nothing is found in it, or missing from it
+        let absent: Vec<String> = [&left, &right]
+            .into_iter()
+            .filter_map(|v| match v {
+                Val::Multi {
+                    source,
+                    nullable: true,
+                    ..
+                } if !previous
+                    && (matches!(op, Op::Like | Op::NotLike)
+                        || left.is_list() && right.is_list()) =>
+                {
+                    Some(source.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let there = |sql: String| {
+            absent.iter().fold(sql, |sql, source| {
+                format!("({source} IS NOT NULL AND {sql})")
+            })
+        };
+        if !previous && left.is_list() && right.is_list() {
+            let compared = self.compare_lists(left, op, any, right)?;
+            return Ok(there(compared));
+        }
+        // `"[]"` is the empty list
+        let empty_list = match (&left, &right) {
+            (list, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), list)
+                if !previous
+                    && text == "[]"
+                    && list.is_bare_list()
+                    && matches!(op, Op::Eq | Op::Neq) =>
+            {
+                Some(list.clone())
+            }
+            _ => None,
+        };
+        if let Some(list) = empty_list {
+            let empty = match list {
+                // (only an empty list has an empty item; no related record has no list)
+                Val::Set { rows, .. } => {
+                    format!("EXISTS (SELECT 1 FROM ({rows}) AS __x WHERE v = '')")
+                }
+                list => self.is_empty(&list),
+            };
+            return Ok(if op == Op::Eq {
+                empty
+            } else {
+                format!("NOT {empty}")
+            });
+        }
+        // a list on its own contains what any of its items contains, and doesn't contain what
+        // none of them does
+        let any = match op {
+            Op::Like if !previous && left.is_bare_list() => true,
+            Op::NotLike if !previous && left.is_bare_list() => false,
+            _ => any,
+        };
         // for `=` with a text, the comparison can only hold when the operand's array lists that
         // text: said first, in a form a GIN index serves (the comparison itself decides, as
         // before); the pair is the array and the text. A NULL array (a lookup without a row)
@@ -702,9 +973,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if op == Op::Eq && !text.is_empty() =>
             {
                 match values {
-                    Val::Multi { source, nullable } if any || !nullable => {
-                        Some((source.clone(), text.clone()))
-                    }
+                    Val::Multi {
+                        source, nullable, ..
+                    } if any || !nullable => Some((source.clone(), text.clone())),
                     Val::Set {
                         within: Some(array),
                         ..
@@ -714,6 +985,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             _ => None,
         };
+        // an empty list has no item that a missing column or related value could equal
+        self.plain_equality = !previous
+            && op == Op::Eq
+            && matches!(
+                (&left, &right),
+                (list, Val::Scalar { nullable: true, .. })
+                    | (Val::Scalar { nullable: true, .. }, list)
+                    if list.is_bare_list()
+            );
         // multi-valued operands are compared item by item
         let left_set = self.set_of(&left);
         let right_set = self.set_of(&right);
@@ -723,13 +1003,124 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (None, Some((from, item))) => self.compare_items(from, item, op, any, left, true),
             (None, None) => self.compare_scalars(left, op, right),
         }?;
-        Ok(match containment {
+        self.plain_equality = false;
+        Ok(there(match containment {
             Some((array, text)) => {
                 let text = self.params.push(text);
                 format!("({array} @> jsonb_build_array({text}) AND {compared})")
             }
             None => compared,
+        }))
+    }
+
+    /// Two lists, one of them from the request. Two lists on their own are equal when they are
+    /// the same list, and `?=` asks for an item in common. Two lists of items (relation paths
+    /// and `:each`) are compared in pairs (every pair, or some for `?`), an empty one being a
+    /// single missing value. A list on its own with a list of items matches nothing.
+    fn compare_lists(
+        &mut self,
+        left: Val,
+        op: Op,
+        any: bool,
+        right: Val,
+    ) -> Result<String, CompileError> {
+        if !left.is_from_request() && !right.is_from_request() {
+            return fail("both operands can't be multi-valued");
+        }
+        if left.is_bare_list() && right.is_bare_list() {
+            // (a path that leads to nothing has no list to be the same as an empty one)
+            let path = matches!(left, Val::Set { .. }) || matches!(right, Val::Set { .. });
+            let (left, right) = (self.list_array(left), self.list_array(right));
+            return Ok(match (op, any) {
+                (Op::Eq, false) if path => {
+                    format!("({left} = {right} AND {left} <> '[]'::jsonb)")
+                }
+                (Op::Eq, false) => format!("({left} = {right})"),
+                (Op::Neq, false) => format!("({left} IS DISTINCT FROM {right})"),
+                (Op::Eq, true) => format!(
+                    "EXISTS (SELECT 1 FROM jsonb_array_elements_text({left}) AS __a(v) JOIN jsonb_array_elements_text({right}) AS __b(v) ON __a.v = __b.v)"
+                ),
+                _ => self.undecided(),
+            });
+        }
+        if left.is_bare_list() || right.is_bare_list() {
+            return Ok(self.undecided());
+        }
+        // in pairs, a list without items has nothing to be equal to or contained in (where
+        // holding protects, it is read as a single empty value)
+        let in_pairs_only = matches!(op, Op::Eq | Op::Like)
+            && matches!(self.reading, Reading::Rule | Reading::Saving);
+        let (left, right) = if in_pairs_only {
+            (without_empty_items(left), without_empty_items(right))
+        } else {
+            (left, right)
+        };
+        let (left_from, left) = self.rows_of(left);
+        let (right_from, right) = self.rows_of(right);
+        // numbers and texts have no order here: compared as text, "9" would be above "10"
+        let number = |v: &Val| {
+            matches!(
+                v,
+                Val::Scalar {
+                    ty: Ty::Number | Ty::Exact | Ty::Bool,
+                    ..
+                }
+            )
+        };
+        if !matches!(op, Op::Eq | Op::Neq | Op::Like | Op::NotLike)
+            && number(&left) != number(&right)
+        {
+            return Ok(self.undecided());
+        }
+        let there = match (&left, &right) {
+            (Val::Scalar { sql: left, .. }, Val::Scalar { sql: right, .. }) if in_pairs_only => {
+                Some(format!("{left} IS NOT NULL AND {right} IS NOT NULL"))
+            }
+            _ => None,
+        };
+        let mut condition = self.compare_scalars(left, op, right)?;
+        if let Some(there) = there {
+            condition = format!("{there} AND {condition}");
+        }
+        let from = format!("{left_from}, {right_from}");
+        Ok(if any {
+            format!("EXISTS (SELECT 1 FROM {from} WHERE {condition})")
+        } else {
+            format!("NOT EXISTS (SELECT 1 FROM {from} WHERE ({condition}) IS NOT TRUE)")
         })
+    }
+
+    /// A list on its own as a JSONB array.
+    fn list_array(&mut self, list: Val) -> String {
+        match list {
+            Val::Multi { source, .. } => source,
+            Val::List(json) => format!("({})::jsonb", self.params.push(json)),
+            Val::Set { rows, .. } => format!(
+                "(SELECT COALESCE(jsonb_agg(v) FILTER (WHERE v <> ''), '[]'::jsonb) FROM ({rows}) AS __x)"
+            ),
+            _ => unreachable!("not a list"),
+        }
+    }
+
+    /// The `FROM` item and the element of a list compared with another: an empty one has a
+    /// single missing item.
+    fn rows_of(&mut self, list: Val) -> (String, Val) {
+        let source = match list {
+            Val::Multi { source, .. } => source,
+            Val::List(json) => format!("({})::jsonb", self.params.push(json)),
+            set => return self.set_of(&set).expect("a list"),
+        };
+        self.aliases += 1;
+        let alias = format!("__e{}", self.aliases);
+        let from = format!(
+            "jsonb_array_elements_text(CASE WHEN jsonb_array_length({source}) = 0 THEN '[null]'::jsonb ELSE {source} END) AS {alias}(v)"
+        );
+        let item = Val::Scalar {
+            sql: format!("{alias}.v"),
+            ty: Ty::Text,
+            nullable: true,
+        };
+        (from, item)
     }
 
     /// The `FROM` item and the element of a multi-valued operand, `None` for scalars.
@@ -791,6 +1182,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (Val::Null, Op::Eq) => self.is_empty(&item),
             (Val::Null, Op::Neq) => format!("NOT {}", self.is_empty(&item)),
             _ => {
+                // (releases up to 2.8.1 read a missing value as empty text)
                 let other = match other {
                     Val::Null => Val::Lit(Lit::Text(String::new())),
                     v => v,
@@ -813,29 +1205,124 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if matches!(op, Op::Like | Op::NotLike) {
             return self.like(left, op, right);
         }
+        let equality = matches!(op, Op::Eq | Op::Neq);
+        let previous = self.reading == Reading::Previous;
+
+        // an empty value the request gives is no bound, level or limit: nothing is ordered
+        // against it (where holding protects, it is ordered as any empty text)
+        if !equality && matches!(self.reading, Reading::Rule | Reading::Saving) {
+            let (left_of_request, right_of_request) = self.from_request;
+            let mut there = Vec::new();
+            for (value, other, of_request) in [
+                (&left, &right, left_of_request),
+                (&right, &left, right_of_request),
+            ] {
+                let number = matches!(
+                    other,
+                    Val::Scalar {
+                        ty: Ty::Number | Ty::Exact | Ty::Bool,
+                        ..
+                    } | Val::Lit(Lit::Num(_) | Lit::Bool(_))
+                );
+                match value {
+                    Val::Lit(Lit::Text(text)) if of_request && number && text.is_empty() => {
+                        return Ok("FALSE".into());
+                    }
+                    Val::Scalar { sql, ty, .. } if of_request && number => {
+                        there.push(format!("COALESCE({}, '') <> ''", scalar_text(sql, *ty)));
+                    }
+                    _ => {}
+                }
+            }
+            if !there.is_empty() {
+                let checked = std::mem::take(&mut self.from_request);
+                let compared = self.compare_scalars(left, op, right)?;
+                self.from_request = checked;
+                return Ok(format!("({} AND {compared})", there.join(" AND ")));
+            }
+        }
+
+        // `= ""` asks for no value, as `= null` does: an empty date, or no related record. (A
+        // JSON key that holds "" differs from one that isn't there.)
+        if equality && !previous {
+            let asked = match (&left, &right) {
+                (value, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), value)
+                    if text.is_empty() =>
+                {
+                    matches!(value, Val::Scalar { nullable: true, ty, .. } if *ty != Ty::Dyn)
+                        .then_some(value)
+                }
+                _ => None,
+            };
+            if let Some(value) = asked {
+                return Ok(self.negated_unless(op == Op::Eq, value));
+            }
+        } else if !previous && let Some(sql) = number_and_text(&left, op, &right) {
+            return Ok(sql);
+        }
 
         let (left, right) = match (left, right) {
+            // (only releases up to 2.8.1 have a missing value here that isn't `=` or `!=`,
+            // which they read as empty text)
             (Val::Null, Val::Null) => {
-                return Ok(match op {
-                    Op::Eq | Op::Lte | Op::Gte => "TRUE",
-                    _ => "FALSE",
-                }
-                .into());
+                let holds = matches!(op, Op::Eq | Op::Lte | Op::Gte);
+                return Ok(if holds { "TRUE" } else { "FALSE" }.into());
             }
-            (Val::Null, other) | (other, Val::Null) if matches!(op, Op::Eq | Op::Neq) => {
-                let empty = self.is_empty(&other);
-                return Ok(if op == Op::Eq {
-                    empty
-                } else {
-                    format!("NOT {empty}")
-                });
+            (Val::Null, other) | (other, Val::Null) if equality => {
+                return Ok(self.negated_unless(op == Op::Eq, &other));
             }
             (Val::Null, other) => (Val::Lit(Lit::Text(String::new())), other),
             (other, Val::Null) => (other, Val::Lit(Lit::Text(String::new()))),
             pair => pair,
         };
 
-        let (l, r, ty) = self.unify(left, right)?;
+        // two empty values are equal, whether they are stored as '' or NULL
+        // a column of a lookup without a row is NULL too: taken as empty by `!=`, so that it
+        // doesn't differ from another empty value
+        let looked_up = |v: &Val| {
+            op == Op::Neq
+                && matches!(v, Val::Scalar { sql, .. } if self
+                    .lookups
+                    .iter()
+                    .any(|l| sql.starts_with(&format!("{}.", l.1))))
+        };
+        let (looked_up_left, looked_up_right) = (looked_up(&left), looked_up(&right));
+        let may_be_null = match (&left, &right) {
+            (
+                Val::Scalar {
+                    ty: a, nullable: x, ..
+                },
+                Val::Scalar {
+                    ty: b, nullable: y, ..
+                },
+            ) if equality
+                && !self.plain_equality
+                && !matches!(self.reading, Reading::Check | Reading::Previous)
+                && *a != Ty::Dyn
+                && *b != Ty::Dyn
+                && (*x || *y) =>
+            {
+                Some((*x || looked_up_left, *y || looked_up_right))
+            }
+            _ => None,
+        };
+        let (mut l, mut r, ty) = self.unify(left, right)?;
+        if let Some((x, y)) = may_be_null
+            && l != NO_NUMBER
+            && r != NO_NUMBER
+        {
+            if ty != Ty::Text {
+                let not = if op == Op::Eq { "NOT " } else { "" };
+                return Ok(format!("({l} IS {not}DISTINCT FROM {r})"));
+            }
+            // (only where needed: a plain column can still use its index)
+            if x {
+                l = format!("COALESCE({l}, '')");
+            }
+            if y {
+                r = format!("COALESCE({r}, '')");
+            }
+        }
         let sql_op = match op {
             Op::Eq => "=",
             Op::Neq => "IS DISTINCT FROM",
@@ -862,15 +1349,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(format!("({l}{collate} {sql_op} {r})"))
     }
 
+    /// `~` and `!~`. Neither matches a NULL: a related record or JSON key that isn't there.
     fn like(&mut self, left: Val, op: Op, right: Val) -> Result<String, CompileError> {
-        let text_of = |c: &mut Self, v: Val| -> Result<String, CompileError> {
-            match v {
-                Val::Null => Ok(c.params.push("")),
-                v => c.as_text(v),
-            }
-        };
-        let left = text_of(self, left)?;
+        let previous = self.reading == Reading::Previous;
+        let left = self.as_text(left)?;
         let pattern = match right {
+            Val::Null if previous => self.params.push("%"),
             Val::Lit(lit) => {
                 let raw = lit_text(&lit);
                 let pattern = if raw.contains('%') {
@@ -880,20 +1364,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 self.params.push(pattern)
             }
-            Val::Null => self.params.push("%"),
             v => format!("('%' || {} || '%')", self.as_text(v)?),
         };
         // (ILIKE ignores case by itself, and refuses the collation of a field that does)
-        let like = if self.loose_text {
-            format!("(({left}) COLLATE \"default\" ILIKE {pattern} ESCAPE '\\')")
+        let left = if self.loose_text {
+            format!("({left}) COLLATE \"default\"")
         } else {
-            format!("({left} ILIKE {pattern} ESCAPE '\\')")
+            left
         };
-        Ok(if op == Op::Like {
-            like
-        } else {
-            format!("({like} IS NOT TRUE)")
-        })
+        if previous && op == Op::NotLike {
+            return Ok(format!(
+                "(({left} ILIKE {pattern} ESCAPE '\\') IS NOT TRUE)"
+            ));
+        }
+        let not = if op == Op::Like { "" } else { "NOT " };
+        Ok(format!("({left} {not}ILIKE {pattern} ESCAPE '\\')"))
     }
 
     /// Converts both sides to one type. Returns their SQL and the chosen type.
@@ -1002,6 +1487,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
+    /// Whether `value` is empty, or isn't.
+    fn negated_unless(&mut self, empty: bool, value: &Val) -> String {
+        let sql = self.is_empty(value);
+        if empty { sql } else { format!("NOT {sql}") }
+    }
+
     fn operand(&mut self, operand: &Operand) -> Result<Val, CompileError> {
         match operand {
             Operand::Text(s) => Ok(Val::Lit(Lit::Text(s.clone()))),
@@ -1015,6 +1506,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn call(&mut self, name: &str, args: &[Operand]) -> Result<Val, CompileError> {
+        // a function reads its arguments as they are, whatever its result is compared with
+        let dates_as_text = std::mem::take(&mut self.dates_as_text);
+        let val = self.function(name, args);
+        self.dates_as_text = dates_as_text;
+        val
+    }
+
+    fn function(&mut self, name: &str, args: &[Operand]) -> Result<Val, CompileError> {
         match name {
             // the great-circle distance in kilometers (PocketBase's geoDistance)
             "geoDistance" => {
@@ -1169,7 +1668,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 scalar_text(value, ty)
             );
             match &plan {
-                Some(plan) if ty == Ty::Date => c.strftime_fast(plan, value, &slow),
+                Some(plan) if ty == Ty::Date => c.strftime_fast(plan, value, &slow).unwrap_or(slow),
                 _ => slow,
             }
         };
@@ -1179,6 +1678,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return fail("strftime() takes a date, a number or a field as its time value");
             }
             Some(arg) => match self.operand(arg)? {
+                // of a value that isn't there, there is none
+                Val::Null if self.reading != Reading::Previous => return Ok(Val::Null),
                 Val::Null => ("NULL::text".to_string(), Ty::Text),
                 // booleans are 1 and 0 to SQLite
                 Val::Lit(Lit::Bool(b)) => (self.params.push(if b { "1" } else { "0" }), Ty::Text),
@@ -1191,12 +1692,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ),
                 Val::Scalar { sql, ty, .. } => (sql, ty),
                 // multi-valued: each value, as a multi-valued result
-                Val::Set { rows, ty, .. } => {
+                Val::Set {
+                    rows, ty, request, ..
+                } => {
                     let v = call(self, "__s.v", ty);
                     return Ok(Val::Set {
                         rows: format!("SELECT {v} AS v FROM ({rows}) AS __s"),
                         ty: Ty::Text,
                         within: None,
+                        bare: false,
+                        request,
                     });
                 }
                 Val::Multi { source, .. } => {
@@ -1207,6 +1712,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ),
                         ty: Ty::Text,
                         within: None,
+                        bare: false,
+                        request: false,
                     });
                 }
                 Val::List(json) => {
@@ -1218,6 +1725,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ),
                         ty: Ty::Text,
                         within: None,
+                        bare: false,
+                        request: true,
                     });
                 }
             },
@@ -1231,7 +1740,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// `strftime()` of a date column with `to_char()`. Every intermediate time must be within
     /// years 2-9999, where PostgreSQL's calendar and SQLite's agree; `slow` handles the rest.
-    fn strftime_fast(&mut self, plan: &StrftimePlan, column: &str, slow: &str) -> String {
+    /// None when the SQL would be more than [`STRFTIME_FAST_SQL`] has left.
+    fn strftime_fast(&mut self, plan: &StrftimePlan, column: &str, slow: &str) -> Option<String> {
+        let left = STRFTIME_FAST_SQL.saturating_sub(self.params.2);
+        let params = self.params.0.len();
         let mut times = vec![format!(
             "date_trunc('milliseconds', ({column}) AT TIME ZONE 'UTC')"
         )];
@@ -1250,6 +1762,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             });
         }
         let x = times.last().unwrap().clone();
+        if x.len() > left {
+            return None;
+        }
         let mut out = Vec::new();
         let mut pattern = String::new();
         for piece in &plan.pieces {
@@ -1277,6 +1792,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         out.push(format!("to_char({x}, {p})"));
                     }
                     out.push(expr(&x));
+                    // (each computed code writes the time again, so a long format is
+                    // given up on before it is all written)
+                    if out.iter().map(String::len).sum::<usize>() > left {
+                        self.params.0.truncate(params);
+                        return None;
+                    }
                 }
             }
         }
@@ -1296,7 +1817,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "CASE WHEN {t} >= '0002-01-01' AND {t} < '10000-01-01' THEN {result} ELSE {slow} END"
             );
         }
-        format!("CASE WHEN ({column}) IS NULL THEN '' ELSE {result} END")
+        let result = format!("CASE WHEN ({column}) IS NULL THEN '' ELSE {result} END");
+        if result.len() > left {
+            self.params.0.truncate(params);
+            return None;
+        }
+        self.params.2 += result.len();
+        Some(result)
     }
 
     fn number_arg(&mut self, val: Val, function: &str) -> Result<String, CompileError> {
@@ -1490,6 +2017,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     None | Some("each") => Ok(Val::Multi {
                         source: column,
                         nullable: self.lookups.iter().any(|l| l.1 == base_alias),
+                        bare: modifier.is_none(),
                     }),
                     Some("length") => Ok(Val::Scalar {
                         sql: format!("jsonb_array_length({column})"),
@@ -1519,6 +2047,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ty: Ty::Bool,
                 nullable: false,
             },
+            // (a lookup without a row has no date at all, not an empty one)
+            Storage::Date if self.dates_as_text && modifier.is_none() => {
+                let lookup = self.lookups.iter().any(|l| l.1 == base_alias);
+                let text = date_text(&column);
+                Val::Scalar {
+                    sql: if lookup {
+                        format!("(CASE WHEN {base_alias}.\"id\" IS NOT NULL THEN {text} END)")
+                    } else {
+                        text
+                    },
+                    ty: Ty::Text,
+                    nullable: lookup,
+                }
+            }
             Storage::Date => Val::Scalar {
                 sql: column,
                 ty: Ty::Date,
@@ -1588,6 +2130,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             |name: &str| CompileError(format!("the related collection of {name:?} doesn't exist"));
 
         let mut multi = first.is_multi();
+        // whether a relation on the way has many records
+        let mut many = multi;
         let mut collection = self
             .related_collection(&target_of(first))
             .ok_or_else(|| missing(&first.name))?;
@@ -1602,6 +2146,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut hops = 1;
 
         let mut i = 0;
+        let mut last_is_list = false;
         let (value, ty) = loop {
             let part = rest[i];
             let last = i == rest.len() - 1;
@@ -1623,6 +2168,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             ));
                         }
                         multi |= field.is_multi();
+                        many |= field.is_multi();
                         collection = self
                             .related_collection(&target_of(&field))
                             .ok_or_else(|| missing(part))?;
@@ -1666,7 +2212,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
 
+            last_is_list = field.storage() == Storage::Multi;
             break match field.storage() {
+                Storage::Date if self.dates_as_text && modifier.is_none() => {
+                    (date_text(&column), Ty::Text)
+                }
                 Storage::Multi => {
                     // the items of a multi-valued field of the related record
                     multi = true;
@@ -1676,7 +2226,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // record with none still counts, so that `authors.tags = 'x'` isn't true when
                     // one of the authors has no tags, and `author.tags = ''` matches none)
                     joins.push(format!(
-                        "CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_array_length({column}) = 0 THEN '[\"\"]'::jsonb ELSE {column} END) AS {items}(v)"
+                        "CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_array_length({column}) = 0 THEN {EMPTY_AS_AN_ITEM} ELSE {column} END) AS {items}(v)"
                     ));
                     (format!("{items}.v"), Ty::Text)
                 }
@@ -1703,7 +2253,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             // `relation.id` returns only ids the relation column lists
             let within = (first.is_multi() && rest == ["id"]).then_some(first_column);
-            return Ok(Val::Set { rows, ty, within });
+            return Ok(Val::Set {
+                rows,
+                ty,
+                within,
+                bare: last_is_list && !many && modifier.is_none(),
+                request: false,
+            });
         }
         let val = Val::Scalar {
             sql: format!("({rows} LIMIT 1)"),
@@ -1716,6 +2272,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn apply_modifier(&mut self, val: Val, modifier: Option<&str>) -> Result<Val, CompileError> {
         match (modifier, val) {
             (None, v) => Ok(v),
+            // a value that isn't there stays so
+            (Some("lower"), Val::Null) => Ok(Val::Null),
             (
                 Some("lower"),
                 Val::Scalar {
@@ -1776,6 +2334,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ("query", Some(key)) => text_or_null(req.query.get(key)),
             ("headers", Some(key)) => text_or_null(req.headers.get(&key.to_ascii_lowercase())),
             ("body", Some(key)) => {
+                if self.reading != Reading::Previous
+                    && let Some(val) = self.body_path(key, modifier)?
+                {
+                    return Ok(val);
+                }
                 let mut parts = key.split('.');
                 let first = parts.next().unwrap_or_default();
                 let mut value = req.body.get(first);
@@ -1844,9 +2407,66 @@ impl<'a, 'p> Compiler<'a, 'p> {
             .related_collection(&auth.collection_id)
             .and_then(|c| usable(&c));
         match field {
-            Some(field) => self.auth_field_path(&field, auth.values.get(first), &rest, modifier),
+            Some(field) => Ok(self
+                .auth_field_path(&field, auth.values.get(first), &rest, modifier)?
+                .of_request()),
             None => Ok(Val::Null),
         }
+    }
+
+    /// `@request.body.relation.field[...]`: the submitted ids, followed like the caller's in
+    /// [`Self::auth_path`]. `None` when `key` isn't a path through a relation field. A relation
+    /// that wasn't sent gives null; the path is compiled all the same, so that a rule being
+    /// saved has its fields checked. A path that can't be followed, or has a modifier that
+    /// can't be applied to it (`:length` and `:isset` read the request alone), is refused when
+    /// a rule is saved; a stored rule's comparison with it doesn't hold.
+    fn body_path(
+        &mut self,
+        key: &str,
+        modifier: Option<&str>,
+    ) -> Result<Option<Val>, CompileError> {
+        let Some((first, rest)) = key.split_once('.') else {
+            return Ok(None);
+        };
+        let Some(field) = self.scope.collection.field(first).filter(|f| {
+            matches!(f.kind, FieldKind::Relation(_))
+                && !f.is_secret()
+                && (!f.hidden || self.scope.allow_hidden)
+        }) else {
+            return Ok(None);
+        };
+        let field = field.clone();
+        let rest: Vec<&str> = rest.split('.').collect();
+        // (the body has the field under its own name, however the rule writes it)
+        let sent = self
+            .scope
+            .request
+            .body
+            .get(&field.name)
+            .filter(|v| !v.is_null());
+        // as the write stores it (a value the field refuses fails the write anyway)
+        let stored = sent.and_then(|v| values::normalize(&field, v).ok());
+        let checked = self.params.0.len();
+        let val = match modifier {
+            Some(m) => fail(format!(
+                "the :{m} modifier can't be used on @request.body.{key}"
+            )),
+            None => self.auth_field_path(&field, stored.as_ref(), &rest, None),
+        };
+        let val = match val {
+            Ok(val) => val,
+            Err(err) if self.reading == Reading::Saving => return Err(err),
+            Err(_) => {
+                self.params.0.truncate(checked);
+                self.unreadable = true;
+                return Ok(Some(Val::Null));
+            }
+        };
+        if sent.is_none() {
+            self.params.0.truncate(checked);
+            return Ok(Some(Val::Null));
+        }
+        Ok(Some(val.of_request()))
     }
 
     fn auth_field_path(
@@ -2323,6 +2943,81 @@ fn lit_text(lit: &Lit) -> String {
     }
 }
 
+/// A date column as the API returns it, empty when it has no date.
+fn date_text(column: &str) -> String {
+    format!("COALESCE({}, '')", datetime::sql_format(column))
+}
+
+/// What an empty list of a related record is read as, on a relation path: a single empty text.
+const EMPTY_AS_AN_ITEM: &str = "'[\"\"]'::jsonb";
+
+/// A path through relations whose related records' empty lists give a NULL item instead.
+fn without_empty_items(list: Val) -> Val {
+    match list {
+        Val::Set {
+            rows,
+            ty,
+            within,
+            bare,
+            request,
+        } => Val::Set {
+            rows: rows.replace(EMPTY_AS_AN_ITEM, "'[null]'::jsonb"),
+            ty,
+            within,
+            bare,
+            request,
+        },
+        other => other,
+    }
+}
+
+/// Whether what the operand reads is the request's.
+fn of_request(operand: &Operand) -> bool {
+    match operand {
+        Operand::Ident(ident) => ident.starts_with("@request."),
+        Operand::Call { args, .. } => args.iter().any(of_request),
+        _ => false,
+    }
+}
+
+/// Ordering between a number (or bool) column and a text that isn't a number: the number is
+/// the lower, as in PocketBase. `None` for any other pair: two values of the request compare
+/// as text, so that an empty one doesn't pass a minimum. (Exact numbers are never ordered against a
+/// text: see [`NO_NUMBER`].)
+fn number_and_text(left: &Val, op: Op, right: &Val) -> Option<String> {
+    let text = |v: &Val| match v {
+        Val::Lit(Lit::Text(s)) => Some(s.trim().to_ascii_lowercase()),
+        _ => None,
+    };
+    let (number, text, number_first) = match (text(left), text(right)) {
+        (None, Some(text)) => (left, text, true),
+        (Some(text), None) => (right, text, false),
+        _ => return None,
+    };
+    let (column, boolean) = match number {
+        Val::Scalar {
+            sql, ty: Ty::Bool, ..
+        } => (sql, true),
+        Val::Scalar {
+            sql,
+            ty: Ty::Number,
+            ..
+        } => (sql, false),
+        _ => return None,
+    };
+    if text.parse::<f64>().is_ok_and(f64::is_finite)
+        || (boolean && matches!(text.as_str(), "true" | "false"))
+    {
+        return None;
+    }
+    let holds = number_first == matches!(op, Op::Lt | Op::Lte);
+    Some(if holds {
+        format!("({column} IS NOT NULL)")
+    } else {
+        "FALSE".into()
+    })
+}
+
 fn scalar_text(sql: &str, ty: Ty) -> String {
     match ty {
         Ty::Text | Ty::Dyn => sql.to_string(),
@@ -2477,6 +3172,103 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_value_matches_only_equality() {
+        for op in [
+            "~", "!~", ">", ">=", "<", "<=", "?~", "?!~", "?>", "?>=", "?<", "?<=",
+        ] {
+            for missing in [
+                "null",
+                "@request.auth.id",
+                "@request.query.q",
+                "@request.headers.x_other",
+                "@request.body.other",
+            ] {
+                for field in ["title", "views", "published", "tags", "meta.a"] {
+                    assert_eq!(sql(&format!("{field} {op} {missing}")), "FALSE");
+                    assert_eq!(sql(&format!("{missing} {op} {field}")), "FALSE");
+                }
+                assert_eq!(sql(&format!("{missing} {op} null")), "FALSE");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_text_and_stored_nulls() {
+        assert_eq!(sql("published = ''"), r#"(t."published" IS NULL)"#);
+        assert_eq!(sql("'' != published"), r#"NOT (t."published" IS NULL)"#);
+        // a JSON key that holds "" differs from one that isn't there
+        assert_eq!(
+            sql("meta.a = ''"),
+            r#"((t."meta" #>> '{"a"}'::text[]) = $1::text)"#
+        );
+        assert_eq!(sql("views > ''"), "FALSE");
+        assert_eq!(sql("'' > views"), r#"(t."views" IS NOT NULL)"#);
+        assert_eq!(sql("views <= 'abc'"), r#"(t."views" IS NOT NULL)"#);
+        // two columns that can be empty
+        assert_eq!(
+            sql("published = published"),
+            r#"(t."published" IS NOT DISTINCT FROM t."published")"#
+        );
+        // plain columns are compared as they are, so their indexes serve
+        assert_eq!(sql("title = title"), r#"(t."title" = t."title")"#);
+    }
+
+    #[test]
+    fn check_constraints_compare_columns_as_they_are() {
+        let c = collection();
+        let request = RequestInfo::new("GET");
+        let scope = Scope {
+            collection: &c,
+            alias: "t",
+            request: &request,
+            allow_hidden: true,
+        };
+        let check = |filter: &str| {
+            compile_check(&parse(filter).unwrap(), &scope, &mut Params::default()).unwrap()
+        };
+        assert_eq!(
+            check("published = published"),
+            r#"(t."published" = t."published")"#
+        );
+        assert!(!check("published !~ '2024'").contains("COALESCE"));
+    }
+
+    /// A rule stored by an earlier release, with a path that can't be followed, denies rather
+    /// than fails: and holds where holding protects.
+    #[test]
+    fn an_unreadable_stored_path() {
+        let registry = |c: &Collection| {
+            let mut c = c.clone();
+            c.fields.push(
+                serde_json::from_value(serde_json::json!(
+                    { "id": "f8", "name": "parent", "type": "relation", "collectionId": "pbc_test" }
+                ))
+                .unwrap(),
+            );
+            c
+        };
+        let c = registry(&collection());
+        let request = RequestInfo::new("POST");
+        let scope = Scope {
+            collection: &c,
+            alias: "t",
+            request: &request,
+            allow_hidden: true,
+        };
+        for filter in [
+            "@request.body.parent.nofield = 'x'",
+            "@request.body.parent.tags:length = 0",
+            "@request.body.parent.title:isset = false",
+        ] {
+            let expr = parse(filter).unwrap();
+            let sql = |reading| compile_as(&expr, &scope, &mut Params::default(), reading);
+            assert_eq!(sql(Reading::Rule).unwrap(), "FALSE", "{filter}");
+            assert_eq!(sql(Reading::Protection).unwrap(), "TRUE", "{filter}");
+            assert!(sql(Reading::Saving).is_err(), "{filter}");
+        }
+    }
+
+    #[test]
     fn like() {
         let (sql, params) = compile_str("title ~ 'a_b%'", false).unwrap();
         assert_eq!(sql, r#"(t."title" ILIKE $1::text ESCAPE '\')"#);
@@ -2487,7 +3279,7 @@ mod tests {
 
         assert_eq!(
             compile_str("title !~ 'x'", false).unwrap().0,
-            r#"((t."title" ILIKE $1::text ESCAPE '\') IS NOT TRUE)"#
+            r#"(t."title" NOT ILIKE $1::text ESCAPE '\')"#
         );
     }
 
@@ -2615,6 +3407,35 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn strftime_sql_stays_small() {
+        for modifiers in [
+            "'+1 month', '+1 month', '+1 month'",
+            "'weekday 1', 'weekday 1', 'weekday 1'",
+            "'start of day'",
+        ] {
+            for code in ["%W", "%U", "%w", "%Y-%e"] {
+                let call = format!(
+                    "strftime('{}', published, {modifiers}) = ''",
+                    code.repeat(64)
+                );
+                let filter = vec![call; crate::filter::parser::MAX_EXPRESSIONS].join(" || ");
+                let (sql, params) = compile_str(&filter, false).unwrap();
+                // the function's calls, and the budget for the faster form
+                assert!(sql.len() < 2 * STRFTIME_FAST_SQL, "{code} {}", sql.len());
+                // every parameter of a form that was given up on is gone with it
+                for n in 1..=params.len() {
+                    let used = sql.match_indices(&format!("${n}")).any(|(at, found)| {
+                        !sql[at + found.len()..].starts_with(|c: char| c.is_ascii_digit())
+                    });
+                    assert!(used, "${n} of {}", params.len());
+                }
+            }
+        }
+        // and a short one is compiled to to_char()
+        assert!(sql("strftime('%Y-%W', published, '+1 month') = ''").contains("date_trunc"));
     }
 
     #[test]

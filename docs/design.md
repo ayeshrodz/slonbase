@@ -159,7 +159,20 @@ compiler gives each comparison one type:
   failing on non-numbers.
 - Text ordering uses `COLLATE "C"`, matching SQLite's byte order.
 - Multi-valued fields follow PocketBase: plain operators must match all items, `?` operators any
-  item, and an empty list behaves like `[""]`.
+  item, and an empty list behaves like `[""]`. A list on its own (not `:each`, nor a path
+  through several records) is read as a whole by `~` (any item), `!~` (no item) and `"[]"`.
+  Two lists, one of them from the request, are compared as arrays (two lists on their own) or
+  pair by pair (two lists of items); one of each matches nothing, as in PocketBase. In pairs,
+  `=` and `~` never hold on a list without items.
+- An empty value of the request is not ordered against a number or bool: it is no bound or limit.
+  A literal `""` of the rule is (the number is the lower).
+- A missing operand (`Val::Null`: `null`, a request value that isn't there) makes every
+  comparison but `=` and `!=` false. A stored NULL is SQL's: `""` asks for it with `IS NULL`
+  (except on JSON paths), and two columns or paths that may be NULL are compared so that two
+  empty values are equal. Check constraints keep comparing columns as they are, and so do the
+  items of a list on its own, so that an empty list gains nothing from a missing value.
+- `mfa.rule` is the one rule that protects by holding. It holds when this reading of it holds,
+  or the reading of releases up to 2.8.1 does, and when a part of it can't be followed.
 
 A test runs every combination of field type, literal kind and operator (over 12,000 filters)
 against PostgreSQL and requires that none fails with a database error.
@@ -494,9 +507,11 @@ over the related tables, never JOINs, so they can't duplicate rows or skew count
 - If every hop is single-valued, the path is a scalar subquery.
 - If any hop or the final field is multi-valued, the path is a set compared with the usual
   all/any (`?`) semantics.
-- A missing related record behaves like a single empty value, so `author.name = null` matches
-  records without an author.
+- A missing related record behaves like a single empty value, so `author.name = null` and
+  `author.name = ""` match records without an author; `~`, `!~` and ordering don't match them.
 - Paths can end in a JSON path (`author.meta.key`) and have up to 6 hops.
+- `@request.body.relation.field` paths start from the submitted ids in the same way (a relation
+  that wasn't sent is missing).
 - `@request.auth.relation.field` paths start from the caller's relation value, bound as a
   parameter (a JSON array for multiple relations), and then join like a record's path. A guest,
   or a caller whose collection doesn't have the field, gets null. When a rule is saved there is

@@ -1973,7 +1973,7 @@ pub async fn upload(
     while let Some(mut field) = multipart
         .next_field()
         .await
-        .map_err(|e| ApiError::bad_request(format!("Invalid upload: {e}.")))?
+        .map_err(|e| crate::records::files::body_error(&e, format!("Invalid upload: {e}.")))?
     {
         if field.name() != Some("file") {
             continue;
@@ -1985,7 +1985,7 @@ pub async fn upload(
         while let Some(chunk) = field
             .chunk()
             .await
-            .map_err(|e| ApiError::bad_request(format!("Invalid upload: {e}.")))?
+            .map_err(|e| crate::records::files::body_error(&e, format!("Invalid upload: {e}.")))?
         {
             file.write_all(&chunk)
                 .await

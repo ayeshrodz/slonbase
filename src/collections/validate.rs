@@ -7,7 +7,8 @@ use super::indexes::{Expression, Index, IndexColumn, Pred};
 use super::model::*;
 use super::store::Registry;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, Scope, to_sql};
+use crate::filter::compile::{check_list_comparisons, compile_saving};
+use crate::filter::{CompileError, Params, RequestInfo, Scope, parse};
 use crate::records::decimal;
 use crate::validation::Errors;
 use crate::{datetime, ids};
@@ -401,7 +402,7 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         ("mfa.rule", Some(auth.mfa.rule.as_str())),
     ] {
         if let Some(rule) = rule.filter(|r| !r.trim().is_empty()) {
-            if let Err(e) = to_sql(rule, &scope, &mut Params::default()) {
+            if let Err(e) = check_rule(rule, &scope) {
                 errors.invalid(key, format!("Invalid rule: {e}."));
             }
         }
@@ -1159,6 +1160,13 @@ fn validate_time_series(
 /// The longest history retention, in days (a hundred years).
 const MAX_RETENTION_DAYS: u32 = 36_500;
 
+/// Whether a rule compiles, and compares nothing that has no meaning.
+fn check_rule(rule: &str, scope: &Scope) -> Result<(), CompileError> {
+    let expr = parse(rule).map_err(|e| CompileError(e.0))?;
+    compile_saving(&expr, scope, &mut Params::default())?;
+    check_list_comparisons(&expr, scope)
+}
+
 fn validate_history(c: &Collection, scope: &Scope, errors: &mut Errors) {
     let Some(history) = &c.history else {
         return;
@@ -1174,7 +1182,7 @@ fn validate_history(c: &Collection, scope: &Scope, errors: &mut Errors) {
         );
     }
     if let Some(rule) = history.rule.as_deref().filter(|r| !r.trim().is_empty())
-        && let Err(e) = to_sql(rule, scope, &mut Params::default())
+        && let Err(e) = check_rule(rule, scope)
     {
         errors.invalid("history.rule", format!("Invalid rule: {e}."));
     }
@@ -1216,7 +1224,7 @@ fn validate_rules(c: &Collection, registry: &Registry, errors: &mut Errors) {
             if rule.trim().is_empty() {
                 continue;
             }
-            if let Err(e) = to_sql(rule, &scope, &mut Params::default()) {
+            if let Err(e) = check_rule(rule, &scope) {
                 errors.invalid(action.json_name(), format!("Invalid rule: {e}."));
             }
         }

@@ -65,8 +65,9 @@ pub(crate) async fn while_client_waits<F: Future>(step: F) -> Option<F::Output> 
     };
     tokio::select! {
         biased;
-        output = step => Some(output),
+        // (first: a turn that came free after the client left isn't taken up)
         Ok(_) = left.wait_for(|left| *left) => None,
+        output = step => Some(output),
     }
 }
 
@@ -139,4 +140,25 @@ pub(crate) async fn layer(State(app): State<Arc<App>>, request: Request, next: N
             .get_or_insert_with(|| core.detached.enter());
     }
     next.run(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_step_that_is_ready_is_not_run_for_a_client_that_has_left() {
+        let (tell, left) = watch::channel(false);
+        let request = Outlives {
+            goes_on: Default::default(),
+            left,
+        };
+        REQUEST
+            .scope(request, async {
+                assert_eq!(while_client_waits(async { 1 }).await, Some(1));
+                tell.send(true).unwrap();
+                assert_eq!(while_client_waits(async { 1 }).await, None);
+            })
+            .await;
+    }
 }

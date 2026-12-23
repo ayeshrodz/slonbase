@@ -525,6 +525,46 @@ impl Core {
         Ok(settings)
     }
 
+    /// Reads again what differs in the database from what is held: the collections with their
+    /// rules, and the signing secret. Other instances say when they change these, but a notice
+    /// can be missed and the read it asks for can fail.
+    pub(crate) async fn follow_database(self: &Arc<Self>) -> Result<()> {
+        let client = self.db().get().await.map_err(describe_pool_error)?;
+        let row = client
+            .query_one(
+                &format!(
+                    "SELECT (SELECT {} FROM _slonbase.collections),
+                            (SELECT value FROM _slonbase.params WHERE key = 'auth_secret')",
+                    store::FINGERPRINT
+                ),
+                &[],
+            )
+            .await?;
+        drop(client);
+        // the collections first: whatever is wrong with the secret mustn't keep the rules
+        // from being followed
+        if !self.registry().matches(row.get(0)) {
+            crate::realtime::reload_collections(self).await;
+        }
+        let Some(stored) = row.get::<_, Option<serde_json::Value>>(1) else {
+            return Ok(());
+        };
+        let stored = crate::secrets::from_stored(
+            stored,
+            self.secrets_key(),
+            "auth_secret",
+            "token signing secret",
+        )?;
+        // another secret: a backup was restored
+        if stored
+            .as_str()
+            .is_some_and(|s| s.as_bytes() != self.auth_secret().as_slice())
+        {
+            self.reload_and_notify_hooks().await?;
+        }
+        Ok(())
+    }
+
     /// What follows a restore, once its settings are published.
     fn restored(&self) {
         self.counts.changed();

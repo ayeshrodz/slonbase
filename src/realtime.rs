@@ -321,6 +321,11 @@ pub struct Hub {
     settings_retry: Retry,
     ping_seen: std::sync::atomic::AtomicU64,
     sync: std::sync::atomic::AtomicU8,
+    /// Self-tests failed in a row, how often that replaced the listener's connection without
+    /// helping, and what asks for that.
+    failed_tests: std::sync::atomic::AtomicU32,
+    patience: std::sync::atomic::AtomicU32,
+    silent: Arc<tokio::sync::Notify>,
 }
 
 /// The verdict of the notification self-test.
@@ -355,6 +360,9 @@ impl Default for Hub {
             settings_retry: Default::default(),
             ping_seen: Default::default(),
             sync: Default::default(),
+            failed_tests: Default::default(),
+            patience: Default::default(),
+            silent: Default::default(),
         }
     }
 }
@@ -2071,10 +2079,16 @@ async fn render_all(
         for (group, outcome) in run_several(renders).await {
             for member in group {
                 member.spent.fetch_add(outcome.spent, Relaxed);
+                if outcome.lost {
+                    core.realtime.remove(&member.target.client_id);
+                }
                 if let (true, Some(key)) = (outcome.refused, &member.expand) {
                     remember_refusal(c, &member.target, key);
                 }
-                rendered[member.at] = Some((member.target, outcome.message.clone()));
+                rendered[member.at] = outcome
+                    .message
+                    .clone()
+                    .map(|message| (member.target, message));
             }
         }
     }
@@ -2152,9 +2166,12 @@ fn remember_refusal(c: &Collection, target: &Target, key: &str) {
 /// A rendered message, with what it spent of the `expand` budget and whether its `expand` asked
 /// for more than an event may have by itself.
 struct Rendered {
-    message: Message,
+    /// `None` when there is nothing to send.
+    message: Option<Message>,
     spent: usize,
     refused: bool,
+    /// Whether the message couldn't be made, so the stream has to end for the client to reload.
+    lost: bool,
 }
 
 /// A subscriber's message for a change it may see.
@@ -2176,7 +2193,7 @@ async fn render(
     if c.is_auth() && !member.email_visible {
         values.remove(crate::collections::model::FIELD_EMAIL);
     }
-    let record = record_json(c, values);
+    let (stored, record) = (record, record_json(c, values));
     // enriched, and with the `expand` of the subscription's options (the subscriber's rules
     // apply to related records)
     let request = target_request(core, target);
@@ -2191,32 +2208,51 @@ async fn render(
         query.to_mut().remove("expand");
     }
     let _slot = core.realtime.delivery_slot().await;
-    let mut result = respond_event(core, target, &request, c, &record, &query, &spent).await;
-    let mut refused = false;
-    if let (Err(err), Some(_)) = (&result, &member.expand)
-        && crate::records::expand::is_budget_error(err)
-    {
-        // Either refusal ends this client's expands for the event, so that it pays for one
-        // refusal at most however many topics it has or subscribes to (a refused topic that is
-        // not remembered yet, or can't be, is not paid for again by the client's others).
-        spent.fetch_add(budget.copies + 1, Relaxed);
-        // One that asked for more than an event may have by itself, whatever else was spent, is
-        // remembered. Only the budget the client's other topics left is not: a smaller event
-        // can fit.
-        refused = crate::records::expand::is_own_budget_error(err);
-        query.to_mut().remove("expand");
-        result = respond_event(core, target, &request, c, &record, &query, &spent).await;
-    }
+    // (the enrich handlers read what the event's record holds: it may be gone, or have changed
+    // since)
+    let (result, refused) = crate::records::marks::scope(async {
+        crate::records::marks::remember(c, stored);
+        let mut result = respond_event(core, target, &request, c, &record, &query, &spent).await;
+        let mut refused = false;
+        if let (Err(err), Some(_)) = (&result, &member.expand) {
+            if crate::records::expand::is_budget_error(err) {
+                // Either refusal ends this client's expands for the event, so that it pays
+                // for one refusal at most however many topics it has or subscribes to (a
+                // refused topic that is not remembered yet, or can't be, is not paid for
+                // again by the client's others).
+                spent.fetch_add(budget.copies + 1, Relaxed);
+                // One that asked for more than an event may have by itself, whatever else
+                // was spent, is remembered. Only the budget the client's other topics left is
+                // not: a smaller event can fit.
+                refused = crate::records::expand::is_own_budget_error(err);
+            }
+            query.to_mut().remove("expand");
+            result = respond_event(core, target, &request, c, &record, &query, &spent).await;
+        }
+        (result, refused)
+    })
+    .await;
     drop(_slot);
-    let record = match result {
+    // a record the enrich handlers refuse, or fail on, isn't sent: what they would have hidden
+    // of it is not known. A refusal leaves the event out; after a failure of the server the
+    // stream ends, so that the client reconnects and loads what it missed.
+    let mut record = match result {
         Ok(record) => record,
         Err(err) => {
-            tracing::debug!(error = %err.message, "realtime enrich or expand failed; sending the record as is");
-            record
+            tracing::warn!(
+                collection = %c.name,
+                error = %err.message,
+                "realtime enrich failed; the event isn't sent"
+            );
+            return Rendered {
+                message: None,
+                spent: spent.load(Relaxed) - member.spent_before,
+                refused,
+                lost: err.status.is_server_error(),
+            };
         }
     };
     // `fields` as in the API; one that can't be parsed sends the record as is, as PocketBase
-    let mut record = record;
     if let Some(raw) = target.topic.query.get("fields").filter(|f| !f.is_empty()) {
         match crate::picker::Fields::parse(raw) {
             Ok(fields) => fields.pick_record(&mut record),
@@ -2224,12 +2260,13 @@ async fn render(
         }
     }
     Rendered {
-        message: Message {
+        message: Some(Message {
             event: target.topic.raw.clone(),
             data: json!({ "action": action.as_str(), "record": record }).to_string(),
-        },
+        }),
         spent: spent.load(Relaxed) - member.spent_before,
         refused,
+        lost: false,
     }
 }
 
@@ -2482,7 +2519,7 @@ fn spawn_settings_refresh(core: Weak<Core>) {
     });
 }
 
-async fn reload_collections(core: &Core) {
+pub(crate) async fn reload_collections(core: &Core) {
     // A change made here while loading replaces the registry with one it read after its
     // own commit; this load may predate that, so it's discarded and read again (it may
     // also have been the only one to see another instance's change).
@@ -2500,6 +2537,26 @@ async fn reload_collections(core: &Core) {
             }
         }
     }
+}
+
+/// How often the collections and the signing secret are compared with the database's.
+const STATE_CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// Compares them apart from the listener (which may have no connection, or a silent one): an
+/// instance that misses a change, or fails to read it, keeps the old rules no longer than this.
+fn spawn_state_check(core: Weak<Core>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(STATE_CHECK_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // (the first tick is immediate: they were just loaded)
+        loop {
+            tick.tick().await;
+            let Some(core) = core.upgrade() else { return };
+            if let Err(err) = core.follow_database().await {
+                tracing::warn!(error = %format!("{err:#}"), "failed to compare the collections and signing secret with the database");
+            }
+        }
+    });
 }
 
 /// Reads the settings again from the database. Returns whether they could be read (and so the
@@ -2696,6 +2753,21 @@ pub async fn check_sync(core: &Core) {
         tokio::time::sleep(Duration::from_millis(40)).await;
     };
     let before = hub.sync.swap(if received { 1 } else { 2 }, Relaxed);
+    // the listener's connection may be dead without saying so: it is replaced after two tests
+    // in a row failed (one can fail while the listener is busy), less often while that doesn't
+    // help (a pooler that can't carry `LISTEN`)
+    if received {
+        hub.failed_tests.store(0, Relaxed);
+        hub.patience.store(0, Relaxed);
+    } else {
+        let failed = hub.failed_tests.fetch_add(1, Relaxed) + 1;
+        let patience = hub.patience.load(Relaxed);
+        if failed >= 2 << patience {
+            hub.failed_tests.store(0, Relaxed);
+            hub.patience.store((patience + 1).min(3), Relaxed);
+            hub.silent.notify_one();
+        }
+    }
     if !received && before != 2 {
         tracing::warn!(
             "this instance didn't get back a notification it sent through PostgreSQL: changes made through other instances won't reach it. \
@@ -2836,6 +2908,8 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
     spawn_poller(weak.clone(), delivery);
     spawn_announcer(weak.clone());
     spawn_settings_refresh(weak.clone());
+    spawn_state_check(weak.clone());
+    let silent = core.realtime.silent.clone();
     crate::events::spawn(weak.clone());
     tokio::spawn(async move {
         let mut delay = Duration::from_secs(1);
@@ -2883,6 +2957,8 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
             loop {
                 tokio::select! {
                     _ = stop.notified() => return,
+                    // nothing arrives on this connection (see [`check_sync`])
+                    _ = silent.notified() => break,
                     message = messages.recv() => {
                         let Some(message) = message else { break };
                         let Some(core) = weak.upgrade() else { return };

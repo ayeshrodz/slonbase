@@ -665,6 +665,7 @@ pub(super) async fn insert_record<C: TextQuery>(
         .to_string();
     let mut record = output_record(c, &fields, &row, &email_visible);
     read_stored(tx, c, &id, values).await?;
+    super::marks::remember(c, values);
     // a record created verified by someone the manage rule doesn't let manage it is left
     // unverified, as when there is no manage rule (before the create rule is checked, so that
     // it is checked against the record as it is kept; in the create's transaction, so that
@@ -942,6 +943,7 @@ pub(super) async fn update_record(
         .await
         .map_err(|e| write_error(e, c, failed))?;
     read_stored(tx, c, id, values).await?;
+    super::marks::remember(c, values);
     Ok(output_record(c, &fields, &row, &email_visible))
 }
 
