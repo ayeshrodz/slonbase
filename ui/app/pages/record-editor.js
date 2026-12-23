@@ -1,5 +1,5 @@
 // The record sheet: every field, auth options, and actions.
-import { html, useState, useEffect, useRef, match } from "../lib/core.js";
+import { html, useState, useEffect, useLayoutEffect, useRef, match } from "../lib/core.js";
 import { api, enc, qs } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Skeleton, Menu, Callout, CopyButton, toast, confirmDialog } from "../lib/ui.js";
@@ -235,7 +235,9 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     }
   };
 
-  useEffect(() => {
+  // (set up as the form renders: after an effect's delay, a shortcut pressed straight after
+  // typing would save what was there before)
+  useLayoutEffect(() => {
     const fn = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && record && !readonly) {
         e.preventDefault();
