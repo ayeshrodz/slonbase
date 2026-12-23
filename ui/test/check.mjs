@@ -18,6 +18,7 @@ import { chromium } from "playwright";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { flows } from "./flows.mjs";
+import { edits } from "./edits.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const base = (process.argv[2] || "http://127.0.0.1:8090").replace(/\/$/, "");
@@ -566,6 +567,7 @@ for (const theme of ["light", "dark"]) {
   await context.close();
 }
 await flows({ browser, base, api, email, password, viewport: VIEWPORT, failures, errors });
+await edits({ browser, base, api, email, password, viewport: VIEWPORT, failures, errors });
 await browser.close();
 for (const e of errors) failures.push(`page error: ${e}`);
 if (failures.length) {

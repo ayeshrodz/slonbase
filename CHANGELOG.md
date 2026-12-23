@@ -325,6 +325,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   error of `e.next()`; a raw query may end in a `--` comment.
 - Hooks have `e.set`/`e.get`, `e.bindBody`, `$app.store()` and `record.original()`, and the
   migration guide lists what PocketBase's hook API has that slonbase's hasn't (#516).
+- **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
+  sort order or page size, or a record leaving the list, now unselects it, and emptying the last
+  page shows the one before.
 
 ## [2.8.1] - 2026-12-21
 

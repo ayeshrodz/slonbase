@@ -1,0 +1,104 @@
+// Unsaved and unseen work: what a person can lose, or do twice, while requests are under way,
+// pages are left and sessions end. Run by check.mjs after the flows (it makes collections of
+// its own and changes settings).
+
+export async function edits({ browser, base, api, email, password, viewport, failures, errors, only }) {
+  const login = await api("POST", "/api/collections/_superusers/auth-with-password", { identity: email, password });
+  const token = login.json.token;
+  const call = async (method, url, body) => {
+    const res = await api(method, url, body, token);
+    if (res.status >= 300) throw new Error(`${method} ${url}: ${res.status} ${JSON.stringify(res.json)}`);
+    return res.json;
+  };
+  const expect = (ok, message) => ok || failures.push(message);
+  // (rate limits off: these sign in often)
+  await call("PATCH", "/api/settings", { rateLimits: { enabled: false } });
+
+  const signIn = async (page) => {
+    await page.waitForLoadState("networkidle");
+    await page.fill("input[type=email]", email);
+    await page.fill("input[type=password]", password);
+    await page.click("button[type=submit]");
+    await page.waitForSelector(".sidebar");
+  };
+  const open = async (name, run) => {
+    if (only && !name.includes(only)) return;
+    const context = await browser.newContext({ viewport, bypassCSP: true, reducedMotion: "reduce" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    page.on("pageerror", (e) => errors.push(`${name}: ${e}`));
+    try {
+      await page.goto(base + "/_/");
+      await signIn(page);
+      await run(page, context);
+    } catch (err) {
+      failures.push(`${name}: ${String(err).split("\n")[0]}`);
+    }
+    await context.close();
+  };
+  // (within the page, as a link does: the dashboard isn't loaded again)
+  const visit = async (page, hash) => {
+    await page.evaluate((h) => (location.hash = h), hash);
+    await page.waitForLoadState("networkidle");
+  };
+  // holds back the requests that match until released; `seen` counts them
+  const hold = async (page, pattern, method) => {
+    const held = { seen: 0 };
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    await page.route(pattern, async (route) => {
+      if (method && route.request().method() !== method) return route.fallback();
+      held.seen++;
+      await gate;
+      await route.fallback();
+    });
+    held.release = release;
+    return held;
+  };
+  const make = async (name, fields = [{ name: "title", type: "text" }], records = []) => {
+    await call("POST", "/api/collections", { name, fields });
+    const made = [];
+    for (const record of records) made.push(await call("POST", `/api/collections/${name}/records`, record));
+    return made;
+  };
+  const total = async (name) => (await call("GET", `/api/collections/${name}/records`)).totalItems;
+  const rows = (page) => page.locator("tbody tr[data-row]");
+  const input = (page, name) => page.locator(".record-fields .field", { hasText: name }).locator("input, textarea").first();
+  const button = (page, name) => page.getByRole("button", { name, exact: true });
+
+  // ------------------------------------------------------------------ a selection
+  await make("picked", undefined, Array.from({ length: 25 }, (_, i) => ({ title: `t${String(i).padStart(2, "0")}` })));
+  await open("selection", async (page) => {
+    await visit(page, "/data/picked/records");
+    const bar = page.locator(".bulkbar");
+    const selectFirst = async () => {
+      await rows(page).first().getByRole("checkbox").click();
+      await bar.waitFor();
+    };
+    const cleared = async (after) => {
+      await bar.waitFor({ state: "detached", timeout: 3000 }).catch(() => {});
+      expect((await bar.count()) === 0, `selection: kept after ${after}`);
+      if (await bar.count()) await bar.getByRole("button", { name: "Clear" }).click();
+    };
+    await selectFirst();
+    await page.locator("th.sortable", { hasText: "title" }).click();
+    await cleared("a change of sort order");
+    await selectFirst();
+    await page.getByLabel("Records per page").selectOption("20");
+    await cleared("a change of page size");
+    // a record that leaves the page (someone else deletes it) isn't deleted later with the rest
+    await selectFirst();
+    const first = (await call("GET", "/api/collections/picked/records?sort=title&perPage=1")).items[0];
+    await call("DELETE", `/api/collections/picked/records/${first.id}`);
+    await cleared("the record left the list");
+    // the last page, emptied
+    await button(page, "2").click();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[data-row]").length === 4);
+    await page.getByRole("checkbox", { name: "Select all" }).click();
+    await bar.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[data-row]").length === 20, null, { timeout: 5000 }).catch(() => {});
+    expect((await rows(page).count()) === 20, "selection: the last page emptied doesn't go to the one before");
+    expect((await page.getByText("No records yet").count()) === 0, "selection: an emptied last page reads as an empty collection");
+  });
+}
