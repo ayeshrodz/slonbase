@@ -204,6 +204,8 @@ export function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [shake, setShake] = useState(0);
+  // counts the changes of mind: what was asked for before one is no longer acted on
+  const attempt = useRef(0);
   const view = step || (methods.password ? "password" : methods.otp ? "email" : "oauth2");
 
   const fail = (err) => {
@@ -211,7 +213,9 @@ export function Login() {
     setShake((n) => n + 1);
   };
   const requestCode = async () => {
+    const asked = attempt.current;
     const sent = await api.post(`${SU}/request-otp`, { email }, { noAuth: true });
+    if (asked !== attempt.current) return;
     setOtpId(sent.otpId);
     setSentTo(email);
     setCode("");
@@ -220,6 +224,7 @@ export function Login() {
   };
   // a first method that MFA asks a second one after: on to another method
   const secondStep = async (id, by) => {
+    const asked = attempt.current;
     setMfa({ id, by });
     setError("");
     setOtpId("");
@@ -228,12 +233,13 @@ export function Login() {
     // (the form may be sent before the page has heard which ways there are; with no answer at
     // all, both of the dashboard's are offered)
     const known = (await loadMethods()) || { password: true, otp: true };
+    if (asked !== attempt.current) return;
     if (by !== "otp" && known.otp) {
       // (an OAuth2 sign-in doesn't say whose it is, and a user name is no address)
       if (by !== "password" || !email.includes("@")) return setStep("email");
       // the step is there also when the email can't be sent, for a code made on the server
       setStep("code");
-      await requestCode().catch(fail);
+      await requestCode().catch((err) => asked === attempt.current && fail(err));
     } else {
       setStep(by !== "password" && known.password ? "password" : "oauth2");
     }
@@ -250,6 +256,7 @@ export function Login() {
     setBusy(true);
     setError("");
     const mfaId = mfa ? mfa.id : undefined;
+    const asked = attempt.current;
     try {
       if (view === "email") {
         await requestCode();
@@ -259,12 +266,13 @@ export function Login() {
         signedIn(await api.post(`${SU}/auth-with-password`, { identity: email, password, mfaId }, { noAuth: true }));
       }
     } catch (err) {
-      await refused(err, view === "code" ? "otp" : "password");
+      if (asked === attempt.current) await refused(err, view === "code" ? "otp" : "password");
     } finally {
       setBusy(false);
     }
   };
   const restart = () => {
+    attempt.current++;
     setMfa(null);
     setStep("");
     setError("");
@@ -308,6 +316,7 @@ export function Login() {
       view !== "code" &&
       (!mfa || mfa.by !== "otp") &&
       html`<${Button} variant="ghost" onClick=${() => {
+        attempt.current++;
         setError("");
         setStep("code");
       }}>I have a code from the command line</${Button}>`}

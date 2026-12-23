@@ -365,7 +365,7 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await call("POST", "/api/collections/_superusers/records", { email: address, password, passwordConfirm: password });
     return address;
   };
-  const users = [await superuser("mfa"), await superuser("codes"), await superuser("cli")];
+  const users = [await superuser("mfa"), await superuser("codes"), await superuser("cli"), await superuser("back")];
   const signInOptions = (patch) => call("PATCH", "/api/collections/_superusers", patch);
   const otp = { enabled: true, duration: 300, length: 8 };
   // the code and its id of the newest email to `address`
@@ -399,6 +399,24 @@ export async function flows({ browser, base, api, email, password, viewport, fai
       await page.getByLabel("One-time password").fill(codeIn(await received(page, users[0], before)));
       await page.getByRole("button", { name: "Verify and sign in" }).click();
       await page.waitForSelector(".sidebar");
+    });
+
+    await open("sign-in given up for another account", async (page) => {
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      await page.route("**/_superusers/request-otp", async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.fill("input[type=email]", users[3]);
+      await page.fill("input[type=password]", password);
+      await page.click("button[type=submit]");
+      await page.getByRole("button", { name: "Use another account" }).click();
+      const answered = page.waitForResponse("**/_superusers/request-otp");
+      release();
+      await answered;
+      await page.waitForTimeout(300);
+      expect((await page.locator("input[type=password]").count()) === 1, "sign-in given up: the abandoned code step comes back");
     });
 
     await signInOptions({ mfa: { enabled: false }, passwordAuth: { enabled: false, identityFields: ["email"] } });
