@@ -935,6 +935,16 @@ fn same_auth(a: &RequestAuth, b: &RequestAuth) -> bool {
 /// can't change to another one. A client whose stream is on another instance is handled
 /// there (see `forward`), so no client affinity is needed.
 pub async fn subscribe(
+    app: State<Arc<App>>,
+    auth: RequestAuth,
+    headers: HeaderMap,
+    body: JsonObject,
+) -> Result<Response, ApiError> {
+    subscribe_from(app, auth, None, headers, body).await
+}
+
+/// [`subscribe`] as the server's route runs it: a forwarded request keeps the caller's address.
+pub(crate) async fn subscribe_from(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
     client_ip: Option<axum::Extension<crate::guard::ClientIp>>,
