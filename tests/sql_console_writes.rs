@@ -22,14 +22,21 @@ async fn console(tdb: &TestDb, writes: bool) -> (Arc<App>, String, tempfile::Tem
 
 async fn sql(app: &Arc<App>, token: &str, query: &str) -> (StatusCode, Value) {
     let auth = format!("Bearer {token}");
-    request(
-        app,
-        "POST",
-        "/api/sql",
-        &[("authorization", auth.as_str())],
-        Some(json!({ "query": query, "maxRows": 10 })),
-    )
-    .await
+    loop {
+        let (status, res) = request(
+            app,
+            "POST",
+            "/api/sql",
+            &[("authorization", auth.as_str())],
+            Some(json!({ "query": query, "maxRows": 10 })),
+        )
+        .await;
+        // (the console runs two queries at a time in a process, and the tests are three)
+        if status != StatusCode::TOO_MANY_REQUESTS {
+            return (status, res);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// Statements that write although they begin like a read.
@@ -102,33 +109,30 @@ async fn a_statement_that_writes_runs_once_and_completely() {
     };
     let (app, token, _dir) = console(&tdb, true).await;
     tables(&tdb).await;
-    // (a program run by the server stands for an effect outside the transaction)
-    let effects = format!("/tmp/{}_effects", tdb.name);
+    // (a session's advisory lock outlives a rollback, also a read-only transaction's, so a
+    // second run finds what the first one left)
     let client = tdb.pool().get().await.unwrap();
     client
-        .batch_execute(&format!(
-            "CREATE FUNCTION public.call_out() RETURNS int LANGUAGE plpgsql AS $$ BEGIN
-               COPY (SELECT 1) TO PROGRAM 'cat >> {effects}';
+        .batch_execute(
+            "CREATE FUNCTION public.which_run() RETURNS int LANGUAGE plpgsql AS $$
+             DECLARE run int := 1;
+             BEGIN
+               IF pg_advisory_unlock(hashtext(current_database())) THEN run := 2; END IF;
+               PERFORM pg_advisory_lock(hashtext(current_database()));
                INSERT INTO public.t VALUES (7);
-               RETURN 1;
+               RETURN run;
              END $$;
              CREATE FUNCTION public.add(n int) RETURNS int LANGUAGE sql AS
-               'INSERT INTO public.t VALUES (n) RETURNING n'"
-        ))
+               'INSERT INTO public.t VALUES (n) RETURNING n'",
+        )
         .await
         .unwrap();
-    let (status, res) = sql(&app, &token, "SELECT public.call_out()").await;
+    let (status, res) = sql(&app, &token, "SELECT public.which_run() AS run").await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    let ran: String = client
-        .query_one("SELECT pg_read_file($1)", &[&effects])
-        .await
-        .unwrap()
-        .get(0);
-    client
-        .batch_execute(&format!("COPY (SELECT 1) TO PROGRAM 'rm {effects}'"))
-        .await
-        .unwrap();
-    assert_eq!(ran, "1\n");
+    assert!(
+        res["rows"][0].to_string().contains('1'),
+        "it ran a second time: {res}"
+    );
 
     let before = rows(&tdb).await;
     let query = "SELECT public.add(g) FROM generate_series(1, 40) g";
