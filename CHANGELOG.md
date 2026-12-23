@@ -75,6 +75,17 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   change (validate hooks excepted, as in PocketBase), a view, list, create or update request hook without it sends an empty 200, a returned
   error or a rejected promise refuses, and hooks see values as they will be written.
 
+### Changed
+
+- **An empty date is below every date in filters and rules, as in PocketBase.** `<` and `<=` (and
+  `>` and `>=` the other way round) now match a record without a date: `publishAt <= @now`
+  includes the records that have none, in API filters, API rules, realtime subscriptions and
+  hooks' queries. **Check your rules and hooks before upgrading:** some rules now show or allow
+  more, and a hook that deletes or changes what such a filter finds now reaches those records.
+  Write `publishAt != "" && publishAt <= @now` to leave them out. Unchanged: check constraints,
+  the date of a related record that isn't there, an empty value the request gives, and the
+  filters of cron cleanup jobs and automations.
+
 ### Fixed
 
 - **Dashboard: saving from a page loaded earlier no longer removes fields and collections added

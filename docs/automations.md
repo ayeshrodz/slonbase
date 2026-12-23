@@ -29,6 +29,9 @@ with the history of everything that ran.
 | Clean up records (`cleanup`) | Deletes the records that match a filter or are older than some days | `deleted` |
 | Run SQL (`sql`) | A statement, under the SQL console's policy (owners only) | `rows`, `count`, `affectedRows` |
 
+A step's filter is written like the [records API's](api.md), with one difference: a record without
+a date is before none, so `expiresAt < @now` leaves the records that never expire alone.
+
 An automation has 1 to 20 steps and a run has five minutes per attempt.
 
 ## Passing data on

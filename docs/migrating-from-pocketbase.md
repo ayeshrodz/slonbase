@@ -156,9 +156,6 @@ A few answers differ on purpose:
   byte; PocketBase does both byte by byte. A client that pages by a filter on the last text it
   saw can skip or repeat records: use `cursor`, or create the database with the `C.UTF-8`
   collation.
-- **Ordering against an empty date.** `<`, `<=`, `>` and `>=` don't match a record without a
-  date. PocketBase stores it as `""`, below every date, so there `due < @now` includes it. Write
-  `due = "" || due < @now` for that.
 - **An empty value of the request isn't ordered against a number.** `amount <=
   @request.auth.limit` matches nothing when `limit` is `""`; in PocketBase every number is below
   it, so the same rule there matches every record.

@@ -166,6 +166,10 @@ compiler gives each comparison one type:
   `=` and `~` never hold on a list without items.
 - An empty value of the request is not ordered against a number or bool: it is no bound or limit.
   A literal `""` of the rule is (the number is the lower).
+- An empty date is below every date, as PocketBase's `""` is: `<` and `<=` add the case of the
+  empty side to the comparison (the related record must exist, and an empty value of the request
+  adds nothing). Not in check constraints, nor in the filters of stored jobs, which delete and
+  change what they match.
 - A missing operand (`Val::Null`: `null`, a request value that isn't there) makes every
   comparison but `=` and `!=` false. A stored NULL is SQL's: `""` asks for it with `IS NULL`
   (except on JSON paths), and two columns or paths that may be NULL are compared so that two

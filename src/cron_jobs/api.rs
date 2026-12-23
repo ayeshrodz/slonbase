@@ -617,7 +617,7 @@ pub async fn preview(
     if def.kind == "cleanup" {
         let (filter, params) = cleanup_filter(&def.config, chrono::Utc::now());
         let matching = core
-            .count_records(text(&def.config, "collection"), &filter, &params)
+            .count_records_for_job(text(&def.config, "collection"), &filter, &params)
             .await
             .map_err(|e| ApiError::bad_request(e.message))?;
         answer["matching"] = matching.into();

@@ -53,6 +53,114 @@ fn names(list: &Value) -> String {
         .collect()
 }
 
+const BEFORE_2025: &str = "< \"2025-01-01 00:00:00.000Z\"";
+
+async fn matched(app: &Arc<App>, token: &str, collection: &str, filter: &str) -> String {
+    let encoded: String = filter.bytes().map(|b| format!("%{b:02X}")).collect();
+    let uri = format!("/api/collections/{collection}/records?sort=name&filter={encoded}");
+    let (status, list) = admin(app, token, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{filter}: {list}");
+    names(&list)
+}
+
+/// `notes` with the relation `ev` to one event and `evs` to several: `p` (to `c`, which has no
+/// date), `q` (to `a` of 2024; `a` and `b` of 2025) and `r` (to none).
+async fn setup_notes(app: &Arc<App>, token: &str) {
+    let (_, events) = admin(app, token, "GET", "/api/collections/events", None).await;
+    let relation = |name: &str, many: u32| json!({ "name": name, "type": "relation", "collectionId": events["id"], "maxSelect": many });
+    let body = json!({
+        "name": "notes",
+        "fields": [{ "name": "name", "type": "text" }, relation("ev", 1), relation("evs", 3)],
+    });
+    let (status, res) = admin(app, token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, list) = admin(app, token, "GET", &format!("{RECORDS}?sort=name"), None).await;
+    let id = |name: &str| {
+        let items = list["items"].as_array().unwrap();
+        items.iter().find(|r| r["name"] == name).unwrap()["id"].clone()
+    };
+    for body in [
+        json!({ "name": "p", "ev": id("c"), "evs": [id("c")] }),
+        json!({ "name": "q", "ev": id("a"), "evs": [id("a"), id("b")] }),
+        json!({ "name": "r" }),
+    ] {
+        let uri = "/api/collections/notes/records";
+        let (status, res) = admin(app, token, "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_date_is_below_every_date_in_a_filter() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    setup_notes(&app, &token).await;
+    let before = format!("d {BEFORE_2025}");
+    for (filter, expected) in [
+        (before.as_str(), "ace"),
+        ("d <= \"2024-01-01 00:00:00.000Z\"", "ace"),
+        ("\"2025-01-01 00:00:00.000Z\" > d", "ace"),
+        ("d < @now", "abce"),
+        ("@now >= d", "abce"),
+        ("d > \"2024-06-01 00:00:00.000Z\"", "b"),
+        ("d >= @now", ""),
+        ("d < \"\"", ""),
+        ("d <= \"\"", "ce"),
+        ("d >= \"\"", "abce"),
+        ("d > \"\"", "ab"),
+        ("d < d", ""),
+        ("d <= d", "abce"),
+    ] {
+        let got = matched(&app, &token, "events", filter).await;
+        assert_eq!(got, expected, "{filter}");
+    }
+
+    // a related record without a date; no related record has no date to compare
+    for (filter, expected) in [
+        (format!("ev.d {BEFORE_2025}"), "pq"),
+        ("ev.d <= \"\"".to_string(), "p"),
+        (format!("evs.d ?{BEFORE_2025}"), "pq"),
+        (format!("evs.d {BEFORE_2025}"), "p"),
+        (
+            format!("@collection.events.id ?= ev && @collection.events.d ?{BEFORE_2025}"),
+            "pq",
+        ),
+        (
+            format!("@collection.events.name ?= \"none\" && @collection.events.d ?{BEFORE_2025}"),
+            "",
+        ),
+    ] {
+        let got = matched(&app, &token, "notes", &filter).await;
+        assert_eq!(got, expected, "{filter}");
+    }
+
+    // an empty value of the request is no limit, and matches no empty date
+    for (query, expected) in [("until=", ""), ("until=2024-06-01", "ace")] {
+        let filter = "d%20%3C%3D%20%40request.query.until";
+        let uri = format!("{RECORDS}?sort=name&filter={filter}&{query}");
+        let (_, list) = admin(&app, &token, "GET", &uri, None).await;
+        assert_eq!(names(&list), expected, "{query}");
+    }
+
+    // in a rule
+    let rule = json!({ "listRule": format!("d {BEFORE_2025}") });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/collections/events", Some(rule)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, list) = request(&app, "GET", &format!("{RECORDS}?sort=name"), &[], None).await;
+    assert_eq!(names(&list), "ace");
+
+    // a job deletes what it did before: a record without a date isn't old
+    let job = json!({ "name": "old", "expression": "0 3 * * *", "type": "cleanup",
+        "config": { "collection": "events", "filter": "d < @now" } });
+    let (status, res) = admin(&app, &token, "POST", "/api/cron-preview", Some(job)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["matching"], 2, "{res}");
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn empty_dates_sort_below_every_date() {
     let Some(tdb) = TestDb::create().await else {

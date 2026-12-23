@@ -819,8 +819,13 @@ take it as empty: `title = @request.query.q` matches an empty title when `q` isn
 **Empty values.** `""` and `null` match an empty text, an empty date, and a field of a related
 record that isn't there (`author.name = ""`), and two empty values are equal. A key of a JSON
 field is different: `meta.k = ""` matches the key that holds `""`, not a missing key. `~` and
-`!~` never match a missing related record or JSON key, and read an empty date as `""`. Ordering
-comparisons (`<`, `>`, ...) don't match an empty date. A number or bool ordered against a text
+`!~` never match a missing related record or JSON key, and read an empty date as `""`. In
+filters and rules an empty date is below every date, as in PocketBase: `due < @now` includes a
+record without a `due`, so write `due != "" && due < @now` to leave it out. That doesn't
+apply to the date of a related record that isn't there, to an empty value the request gives
+(`due <= @request.query.until` matches no empty `due` when `until` is empty), or to the filters
+of [cleanup jobs and automations](automations.md), where a record without a date is before none: a cleanup of
+`expiresAt < @now` keeps the records that never expire. A number or bool ordered against a text
 that isn't a number is the lower one (`price < ""` matches, `price > ""` doesn't); an
 [exact number](#exact-numbers) matches neither. That holds for any such text except one: an empty
 value the request gives (`@request.auth.*`, `.query.*`, `.headers.*`, `.body.*`) orders nothing
