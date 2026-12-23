@@ -424,7 +424,9 @@ function draftErrors(errors, sent, draft) {
     Object.entries(errors).map(([key, message]) => [
       key.replace(/^fields\.(\d+)\./, (_, n) => {
         const field = sent[n] || {};
-        return `fields.${draft.findIndex((f) => (field.id ? f.id === field.id : f.name === field.name))}.`;
+        // (by name for a field the draft has no id for: one added here)
+        const byId = draft.findIndex((f) => field.id && f.id === field.id);
+        return `fields.${byId >= 0 ? byId : draft.findIndex((f) => !f.id && f.name === field.name)}.`;
       }),
       message,
     ])
@@ -487,13 +489,23 @@ function CollectionView({ collection, tab, recordId }) {
     }
   };
 
-  // drops the edits, and shows the collection as it is stored now
+  // drops the edits, and shows the collection as it is stored now: nothing can be edited until
+  // it is here, or it would replace what was typed meanwhile
+  const [discarding, setDiscarding] = useState(false);
   const discard = async () => {
     setDraft(clone(collection));
     setErrors({});
+    setDiscarding(true);
     try {
-      upsertCollection(await api.get(`/api/collections/${enc(collection.id)}`));
-    } catch (_) {}
+      const stored = await api.get(`/api/collections/${enc(collection.id)}`);
+      started.current = stored.updated;
+      setDraft(clone(stored));
+      upsertCollection(stored);
+      if (stored.name !== collection.name) navigate(`/data/${enc(stored.name)}/${active}`, true);
+    } catch (_) {
+    } finally {
+      setDiscarding(false);
+    }
   };
 
   useEffect(() => {
@@ -526,7 +538,7 @@ function CollectionView({ collection, tab, recordId }) {
     </div>
     ${locked && html`<div style="margin-bottom:14px"><${Callout} icon="lock">Schema editing is locked in Settings → Application.</${Callout}></div>`}
     <${Tabs} tabs=${tabs} active=${active} onChange=${(id) => navigate(`/data/${enc(collection.name)}/${id}`)} />
-    <div key=${active} class="enter">
+    <div key=${active} class="enter" inert=${discarding}>
       ${active === "records" && html`<${Records} collection=${collection} recordId=${recordId} />`}
       ${active === "schema" && html`<${Schema} ...${props} />`}
       ${active === "rules" && html`<${Rules} ...${props} />`}

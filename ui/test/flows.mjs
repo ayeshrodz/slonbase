@@ -283,6 +283,38 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     expect((await (await fieldCard(page, "b")).locator(".chip.danger").count()) === 1, "stale editor: a refused field's error is shown on another field");
   });
 
+  await open("saving from a stale page: a field added twice, and discarding", async (page) => {
+    await signIn(page);
+    await visit(page, "/data/drafts/schema");
+    await page.getByRole("button", { name: "Add field" }).click();
+    await page.locator(".type-tile", { hasText: "Plain text" }).click();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    const { fields } = await collection("drafts");
+    await call("PATCH", "/api/collections/drafts", { fields: [...fields, { name: "text", type: "text" }] });
+    const save = page.getByRole("button", { name: "Save changes" });
+    await save.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save my changes" }).click();
+    await save.waitFor({ state: "hidden" });
+    expect((await fieldNames("drafts")).filter((name) => name === "text").length === 1, "stale editor: a field added on both sides isn't stored once");
+
+    // renamed elsewhere, then discarded, with the answer held back
+    await (await fieldCard(page, "a")).getByRole("button", { name: "Options" }).click();
+    await page.getByLabel("Help text").fill("Not kept");
+    await call("PATCH", "/api/collections/drafts", { name: "papers" });
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    await page.route("**/api/collections/*", async (route) => {
+      if (route.request().method() === "GET") await held;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Discard" }).click();
+    await page.locator("[inert] .field-card").first().waitFor();
+    release();
+    await page.getByRole("heading", { name: "papers" }).waitFor();
+    expect(page.url().includes("/data/papers/"), `stale editor: after "Discard" the page is at ${page.url()}`);
+    await page.locator("[inert]").waitFor({ state: "detached" });
+  });
+
   await open("import with Replace after a collection was added", async (page) => {
     await signIn(page);
     await visit(page, "/settings/transfer");

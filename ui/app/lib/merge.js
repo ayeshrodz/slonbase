@@ -39,11 +39,17 @@ function merge(base, mine, theirs, path, conflicts) {
   return mine;
 }
 
-// Fields are matched by id: those added since stay, those removed since stay removed unless they
+// Fields are matched by id (one added both here and there, by name and type): those added since stay, those removed since stay removed unless they
 // were edited here. The order is the stored one, unless the fields were reordered here.
 function mergeFields(base, mine, theirs, conflicts) {
   const was = new Map(base.map((f) => [f.id, f]));
   const now = new Map(theirs.map((f) => [f.id, f]));
+  // a field added here that was added there too takes the stored id: sent as two, it is refused
+  const added = theirs.filter((f) => !was.has(f.id));
+  mine = mine.map((field) => {
+    const twin = !field.id && added.find((f) => f.type === field.type && f.name.toLowerCase() === field.name.toLowerCase());
+    return twin ? { ...field, id: twin.id } : field;
+  });
   // what each field of `mine` and `theirs` becomes, by id (a field new here by itself)
   const results = new Map();
   const keyOf = (field) => field.id || field;
@@ -54,6 +60,10 @@ function mergeFields(base, mine, theirs, conflicts) {
       results.set(keyOf(field), merge(before, field, current, `field "${field.name}"`, conflicts));
     } else if (before && same(before, field)) {
       continue;
+    } else if (current && !before) {
+      // (added on both sides: what this one says of it wins)
+      if (Object.keys(field).some((key) => key in current && !same(field[key], current[key]))) conflicts.push(`field "${field.name}"`);
+      results.set(keyOf(field), { ...current, ...field });
     } else {
       if (before) conflicts.push(`field "${field.name}"`);
       results.set(keyOf(field), current || field);
