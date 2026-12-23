@@ -327,6 +327,7 @@ async fn refuses_newer_schema_and_foreign_schema() {
 }
 
 /// A setup whose migrations fail leaves the queued jobs alone until they are applied.
+#[cfg(feature = "js")]
 #[tokio::test]
 async fn no_job_runs_between_setup_and_a_migration_that_fails() {
     let Some(tdb) = TestDb::create().await else {

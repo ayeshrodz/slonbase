@@ -1490,12 +1490,18 @@ async fn serve(
     }
 
     let restarting = restart.load(std::sync::atomic::Ordering::SeqCst);
+    // no further job is taken, here or in the projects, also when nothing is waited for: one
+    // taken now would be cut off, its attempt spent
+    let cores = job_cores(&terminating);
+    cores
+        .iter()
+        .for_each(|core| crate::queue::stop_claiming(core));
     // what the jobs and a restore are in the middle of is finished first, here and in the
     // projects: ending the process in the middle of them leaves half of the work done
     // (a second signal ends the wait)
     if !now {
         tokio::select! {
-            _ = drain_jobs(&terminating) => {}
+            _ = drain_jobs(&cores) => {}
             () = &mut forced => now = true,
         }
     }
@@ -1521,19 +1527,24 @@ async fn serve(
 /// A job that outlasts it is handled as [`crate::queue::drain`] says; a second signal ends the wait.
 const JOBS_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Stops the job queues of the main installation and of its projects, and waits for the work
-/// that runs, for at most [`JOBS_GRACE`] in all.
-async fn drain_jobs(app: &std::sync::Arc<crate::app::App>) {
+/// The cores of the main installation and of its projects, whose jobs a stop ends.
+fn job_cores(app: &std::sync::Arc<crate::app::App>) -> Vec<std::sync::Arc<crate::core::Core>> {
     let mut cores = Vec::new();
     if let Ok(core) = app.core() {
         cores.push(core);
     }
     cores.extend(
         app.projects()
-            .list()
+            .apps_to_drain()
             .iter()
-            .filter_map(|project| project.app.core().ok()),
+            .filter_map(|app| app.core().ok()),
     );
+    cores
+}
+
+/// Stops the job queues of `cores`, and waits for the work that runs, for at most
+/// [`JOBS_GRACE`] in all.
+async fn drain_jobs(cores: &[std::sync::Arc<crate::core::Core>]) {
     futures_util::future::join_all(
         cores
             .iter()

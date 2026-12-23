@@ -1,5 +1,5 @@
 // API rules: null (superusers only), "" (anyone) or a filter expression.
-import { html, useRef } from "../lib/core.js";
+import { html, useRef, useState } from "../lib/core.js";
 import { Icon } from "../lib/icons.js";
 import { Button, TextArea, Segmented, Callout } from "../lib/ui.js";
 
@@ -21,7 +21,10 @@ const SNIPPETS = [
 
 export function RuleCard({ rule, value, onChange, fields, error, nullLabel = "Superusers only", allowNull = true }) {
   const ref = useRef();
-  const mode = value === null ? "locked" : value.trim() === "" ? "public" : "custom";
+  // Custom stays chosen while its text is emptied to type another: the empty rule is what
+  // Everyone means, and only choosing Everyone closes the editor
+  const [custom, setCustom] = useState(() => !!value && value.trim() !== "");
+  const mode = value === null ? "locked" : custom || value.trim() !== "" ? "custom" : "public";
   const insert = (text) => {
     const el = ref.current && ref.current.base ? ref.current.base : document.getElementById("rule-" + rule.key);
     const current = value || "";
@@ -43,7 +46,10 @@ export function RuleCard({ rule, value, onChange, fields, error, nullLabel = "Su
       <div class="grow"><b>${rule.label}</b><div class="small muted">${rule.hint}</div></div>
       <${Segmented}
         value=${mode}
-        onChange=${(m) => onChange(m === "locked" ? null : m === "public" ? "" : value || "@request.auth.id != ''")}
+        onChange=${(m) => {
+          setCustom(m === "custom");
+          onChange(m === "locked" ? null : m === "public" ? "" : value || "@request.auth.id != ''");
+        }}
         options=${[
           allowNull && { value: "locked", label: html`<${Icon} name="lock" size=${12} /> ${nullLabel}` },
           { value: "public", label: "Everyone" },
@@ -55,7 +61,11 @@ export function RuleCard({ rule, value, onChange, fields, error, nullLabel = "Su
     ${mode === "public" && html`<div class="rule-locked enter" style="border-color:color-mix(in srgb,var(--warn),transparent 50%)"><${Icon} name="unlock" size=${15} /> Anyone, including guests.</div>`}
     ${mode === "custom" &&
     html`<div class="stack tight enter">
-      <${TextArea} id=${"rule-" + rule.key} code rows=${2} class="rule-editor" value=${value} invalid=${!!error} onInput=${onChange} placeholder="@request.auth.id != ''" />
+      <${TextArea} id=${"rule-" + rule.key} code rows=${2} class="rule-editor" value=${value} invalid=${!!error} onInput=${(v) => {
+        setCustom(true);
+        onChange(v);
+      }} placeholder="@request.auth.id != ''" />
+      ${value.trim() === "" && html`<span class="small rule-open" style="color:var(--warn)">While this is empty, the rule is open to everyone, including guests.</span>`}
       ${error && html`<span class="small" style="color:var(--danger)">${error}</span>`}
       <div class="chips">
         ${SNIPPETS.map((s) => html`<span class="chip selectable outline" onClick=${() => insert(s.text)}>${s.label}</span>`)}

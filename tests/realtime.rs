@@ -3337,6 +3337,21 @@ async fn a_slow_filter_ends_only_its_own_stream() {
     tdb.drop_db().await;
 }
 
+/// What a test's subscriber wrote.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Checks of one client that stay under the statement timeout still have a limit for an event.
 #[tokio::test]
 async fn checks_that_take_too_long_end_that_clients_stream() {
@@ -3347,9 +3362,22 @@ async fn checks_that_take_too_long_end_that_clients_stream() {
         .unwrap()
         .realtime
         .set_client_check_limit(Duration::from_secs(1));
+    // (the options of a subscription may carry credentials)
+    let topic = "posts/*?options=%7B%22headers%22%3A%7B%22x-token%22%3A%22hunter2%22%7D%7D";
+    subscribe(&app, None, &stream.client_id, &[topic]).await;
+    let log = Captured::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    // (the test's runtime has one thread, the delivery's tasks run on it too)
+    let _guard = tracing::subscriber::set_default(subscriber);
     let longer = Duration::from_millis(2500);
     post_delivered_while_locked(&app, &admin, &locks, "slonbase.members", "slow", longer).await;
     assert!(stream.ends(Duration::from_secs(10)).await);
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("took too long"), "{log}");
+    assert!(!log.contains("hunter2"), "{log}");
 
     drop(app);
     tdb.drop_db().await;

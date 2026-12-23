@@ -197,7 +197,8 @@ for each item. Each step run sends to at most ten addresses.
 
 ## Runs that are skipped
 
-A run of a job doesn't start while the previous one is still going, and a scheduled run that
+A scheduled run, or one started by hand, doesn't start while the previous run of the job is
+still going (runs started by record changes can overlap, see above), and a scheduled run that
 waited more than 10 minutes for a worker (they were busy, or no instance was up) is dropped. Both
 show in the history as **Skipped**, with the reason.
 

@@ -466,8 +466,12 @@ async fn run_on(
                     tx.batch_execute("ROLLBACK TO SAVEPOINT slonbase_rest")
                         .await
                         .map_err(failed)?;
-                    // (a read that is too long to finish still answers with its rows)
-                    if wrote(&tx).await.map_err(failed)? {
+                    // (a read that is too long to finish still answers with its rows; any other
+                    // failure is the statement's, which may have done what a rollback leaves,
+                    // as `nextval` does)
+                    if e.code() != Some(&SqlState::QUERY_CANCELED)
+                        || wrote(&tx).await.map_err(failed)?
+                    {
                         return Err(query_error(&e, query, 0));
                     }
                 }

@@ -6,6 +6,7 @@ import { api } from "../../lib/api.js";
 import { Icon } from "../../lib/icons.js";
 import { Button, Skeleton, Callout, Field, Input, Select, Switch, toast } from "../../lib/ui.js";
 import { useMyRole } from "./team.js";
+import { useUnsaved } from "../../lib/guard.js";
 import { plural } from "../../lib/format.js";
 import { Card } from "./shared.js";
 
@@ -21,6 +22,10 @@ const code = (text) => html`<code>${text}</code>`;
 // A settings page a hook file declared with settingsAdd(): its form, drawn from its fields.
 function SettingsPage({ page, canSave }) {
   const [values, setValues] = useState(page.values || {});
+  // as loaded or last saved
+  const [kept, setKept] = useState(values);
+  const changed = page.fields.some((f) => String(values[f.name] ?? "") !== String(kept[f.name] ?? ""));
+  useUnsaved(changed, (path) => path !== "/settings/extensions");
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (name) => (value) => setValues((v) => ({ ...v, [name]: value }));
@@ -32,6 +37,7 @@ function SettingsPage({ page, canSave }) {
     try {
       const saved = await api.patch(`/api/extensions/settings/${encodeURIComponent(page.name)}`, { values });
       setValues(saved.values || {});
+      setKept(saved.values || {});
       setErrors({});
       toast("Saved.");
     } catch (err) {

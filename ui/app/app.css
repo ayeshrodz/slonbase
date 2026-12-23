@@ -2401,6 +2401,16 @@ table.grid .col-actions {
 /* ------------------------------------------------------------------ sign-in */
 
 /* two halves: a warm panel with what slonbase is, and the form */
+/* signing in again over pages kept for their unsaved changes (same layer as the sheets: it
+   covers those already open, and questions asked after it cover it) */
+.reauth {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  overflow: auto;
+  background: var(--canvas);
+}
+
 .auth-page {
   min-height: 100vh;
   display: grid;

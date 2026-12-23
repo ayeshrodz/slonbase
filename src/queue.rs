@@ -343,6 +343,11 @@ impl Drop for Claiming<'_> {
     }
 }
 
+/// Has the workers of `core` take no further job.
+pub(crate) fn stop_claiming(core: &Core) {
+    core.queue.stopping.store(true, Ordering::SeqCst);
+}
+
 /// Stops the queue of `core`: its workers take no further job, and the jobs running now are
 /// waited for, for at most `grace`. Returns whether they all ended. A job still running at the
 /// limit is left as it is. This instance renews its lease until the process ends, so the job
@@ -351,7 +356,7 @@ impl Drop for Claiming<'_> {
 /// as do the writes a stop waits for here, see [`crate::detach`].)
 pub async fn drain(core: &Core, grace: Duration) -> bool {
     let queue = &core.queue;
-    queue.stopping.store(true, Ordering::SeqCst);
+    stop_claiming(core);
     let started = tokio::time::Instant::now();
     let mut told = None;
     loop {

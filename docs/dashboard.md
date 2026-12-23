@@ -23,7 +23,10 @@ collection's sign-in options allow.
 - **Forgot?** sends a link by email that opens a page to choose a new password. It answers the
   same whether or not the address belongs to a superuser.
 
-A session is renewed while the dashboard is open. The sign-in page can be changed under
+A session is renewed while the dashboard is open. When it ends all the same (revoked, or expired
+while the computer slept) the sign-in page says so, and a page with unsaved changes is kept
+behind it until you sign in again. Closing an editor, leaving a page, signing out or closing
+the tab asks before unsaved changes are discarded. The sign-in page can be changed under
 [Settings → Login screen](#branding-and-the-sign-in-page).
 
 ## Moving around
@@ -169,7 +172,7 @@ something is unsaved, to save or discard it, and the menu marks the pages with u
 | Backups | Create, upload, download, restore and delete backups; the schedule, what to keep, encryption, S3; the history of backup runs; the time zone for schedules | [configuration](configuration.md#backups) |
 | Logs | What the request log keeps | [configuration](configuration.md#logs) |
 | Security & limits | Rate limits, CORS, superuser IPs, the trusted proxy, HTTPS only, batch requests and maintenance mode | [configuration](configuration.md#rate-limits) |
-| Import & export | Collections' schemas as JSON (no records) and the settings (without secrets); an import shows what it would change, collection by collection, before it is applied | [Migrating from PocketBase](migrating-from-pocketbase.md) |
+| Import & export | Collections' schemas as JSON (no records) and the settings (without secrets); an import shows what it would change, collection by collection (rules with their old and new value), before it is applied, and asks to confirm what it deletes | [Migrating from PocketBase](migrating-from-pocketbase.md) |
 | Extensions | What this instance has loaded (hook files and their handlers, routes and cron jobs, step functions, the kinds of background jobs, settings sections), and the settings pages that hook files declare with `settingsAdd()`, which admins and owners edit there | [Extending](extending.md#what-an-instance-has-loaded) |
 
 ![Settings](assets/screenshots/settings-light.png)

@@ -308,7 +308,9 @@ jobs:
   # from the default branch.
   repositories:
     needs: [publish, image]
-    # (also after an image made alone: the run that failed at the image never got here)
+    # (explicit, as for `image`: a failed or cancelled optional `desktop` build must not leave the
+    # repositories and the site on the release before; `image` succeeds only after `publish`, or
+    # when an image is made alone, and then the run that failed at the image never got here)
     if: ${{ !cancelled() && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:

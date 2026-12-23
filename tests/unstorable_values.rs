@@ -126,11 +126,19 @@ async fn an_import_from_pocketbase_reports_them_and_goes_on() {
         ["aaaaaaaaaaaaaaa", "a\u{0}b", "", "null"],
         ["bbbbbbbbbbbbbbb", "b", "10000-01-01 00:00:00.000Z", "null"],
         ["ccccccccccccccc", "c", "", r#"{"k":"x\u0000y"}"#],
+        ["eeeeeeeeeeeeeee", "e", "not-a-date\u{0}", "null"],
+        ["ggggggggggggggg", "g", " \u{0} ", "null"],
     ] {
         db.execute(insert, row).unwrap();
     }
-    db.execute("INSERT INTO second VALUES ('ddddddddddddddd', 'd')", [])
-        .unwrap();
+    // (`second` must have unique texts: leaving the NUL out of the first one makes two "d")
+    db.execute_batch(
+        "UPDATE _collections SET indexes = '[\"CREATE UNIQUE INDEX i_text ON second (text)\"]' \
+         WHERE name = 'second'; \
+         INSERT INTO second VALUES ('fffffffffffffff', 'd' || char(0)); \
+         INSERT INTO second VALUES ('ddddddddddddddd', 'd');",
+    )
+    .unwrap();
     drop(db);
 
     let core = app.core().unwrap();
@@ -141,6 +149,8 @@ async fn an_import_from_pocketbase_reports_them_and_goes_on() {
         ("aaaaaaaaaaaaaaa", "text"),
         ("bbbbbbbbbbbbbbb", "when"),
         ("ccccccccccccccc", "data"),
+        ("eeeeeeeeeeeeeee", "when"),
+        ("ggggggggggggggg", "when"),
     ] {
         assert!(
             report
@@ -158,7 +168,19 @@ async fn an_import_from_pocketbase_reports_them_and_goes_on() {
         assert_eq!(status, StatusCode::OK, "{res}");
         stored.push(res["items"].as_array().unwrap().clone());
     }
-    assert_eq!((stored[0].len(), stored[1].len()), (3, 1));
+    assert_eq!((stored[0].len(), stored[1].len()), (5, 1));
+    // the record left as it was is the one kept
+    assert_eq!(stored[1][0]["id"], "ddddddddddddddd");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("fffffffffffffff") && w.contains("not imported")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(stored[0][3]["when"], "");
+    assert_eq!(stored[0][4]["when"], "");
     assert_eq!(stored[0][0]["text"], "ab");
     assert_eq!(stored[0][1]["when"], "");
     assert_eq!(stored[0][2]["data"], json!({ "k": "xy" }));

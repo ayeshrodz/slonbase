@@ -1,12 +1,11 @@
 //! The auth request hooks around the auth endpoints (see [`AuthRequestEvent`]): each
 //! endpoint prepares its event, and its action runs as the hook chain's `next`.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Query};
+use axum::extract::FromRequestParts;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -41,9 +40,7 @@ impl FromRequestParts<Arc<App>> for Ctx {
     ) -> Result<Self, Self::Rejection> {
         let auth = RequestAuth::from_request_parts(parts, app).await?;
         let Ok(client) = Client::from_request_parts(parts, app).await;
-        let query: HashMap<String, String> = Query::try_from_uri(&parts.uri)
-            .map(|q| q.0)
-            .unwrap_or_default();
+        let query = crate::extract::first_values(parts.uri.query().unwrap_or_default());
         let core = app.core()?;
         let request = super::api::request_info(
             &parts.method,

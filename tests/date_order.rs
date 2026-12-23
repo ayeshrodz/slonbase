@@ -125,6 +125,10 @@ async fn an_empty_date_is_below_every_date_in_a_filter() {
         ("ev.d <= \"\"".to_string(), "p"),
         (format!("evs.d ?{BEFORE_2025}"), "pq"),
         (format!("evs.d {BEFORE_2025}"), "p"),
+        // nor has it any other value
+        (format!("ev.name {BEFORE_2025}"), ""),
+        ("evs.name ?< @now".to_string(), ""),
+        ("ev.name:lower < @now".to_string(), ""),
         (
             format!("@collection.events.id ?= ev && @collection.events.d ?{BEFORE_2025}"),
             "pq",
@@ -137,6 +141,19 @@ async fn an_empty_date_is_below_every_date_in_a_filter() {
         let got = matched(&app, &token, "notes", &filter).await;
         assert_eq!(got, expected, "{filter}");
     }
+
+    // a related record that is there with an empty value still matches
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("UPDATE slonbase.events SET name = '' WHERE name = 'c'")
+        .await
+        .unwrap();
+    let got = matched(&app, &token, "notes", "ev.name:lower < @now").await;
+    assert_eq!(got, "p");
+    client
+        .batch_execute("UPDATE slonbase.events SET name = 'c' WHERE name = ''")
+        .await
+        .unwrap();
 
     // an empty value of the request is no limit, and matches no empty date
     for (query, expected) in [("until=", ""), ("until=2024-06-01", "ace")] {
@@ -323,6 +340,59 @@ async fn a_date_set_on_create_is_compared_as_it_is() {
                 .any(|line| line.contains("Index Cond") && line.contains(&range)),
             "{filter}: {plan}"
         );
+    }
+    tdb.drop_db().await;
+}
+
+/// A value of a `@collection` lookup without a row isn't an empty one, however it is read.
+#[tokio::test]
+async fn a_lookup_without_a_row_orders_no_date() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup(&app, &token).await;
+    let fields = [("meta", "json"), ("at", "date"), ("title", "text")]
+        .map(|(name, kind)| json!({ "name": name, "type": kind }));
+    for body in [
+        json!({ "name": "limits", "fields": fields }),
+        json!({ "name": "people", "type": "auth", "listRule": "" }),
+    ] {
+        let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    // (a client's filter reads an email only where the record shows it)
+    let rule = json!({ "listRule": "" });
+    let (status, res) = admin(&app, &token, "PATCH", "/api/collections/events", Some(rule)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let filters = [
+        "d <= @collection.limits.at",
+        "d <= @collection.limits.title",
+        "d <= @collection.limits.title:lower",
+        "d <= @collection.limits.meta.until",
+        "d <= @collection.limits.meta.until:lower",
+        "@collection.limits.meta.until >= d",
+        "d <= strftime('%Y-%m-%d', @collection.limits.at)",
+        "d <= strftime('%Y-%m-%d', @collection.limits.meta.until)",
+    ];
+    for filter in filters {
+        let got = matched(&app, &token, "events", filter).await;
+        assert_eq!(got, "", "{filter}");
+    }
+    let email = "d%20%3C%3D%20%40collection.people.email";
+    let uri = format!("{RECORDS}?sort=name&filter={email}");
+    let (status, list) = request(&app, "GET", &uri, &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), "");
+
+    // with a row that has no value, the value is empty
+    let uri = "/api/collections/limits/records";
+    let (status, res) = admin(&app, &token, "POST", uri, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    for filter in filters {
+        let got = matched(&app, &token, "events", filter).await;
+        assert_eq!(got, "ce", "{filter}");
     }
     tdb.drop_db().await;
 }

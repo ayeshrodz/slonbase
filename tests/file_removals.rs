@@ -694,3 +694,62 @@ async fn single_values_store_only_the_file_they_keep() {
         .await;
     env.tdb.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_collection_change_that_removes_its_files_leaves_no_row() {
+    let Some(env) = Env::new().await else { return };
+    env.record_with(&["a.txt", "b.txt"]).await;
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let uri = "/api/collections/docs";
+    let (_, mut docs) = request(&env.app, "GET", uri, &headers, None).await;
+    for field in docs["fields"].as_array_mut().unwrap() {
+        if field["name"] == "files" {
+            field["maxSelect"] = json!(1);
+        }
+    }
+    let (status, res) = request(&env.app, "PATCH", uri, &headers, Some(docs)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(env.stored_files().len(), 1);
+    assert_eq!(env.pending().await, 0);
+}
+
+/// The files a lowered `maxSelect` drops are recorded with the change: what the server could not
+/// remove, the cleanup does.
+#[tokio::test]
+async fn files_dropped_by_a_collection_change_are_left_to_the_cleanup() {
+    let Some(env) = Env::new().await else { return };
+    if env.permissions_ignored() {
+        return;
+    }
+    let id = env.record_with(&["a.txt", "b.txt"]).await;
+    let folder = env.folder(&id);
+    let record = format!("/api/collections/docs/records/{id}");
+    let auth = env.auth();
+    let headers = [("authorization", auth.as_str())];
+    let (_, mut docs) = request(&env.app, "GET", "/api/collections/docs", &headers, None).await;
+    for field in docs["fields"].as_array_mut().unwrap() {
+        if field["name"] == "files" {
+            field["maxSelect"] = json!(1);
+        }
+    }
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let uri = "/api/collections/docs";
+    let (status, res) = request(&env.app, "PATCH", uri, &headers, Some(docs)).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(env.stored_files().len(), 2);
+    assert_eq!(env.pending().await, 1);
+
+    env.age_pending().await;
+    env.clean_up().await;
+    let left = env.stored_files();
+    // the record's last file is the one kept
+    let (_, record) = request(&env.app, "GET", &record, &headers, None).await;
+    let kept = record["files"].as_str().unwrap();
+    assert!(
+        left.len() == 1 && left[0].ends_with(kept),
+        "{left:?} {record}"
+    );
+    assert_eq!(env.pending().await, 0);
+}

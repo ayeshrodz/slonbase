@@ -394,6 +394,32 @@ async fn ready_app_from(
     (app, auth_token, dir)
 }
 
+/// Waits until a statement waits for a lock that the session `pid` holds (a bound of a few
+/// seconds).
+#[allow(dead_code)]
+pub async fn until_blocked_by(url: &str, pid: i32) {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    for _ in 0..400 {
+        let blocked: bool = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE $1 = ANY(pg_blocking_pids(pid)))",
+                &[&pid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("nothing waited for the session {pid}");
+}
+
 /// Waits until PostgreSQL shows `count` statements with `text` active (a bound of a few seconds).
 pub async fn until_active(url: &str, text: &str, count: i64) {
     let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)

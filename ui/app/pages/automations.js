@@ -1,6 +1,7 @@
 // Automations: what runs on a schedule (a list of steps that pass data on, the jobs of hook
 // files and the automatic backup), what ran, and the email templates the steps send.
-import { html, useState, useEffect, useStore, cx, navigate } from "../lib/core.js";
+import { html, useState, useEffect, useRef, useStore, cx, navigate, route } from "../lib/core.js";
+import { useUnsaved, mayDrop } from "../lib/guard.js";
 import { api, enc } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, Select, Switch, Skeleton, Empty, Modal, SheetHead, Callout, Tabs, toast, confirmDialog } from "../lib/ui.js";
@@ -374,6 +375,11 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
       clearTimeout(t);
     };
   }, [signature]);
+  // what would be lost by closing: the form as it differs from how it opened
+  const form = JSON.stringify([signature, enabled, rotateNotice]);
+  const opened = useRef(form);
+  const at = useRef(route.get().path);
+  const holder = useUnsaved(!made && form !== opened.current, (path) => path !== at.current);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -386,6 +392,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
       const list = secrets ? [...Object.entries(secrets.steps || {}).map(([step, secret]) => ({ label: `Step ${step}`, secret })), ...(secrets.notify ? [{ label: "Failure notices", secret: secrets.notify }] : [])] : [];
       if (list.length) setMade(list);
       else onClose();
+      holder.released = true;
     } catch (err) {
       setErrors(err.fieldErrors ? err.fieldErrors() : {});
       toast.error(err);
@@ -406,7 +413,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
       </div>
     </${Modal}>`;
   // a drawer from the right, as the record editor: the page stays in view and in place beside it
-  return html`<${Modal} onClose=${onClose} size="drawer">
+  return html`<${Modal} onClose=${onClose} size="drawer" confirmClose=${() => mayDrop([holder])}>
     ${(close) => html`<form onSubmit=${submit}>
     <${SheetHead} title=${editing ? "Edit automation" : copyOf ? "Copy automation" : "New automation"} subtitle="Runs its steps in order, on a schedule or when a record changes, and shows in the history" onClose=${close} />
     <div class="sheet-body stack">
@@ -620,6 +627,10 @@ function TemplateEditor({ template, onClose, onDone }) {
       return null;
     }
   };
+  const form = JSON.stringify([name, description, subject, body, sample]);
+  const opened = useRef(form);
+  const at = useRef(route.get().path);
+  const holder = useUnsaved(form !== opened.current, (path) => path !== at.current);
   // the email as it would be, with the sample data (nothing is saved or sent)
   useEffect(() => {
     let stale = false;
@@ -651,6 +662,7 @@ function TemplateEditor({ template, onClose, onDone }) {
       if (editing) await api.patch(`/api/templates/${enc(template.id)}`, payload());
       else await api.post("/api/templates", payload());
       toast(editing ? "Saved." : "Template made.");
+      holder.released = true;
       onDone();
       onClose();
     } catch (err) {
@@ -671,8 +683,9 @@ function TemplateEditor({ template, onClose, onDone }) {
       setSending(false);
     }
   };
-  return html`<${Modal} onClose=${onClose} size="wide">
-    <${SheetHead} title=${editing ? "Edit template" : "New template"} subtitle="An email written once and sent by automations with the data of each run" onClose=${onClose} />
+  return html`<${Modal} onClose=${onClose} size="wide" confirmClose=${() => mayDrop([holder])}>
+    ${(close) => html`
+    <${SheetHead} title=${editing ? "Edit template" : "New template"} subtitle="An email written once and sent by automations with the data of each run" onClose=${close} />
     <form class="sheet-body stack" onSubmit=${submit}>
       <div class="grid-2">
         <${Field} label="Name" error=${errors.name}><${Input} value=${name} onInput=${setName} required autofocus maxlength="60" /></${Field}>
@@ -701,8 +714,9 @@ function TemplateEditor({ template, onClose, onDone }) {
           <div class="tiny muted">The saved template is sent, with this sample data.</div>`}
         </div>
       </div>
-      <div class="row"><span class="spacer"></span><${Button} variant="ghost" onClick=${onClose}>Cancel</${Button}><${Button} variant="primary" type="submit" loading=${busy}>${editing ? "Save" : "Make template"}</${Button}></div>
+      <div class="row"><span class="spacer"></span><${Button} variant="ghost" onClick=${close}>Cancel</${Button}><${Button} variant="primary" type="submit" loading=${busy}>${editing ? "Save" : "Make template"}</${Button}></div>
     </form>
+    `}
   </${Modal}>`;
 }
 

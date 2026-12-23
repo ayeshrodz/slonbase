@@ -594,23 +594,18 @@ async fn a_run_of_a_cron_job_this_instance_lacks_waits_for_one_that_has_it() {
             })
             .unwrap();
     }
+    // the old instance stops, and the run is due: the new one looks for it as it starts (a
+    // change made in SQL wakes no worker, which would otherwise wait out the run's delay)
+    assert!(slonbase::queue::drain(&old.core().unwrap(), Duration::from_secs(5)).await);
+    client
+        .execute("UPDATE _slonbase.jobs SET run_after = now()", &[])
+        .await
+        .unwrap();
     let (dir, config) = temp_config();
     let new = new_app_with(&config, Some(tdb.url.clone()), extensions);
     new.bootstrap().await.unwrap();
-    // the old instance may take the run back for its turn: bring the wait to an end until the
-    // new one has it
     assert!(
-        eventually(async || {
-            client
-                .execute(
-                    "UPDATE _slonbase.jobs SET run_after = now() WHERE state = 'queued'",
-                    &[],
-                )
-                .await
-                .unwrap();
-            states(&client).await.iter().all(|s| s.0 == "done")
-        })
-        .await,
+        eventually(async || states(&client).await.iter().all(|s| s.0 == "done")).await,
         "{:?}",
         states(&client).await
     );

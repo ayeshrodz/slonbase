@@ -1000,21 +1000,28 @@ async fn restore_locked(
         if let Some(lost) = err.downcast_ref::<CommitLost>() {
             // the database may hold the restored data: it is asked, and the staged files are
             // only removed when it says that the restore didn't commit
-            let committed = match &staged {
+            let recovery = match &staged {
                 Some(_) => recover_swap_after_lost_commit(core).await,
-                None => false,
+                None => Recovery::Unknown,
             };
             // (whatever committed is served from now on; other instances were told by it)
-            if let Err(err) = after_restore(core).await {
-                tracing::warn!(error = %format!("{err:#}"), "failed to reload after a restore");
-            }
-            if committed {
+            let reloaded = after_restore(core).await;
+            if matches!(recovery, Recovery::Finished | Recovery::FilesMissing) {
                 tracing::warn!(
                     backup = %name,
                     error = %lost.0,
                     "the answer to the restore's commit was lost; the database says that it committed"
                 );
+                reloaded?;
+                if matches!(recovery, Recovery::FilesMissing) {
+                    return Err(BackupError::Other(anyhow::anyhow!(
+                        "the database was restored, but the files to be put in place are gone"
+                    )));
+                }
                 return Ok(());
+            }
+            if let Err(err) = reloaded {
+                tracing::warn!(error = %format!("{err:#}"), "failed to reload after a restore");
             }
             return Err(BackupError::Other(err));
         }
@@ -1065,18 +1072,18 @@ async fn after_restore(core: &Arc<Core>) -> Result<()> {
 struct CommitLost(String);
 
 /// [`recover_swap`] right after a lost commit, when the connections of the pool may be gone too:
-/// asked again for a while. True when the restore committed and its files are in place; false
-/// when it didn't, or when that can't be told now (the files are then kept for the next run).
-async fn recover_swap_after_lost_commit(core: &Core) -> bool {
+/// asked again for a while ([`Recovery::Unknown`] when it still can't be told: the files are then
+/// kept for the next run).
+async fn recover_swap_after_lost_commit(core: &Core) -> Recovery {
     for attempt in 0..10 {
         match recover_swap(core).await {
             Recovery::Unknown if attempt < 9 => {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
-            recovery => return matches!(recovery, Recovery::Finished),
+            recovery => return recovery,
         }
     }
-    false
+    Recovery::Unknown
 }
 
 /// The message for a restore that a view, foreign key or other object outside slonbase stopped
@@ -1639,6 +1646,9 @@ enum Recovery {
     Nothing,
     /// A committed restore's files are in place.
     Finished,
+    /// A committed restore whose staged files are not there: it was cleared, as the swap may
+    /// have been made before.
+    FilesMissing,
     /// The marker and the staged files are kept for the next run.
     Unknown,
 }
@@ -1701,6 +1711,7 @@ async fn recover_swap(core: &Core) -> Recovery {
                     return Recovery::Unknown;
                 }
             };
+            let mut recovery = Recovery::Finished;
             if there {
                 match swap_dirs(target, &staged).await {
                     Ok(()) => {
@@ -1730,9 +1741,10 @@ async fn recover_swap(core: &Core) -> Recovery {
                     "the files of an interrupted restore are not there: if the swap had not been done, the storage holds the files from before the restore"
                 );
                 note_old_files(target).await;
+                recovery = Recovery::FilesMissing;
             }
             finish_pending(core).await;
-            Recovery::Finished
+            recovery
         }
         Ok(false) => {
             let _ = tokio::fs::remove_dir_all(&staged).await;

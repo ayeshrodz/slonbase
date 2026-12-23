@@ -1,6 +1,7 @@
 // A collection's records: filter, sort, paginate, select, live updates.
 import { html, useState, useEffect, useLayoutEffect, useRef, navigate, cx, route, useStore } from "../lib/core.js";
 import { api, qs, enc, fileUrl, realtime, getFileToken, remembered, scopedKey } from "../lib/api.js";
+import { stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
 import { Button, IconButton, Check, Skeleton, Empty, Menu, Switch, toast, confirmDialog, CopyButton, Portal, tone } from "../lib/ui.js";
 import { formatDate, relativeTime, truncate, stripHtml, isImage, plural, recordLabel } from "../lib/format.js";
@@ -72,7 +73,7 @@ export function Cell({ field, record, collections, fileToken }) {
     case "bool":
       return html`<span class="cell-bool"><span class=${"dot " + (v ? "ok" : "")}></span>${v ? "True" : "False"}</span>`;
     case "number":
-      return html`<span class="mono">${v ?? 0}</span>`;
+      return html`<span class="mono">${String(v ?? 0)}</span>`;
     case "date":
     case "autodate":
       return v ? html`<span class="tip" data-tip=${v}>${formatDate(v)}</span>` : empty;
@@ -107,7 +108,7 @@ export function Cell({ field, record, collections, fileToken }) {
       </span>`;
     }
     case "json":
-      return v === null || v === undefined ? empty : html`<span class="cell-json">${truncate(JSON.stringify(v), 60)}</span>`;
+      return v === null || v === undefined ? empty : html`<span class="cell-json">${truncate(stringify(v), 60)}</span>`;
     case "editor":
       return v ? truncate(stripHtml(v), 70) : empty;
     case "email":
@@ -152,12 +153,10 @@ export function Records({ collection: c, recordId }) {
   const isView = c.type === "view";
 
   useEffect(() => {
-    if (c.fields.some((f) => f.type === "file" && f.protected)) getFileToken().then(setFileToken).catch(() => {});
-  }, [c.id]);
-
-  useEffect(() => {
     let alive = true;
     setLoading(true);
+    // the token protected files are shown with is short-lived: renewed with the list
+    if (c.fields.some((f) => f.type === "file" && f.protected)) getFileToken().then(setFileToken).catch(() => {});
     const known = remembered.get(listUrl);
     if (known) setResult(known);
     const controller = new AbortController();
@@ -168,6 +167,8 @@ export function Records({ collection: c, recordId }) {
         remembered.set(listUrl, res);
         setResult(res);
         setError(null);
+        // a page that is no longer there (its records were deleted): the last one there is
+        if (page > Math.max(1, res.totalPages)) setPage(Math.max(1, res.totalPages));
       })
       .catch((err) => {
         if (alive && err.name !== "AbortError") setError(err);
@@ -179,9 +180,15 @@ export function Records({ collection: c, recordId }) {
     };
   }, [c.id, c.updated, page, perPage, sort, filter, tick]);
 
+  // only records that are seen stay selected, so that nothing else is deleted with them
   useEffect(() => {
     setSelected(new Set());
-  }, [c.id, filter, page]);
+  }, [c.id, filter, sort, page, perPage]);
+  useEffect(() => {
+    if (!result) return;
+    const listed = new Set(result.items.map((r) => r.id));
+    setSelected((now) => ([...now].every((id) => listed.has(id)) ? now : new Set([...now].filter((id) => listed.has(id)))));
+  }, [result]);
 
   // live updates
   const resultRef = useRef(result);
@@ -405,18 +412,20 @@ export function Records({ collection: c, recordId }) {
       collection=${c}
       recordId=${recordId}
       onClose=${closeEditor}
-      onSaved=${(saved, keepOpen) => {
+      onSaved=${(saved, keepOpen, current) => {
         // the saved values at once (the refresh brings the expanded relations)
-        if (saved && result && result.items.some((x) => x.id === saved.id)) {
-          setResult({ ...result, items: result.items.map((x) => (x.id === saved.id ? { ...saved, expand: x.expand } : x)) });
+        if (saved) {
+          setResult((r) => (r && r.items.some((x) => x.id === saved.id) ? { ...r, items: r.items.map((x) => (x.id === saved.id ? { ...saved, expand: x.expand } : x)) } : r));
         }
         setTick((t) => t + 1);
+        // (a save that ends after its editor was closed leaves what is open now alone)
+        if (!current) return;
         if (!keepOpen) closeEditor();
         else if (recordId === "new") navigate(`/data/${enc(c.name)}/records/${enc(saved.id)}`, true);
       }}
-      onDeleted=${() => {
+      onDeleted=${(current) => {
         setTick((t) => t + 1);
-        closeEditor();
+        if (current) closeEditor();
       }}
     />`}
   </div>`;

@@ -6,7 +6,6 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::*;
@@ -61,8 +60,8 @@ async fn ids(app: &Arc<App>, token: &str, collection: &str) -> Vec<String> {
         .collect()
 }
 
-/// Sends a request while `held` is still open in another transaction, gives it time to reach
-/// the rows that one holds, then runs `then` there and commits it.
+/// Sends a request while `held` is still open in another transaction, waits until it waits
+/// for that one, then runs `then` there and commits it.
 async fn while_held(
     tdb: &TestDb,
     held: &str,
@@ -73,8 +72,13 @@ async fn while_held(
     let client = pool.get().await.unwrap();
     client.batch_execute("BEGIN").await.unwrap();
     client.batch_execute(held).await.unwrap();
+    let pid: i32 = client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
     let request = tokio::spawn(send);
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    until_blocked_by(&tdb.url, pid).await;
     client.batch_execute(then).await.unwrap();
     client.batch_execute("COMMIT").await.unwrap();
     request.await.unwrap()
@@ -231,5 +235,29 @@ async fn a_delete_locks_referring_records_in_order() {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{name}: {res}");
     }
+    tdb.drop_db().await;
+}
+
+/// The wait for a record that refers to the deleted one is bounded, as the change that follows is.
+#[tokio::test]
+async fn a_delete_does_not_wait_past_the_statement_limit() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_with_file(&tdb, "[database]\nstatement_timeout = 1\n").await;
+    tags_and_notes(&app, &token).await;
+    let note = json!({ "id": "note00000000001", "tag": TAG });
+    record(&app, &token, "notes", note).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("BEGIN; UPDATE slonbase.notes SET title = 'held'")
+        .await
+        .unwrap();
+    let uri = format!("/api/collections/tags/records/{TAG}");
+    let delete = send(&app, &token, "DELETE", &uri, None);
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(8), delete).await;
+    client.batch_execute("ROLLBACK").await.unwrap();
+    let (status, res) = answered.expect("answered while the record was held");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
     tdb.drop_db().await;
 }

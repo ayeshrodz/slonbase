@@ -859,6 +859,20 @@ pub async fn apply_checked_with_views_pending(
         rebuild = left.into_iter().map(|(v, p, _)| (v, p)).collect();
     }
 
+    // recorded with the change, so that the cleanup removes the files if this server can't
+    // once it has committed (see `records::files::remove_pending`)
+    if !removed_files.is_empty() {
+        let rows: Vec<_> = removed_files
+            .iter()
+            .map(|f| {
+                let (collection, record) = (f.collection_id.as_str(), f.record_id.as_str());
+                (collection, record, Some(f.name.as_str()))
+            })
+            .collect();
+        let batch = crate::ids::uuid_v7();
+        crate::records::files::note_removals(tx, &batch, &rows).await?;
+    }
+
     let registry = load_with(tx, key).await?;
     // other instances reload their collections when this commits
     crate::cluster::send(tx, &crate::cluster::Message::Collections).await?;
