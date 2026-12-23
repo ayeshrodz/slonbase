@@ -1032,5 +1032,22 @@ async fn an_empty_file_input_is_not_an_upload() {
         .await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res[0]["body"]["one"], "", "{res}");
+
+    // a null body is an empty one
+    let (status, res) = env
+        .upload("PATCH", &uri, &[], &[("one", "a.png", &image)])
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let payload = json!({ "requests": [{ "method": "PATCH", "url": uri, "body": null }] });
+    let (status, res) = env
+        .upload(
+            "POST",
+            "/api/batch",
+            &[("@jsonPayload", &payload.to_string())],
+            &[("requests.0.one", "", b"")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res[0]["body"]["one"], "", "{res}");
     env.tdb.drop_db().await;
 }
