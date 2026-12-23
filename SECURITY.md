@@ -42,6 +42,24 @@ rather not be named). Please give us a reasonable time to fix the problem before
 
 ## Published advisories
 
+- [GHSA-5v5f-8hgq-c9v2](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-5v5f-8hgq-c9v2): API rules that compare with a missing value can grant access
+  (Critical). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-2qxc-jxqr-694g](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-2qxc-jxqr-694g): records handled in JavaScript hooks and routes don't respect hidden fields and email visibility
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-3m26-w86p-9v47](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-3m26-w86p-9v47): nested function calls in a filter can stop slonbase or PostgreSQL
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-85w5-c2xf-6939](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-85w5-c2xf-6939): one record with an empty relation can make an auth collection unreadable for signed-in users
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-fggq-3rxg-c552](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-fggq-3rxg-c552): checks made in JavaScript hooks can be passed or ignored
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-j7h9-jqqq-wwvg](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-j7h9-jqqq-wwvg): deeply nested data parsed in a JavaScript hook ends the server process
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-jwp9-g527-hvc8](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-jwp9-g527-hvc8): slow request bodies can block all uploads, upserts, batches and imports
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-mh8f-7jw7-jfx6](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-mh8f-7jw7-jfx6): a project whose hooks fail to load can be served without them
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
+- [GHSA-wp3c-qqfw-xj43](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-wp3c-qqfw-xj43): an instance can go on applying old access rules after a change made on another instance
+  (High). Affects 2.8.1 and earlier; fixed in 2.8.2.
 - [GHSA-r642-rwxx-37wj](https://github.com/ayeshrodz/slonbase/security/advisories/GHSA-r642-rwxx-37wj): users could get past access rules, write hidden fields and keep access to a recovered account
   (Critical). Affects 2.6.2 and earlier, 2.7.0 to 2.7.4 and 2.8.0-rc.1; fixed in 2.6.3, 2.7.5,
   2.8.0-rc.2 and 2.8.0.
