@@ -2926,6 +2926,7 @@ async fn handle(core: &Arc<Core>, message: ClusterMessage) {
             core.realtime.poll.notify_one();
             core.realtime.dispatch.notify_one();
         }
+        ClusterMessage::Queued => core.queue.wake(),
         // data changed where no event says (a TRUNCATE): every total
         ClusterMessage::CountsStale => core.counts.changed(),
         ClusterMessage::CountsStaleIn(collection) => core.counts.changed_in(&collection),

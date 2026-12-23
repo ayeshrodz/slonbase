@@ -973,6 +973,15 @@ pub(crate) fn register_jobs(handlers: &mut crate::queue::Handlers) {
         let scheduled_for = job.payload["minute"].as_str().unwrap_or_default();
         if trigger == "schedule" && crate::cron_jobs::stale(scheduled_for, chrono::Utc::now()) {
             tracing::warn!(job = %job.reference, scheduled_for, "a cron job's run waited too long: dropped");
+            crate::jobs::skipped(
+                &core,
+                crate::jobs::CRON,
+                &job.reference,
+                trigger,
+                job.id,
+                crate::cron_jobs::STALE,
+            )
+            .await;
             return Ok(());
         }
         let Some(run) = core
@@ -1010,8 +1019,27 @@ async fn run_cron_recorded(
     run: Arc<CronFn>,
     trigger: &'static str,
 ) -> Result<(), String> {
-    let record =
-        crate::jobs::start_queued(&core, crate::jobs::CRON, &id, trigger, Some(queue_job)).await;
+    // one run of a job at a time; a run an instance left unfinished goes on as the same run
+    let resumed = crate::jobs::resume(&core, queue_job)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let record = match resumed {
+        Some(record) => record,
+        None => {
+            let _ = crate::jobs::close_orphans(&core, crate::jobs::CRON, Some(&id)).await;
+            let started =
+                crate::jobs::start_exclusive(&core, crate::jobs::CRON, &id, trigger, queue_job)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+            let Some(record) = started else {
+                tracing::warn!(job = %id, "a cron job is still running: not started");
+                let why = crate::cron_jobs::STILL_RUNNING;
+                crate::jobs::skipped(&core, crate::jobs::CRON, &id, trigger, queue_job, why).await;
+                return Ok(());
+            };
+            record
+        }
+    };
     let outcome = match tokio::time::timeout(CRON_RUN_LIMIT, run(core)).await {
         Ok(outcome) => outcome,
         Err(_) => Err(ApiError::internal(anyhow::anyhow!(

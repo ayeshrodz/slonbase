@@ -44,6 +44,9 @@ pub enum Message {
     Ping { instance: String, n: u64 },
     /// An instance started: count it.
     Instance,
+    /// A job was queued: an idle instance looks at the queue. Instances before 2.8.3 ignore
+    /// it.
+    Queued,
     /// A subscribe request for `client`, forwarded by `instance` (its row `id` in
     /// `_slonbase.realtime_forwards`) to the instance that holds the client.
     Forward {
@@ -72,6 +75,7 @@ impl Message {
             Message::OAuth2(data) => format!("oauth2:{data}"),
             Message::Ping { instance, n } => format!("ping:{instance}:{n}"),
             Message::Instance => "instance".into(),
+            Message::Queued => "queued".into(),
             Message::Forward {
                 id,
                 instance,
@@ -92,6 +96,7 @@ impl Message {
             "settings" => Message::Settings,
             "restored" => Message::Restored,
             "instance" => Message::Instance,
+            "queued" => Message::Queued,
             _ => {
                 let (kind, rest) = payload.split_once(':')?;
                 match kind {
@@ -187,6 +192,7 @@ mod tests {
             (Message::Collections, "collections"),
             (Message::Settings, "settings"),
             (Message::Restored, "restored"),
+            (Message::Queued, "queued"),
             (
                 Message::OAuth2(r#"{"state":"abc","code":"x:y","error":""}"#.into()),
                 r#"oauth2:{"state":"abc","code":"x:y","error":""}"#,

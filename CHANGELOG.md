@@ -236,6 +236,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **A stop waits for after-success hooks and emails (#528).** Those still running for requests
   already answered were cut off without a log line. A stop or restart now waits for them within
   the same time as for jobs, and logs what is left.
+- **Slow jobs no longer hold up all background work (#527).** A cron job of the code doesn't run
+  twice at once, and such jobs take all of an instance's background workers but one. A queued job
+  wakes the other instances. A run that isn't made, because the previous one is still going or
+  because it waited more than 10 minutes, now appears in the history with the status `skipped`
+  and the reason.
 
 ## [2.8.1] - 2026-12-21
 

@@ -195,6 +195,12 @@ sending limit: an unusual expression can still bring two runs closer later on, a
 apply to runs started by hand or by a record change, nor to how many emails a step sends once
 for each item. Each step run sends to at most ten addresses.
 
+## Runs that are skipped
+
+A run of a job doesn't start while the previous one is still going, and a scheduled run that
+waited more than 10 minutes for a worker (they were busy, or no instance was up) is dropped. Both
+show in the history as **Skipped**, with the reason.
+
 ## When a step fails
 
 The run stops at the step and is recorded as failed, with the step's name in the message. With

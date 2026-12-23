@@ -169,6 +169,11 @@ pub(crate) async fn cleanup(core: &Arc<Core>, config: &Value) -> Result<Value, S
 /// after the other helps nobody.
 pub(super) const STALE_AFTER_MINUTES: i64 = 10;
 
+/// What the history says of a run that was not made.
+pub(crate) const STALE: &str =
+    "Not run: it waited more than 10 minutes, while the workers were busy or no instance was up.";
+pub(crate) const STILL_RUNNING: &str = "Not run: the previous run of this job was still going.";
+
 pub(crate) fn stale(scheduled_for: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
     chrono::NaiveDateTime::parse_from_str(scheduled_for, "%Y-%m-%dT%H:%M")
         .is_ok_and(|at| (now.naive_utc() - at).num_minutes() >= STALE_AFTER_MINUTES)
@@ -219,6 +224,7 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
             let scheduled_for = job.payload["minute"].as_str().unwrap_or_default();
             if !manual && !by_record && stale(scheduled_for, chrono::Utc::now()) {
                 tracing::warn!(job = %def.id, scheduled_for, "a cron job's run waited too long: dropped");
+                crate::jobs::skipped(&core, crate::jobs::CRON, &def.id, trigger, job.id, STALE).await;
                 return Ok(());
             }
             // (a run whose instance stopped doesn't count as going)
@@ -238,6 +244,7 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
                 Some(record) => record,
                 None => {
                     tracing::warn!(job = %def.id, "a cron job is still running, or this run was already recorded: not started");
+                    crate::jobs::skipped(&core, crate::jobs::CRON, &def.id, trigger, job.id, STILL_RUNNING).await;
                     return Ok(());
                 }
             }

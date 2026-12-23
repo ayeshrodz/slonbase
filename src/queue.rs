@@ -120,13 +120,17 @@ impl Handlers {
 }
 
 /// The queue's state on one core: its handlers and what wakes its workers.
-#[derive(Default)]
 pub struct Queue {
     pub(crate) handlers: Handlers,
     wake: Arc<tokio::sync::Notify>,
     /// The jobs this instance is running now: their leases are renewed, and they are never
     /// taken a second time here, whatever their lease says.
     running: Mutex<HashMap<i64, Held>>,
+    /// The workers that may be running a cron job of the code at once: one fewer than there
+    /// are, so slow ones can't hold up all other background work.
+    code_slots: Arc<tokio::sync::Semaphore>,
+    /// Set when a worker looked without a slot while another held it to look.
+    code_denied: AtomicBool,
     /// Set when the instance stops: the workers take no further job.
     stopping: AtomicBool,
     /// How many workers are between asking for a job and holding it.
@@ -145,8 +149,18 @@ pub(crate) struct JobStats {
     pub oldest_due_seconds: f64,
 }
 
+/// The kind of job that runs a function of the code, with no time limit but
+/// [`crate::hooks::CRON_RUN_LIMIT`].
+const CODE_KIND: &str = crate::hooks::CRON_QUEUE_KIND;
+
 /// How long [`stats`] answers from what it read.
 const STATS_CACHE: Duration = Duration::from_secs(10);
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self::new(Handlers::default())
+    }
+}
 
 impl Queue {
     pub(crate) fn new(handlers: Handlers) -> Self {
@@ -154,6 +168,8 @@ impl Queue {
             handlers,
             wake: Default::default(),
             running: Default::default(),
+            code_slots: Arc::new(tokio::sync::Semaphore::new(0)),
+            code_denied: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             claiming: AtomicUsize::new(0),
             stats: Default::default(),
@@ -225,16 +241,23 @@ pub async fn enqueue(core: &Core, job: NewJob<'_>) -> Result<bool> {
             ],
         )
         .await?;
-    drop(client);
     if rows == 1 {
         core.queue.wake.notify_waiters();
+        // the other instances too: one of them may be idle while this one is busy
+        if let Err(err) = crate::cluster::send(&client, &crate::cluster::Message::Queued).await {
+            tracing::debug!(error = %err, "failed to tell the other instances of a queued job");
+        }
     }
+    drop(client);
     Ok(rows == 1)
 }
 
 /// Starts `count` workers for `core`. They stop when the core is dropped.
 pub(crate) fn spawn_workers(core: &Arc<Core>, count: usize) {
     let instance = crate::ids::random_id(12);
+    core.queue
+        .code_slots
+        .add_permits(count.saturating_sub(1).max(1));
     tokio::spawn(renew_leases(Arc::downgrade(core), instance.clone()));
     for _ in 0..count {
         tokio::spawn(worker(
@@ -260,18 +283,36 @@ async fn worker(core: Weak<Core>, wake: Arc<tokio::sync::Notify>, instance: Stri
         // (counted from before the claim to after the job is held, so a stop that looks
         // between the two doesn't miss it)
         let claiming = Claiming::new(&strong.queue.claiming);
+        let mut code_slot = strong.queue.code_slots.clone().try_acquire_owned().ok();
+        let may_run_code = code_slot.is_some();
+        if !may_run_code {
+            strong.queue.code_denied.store(true, Ordering::SeqCst);
+        }
         let claimed = if strong.queue.stopping.load(Ordering::SeqCst) {
             Ok(None)
         } else {
-            claim(&strong, &instance).await
+            claim(&strong, &instance, may_run_code).await
         };
         drop(claiming);
+        // the slot is kept only for a job that needs it. A worker that goes on with another
+        // kind has one refused meanwhile look again (only then: one that found nothing would
+        // wake itself too, without end)
+        if let Ok(Some(job)) = &claimed
+            && job.kind != CODE_KIND
+            && code_slot.take().is_some()
+            && strong.queue.code_denied.swap(false, Ordering::SeqCst)
+        {
+            wake.notify_waiters();
+        }
+        if !matches!(claimed, Ok(Some(_))) {
+            drop(code_slot.take());
+        }
         let wait = match claimed {
             Ok(Some(job)) => {
                 run(&strong, job, &instance).await;
                 continue;
             }
-            Ok(None) => next_wake(&strong).await,
+            Ok(None) => next_wake(&strong, may_run_code).await,
             Err(err) => {
                 tracing::debug!(error = %format!("{err:#}"), "the job queue couldn't be read");
                 Duration::from_secs(30)
@@ -347,7 +388,7 @@ pub async fn drain(core: &Core, grace: Duration) -> bool {
 }
 
 /// Takes the next job that is due, or one whose lease ran out and that has attempts left.
-async fn claim(core: &Core, instance: &str) -> Result<Option<Job>> {
+async fn claim(core: &Core, instance: &str, may_run_code: bool) -> Result<Option<Job>> {
     let client = core
         .db()
         .for_jobs()
@@ -372,15 +413,16 @@ async fn claim(core: &Core, instance: &str) -> Result<Option<Job>> {
                      started = COALESCE(started, now())
                  WHERE id = (
                      SELECT id FROM _slonbase.jobs
-                     WHERE (state = 'queued' AND run_after <= now() AND id <> ALL($2))
-                        OR (state = 'running' AND locked_until < now() AND id <> ALL($2)
-                            AND attempt < max_attempts)
+                     WHERE ($3 OR kind <> $4)
+                       AND ((state = 'queued' AND run_after <= now() AND id <> ALL($2))
+                         OR (state = 'running' AND locked_until < now() AND id <> ALL($2)
+                             AND attempt < max_attempts))
                      ORDER BY run_after, id
                      FOR UPDATE SKIP LOCKED LIMIT 1
                  )
                  RETURNING id, kind, ref, payload, attempt, max_attempts"
             ),
-            &[&instance, &core.queue.running()],
+            &[&instance, &core.queue.running(), &may_run_code, &CODE_KIND],
         )
         .await?;
     Ok(row.map(|r| {
@@ -412,7 +454,7 @@ async fn claim(core: &Core, instance: &str) -> Result<Option<Job>> {
 /// How long a worker that found nothing waits: until the next job is due or the next lease
 /// runs out, or a long while when the queue is empty. With an empty queue the reserved
 /// connections nobody uses are closed, so an instance with nothing to do holds none for jobs.
-async fn next_wake(core: &Core) -> Duration {
+async fn next_wake(core: &Core, may_run_code: bool) -> Duration {
     let next = async {
         let client = core
             .db()
@@ -424,9 +466,10 @@ async fn next_wake(core: &Core) -> Duration {
                 "SELECT extract(epoch FROM min(
                      CASE WHEN state = 'queued' THEN run_after ELSE locked_until END
                  ) - now())::float8
-                 FROM _slonbase.jobs WHERE state IN ('queued', 'running') AND id <> ALL($1)",
+                 FROM _slonbase.jobs WHERE state IN ('queued', 'running') AND id <> ALL($1)
+                   AND ($2 OR kind <> $3)",
                 // (a job this instance is running renews its own lease: it's nothing to wake for)
-                &[&core.queue.running()],
+                &[&core.queue.running(), &may_run_code, &CODE_KIND],
             )
             .await?;
         anyhow::Ok(row.get::<_, Option<f64>>(0))
