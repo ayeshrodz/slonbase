@@ -43,5 +43,26 @@ async fn the_first_of_a_repeated_parameter_counts() {
         let logs = send("GET", &format!("/api/logs?skipTotal={spelling}"), None).await;
         assert_eq!(logs["totalItems"], -1, "{spelling}: {logs}");
     }
+    // the auth endpoints read them the same way
+    let people = json!({
+        "name": "people", "type": "auth", "otp": { "enabled": true },
+        "mfa": { "enabled": true, "rule": "@request.query.second = 'yes'" },
+    });
+    send("POST", "/api/collections", Some(people)).await;
+    let users = "/api/collections/people";
+    let account = json!({ "email": "a@example.com", "password": "secret123456", "passwordConfirm": "secret123456" });
+    send("POST", &format!("{users}/records"), Some(account)).await;
+    let sign_in = json!({ "identity": "a@example.com", "password": "secret123456" });
+    let auth = format!("{users}/auth-with-password");
+    send(
+        "POST",
+        &format!("{auth}?second=no&second=yes"),
+        Some(sign_in.clone()),
+    )
+    .await;
+    let asked = format!("{auth}?second=yes&second=no");
+    let (status, res) = request(&app, "POST", &asked, &[], Some(sign_in)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{res}");
+    assert!(res["mfaId"].is_string(), "{res}");
     tdb.drop_db().await;
 }
