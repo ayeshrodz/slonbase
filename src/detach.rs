@@ -30,13 +30,13 @@ impl Running {
         self.0.load(Ordering::SeqCst)
     }
 
-    fn enter(&self) -> Entered {
+    pub(crate) fn enter(&self) -> Entered {
         self.0.fetch_add(1, Ordering::SeqCst);
         Entered(self.0.clone())
     }
 }
 
-struct Entered(Arc<AtomicUsize>);
+pub(crate) struct Entered(Arc<AtomicUsize>);
 
 impl Drop for Entered {
     fn drop(&mut self) {
