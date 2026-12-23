@@ -194,8 +194,10 @@ still matters (see below).
 
 Managed services (RDS, Cloud SQL, Neon, Supabase, Crunchy and others) fail over by moving a DNS
 name or a proxy to a standby. slonbase's pools drop broken connections and open new ones;
-while the database is unreachable, requests are answered `503` (they can be sent again) rather
-than hanging, and nobody signed in is taken for a guest meanwhile. A host that vanishes without
+while the database is unreachable, requests are answered `503` rather
+than hanging, and nobody signed in is taken for a guest meanwhile. A read can be repeated; check
+whether a write was made before sending it again, since the connection may have been lost while
+it committed. A host that vanishes without
 closing its connections is noticed within about ten seconds (`tcp_user_timeout` and TCP
 keepalives, which parameters in the database URL override), and
 the listeners reconnect with backoff, after which the instances catch up on what they missed from
