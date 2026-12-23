@@ -537,3 +537,132 @@ async fn project_role_passwords_encrypted_at_rest() {
     )
     .await;
 }
+
+/// `slonbase rekey` changes nothing when a database can't be reached, and one that stopped
+/// part-way is finished by running it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rekey_of_several_databases_can_be_run_again() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let run = |key: &str, args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+            .args(args)
+            .arg("--config")
+            .arg(dir.path().join("slonbase.toml"))
+            .arg("--projects-path")
+            .arg(dir.path().join("projects"))
+            .env("SLONBASE_DATABASE_URL", &tdb.url)
+            .env("SLONBASE_ENCRYPTION_KEY", key)
+            .env("RUST_LOG", "error")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+    let (email, password) = (ADMIN_EMAIL, ADMIN_PASSWORD);
+    let (ok, out) = run(KEY, &["setup", "--email", email, "--password", password]);
+    assert!(ok, "{out}");
+    for name in ["first", "second"] {
+        let (ok, out) = run(
+            KEY,
+            &[
+                "project",
+                "create",
+                name,
+                "--email",
+                email,
+                "--password",
+                password,
+            ],
+        );
+        assert!(ok, "{out}");
+    }
+    let second = format!("{}_second", tdb.name);
+    let secrets = async || {
+        let mut all = Vec::new();
+        let mut urls = vec![tdb.url.clone()];
+        for name in ["first", "second"] {
+            urls.push(tdb.url.replace(&tdb.name, &format!("{}_{name}", tdb.name)));
+        }
+        for url in urls {
+            let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .unwrap();
+            tokio::spawn(connection);
+            let value: Value = client
+                .query_one(
+                    "SELECT value FROM _slonbase.params WHERE key = 'auth_secret'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            all.push(value);
+        }
+        all
+    };
+    let before = secrets().await;
+
+    // one project can't be reached: nothing is changed
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {second} ALLOW_CONNECTIONS false"),
+    )
+    .await;
+    let (ok, out) = run(KEY, &["rekey", "--to", OTHER_KEY]);
+    assert!(
+        !ok && out.contains("nothing was changed: project second"),
+        "{out}"
+    );
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {second} ALLOW_CONNECTIONS true"),
+    )
+    .await;
+    assert_eq!(secrets().await, before);
+
+    // the change of the last database fails at its commit
+    let pool = tdb.pool();
+    let client = pool.get().await.unwrap();
+    client
+        .batch_execute(
+            "CREATE FUNCTION public.no_commit() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'refused at commit'; END $$;
+             CREATE CONSTRAINT TRIGGER no_commit AFTER UPDATE ON _slonbase.params
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.no_commit()",
+        )
+        .await
+        .unwrap();
+    let (ok, out) = run(KEY, &["rekey", "--to", OTHER_KEY]);
+    assert!(
+        !ok && out
+            .contains("changed in: project first, project second; not in: the main installation"),
+        "{out}"
+    );
+    client
+        .batch_execute("DROP TRIGGER no_commit ON _slonbase.params")
+        .await
+        .unwrap();
+
+    // the same command finishes it
+    let (ok, out) = run(KEY, &["rekey", "--to", OTHER_KEY]);
+    assert!(ok && out.contains("and 2 projects"), "{out}");
+    let (ok, out) = run(OTHER_KEY, &["rekey", "--to", OTHER_KEY]);
+    assert!(ok, "every database opens with the new key: {out}");
+
+    for name in ["first", "second"] {
+        admin_exec(
+            &tdb.admin_url,
+            &format!("DROP DATABASE IF EXISTS {}_{name} WITH (FORCE)", tdb.name),
+        )
+        .await;
+    }
+    drop(client);
+    tdb.drop_db().await;
+}

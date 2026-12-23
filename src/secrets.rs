@@ -445,11 +445,46 @@ pub async fn seal_plain(client: &impl GenericClient, key: &SecretsKey) -> Result
 
 /// Re-stores everything sealed (the params of [`SEALED_PARAMS`], the collections' client
 /// secrets, the projects' role passwords) under another key (`to: None` stores them plain), in
-/// one transaction. Every instance must be stopped, and started again with the new key.
+/// one transaction. A value already stored under `to` is accepted, so a change of several
+/// databases that stopped half way can be run again. Every instance must be stopped, and
+/// started again with the new key.
 pub async fn rekey(
     client: &mut deadpool_postgres::Client,
     from: Option<&SecretsKey>,
     to: Option<&SecretsKey>,
+) -> Result<usize> {
+    rekey_in(client, from, to, true).await
+}
+
+/// Whether [`rekey`] would succeed: everything sealed opens, and the rows can be written. It
+/// does the same work and rolls it back.
+pub async fn check_rekey(
+    client: &mut deadpool_postgres::Client,
+    from: Option<&SecretsKey>,
+    to: Option<&SecretsKey>,
+) -> Result<()> {
+    rekey_in(client, from, to, false).await?;
+    Ok(())
+}
+
+/// Opens a value with `from`, or else with `to` (stored under it by an earlier run). The error
+/// is the one for `from`.
+pub fn open_either<T>(
+    from: Option<&SecretsKey>,
+    to: Option<&SecretsKey>,
+    open: impl Fn(Option<&SecretsKey>) -> Result<T>,
+) -> Result<T> {
+    open(from).or_else(|err| match to {
+        Some(to) => open(Some(to)).map_err(|_| err),
+        None => Err(err),
+    })
+}
+
+async fn rekey_in(
+    client: &mut deadpool_postgres::Client,
+    from: Option<&SecretsKey>,
+    to: Option<&SecretsKey>,
+    commit: bool,
 ) -> Result<usize> {
     let tx = client.transaction().await?;
     let mut changed = 0;
@@ -462,7 +497,10 @@ pub async fn rekey(
         .await?;
     for row in rows {
         let param: String = row.get(0);
-        let value = from_stored(row.get(1), from, &param, param_name(&param))?;
+        let stored: Value = row.get(1);
+        let value = open_either(from, to, |key| {
+            from_stored(stored.clone(), key, &param, param_name(&param))
+        })?;
         changed += tx
             .execute(
                 "UPDATE _slonbase.params SET value = $2 WHERE key = $1",
@@ -474,8 +512,12 @@ pub async fn rekey(
         .query("SELECT id, data FROM _slonbase.collections FOR UPDATE", &[])
         .await?
     {
-        let (id, mut data): (String, Value) = (row.get(0), row.get(1));
-        open_collection(&mut data, from, &id)?;
+        let (id, stored): (String, Value) = (row.get(0), row.get(1));
+        let mut data = open_either(from, to, |key| {
+            let mut data = stored.clone();
+            open_collection(&mut data, key, &id)?;
+            Ok(data)
+        })?;
         seal_collection(&mut data, to, &id);
         changed += tx
             .execute(
@@ -500,17 +542,24 @@ pub async fn rekey(
                 .await?
             {
                 let (name, stored): (String, String) = (row.get(0), row.get(1));
-                let plain = open_text(&stored, from, "project secrets", &project_context(&name, column))?;
+                let context = project_context(&name, column);
+                let plain = open_either(from, to, |key| {
+                    open_text(&stored, key, "project secrets", &context)
+                })?;
                 changed += tx
                     .execute(
                         &format!("UPDATE _slonbase.projects SET {column} = $2 WHERE name = $1"),
-                        &[&name, &seal_text(&plain, to, &project_context(&name, column))],
+                        &[&name, &seal_text(&plain, to, &context)],
                     )
                     .await? as usize;
             }
         }
     }
-    tx.commit().await?;
+    if commit {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
     Ok(changed)
 }
 

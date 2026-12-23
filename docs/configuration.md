@@ -270,8 +270,11 @@ slonbase serve
   key of exactly 32 characters can't carry this, because its format is PocketBase's. The scheme
   follows from the key's length. To change an installation's key or scheme,
   stop every instance and run `slonbase rekey --to <new key>` (the current key is the one
-  configured); it re-encrypts everything under the new key in one transaction, and it is how
-  the key is rotated. A derived key assumes a random key: a typed passphrase has little
+  configured); it is how the key is rotated. It first connects to the main database and every
+  project's and checks that their secrets open, and changes nothing if one can't be reached or
+  read. Each database is then re-encrypted in a transaction of its own. If that stops part-way,
+  the message says which were changed: run the same command again, with the same current key,
+  before starting slonbase. A derived key assumes a random key: a typed passphrase has little
   entropy, whatever its length.
 - **Existing installations** are encrypted on the first start with a key (the settings, the
   signing secret, client secrets and project role passwords); tokens stay valid.

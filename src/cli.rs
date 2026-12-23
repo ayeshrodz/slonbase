@@ -869,7 +869,7 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {
-    use crate::secrets::{SecretsKey, rekey};
+    use crate::secrets::{SecretsKey, check_rekey, open_either, rekey};
     let from = loaded
         .effective
         .server
@@ -878,15 +878,15 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         .map(SecretsKey::new)
         .transpose()?;
     let to = to.as_deref().map(SecretsKey::new).transpose()?;
+    let (from, to) = (from.as_ref(), to.as_ref());
     let url = loaded.effective.database.url.clone().ok_or_else(|| {
         anyhow::anyhow!(
             "no database configured: run `slonbase setup` first, or pass --database-url"
         )
     })?;
     let pool = db::connect(&url, &loaded.effective.database)?;
-    let mut client = pool.get().await.map_err(db::describe_pool_error)?;
-    // the projects' secrets are read before the main database is re-sealed under the new key
-    let has_url = client
+    let mut main = pool.get().await.map_err(db::describe_pool_error)?;
+    let has_url = main
         .query_opt(
             "SELECT 1 FROM information_schema.columns
              WHERE table_schema = '_slonbase' AND table_name = 'projects' AND column_name = 'url'",
@@ -894,7 +894,7 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         )
         .await?
         .is_some();
-    let projects = client
+    let projects = main
         .query(
             &format!(
                 "SELECT name, database, role, role_password, {} FROM _slonbase.projects ORDER BY name",
@@ -904,45 +904,84 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         )
         .await?;
     let open = |stored: Option<String>, what: &str, project: &str, column: &str| {
+        let context = crate::secrets::project_context(project, column);
         stored
             .map(|s| {
-                crate::secrets::open_text(
-                    &s,
-                    from.as_ref(),
-                    what,
-                    &crate::secrets::project_context(project, column),
-                )
+                open_either(from, to, |key| {
+                    crate::secrets::open_text(&s, key, what, &context)
+                })
             })
             .transpose()
     };
+
+    // every database is connected to and its secrets opened before any of them is changed
+    const UNCHANGED: &str = "nothing was changed";
+    check_rekey(&mut main, from, to)
+        .await
+        .with_context(|| format!("{UNCHANGED}: the main installation"))?;
     let mut targets = Vec::new();
     for row in &projects {
         let name: String = row.get(0);
+        let context = || format!("{UNCHANGED}: project {name}");
         let role = match (
             row.get::<_, Option<String>>(2),
-            open(row.get(3), "project role passwords", &name, "role_password")?,
+            open(row.get(3), "project role passwords", &name, "role_password")
+                .with_context(context)?,
         ) {
             (Some(role), Some(password)) => Some((role, password)),
             _ => None,
         };
-        let url = open(row.get(4), "project database URLs", &name, "url")?;
-        targets.push((name, row.get::<_, String>(1), role, url));
-    }
-    rekey(&mut client, from.as_ref(), to.as_ref()).await?;
-    for (name, database, role, url) in targets {
-        let project = crate::projects::project_config(loaded, &name, &database, role, url);
+        let url = open(row.get(4), "project database URLs", &name, "url").with_context(context)?;
+        let project =
+            crate::projects::project_config(loaded, &name, &row.get::<_, String>(1), role, url);
         let url = project
             .effective
             .database
             .url
             .clone()
             .expect("a project has a database");
-        let pool = db::connect(&url, &project.effective.database)?;
-        let mut client = pool.get().await.map_err(db::describe_pool_error)?;
-        rekey(&mut client, from.as_ref(), to.as_ref())
+        let mut client = async {
+            db::connect(&url, &project.effective.database)?
+                .get()
+                .await
+                .map_err(db::describe_pool_error)
+        }
+        .await
+        .with_context(context)?;
+        check_rekey(&mut client, from, to)
             .await
-            .with_context(|| format!("project {name}"))?;
+            .with_context(context)?;
+        targets.push((name, client));
     }
+
+    // the projects first: the main installation, where their passwords are read from, last
+    let mut changed: Vec<String> = Vec::new();
+    let mut left: Vec<String> = targets
+        .iter()
+        .map(|(name, _)| format!("project {name}"))
+        .chain(["the main installation".into()])
+        .collect();
+    let failed = |changed: &[String], left: &[String]| {
+        format!(
+            "the key was changed in: {}; not in: {}. Run the same command again, with the same \
+             current key, to finish; don't start slonbase before",
+            if changed.is_empty() {
+                "nothing".into()
+            } else {
+                changed.join(", ")
+            },
+            left.join(", ")
+        )
+    };
+    for (_, mut client) in targets {
+        rekey(&mut client, from, to)
+            .await
+            .with_context(|| failed(&changed, &left))?;
+        changed.push(left.remove(0));
+    }
+    rekey(&mut main, from, to)
+        .await
+        .with_context(|| failed(&changed, &left))?;
     let projects = match projects.len() {
         0 => String::new(),
         1 => " and 1 project".into(),
