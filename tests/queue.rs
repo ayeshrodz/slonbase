@@ -9,9 +9,15 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use tokio::sync::RwLock;
 
 use common::*;
 use slonbase::app::App;
+
+/// The metrics count runs for the whole process, which the tests of this binary share unless
+/// each runs in its own (as under nextest): the tests that run the cleanup job hold this for
+/// reading, the one that compares the counts for writing.
+static CLEANUP_RUNS: RwLock<()> = RwLock::const_new(());
 
 async fn call(
     app: &Arc<App>,
@@ -104,6 +110,7 @@ async fn states(client: &tokio_postgres::Client) -> Vec<(String, String, i32)> {
 
 #[tokio::test]
 async fn a_scheduled_job_is_queued_once_a_minute_and_run() {
+    let _runs = CLEANUP_RUNS.read().await;
     let Some(tdb) = TestDb::create().await else {
         return;
     };
@@ -154,6 +161,7 @@ async fn a_scheduled_job_is_queued_once_a_minute_and_run() {
 
 #[tokio::test]
 async fn background_jobs_dont_use_the_apis_connections() {
+    let _runs = CLEANUP_RUNS.read().await;
     let Some(tdb) = TestDb::create().await else {
         return;
     };
@@ -385,6 +393,7 @@ async fn no_reserve_when_it_is_turned_off() {
 
 #[tokio::test]
 async fn a_job_left_by_an_instance_that_stopped_is_picked_up() {
+    let _runs = CLEANUP_RUNS.read().await;
     let Some(tdb) = TestDb::create().await else {
         return;
     };
@@ -434,6 +443,7 @@ async fn a_job_left_by_an_instance_that_stopped_is_picked_up() {
 /// again while the first run still works).
 #[tokio::test]
 async fn a_run_that_lost_its_lease_leaves_the_job_to_the_attempt_that_has_it() {
+    let _runs = CLEANUP_RUNS.write().await;
     let Some(tdb) = TestDb::create().await else {
         return;
     };
@@ -502,8 +512,7 @@ async fn a_run_that_lost_its_lease_leaves_the_job_to_the_attempt_that_has_it() {
     tdb.drop_db().await;
 }
 
-/// The cron runs the metrics count as ended on this process (shared by the tests of this binary
-/// when it isn't run one test to a process, as nextest does).
+/// The cron runs the metrics count as ended on this process (see [`CLEANUP_RUNS`]).
 async fn runs_counted(app: &Arc<App>) -> u64 {
     use tower::ServiceExt;
     let res = slonbase::metrics::router(app.clone())
