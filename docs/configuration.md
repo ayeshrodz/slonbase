@@ -400,7 +400,7 @@ These are the sections of `GET/PATCH /api/settings`, and of the dashboard's Sett
 | `smtp` | Outgoing mail: `enabled`, `host`, `port`, `username`, `password`, `authMethod`, `tls`, `localName`. While it's disabled, emails are written to the log. |
 | `s3` | File storage in an S3 bucket instead of `--storage-path` |
 | `backups` | `cron` (automatic backups), `cronMaxKeep` (3; a value below 1 keeps 1), and `s3` (keep backups in a bucket) |
-| `logs` | `maxDays` (5; 0 turns request logs off), `minLevel` (0), `logIP` (on), `logAuthId` (off), `maxDataSize` (0: 16 KiB), and slonbase's `excludePaths` (none), `slowRequestMs` (0: off), `maxRows` (0: no limit) |
+| `logs` | `maxDays` (5; 0 turns logging off; at most 36500), `minLevel` (0), `logIP` (on), `logAuthId` (off), `maxDataSize` (0: 16 KiB), and slonbase's `excludePaths` (none), `slowRequestMs` (0: off), `maxRows` (0: no limit) |
 | `batch` | `enabled` (off), `maxRequests` (50), `timeout` (3 seconds), `maxBodySize` (0: 128 MiB, the most) for `/api/batch` |
 | `rateLimits` | `enabled`, `rules` |
 | `trustedProxy` | `headers` carrying the client IP, `useLeftmostIP` |
@@ -501,7 +501,8 @@ is marked `"__pb_truncated__": true`. Paths in `logs.excludePaths` aren't logged
 fail with a server error; requests slower than `logs.slowRequestMs` are logged as warnings (and
 marked `"slow": true`) whatever `minLevel`; `logs.maxRows` caps the entries kept.
 
-Turning request logging off (`maxDays` 0), as a bulk import often does, means traffic isn't
+Turning logging off (`maxDays` 0), as a bulk import often does, stores neither requests nor
+warnings and errors (they still go to the process's output), so traffic isn't
 counted: the overview says so, and Health warns.
 
 #### What the dashboard's figures count

@@ -285,6 +285,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   retried for ever); the second has its own message in the log and the service status.
 - **A file deleted while a backup runs no longer fails it (#491).** The backup answered 500; the
   file is now left out and the number of such files logged. The docs say when files are read.
+- **Log retention (#494).** A very large `logs.maxDays` deleted every log or stopped the cleanup:
+  more than 36500 is now refused on save, and a larger stored value counts as that. With
+  `maxDays` 0 the application's warnings and errors are no longer stored either (they were kept
+  for ever); they still go to the process's output.
 
 ## [2.8.1] - 2026-12-21
 

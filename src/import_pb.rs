@@ -783,6 +783,15 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
                         patch.insert(section.to_string(), v.clone());
                     }
                 }
+                // (PocketBase takes any number of days; the rest of the settings aren't
+                // refused for one)
+                if let Some(days) = patch.get_mut("logs").and_then(|l| l.get_mut("maxDays"))
+                    && days
+                        .as_u64()
+                        .is_some_and(|d| d > u64::from(crate::logs::MAX_DAYS))
+                {
+                    *days = json!(crate::logs::MAX_DAYS);
+                }
                 match crate::settings::apply_patch(core, patch).await {
                     Ok(_) => report.settings = true,
                     Err(e) => report.warnings.push(format!(
