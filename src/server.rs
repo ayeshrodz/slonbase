@@ -19,6 +19,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::app::{App, Mode};
 use crate::setup;
+use crate::error::ApiError;
 
 const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -57,7 +58,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/p/{project}/{*rest}", any(crate::projects::dispatch))
         .with_state(app.clone())
         .merge(main)
-        .fallback(|| async { StatusCode::NOT_FOUND })
         // a project's own host names take precedence over every route
         .layer(axum::middleware::from_fn_with_state(
             app,
@@ -402,6 +402,8 @@ fn app_router(app: Arc<App>) -> Router {
         .route("/api/logs/{id}", get(logs::view))
         .merge(project_api(&app))
         .merge(app.extra_routes())
+        // an unknown URL goes through the layers below like any other request
+        .fallback(|| async { ApiError::not_found() })
         // global middleware from extensions (`routerUse`), after the guard's checks
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
