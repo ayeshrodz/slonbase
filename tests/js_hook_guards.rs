@@ -454,3 +454,60 @@ onRecordAfterUpdateSuccess((e) => {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// An after-error hook makes a delete keep its changes in memory, not in the spool file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn original_of_a_record_a_cascade_updated_holds_no_secrets() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = r#"
+onRecordAfterDeleteError((e) => e.next());
+onRecordAfterUpdateSuccess((e) => {
+  const stored = e.record.original();
+  const what = [stored.getString("email"), "password=" + stored.getString("password"),
+    "tokenKey=" + stored.getString("tokenKey")].join(" ");
+  $app.db().newQuery("INSERT INTO public.seen (what) VALUES ({:w})").bind({ w: what }).execute();
+  e.next();
+}, "members");
+"#;
+    let (app, admin, _hooks) = app_with(hooks, &tdb).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("CREATE TABLE public.seen (what text)")
+        .await
+        .unwrap();
+    collection(&app, &admin, json!({ "name": "teams", "fields": [] })).await;
+    let teams = "/api/collections/teams/records";
+    let (_, team) = request(&app, "POST", teams, &[], Some(json!({}))).await;
+    let auth = [("authorization", admin.as_str())];
+    let (_, res) = request(&app, "GET", "/api/collections/teams", &auth, None).await;
+    let fields = json!([
+        { "name": "team", "type": "relation", "collectionId": res["id"], "maxSelect": 1 },
+    ]);
+    let members = json!({ "name": "members", "type": "auth", "fields": fields });
+    collection(&app, &admin, members).await;
+    let member = json!({
+        "email": "one@example.com", "password": "password123", "passwordConfirm": "password123",
+        "team": team["id"],
+    });
+    let uri = "/api/collections/members/records";
+    let (status, res) = request(&app, "POST", uri, &auth, Some(member)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let url = format!("{teams}/{}", team["id"].as_str().unwrap());
+    let (status, res) = request(&app, "DELETE", &url, &[], None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    // (the hooks run in the background)
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let what: String = client
+        .query_one("SELECT what FROM public.seen", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(what, "one@example.com password= tokenKey=");
+
+    drop(client);
+    drop(app);
+    tdb.drop_db().await;
+}

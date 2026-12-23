@@ -804,6 +804,9 @@ impl Hooks {
     async fn deliver(core: &Arc<Core>, hooks: &Hooks, mut change: Change) {
         for field in change.collection.fields.iter().filter(|f| f.is_secret()) {
             change.values.remove(&field.name);
+            if let Some(original) = &mut change.original {
+                original.remove(&field.name);
+            }
         }
         let original = match change.action {
             crate::realtime::Action::Delete => Some(change.values.clone()),
