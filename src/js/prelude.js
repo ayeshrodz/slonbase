@@ -1110,7 +1110,30 @@
     }
   }
 
+  // kept in memory, and shared by the runtimes, for as long as the hooks are loaded (values
+  // are kept as JSON)
+  const appStore = {
+    get: (key) => call("store", "get", String(key)),
+    set: (key, value) => {
+      call("store", "set", String(key), value === undefined ? null : value);
+    },
+    has: (key) => call("store", "has", String(key)),
+    remove: (key) => {
+      call("store", "remove", String(key));
+    },
+    removeAll: () => {
+      call("store", "removeAll");
+    },
+    getAll: () => call("store", "all"),
+    length: () => Object.keys(call("store", "all")).length,
+    getOrSet: (key, make) => {
+      if (!appStore.has(key)) appStore.set(key, make());
+      return appStore.get(key);
+    },
+  };
+
   const $app = {
+    store: () => appStore,
     findCollectionByNameOrId: (nameOrId) => new Collection(call("collection", collectionName(nameOrId))),
     findAllCollections: (...types) =>
       call("collections")
@@ -1598,6 +1621,20 @@
       auth: e.auth,
       context: info.context || "default",
     });
+    // what is set is there for the request's other handlers too (as JSON: this event's own
+    // handler gets the object it set)
+    const own = new Map();
+    e.set = (key, value) => {
+      own.set(String(key), value);
+      call("requestSet", String(key), value === undefined ? null : value);
+    };
+    e.get = (key) => {
+      const [kept] = call("requestGet", String(key));
+      const mine = own.get(String(key));
+      if (mine !== undefined && (kept === undefined || JSON.stringify(kept) === JSON.stringify(mine))) return mine;
+      return kept === undefined ? null : kept;
+    };
+    e.bindBody = (target) => bindBody(target, info.body || {});
     e.hasSuperuserAuth = () => !!(e.auth && e.auth.isSuperuser());
     e.isAuth = () => !!e.auth;
     e.realIP = () => info.realIP || "";
@@ -1624,6 +1661,34 @@
     // files of a multipart request (each usable as a file field value in $app.save)
     e.findUploadedFiles = (key) => clone((info.files || {})[key] || []);
     return e;
+  }
+
+  // `e.bindBody`: the body's values into an object. A DynamicModel takes its declared
+  // fields, as values of the kind of their defaults.
+  function bindBody(target, body) {
+    const declared = target instanceof DynamicModel;
+    for (const key of Object.keys(declared ? target : body)) {
+      if (key === "__proto__" || !Object.prototype.hasOwnProperty.call(body, key)) continue;
+      const value = clone(body[key]);
+      target[key] = declared ? bound(key, target[key], value) : value;
+    }
+  }
+  function bound(key, kind, value) {
+    const text = typeof value === "string";
+    if (typeof kind === "string") {
+      if (typeof value !== "object") return String(value);
+    } else if (typeof kind === "number") {
+      const n = text || typeof value === "number" ? Number(value) : NaN;
+      if (Number.isFinite(n)) return n;
+    } else if (typeof kind === "boolean") {
+      if (value === true || value === false) return value;
+      if (value === "true" || value === "false") return value === "true";
+    } else if (Array.isArray(kind)) {
+      if (Array.isArray(value)) return value;
+    } else {
+      return value;
+    }
+    throw new BadRequestError("Failed to read the submitted data: " + key + " has the wrong type.");
   }
 
   function recordRequestEvent(raw) {

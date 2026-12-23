@@ -44,6 +44,8 @@ type Key = (String, String);
 pub(crate) struct Seen {
     marks: HashMap<Key, Marks>,
     stored: HashMap<Key, Map<String, Value>>,
+    /// What hooks kept for the rest of the request (`e.set`).
+    values: Map<String, Value>,
 }
 
 /// What a request has seen, shared with the tasks and threads that do its work.
@@ -79,6 +81,23 @@ pub(crate) fn current() -> Option<Shared> {
 
 pub(crate) fn set_thread(seen: Option<Shared>) {
     THREAD.with(|thread| *thread.borrow_mut() = seen);
+}
+
+/// Keeps a value for the rest of the request of the running handler of a JavaScript thread
+/// (nothing where it serves no request).
+#[cfg(feature = "js")]
+pub(crate) fn set_value_on_thread(key: String, value: Value) {
+    THREAD.with(|thread| {
+        if let Some(seen) = thread.borrow().as_ref() {
+            lock(seen).values.insert(key, value);
+        }
+    });
+}
+
+/// What [`set_value_on_thread`] kept.
+#[cfg(feature = "js")]
+pub(crate) fn value_on_thread(key: &str) -> Option<Value> {
+    THREAD.with(|thread| lock(thread.borrow().as_ref()?).values.get(key).cloned())
 }
 
 /// Keeps what hooks hid and unhid of a record of the running request.
