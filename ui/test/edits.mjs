@@ -319,6 +319,15 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await button(page, "Save changes").waitFor({ state: "detached", timeout: 2000 }).catch(() => failures.push("removed field: restoring leaves the draft changed"));
   });
 
+  await open("leaving: discarding the settings keeps an email template's edits", async (page) => {
+    await visit(page, "/settings/general");
+    await page.getByLabel("Application name").fill("Not kept");
+    await visit(page, "/settings/mail");
+    await page.locator(".mail-group").first().getByRole("button", { name: "Verification" }).click();
+    await page.getByLabel("Subject").fill("Still being written");
+    await page.locator(".savebar", { hasText: "Unsaved settings" }).getByRole("button", { name: "Discard" }).click();
+    expect((await page.getByLabel("Subject").inputValue({ timeout: 1000 }).catch(() => "")) === "Still being written", "leaving: discarding the settings drops the email template's edits");
+  });
   // a session revoked while a record is being edited
   const other = "leaver@example.com";
   const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });

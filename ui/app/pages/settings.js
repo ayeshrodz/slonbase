@@ -102,7 +102,7 @@ export function Settings({ section }) {
           </div>`
         )}
       </nav>
-      <div key=${`${active.id}-${s.version}`}>
+      <div key=${active.id}>
         ${needsDraft && !s.draft
           ? html`<div class="stack"><${Skeleton} height=${160} /><${Skeleton} height=${120} /></div>`
           : html`
