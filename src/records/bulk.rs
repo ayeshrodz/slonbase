@@ -412,7 +412,7 @@ async fn check_relations(
             continue;
         }
         let target = match registry.by_id(&options.collection_id) {
-            Some(target) => target.name.clone(),
+            Some(target) => target,
             None => {
                 return Err(ApiError::bad_request(format!(
                     "The relation {:?} points at no collection.",
@@ -420,11 +420,13 @@ async fn check_relations(
                 )));
             }
         };
+        // (locked until the import commits, so that none is deleted meanwhile)
         let found: HashSet<String> = tx
             .query(
                 &format!(
-                    "SELECT id FROM {} WHERE id = ANY($1::text[])",
-                    table_ref(&target)
+                    "SELECT id FROM {} WHERE id = ANY($1::text[]){}",
+                    table_ref(&target.name),
+                    crate::records::api::lock_of_targets(target)
                 ),
                 &[&wanted],
             )

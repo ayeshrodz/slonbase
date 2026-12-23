@@ -365,7 +365,9 @@ async fn allowed_record<'a>(
     let mut where_sql = format!("{ALIAS}.\"id\" = {id_param}");
     let lock = if lock {
         time_series::unpack(client, c, ALIAS, &where_sql, &params).await?;
-        format!(" FOR UPDATE OF {ALIAS}")
+        // (not FOR UPDATE: a record that refers to this one locks its key, and that change
+        // needn't wait for this update)
+        format!(" FOR NO KEY UPDATE OF {ALIAS}")
     } else {
         String::new()
     };
@@ -587,7 +589,7 @@ pub(super) async fn create_checked<C: TextQuery + GenericClient>(
     values::validate(c, &values, &changes, true, &mut errors);
     check_password_confirm(c, &body, &mut errors);
     // reported with the other errors, as PocketBase does
-    check_relations(tx, ctx.registry, c, &values, &mut errors).await?;
+    check_relations(tx, ctx.registry, c, &values, None, &mut errors).await?;
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(failed, &errors));
     }
@@ -858,7 +860,7 @@ pub(super) async fn update_checked(
     values::validate(c, &values, &changes, false, &mut errors);
     check_password_confirm(c, &body, &mut errors);
     // reported with the other errors, as PocketBase does
-    check_relations(tx, ctx.registry, c, &values, &mut errors).await?;
+    check_relations(tx, ctx.registry, c, &values, Some(&original), &mut errors).await?;
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(failed, &errors));
     }
@@ -1142,12 +1144,27 @@ pub(crate) fn into_map(record: Value) -> Map<String, Value> {
         _ => Map::new(),
     }
 }
-/// Verifies that all referenced records exist.
+/// The row lock that keeps a record from being deleted while a new reference to it is
+/// written: none for a view (it has no rows of its own to lock) or a compressed time series
+/// (TimescaleDB locks none of its compressed rows).
+pub(crate) fn lock_of_targets(target: &Collection) -> &'static str {
+    if target.is_view() || time_series::compressed(target) {
+        ""
+    } else {
+        " ORDER BY id FOR KEY SHARE"
+    }
+}
+
+/// Verifies that all referenced records exist. Those the record didn't name before (all of
+/// them without `stored`) are locked, so that none is deleted before the write commits: a
+/// delete that came first is waited for, and one that comes after finds this record. Records it
+/// already named are left unlocked: their delete locks them first, then this record.
 pub(super) async fn check_relations(
     client: &impl GenericClient,
     registry: &Registry,
     c: &Collection,
     values: &Values,
+    stored: Option<&Values>,
     errors: &mut Errors,
 ) -> Result<(), ApiError> {
     for field in &c.fields {
@@ -1161,11 +1178,11 @@ pub(super) async fn check_relations(
         if ids.is_empty() {
             continue;
         }
-        let target_name = if options.collection_id == c.id {
-            c.name.clone()
+        let target = if options.collection_id == c.id {
+            c
         } else {
             match registry.by_id(&options.collection_id) {
-                Some(t) => t.name.clone(),
+                Some(t) => &**t,
                 None => {
                     errors.add(
                         &field.name,
@@ -1176,18 +1193,32 @@ pub(super) async fn check_relations(
                 }
             }
         };
-        let json_ids = Value::Array(ids.iter().cloned().map(Value::String).collect()).to_string();
-        let found: i64 = client
-            .query_one(
-                &format!(
-                    "SELECT count(*) FROM {} WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb))",
-                    table_ref(&target_name)
-                ),
-                &[&json_ids],
-            )
-            .await?
-            .get(0);
-        if found != ids.len() as i64 {
+        let before: HashSet<String> = stored
+            .and_then(|s| s.get(&field.name))
+            .map(values::as_strings)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let (kept, added): (Vec<&String>, Vec<&String>) =
+            ids.iter().partition(|id| before.contains(*id));
+        let lock = lock_of_targets(target);
+        let mut found = 0;
+        for (ids, lock) in [(&kept, ""), (&added, lock)] {
+            if ids.is_empty() {
+                continue;
+            }
+            found += client
+                .query(
+                    &format!(
+                        "SELECT id FROM {} WHERE id = ANY($1::text[]){lock}",
+                        table_ref(&target.name)
+                    ),
+                    &[ids],
+                )
+                .await?
+                .len();
+        }
+        if found != ids.len() {
             errors.add(
                 &field.name,
                 "validation_missing_rel_records",

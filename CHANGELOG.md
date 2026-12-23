@@ -129,6 +129,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   removed before they could be) the streams concerned are closed, so that clients reconnect and
   load their data again. A subscription whose filter makes its access check run past
   `database.statement_timeout` now has its stream ended (#523).
+- Relations stay whole when writes and deletes meet: a record can no longer be saved with a
+  relation to a record whose delete hadn't committed yet, a cascade delete no longer removes a
+  record that was moved to another parent meanwhile, and deleting several records that the same
+  records name no longer ends in a deadlock (409). A write that adds a relation now locks the
+  related record until it commits, so its delete waits for it (#473).
 
 ## [2.8.1] - 2026-12-21
 
