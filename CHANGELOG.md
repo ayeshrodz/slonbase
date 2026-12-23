@@ -343,6 +343,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   Restore button stay across a change of tab.
 - **Dashboard: signing out stays signed out (#517).** A session renewal still under way signed
   the dashboard back in. Other tabs now follow a sign-out.
+- **Dashboard: saving settings no longer undoes changes made elsewhere (#509).** Whole sections
+  were sent, so a value another administrator had changed meanwhile (CORS origins, maintenance
+  mode) was put back. Only the changed keys are sent now, lists still whole. The form shows
+  imported settings at once, "Discard" clears typed list text, and a previewed accent goes when
+  you leave the page.
 
 ## [2.8.1] - 2026-12-21
 

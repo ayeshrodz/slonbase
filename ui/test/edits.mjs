@@ -389,4 +389,75 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await call("PATCH", "/api/collections/_superusers", { authToken });
   }
 
+
+  // ------------------------------------------------------------------ settings saved by others
+  const settings = () => call("GET", "/api/settings");
+  const saveSettings = async (page) => {
+    await button(page, "Save settings").click();
+    await button(page, "Save settings").waitFor({ state: "detached" });
+  };
+  await open("settings changed elsewhere", async (page) => {
+    await visit(page, "/settings/general");
+    const name = page.getByLabel("Application name");
+    await name.fill("Named here");
+    await call("PATCH", "/api/settings", { meta: { senderName: "Set elsewhere" } });
+    await saveSettings(page);
+    const { meta } = await settings();
+    expect(meta.appName === "Named here" && meta.senderName === "Set elsewhere", `settings: saving undid a change made elsewhere (${meta.appName}, ${meta.senderName})`);
+
+    // what an import changes is in the form, and stays after the next save
+    await visit(page, "/settings/transfer");
+    const exported = await settings();
+    exported.meta.appName = "From a file";
+    await page.locator(".card", { hasText: "Every setting" }).locator("input[type=file]").setInputFiles({ name: "s.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(exported)) });
+    await button(page, "Apply").click();
+    await page.getByText("Settings applied").waitFor();
+    await visit(page, "/settings/general");
+    expect((await name.inputValue()) === "From a file", `settings: after an import the form shows "${await name.inputValue()}"`);
+    await page.getByLabel("Application URL").fill("https://example.com");
+    await saveSettings(page);
+    expect((await settings()).meta.appName === "From a file", "settings: a save after an import undid it");
+
+    // Discard drops what was typed into a list, and leaving drops a previewed accent
+    await visit(page, "/settings/security");
+    const excluded = page.getByLabel("Never limit these IPs");
+    const before = await excluded.inputValue();
+    await excluded.fill(before + " , ,");
+    await page.locator(".card", { hasText: "Maintenance" }).locator(".switch").first().click();
+    await button(page, "Discard").click();
+    expect((await excluded.inputValue()) === before, `settings: "Discard" leaves "${await excluded.inputValue()}" in a list`);
+    await visit(page, "/settings/general");
+    const accent = () => page.evaluate(() => document.documentElement.dataset.accent);
+    const saved = await accent();
+    await page.locator(".accent-card[data-accent=ocean]").click();
+    await page.evaluate(() => (location.hash = "#/logs"));
+    await button(page, "Discard changes").click();
+    await page.getByRole("heading", { name: "Logs" }).waitFor();
+    expect((await accent()) === saved, `settings: the previewed accent stays after leaving (${await accent()})`);
+  });
+
+  await call("PATCH", "/api/settings", { meta: { appName: "slonbase", appURL: "http://localhost:8090" } });
+  await call("POST", "/api/projects", { name: "uiedits", superuserEmail: email, superuserPassword: password });
+  try {
+    await open("a project's settings changed elsewhere", async (page) => {
+      await visit(page, "/projects");
+      await page.locator(".cc-card-name", { hasText: "uiedits" }).click();
+      await page.getByRole("tab", { name: "Settings" }).click();
+      const form = page.locator(".cc-settings");
+      const name = form.locator(".field", { hasText: "Name" }).first().locator("input");
+      await name.fill("Named here");
+      await call("PATCH", "/api/projects/uiedits/settings", { meta: { senderName: "Set elsewhere" } });
+      await page.keyboard.press("Escape");
+      await keep(page, "closing a project's settings");
+      await page.getByRole("tab", { name: "Overview" }).click();
+      await keep(page, "another tab of a project");
+      await form.getByRole("button", { name: "Save" }).click();
+      await page.getByText("Saved uiedits").waitFor();
+      const { meta } = await call("GET", "/api/projects/uiedits/settings");
+      expect(meta.appName === "Named here" && meta.senderName === "Set elsewhere", `project settings: saving undid a change made elsewhere (${meta.appName}, ${meta.senderName})`);
+    });
+  } finally {
+    await call("DELETE", "/api/projects/uiedits?confirm=uiedits&backup=false");
+  }
+
 }

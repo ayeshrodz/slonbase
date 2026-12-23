@@ -505,6 +505,25 @@ function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
   </${Modal}>`;
 }
 
+// where each input of a project's settings is stored, and as what
+const PROJECT_SETTINGS = {
+  appName: ["meta", "appName"],
+  appURL: ["meta", "appURL"],
+  senderName: ["meta", "senderName"],
+  senderAddress: ["meta", "senderAddress"],
+  hideControls: ["meta", "hideControls"],
+  smtpEnabled: ["smtp", "enabled"],
+  smtpHost: ["smtp", "host"],
+  smtpPort: ["smtp", "port", Number],
+  smtpUsername: ["smtp", "username"],
+  smtpPassword: ["smtp", "password"],
+  smtpTls: ["smtp", "tls"],
+  backupsCron: ["backups", "cron"],
+  backupsKeep: ["backups", "cronMaxKeep", Number],
+  logsDays: ["logs", "maxDays", Number],
+  rateLimits: ["rateLimits", "enabled"],
+};
+
 // the settings a superuser of the main installation may change for a project
 function ProjectSettings({ name, held, onSaved }) {
   const [form, setForm] = useState(null);
@@ -546,13 +565,13 @@ function ProjectSettings({ name, held, onSaved }) {
     setBusy(true);
     setErrors({});
     try {
-      await api.patch(`/api/projects/${enc(name)}/settings`, {
-        meta: { appName: form.appName, appURL: form.appURL, senderName: form.senderName, senderAddress: form.senderAddress, hideControls: form.hideControls },
-        smtp: { enabled: form.smtpEnabled, host: form.smtpHost, port: Number(form.smtpPort) || 0, username: form.smtpUsername, password: form.smtpPassword, tls: form.smtpTls },
-        backups: { cron: form.backupsCron, cronMaxKeep: Number(form.backupsKeep) || 0 },
-        logs: { maxDays: Number(form.logsDays) || 0 },
-        rateLimits: { enabled: form.rateLimits },
-      });
+      // only what was changed here: the rest may have changed meanwhile
+      const body = {};
+      for (const key of changed) {
+        const [section, stored, as = (value) => value] = PROJECT_SETTINGS[key];
+        body[section] = { ...body[section], [stored]: as(form[key]) };
+      }
+      await api.patch(`/api/projects/${enc(name)}/settings`, body);
       const next = { ...form, smtpPassword: "" };
       setForm(next);
       setInitial(next);

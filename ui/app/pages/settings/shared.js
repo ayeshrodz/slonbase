@@ -1,5 +1,5 @@
 // What the settings sections share: their card, and the draft of the settings they edit.
-import { html, useState, useEffect, useMemo } from "../../lib/core.js";
+import { html, useState, useEffect, useMemo, useRef } from "../../lib/core.js";
 import { api, BASE } from "../../lib/api.js";
 import { app } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
@@ -21,12 +21,33 @@ export function Card({ title, subtitle, icon, children, actions, class: cls = ""
   </div>`;
 }
 
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// What `draft` changes in `saved`: objects key by key, as the server merges them, anything else
+// (a list, whole).
+export function changes(saved, draft) {
+  return Object.fromEntries(
+    Object.entries(draft)
+      .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(saved[key]))
+      .map(([key, value]) => [key, isObject(value) && isObject(saved[key]) ? changes(saved[key], value) : value])
+  );
+}
+
+// `target` with the changes of `patch`, merged the same way
+function withChanges(target, patch) {
+  const next = clone(target);
+  for (const [key, value] of Object.entries(patch)) next[key] = isObject(value) && isObject(next[key]) ? withChanges(next[key], value) : value;
+  return next;
+}
+
 // the settings: one draft the sections edit, saved together from the save bar
 export function useSettings() {
   const [saved, setSaved] = useState(null);
   const [draft, setDraft] = useState(null);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  // counts the discards, so that the form starts over (text typed into a list too)
+  const [version, setVersion] = useState(0);
   useEffect(() => {
     api
       .get("/api/settings")
@@ -35,29 +56,26 @@ export function useSettings() {
         setDraft(clone(s));
       })
       .catch(toast.error);
+    // an accent that was only previewed goes with the page
+    return () => applyBranding();
   }, []);
   const dirty = useMemo(() => saved && JSON.stringify(saved) !== JSON.stringify(draft), [saved, draft]);
-  const applySaved = (res) => {
+  // the settings as the server has them now, after they were stored here; the draft keeps what
+  // it changes from `base`
+  const stored = (res, base) => {
     setSaved(res);
-    setDraft(clone(res));
+    setDraft((d) => (d && base ? withChanges(res, changes(base, d)) : clone(res)));
     applyBranding(brandingFromSettings(res, BASE));
     app.set({ hideControls: !!res.meta.hideControls });
   };
-  // saves the sections of the draft that were changed, or `patch` (some sections) on its own:
-  // a section changed meanwhile somewhere else isn't put back as it was loaded here
-  const save = async (patch) => {
+  // Saves only the keys that were changed here: what others changed meanwhile, in the same
+  // section too, isn't put back as it was loaded.
+  const save = async () => {
+    const sent = draft;
     setSaving(true);
     setErrors({});
     try {
-      const body = patch || Object.fromEntries(Object.keys(draft).filter(changed).map((k) => [k, draft[k]]));
-      const res = await api.patch("/api/settings", body);
-      if (patch) {
-        // the draft already has the patched values; its other changes stay unsaved
-        setSaved(res);
-        applyBranding(brandingFromSettings(res, BASE));
-      } else {
-        applySaved(res);
-      }
+      stored(await api.patch("/api/settings", changes(saved, sent)), sent);
       toast("Settings saved.");
       return true;
     } catch (err) {
@@ -68,6 +86,8 @@ export function useSettings() {
       setSaving(false);
     }
   };
+  // after a change made outside the draft (an imported file)
+  const imported = (res) => stored(res, saved);
   const set = (path, value) => {
     setDraft((d) => {
       const next = clone(d);
@@ -111,12 +131,15 @@ export function useSettings() {
     dirty,
     changed,
     save,
+    imported,
+    version,
     saving,
     errors,
     reset: () => {
       // (the errors were about the draft)
       setErrors({});
       setDraft(clone(saved));
+      setVersion((n) => n + 1);
       applyBranding(brandingFromSettings(saved, BASE));
     },
   };
