@@ -66,6 +66,8 @@ pub(crate) struct Shared {
     /// the hooks, and one that doesn't load leaves them running as they were, so a runtime
     /// started later must not read it from the disk.
     modules: Option<Mutex<HashMap<PathBuf, String>>>,
+    /// `$app.store()`: what hooks keep in memory, for as long as they are loaded.
+    store: Mutex<Map<String, Value>>,
 }
 
 impl Shared {
@@ -884,6 +886,7 @@ pub async fn load(config: &HooksConfig, extensions: &mut Extensions) -> anyhow::
             .as_ref()
             .and_then(|dir| crate::fsutil::canonicalize(dir).ok()),
         modules: config.watch.then(Default::default),
+        store: Default::default(),
         tx_wait: Some(config.timeout_seconds).filter(|s| *s > 0).map_or(
             std::time::Duration::from_secs(30),
             std::time::Duration::from_secs,

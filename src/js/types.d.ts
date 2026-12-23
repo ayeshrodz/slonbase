@@ -224,7 +224,19 @@ declare namespace slonbase {
     [section: string]: any;
   }
 
+  interface Store {
+    get(key: string): any;
+    set(key: string, value: any): void;
+    has(key: string): boolean;
+    remove(key: string): void;
+    removeAll(): void;
+    getAll(): { [key: string]: any };
+    length(): number;
+    getOrSet(key: string, make: () => any): any;
+  }
   interface App {
+    /** Kept in memory while the hooks are loaded, as JSON values. */
+    store(): Store;
     findCollectionByNameOrId(nameOrId: string): Collection;
     findAllCollections(...types: string[]): Collection[];
     importCollections(collections: any[], deleteMissing?: boolean): void;
@@ -280,6 +292,11 @@ declare namespace slonbase {
   }
 
   interface RequestEvent extends Event {
+    /** Keeps a value for the rest of the request. */
+    set(key: string, value: any): void;
+    get(key: string): any;
+    /** Reads the body into an object (a `DynamicModel` takes its declared fields). */
+    bindBody(target: any): void;
     auth: RecordModel | null;
     request: {
       method: string;

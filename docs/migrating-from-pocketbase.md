@@ -129,6 +129,39 @@ everything that's available. The differences to watch for:
 - Go extensions (`main.go`) can't be carried over. slonbase's equivalent is its
   [Rust library](rust.md).
 
+### What PocketBase has and slonbase hasn't
+
+A hook that uses one of these fails when that line runs, so search your hooks for them.
+
+| PocketBase | In slonbase |
+| --- | --- |
+| Record: `getRaw`, `setRaw`, `setIfFieldExists`, `replaceModifiers` | `get`, `set` (which applies `+` and `-` modifiers), `collection().fields` |
+| Record: `tokenKey`, `setTokenKey`, `refreshTokenKey`, `setRandomPassword` | hooks never see the token key; `setPassword` with `$security.randomString(30)` changes it too |
+| Record: `fresh`, `original` in after-success and after-error hooks | `$app.findRecordById` reads the stored record; read `original()` in an earlier hook |
+| Record: `getUploadedFiles`, `getUnsavedFiles`, `findFileFieldByFile`, `baseFilesPath` | `e.findUploadedFiles` in request hooks and routes; `collection().fields` |
+| Record: `getGeoPoint`, `getInt64`, `unmarshalJSONField`, `setExpand`, `mergeExpand` | `get`, `getInt`; read relations with `$app.findRecordsByIds` |
+| Record: `customData`, `fieldsData`, `dbExport`, `pk`, `lastSavedPK`, `markAsNotNew`, `tableName`, `marshalJSON`, `unmarshalJSON`, `postScan`, `hookTags`, `ignoreUnchangedFields` | `id`, `publicExport()`, `toJSON()`, `load()`, `withCustomData`; the others are Go internals |
+| Events: `setCookie`, `status`, `stream`, `xml`, `getAll`, `setAll`, `flush`, `written`, `isTLS`, `e.response` | `e.setHeader` (for a cookie, `Set-Cookie`), `e.json`, `e.string`, `e.html`, `e.blob` with the status, `e.get`/`e.set` |
+| `$app.findAllRecords` | `$app.recordQuery(collection).all(records)`, `findRecordsByFilter` |
+| `$app.findAuthRecordByToken` | `e.auth` of a request with that token |
+| `$app.canAccessRecord`, `expandRecord`, `expandRecords`, `saveNoValidate`, `unsafeWithoutHooks`, `validate` | none: check access in the hook, read relations with `findRecordsByIds`, use `save` |
+| `$app.subscriptionsBroker` | `$app.publish`, `$app.realtime()` |
+| `$app.cron` | `cronAdd`, `cronRemove` |
+| `$app`: collection and table helpers (`truncateCollection`, `saveView`, `deleteView`, `tableColumns`, `tableInfo`, `hasTable`, `syncRecordTableSchema`, `isCollectionNameUnique`, ...) | the collections API and migrations; SQL through `$app.db()` |
+| `$app`: external auths, auth origins, OTPs, MFAs, logs (`findAllExternalAuthsByRecord`, `findOTPById`, `deleteOldLogs`, ...) | the records, logs and settings APIs |
+| `$app`: `dataDir`, `isDev`, `restart`, `bootstrap`, `reloadSettings`, `newFilesystem`, `newBackupsFilesystem`, `auxDB`, `concurrentDB`, `nonconcurrentDB`, `withContext`, `txInfo`, the migration runners | none (`$app.db()` for SQL, `$app.createBackup` for backups) |
+| `$security`: `createJWT`, `parseJWT`, `parseUnverifiedJWT`, `encrypt`, `decrypt`, `hs512`, `pseudorandomStringWithAlphabet` | `$security.hs256` and `equal` to sign and compare; the record's `new...Token` methods; `randomStringWithAlphabet` |
+| `$apis`: `bodyLimit`, `gzip`, `static`, `enrichRecord`, `enrichRecords`, `recordAuthResponse`, `skipSuccessActivityLog` | bodies are limited and JSON answers gzipped already; slonbase serves no `pb_public` directory, so put static files behind a web server or a CDN |
+| `$os`: `exec`, `cmd`, `args`, `exit`, `writeFile`, `remove`, `mkdir`, `readDir`, `stat`, ... (only `getenv`, `readFile`, `dirFS` are there) | none: hooks don't run programs or write files |
+| `$filepath`: `match`, `rel`, `split`, `splitList`, `walk` | `glob`, `walkDir`, `base`, `dir` |
+| `$filesystem`: `fileFromMultipart`, `local`, `s3` | `e.findUploadedFiles`, `fileFromBytes`, `fileFromPath` |
+| `DateTime`, `Timezone` | JavaScript's `Date` (a date field takes one) |
+| `ValidationError` | `new BadRequestError(message, { field: { code, message } })` |
+| `Middleware`, `Cookie`, `FormData`, `Context`, `TimeoutContext`, `Command`, `FieldsList`, `SubscriptionMessage`, the `...Form` types | a plain function for a middleware, an object body for `$http.send`, `collection.fields` |
+
+A value of `e.set` or `$app.store()` is kept as JSON (`e.get` in the handler that set it returns
+the object itself), and `$app.store().getOrSet` isn't atomic.
+
 ## Migrations
 
 Copy `pb_migrations/*.js` to slonbase's migrations directory: PocketBase's migration files,

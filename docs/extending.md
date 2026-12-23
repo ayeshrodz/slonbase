@@ -123,7 +123,7 @@ those collections.
 - `$http.send({url, method, headers, body, timeout})`: the timeout is in seconds (120 by
   default, and at most 300).
 - `$security`: `randomString`, `randomStringWithAlphabet`, `randomStringByRegex`,
-  `pseudorandomString`, `sha256`, `sha512`, `hs256`, `md5`, `equal`, ...
+  `pseudorandomString`, `sha256`, `sha512`, `md5`, `hs256` and `equal`.
 - `$os.readFile(path)`, `$os.dirFS(path)`, `e.fileFS(fs, name)` and `$filepath`
   (`join`, `clean`, `base`, `dir`, `ext`, `toSlash`, `fromSlash`, `isAbs`, `walkDir`, `glob`):
   read-only access to files, **only inside the directory set with `hooks.files_dir`** (off
@@ -139,6 +139,14 @@ those collections.
 - Errors: `BadRequestError`, `NotFoundError`, `ForbiddenError`, `UnauthorizedError` and
   `ApiError(status, message, data)` become API errors with that status. Other errors answer 400
   and are logged.
+
+### Request values and the store
+
+`e.set(key, value)` and `e.get(key)` keep a value for the rest of a request, from a `routerUse`
+middleware to the route and the record hooks, and `$app.store()` (`get`, `set`, `has`, `remove`,
+`removeAll`, `getAll`, `length`, `getOrSet`) for as long as the hooks are loaded. Both keep JSON
+values. `e.bindBody(target)` reads the body into an object; a `DynamicModel` takes its declared
+fields.
 
 ### Mail from hooks
 

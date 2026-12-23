@@ -310,6 +310,29 @@ impl Args<'_> {
     }
 }
 
+/// An operation on `$app.store()`: the operation, the key and the value.
+fn store(shared: &Shared, a: &Args<'_>) -> Value {
+    let mut store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
+    let key = a.str(1);
+    match a.str(0).as_str() {
+        "get" => store.get(&key).cloned().unwrap_or(Value::Null),
+        "set" => {
+            store.insert(key, a.value(2));
+            Value::Null
+        }
+        "has" => Value::Bool(store.contains_key(&key)),
+        "remove" => {
+            store.remove(&key);
+            Value::Null
+        }
+        "removeAll" => {
+            store.clear();
+            Value::Null
+        }
+        _ => Value::Object(store.clone()),
+    }
+}
+
 fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiError> {
     let a = Args(args);
     let handle = &shared.handle;
@@ -345,6 +368,16 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             return Ok(Value::Null);
         }
         "resolveModule" => return resolve_module(shared, &a.str(0)),
+        "requestSet" => {
+            crate::records::marks::set_value_on_thread(a.str(0), a.value(1));
+            return Ok(Value::Null);
+        }
+        // (a list of the value, or nothing where none was kept)
+        "requestGet" => {
+            let value = crate::records::marks::value_on_thread(&a.str(0));
+            return Ok(Value::Array(value.into_iter().collect()));
+        }
+        "store" => return Ok(store(shared, &a)),
         "fsRead" => return fs_read(shared, &a.str(0), &a.str(1)),
         "fsList" => return fs_list(shared, &a.str(0)),
         "fsStat" => return fs_stat(shared, &a.str(0), &a.str(1)),

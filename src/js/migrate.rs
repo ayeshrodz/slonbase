@@ -1205,6 +1205,7 @@ struct MigrationRuntime {
 impl MigrationRuntime {
     fn start(core: &Arc<Core>, hooks_dir: &Path) -> Result<Self> {
         let shared = Arc::new(Shared {
+            store: Default::default(),
             handle: tokio::runtime::Handle::current(),
             core: RwLock::new(Arc::downgrade(core)),
             dir: crate::fsutil::canonicalize(hooks_dir).unwrap_or_else(|_| hooks_dir.to_path_buf()),

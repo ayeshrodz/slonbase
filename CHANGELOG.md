@@ -323,6 +323,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   copies nested values; a `Date` set on a date field is stored; `$app.countRecords` takes `$dbx`
   expressions; a module that failed in `require()` is loaded again; `routerUse` can catch the
   error of `e.next()`; a raw query may end in a `--` comment.
+- Hooks have `e.set`/`e.get`, `e.bindBody`, `$app.store()` and `record.original()`, and the
+  migration guide lists what PocketBase's hook API has that slonbase's hasn't (#516).
 
 ## [2.8.1] - 2026-12-21
 
