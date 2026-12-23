@@ -44,27 +44,22 @@ async fn collection(app: &Arc<App>, admin: &str, body: Value) {
     assert_eq!(status, StatusCode::OK, "{res}");
 }
 
-/// Waits until the rows the background hooks write to `public.seen` have stopped coming: there
-/// are some, and no more for a second and a half. (Ten seconds are enough to see that there are
-/// none.)
-async fn settled(client: &tokio_postgres::Client) {
+/// Waits for the `expected` rows the background hooks write to `public.seen`, and then a second
+/// and a half more, for any beyond them. (The caller checks what the rows hold.)
+async fn settled(client: &tokio_postgres::Client, expected: usize) {
     let started = std::time::Instant::now();
-    let (mut count, mut since) = (0i64, started);
     while started.elapsed() < Duration::from_secs(60) {
-        let now: i64 = client
+        let count: i64 = client
             .query_one("SELECT count(*) FROM public.seen", &[])
             .await
             .unwrap()
             .get(0);
-        if now != count {
-            (count, since) = (now, std::time::Instant::now());
-        } else if since.elapsed() >= Duration::from_millis(1500)
-            && (count > 0 || started.elapsed() >= Duration::from_secs(10))
-        {
+        if count >= expected as i64 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
 }
 
 /// The hooks that see `original()`, each the only one of its collection (named after it).
@@ -126,8 +121,8 @@ routerAdd("POST", "/api/js/save/{id}", (e) => {
         .await
         .unwrap();
     // (the after-success and after-error hooks run in the background)
-    let seen = async || -> BTreeMap<String, Vec<String>> {
-        settled(&client).await;
+    let seen = async |rows: usize| -> BTreeMap<String, Vec<String>> {
+        settled(&client, rows).await;
         let rows = client
             .query("SELECT hook, what FROM public.seen ORDER BY n", &[])
             .await
@@ -201,7 +196,7 @@ routerAdd("POST", "/api/js/save/{id}", (e) => {
     .into_iter()
     .map(|(name, seen)| (name.to_string(), seen))
     .collect();
-    assert_eq!(seen().await, expected);
+    assert_eq!(seen(expected.values().map(Vec::len).sum()).await, expected);
 
     // also in a batch, and for a save of a hook or a route
     let (status, res) = request(
@@ -222,16 +217,16 @@ routerAdd("POST", "/api/js/save/{id}", (e) => {
     )
     .await;
     let id = res["id"].as_str().unwrap().to_string();
-    seen().await;
+    seen(2).await;
     let batch = json!({ "requests": [
         { "method": "PATCH", "url": format!("{}/{id}", url("validate")), "body": { "title": "three" } },
     ] });
     let (status, res) = request(&app, "POST", "/api/batch", &[], Some(batch)).await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    assert_eq!(seen().await["validate"], both("one"));
+    assert_eq!(seen(2).await["validate"], both("one"));
     let (status, res) = request(&app, "POST", &format!("/api/js/save/{id}"), &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
-    assert_eq!(seen().await["validate"], both("three"));
+    assert_eq!(seen(2).await["validate"], both("three"));
 
     drop(client);
     drop(app);
@@ -450,7 +445,7 @@ onRecordAfterUpdateSuccess((e) => {
     let (status, res) = request(&app, "DELETE", &url, &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     // (the hooks run in the background)
-    settled(&client).await;
+    settled(&client, 2).await;
     let rows = client
         .query("SELECT what FROM public.seen", &[])
         .await
@@ -522,7 +517,7 @@ onRecordAfterUpdateSuccess((e) => {
     let (status, res) = request(&app, "DELETE", &url, &[], None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     // (the hooks run in the background)
-    settled(&client).await;
+    settled(&client, 1).await;
     let what: String = client
         .query_one("SELECT what FROM public.seen", &[])
         .await
