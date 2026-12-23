@@ -289,6 +289,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   more than 36500 is now refused on save, and a larger stored value counts as that. With
   `maxDays` 0 the application's warnings and errors are no longer stored either (they were kept
   for ever); they still go to the process's output.
+- **A release whose image wasn't published can be recovered (#503).** Running the Release
+  workflow by hand for an existing tag did nothing and reported success. It now takes an
+  `image_tag` input that builds only the images from the release's published archives, after
+  checking their checksums, and a run with nothing to do says so (see `MAINTAINING.md`).
 
 ## [2.8.1] - 2026-12-21
 
