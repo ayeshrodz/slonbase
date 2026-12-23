@@ -176,8 +176,8 @@ fn storage_for(settings: &Settings, local: &std::path::Path) -> Storage {
 }
 
 /// Job workers, and their connections, for the main installation and for each project.
-const MAIN_JOB_WORKERS: usize = 2;
-const PROJECT_JOB_WORKERS: usize = 2;
+pub(crate) const MAIN_JOB_WORKERS: usize = 2;
+pub(crate) const PROJECT_JOB_WORKERS: usize = 2;
 
 /// Which settings [`Core::publish`] takes.
 #[derive(Debug, Clone, Copy)]
@@ -227,10 +227,13 @@ impl Core {
         config: &Config,
         hooks: Arc<crate::hooks::Hooks>,
     ) -> Result<Arc<Self>> {
-        Self::start_with(pool, url, config, hooks, true).await
+        let core = Self::start_with(pool, url, config, hooks, true).await?;
+        crate::queue::spawn_workers(&core, MAIN_JOB_WORKERS);
+        Ok(core)
     }
 
-    /// Like [`Core::start`]; `app_logs` makes this core's logs receive the process's
+    /// [`Core::start`] without the job workers, which the application starts once the
+    /// migrations are applied; `app_logs` makes this core's logs receive the process's
     /// warnings and errors (the main installation's, not a project's).
     pub(crate) async fn start_with(
         pool: Pool,
@@ -240,11 +243,6 @@ impl Core {
         app_logs: bool,
     ) -> Result<Arc<Self>> {
         let core = Self::load(pool, config, hooks).await?;
-        let workers = if app_logs {
-            MAIN_JOB_WORKERS
-        } else {
-            PROJECT_JOB_WORKERS
-        };
         // the connections reserved for background jobs: what `max_connections` leaves beside
         // the API's pool (none when the pool was made with all of them, as by an embedder's
         // own `db::connect`)
@@ -265,7 +263,6 @@ impl Core {
         }
         // an interrupted restore is finished before anything serves or runs
         crate::backups::recover_at_start(&core).await;
-        crate::queue::spawn_workers(&core, workers);
         if app_logs {
             crate::logs::capture_app_logs(&core.logs);
         }
@@ -305,6 +302,7 @@ impl Core {
         drop(client);
 
         let logs = crate::logs::Logger::start(pool.clone(), settings.logs.max_data_size);
+        logs.set_max_days(settings.logs.max_days);
         let storage = storage_for(&settings, &local_storage);
         tracing::info!(storage = %storage.describe(), "file storage");
         // heavy writes (batches, uploads, upserts) hold a connection for a long time: they may use
@@ -704,6 +702,7 @@ impl Core {
     fn replace_settings(&self, settings: Settings) {
         let previous = self.settings();
         self.logs.set_max_data_size(settings.logs.max_data_size);
+        self.logs.set_max_days(settings.logs.max_days);
         let storage_changed = previous.s3 != settings.s3;
         if previous.rate_limits != settings.rate_limits {
             self.rate_limiter.reset();

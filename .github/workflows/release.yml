@@ -5,7 +5,9 @@
 # - when a version tag (e.g. v0.1.0) is pushed by hand, which is how a backport to an older line
 #   is released (it doesn't become the latest release or the image's `latest`);
 # - when started by hand on a branch whose Cargo.toml has a version without a tag (another way
-#   to release a backport, from a branch of the older line).
+#   to release a backport, from a branch of the older line);
+# - when started by hand with `image_tag`, to publish the image of a release that already
+#   exists, from its published archives, after their checksums are checked.
 # A tag or a manual run releases only a commit CI has passed on. A version with a suffix
 # (2.6.0-rc.1) is a GitHub pre-release and never the latest. The image is a job of its own, so
 # a failure there is re-run without repeating the release (see MAINTAINING.md).
@@ -22,6 +24,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Only publish the image of this released tag (e.g. v2.8.1)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -43,6 +50,7 @@ jobs:
       release: ${{ steps.version.outputs.release }}
       latest: ${{ steps.version.outputs.latest }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      image_only: ${{ steps.version.outputs.image_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +58,7 @@ jobs:
           fetch-depth: 0
       # a tag or a manual run is no way around CI: the exact commit must have passed it
       - name: Require a passing CI run on this commit
-        if: github.event_name != 'workflow_run'
+        if: github.event_name != 'workflow_run' && !inputs.image_tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -64,7 +72,37 @@ jobs:
           echo "CI passed on $sha"
       - id: version
         name: Find the version to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
+          if [ -n "${IMAGE_TAG:-}" ]; then
+            version="${IMAGE_TAG#v}"
+            if ! printf '%s\n' "$IMAGE_TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'; then
+              echo "::error::image_tag must be a version tag such as v2.8.1"
+              exit 1
+            fi
+            if ! gh release view "$IMAGE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+              echo "::error::$IMAGE_TAG has no release to build an image from"
+              exit 1
+            fi
+            latest=false
+            case "$version" in
+              *-*) ;;
+              *)
+                newest=$(git tag --list 'v[0-9]*' | sed 's/^v//' | grep -v -- - | sort -V | tail -1)
+                if [ "$newest" = "$version" ]; then latest=true; fi
+                ;;
+            esac
+            {
+              echo "version=$version"
+              echo "sha=$(git rev-parse "refs/tags/$IMAGE_TAG^{commit}")"
+              echo "release=false"
+              echo "image_only=true"
+              echo "latest=$latest"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           cargo_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -75,7 +113,9 @@ jobs:
               exit 1
             fi
           elif git ls-remote --exit-code --tags origin "refs/tags/v$cargo_version" > /dev/null; then
-            echo "v$cargo_version is already released; nothing to do"
+            message="v$cargo_version is already released; nothing was done. To publish its image, run this workflow by hand with image_tag=v$cargo_version."
+            echo "::notice::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -198,8 +238,9 @@ jobs:
   # "Re-run failed jobs" runs only this one (see MAINTAINING.md).
   image:
     needs: [verify, package, publish]
-    # (explicit, so a failed optional `desktop` build, an ancestor of `publish`, doesn't skip it)
-    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.package.result == 'success' && needs.publish.result == 'success' }}
+    # (explicit, so a failed optional `desktop` build, an ancestor of `publish`, doesn't skip it;
+    # with `image_tag`, `package` and `publish` are skipped)
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.verify.outputs.image_only == 'true' || (needs.package.result == 'success' && needs.publish.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -211,12 +252,32 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.verify.outputs.image_only != 'true'
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
       # the image carries the third-party licenses of this commit's Cargo.lock
-      - run: python3 scripts/third-party.py
+      - if: needs.verify.outputs.image_only != 'true'
+        run: python3 scripts/third-party.py
+      # an image alone is made of what the release published, not of a new build
+      - name: Take the binaries from the published archives
+        if: needs.verify.outputs.image_only == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p published
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir published \
+            --pattern "slonbase-$VERSION-linux-*.tar.gz" --pattern SHA256SUMS
+          for arch in amd64 arm64; do
+            archive="slonbase-$VERSION-linux-$arch.tar.gz"
+            # (a line for this file must be there: --ignore-missing alone would pass without)
+            (cd published && grep -F "  $archive" SHA256SUMS | sha256sum --strict -c -)
+            mkdir -p "dist/linux-$arch"
+            tar -xzf "published/$archive" -C "dist/linux-$arch" slonbase
+          done
+          tar -xzf "published/slonbase-$VERSION-linux-amd64.tar.gz" THIRD-PARTY-LICENSES.md
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -248,8 +309,9 @@ jobs:
   repositories:
     needs: [publish, image]
     # (explicit, as for `image`: a failed or cancelled optional `desktop` build must not leave the
-    # repositories and the site on the release before)
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.image.result == 'success' }}
+    # repositories and the site on the release before; `image` succeeds only after `publish`, or
+    # when an image is made alone, and then the run that failed at the image never got here)
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write

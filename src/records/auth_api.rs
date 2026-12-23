@@ -401,7 +401,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(super) async fn find_by_email(
+pub(crate) async fn find_by_email(
     core: &Core,
     c: &Collection,
     email: &str,

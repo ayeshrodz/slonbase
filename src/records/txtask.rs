@@ -417,14 +417,18 @@ async fn commit(
     }))
 }
 
+/// Whether a failed COMMIT may have committed (see [`commit_error`]).
+pub(crate) fn commit_outcome_unknown(e: &tokio_postgres::Error) -> bool {
+    !e.as_db_error()
+        .is_some_and(|db| !session_ended(db.code(), db.severity(), db.parsed_severity()))
+}
+
 /// The error of a COMMIT that failed, and whether its outcome is not known: the server refused
 /// it (and rolled back) when it answered with an ordinary error; otherwise the connection failed
 /// after COMMIT may have been sent, or the answer says that the session or the server went away
 /// (see [`session_ended`]), and the transaction may have committed.
 pub(crate) fn commit_error(e: tokio_postgres::Error) -> (ApiError, bool) {
-    if let Some(db) = e.as_db_error()
-        && !session_ended(db.code(), db.severity(), db.parsed_severity())
-    {
+    if !commit_outcome_unknown(&e) {
         return (ApiError::internal(e.into()), false);
     }
     // (said as it is: the caller is told that the outcome is not known)

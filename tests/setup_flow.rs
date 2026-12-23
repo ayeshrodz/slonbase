@@ -325,3 +325,69 @@ async fn refuses_newer_schema_and_foreign_schema() {
     drop(pool);
     tdb.drop_db().await;
 }
+
+/// A setup whose migrations fail leaves the queued jobs alone until they are applied.
+#[cfg(feature = "js")]
+#[tokio::test]
+async fn no_job_runs_between_setup_and_a_migration_that_fails() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (dir, config_path) = temp_config();
+    let migrations = dir.path().join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("1_fails.js"),
+        "migrate((app) => { throw new Error('not yet') })",
+    )
+    .unwrap();
+    let app = new_app_configured(&config_path, None, slonbase::Extensions::default(), {
+        let migrations = migrations.clone();
+        move |o| o.migrations_dir = Some(migrations)
+    });
+    app.bootstrap().await.unwrap();
+    let token = app.setup_token().to_string();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/setup/complete",
+        Some(&token),
+        Some(json!({ "databaseUrl": tdb.url, "email": "admin@example.com", "password": "0123456789" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts)
+             VALUES ('nothing', 'early', '{}', 1)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let state = async || -> String {
+        client
+            .query_one("SELECT state FROM _slonbase.jobs WHERE ref = 'early'", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    // an idle worker looks at the queue every few seconds
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(state().await, "queued");
+
+    std::fs::remove_file(migrations.join("1_fails.js")).unwrap();
+    let mut taken = false;
+    for _ in 0..300 {
+        taken = state().await != "queued";
+        if taken {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(taken, "the job runs once the start is done");
+
+    drop((app, client));
+    tdb.drop_db().await;
+}

@@ -188,8 +188,11 @@ database too; see [logs](#logs).
   refuses anything that would write, including a `WITH ... DELETE` or a function that writes.
 - **Writes** (`--sql-console-writes`, `SLONBASE_SQL_CONSOLE_WRITES=true`) let it run any
   statement or script (`INSERT`, `UPDATE`, `DELETE`, DDL), in one transaction that commits. Turn
-  it on where you need it, not everywhere.
-- **Limits:** rows come through a cursor, 1,000 by default and at most 5,000 a query (16 MB of
+  it on where you need it, not everywhere. A single statement that begins like a read runs once,
+  in a writable transaction that is kept if it changed something. It runs to the end, since a
+  function may write at any row, so a large read can take longer than with writes off.
+- **Limits:** rows come through a cursor (a script's rows past the limit are dropped as they
+  arrive), 1,000 by default and at most 5,000 a query (16 MB of
   values); statements stop after 30 seconds, or 5 seconds waiting for a lock; queries are at most
   20,000 characters; two run at a time per instance. Each query gets a connection of its own,
   closed afterwards, so nothing it sets outlives it.
@@ -270,8 +273,11 @@ slonbase serve
   key of exactly 32 characters can't carry this, because its format is PocketBase's. The scheme
   follows from the key's length. To change an installation's key or scheme,
   stop every instance and run `slonbase rekey --to <new key>` (the current key is the one
-  configured); it re-encrypts everything under the new key in one transaction, and it is how
-  the key is rotated. A derived key assumes a random key: a typed passphrase has little
+  configured); it is how the key is rotated. It first connects to the main database and every
+  project's and checks that their secrets open, and changes nothing if one can't be reached or
+  read. Each database is then re-encrypted in a transaction of its own. If that stops part-way,
+  the message says which were changed: run the same command again, with the same current key,
+  before starting slonbase. A derived key assumes a random key: a typed passphrase has little
   entropy, whatever its length.
 - **Existing installations** are encrypted on the first start with a key (the settings, the
   signing secret, client secrets and project role passwords); tokens stay valid.
@@ -394,7 +400,7 @@ These are the sections of `GET/PATCH /api/settings`, and of the dashboard's Sett
 | `smtp` | Outgoing mail: `enabled`, `host`, `port`, `username`, `password`, `authMethod`, `tls`, `localName`. While it's disabled, emails are written to the log. |
 | `s3` | File storage in an S3 bucket instead of `--storage-path` |
 | `backups` | `cron` (automatic backups), `cronMaxKeep` (3; a value below 1 keeps 1), and `s3` (keep backups in a bucket) |
-| `logs` | `maxDays` (5; 0 turns request logs off), `minLevel` (0), `logIP` (on), `logAuthId` (off), `maxDataSize` (0: 16 KiB), and slonbase's `excludePaths` (none), `slowRequestMs` (0: off), `maxRows` (0: no limit) |
+| `logs` | `maxDays` (5; 0 turns logging off; at most 36500), `minLevel` (0), `logIP` (on), `logAuthId` (off), `maxDataSize` (0: 16 KiB), and slonbase's `excludePaths` (none), `slowRequestMs` (0: off), `maxRows` (0: no limit) |
 | `batch` | `enabled` (off), `maxRequests` (50), `timeout` (3 seconds), `maxBodySize` (0: 128 MiB, the most) for `/api/batch` |
 | `rateLimits` | `enabled`, `rules` |
 | `trustedProxy` | `headers` carrying the client IP, `useLeftmostIP` |
@@ -495,7 +501,8 @@ is marked `"__pb_truncated__": true`. Paths in `logs.excludePaths` aren't logged
 fail with a server error; requests slower than `logs.slowRequestMs` are logged as warnings (and
 marked `"slow": true`) whatever `minLevel`; `logs.maxRows` caps the entries kept.
 
-Turning request logging off (`maxDays` 0), as a bulk import often does, means traffic isn't
+Turning logging off (`maxDays` 0), as a bulk import often does, stores neither requests nor
+warnings and errors (they still go to the process's output), so traffic isn't
 counted: the overview says so, and Health warns.
 
 #### What the dashboard's figures count
@@ -574,6 +581,10 @@ key and each record's `tokenKey`, so a token issued after the backup stops worki
 of them had changed since: a restore is not a way to revoke tokens. Changes you made to
 collection tables in SQL are not part of a backup: see
 [changes made in SQL](deployment.md#changes-made-in-sql).
+
+The database is copied from one snapshot; local files are read afterwards. A file uploaded,
+replaced or deleted while a backup runs can be missing from it (deleted ones are counted in the
+log), so a restored record can name a file that isn't there.
 
 Backups are kept in `--backups-path`, or in an S3 bucket (`backups.s3`). `backups.cron`
 (e.g. `0 3 * * *`) creates them automatically, and `backups.cronMaxKeep` limits how many automatic backups are

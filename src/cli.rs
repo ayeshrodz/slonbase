@@ -129,13 +129,29 @@ struct Cli {
     encryption_key: Option<String>,
 
     /// Enable the dashboard's SQL console (runs any SQL with the database role's privileges).
-    #[arg(long, global = true, env = "SLONBASE_SQL_CONSOLE")]
-    sql_console: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_SQL_CONSOLE",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    sql_console: Option<bool>,
 
     /// Let the SQL console change data (INSERT, UPDATE, DELETE, DDL, scripts); without it, the
     /// console only runs reads, one statement at a time, in read-only transactions.
-    #[arg(long, global = true, env = "SLONBASE_SQL_CONSOLE_WRITES")]
-    sql_console_writes: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_SQL_CONSOLE_WRITES",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    sql_console_writes: Option<bool>,
 
     /// Run the SQL console's statements as this PostgreSQL role (`SET LOCAL ROLE`), e.g. a
     /// role that can only read; slonbase's own role must be a member of it. This guards against
@@ -156,14 +172,30 @@ struct Cli {
     sql_console_url: Option<String>,
 
     /// Don't gzip JSON answers (saves their CPU where bandwidth costs nothing).
-    #[arg(long, global = true, env = "SLONBASE_NO_COMPRESSION")]
-    no_compression: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_NO_COMPRESSION",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    no_compression: Option<bool>,
 
     /// Development mode (never for production): keeps the type definitions of the hook API
     /// and the collections up to date in types.d.ts, logs the SQL that runs, and tells
     /// superusers the details of errors.
-    #[arg(long, global = true, env = "SLONBASE_DEV")]
-    dev: bool,
+    #[arg(
+        long,
+        global = true,
+        env = "SLONBASE_DEV",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    dev: Option<bool>,
 
     /// Directory with JavaScript hooks (`*.pb.js`) [default: slonbase_hooks].
     #[arg(long, global = true, env = "SLONBASE_HOOKS_DIR")]
@@ -460,11 +492,11 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
         backups_encryption_key: cli.backups_encryption_key,
         backups_recipient: cli.backups_recipient,
         encryption_key: cli.encryption_key,
-        sql_console: cli.sql_console.then_some(true),
-        sql_console_writes: cli.sql_console_writes.then_some(true),
+        sql_console: cli.sql_console,
+        sql_console_writes: cli.sql_console_writes,
         sql_console_role: cli.sql_console_role,
         sql_console_url: cli.sql_console_url,
-        compression: cli.no_compression.then_some(false),
+        compression: cli.no_compression.map(|off| !off),
         dev: cli.dev,
         hooks_dir: cli.hooks_dir,
         hooks_pool_size: cli.hooks_pool,
@@ -869,7 +901,7 @@ fn backup_keygen(out: &std::path::Path) -> Result<()> {
 }
 
 async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()> {
-    use crate::secrets::{SecretsKey, rekey};
+    use crate::secrets::{SecretsKey, check_rekey, open_either, rekey};
     let from = loaded
         .effective
         .server
@@ -878,15 +910,15 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         .map(SecretsKey::new)
         .transpose()?;
     let to = to.as_deref().map(SecretsKey::new).transpose()?;
+    let (from, to) = (from.as_ref(), to.as_ref());
     let url = loaded.effective.database.url.clone().ok_or_else(|| {
         anyhow::anyhow!(
             "no database configured: run `slonbase setup` first, or pass --database-url"
         )
     })?;
     let pool = db::connect(&url, &loaded.effective.database)?;
-    let mut client = pool.get().await.map_err(db::describe_pool_error)?;
-    // the projects' secrets are read before the main database is re-sealed under the new key
-    let has_url = client
+    let mut main = pool.get().await.map_err(db::describe_pool_error)?;
+    let has_url = main
         .query_opt(
             "SELECT 1 FROM information_schema.columns
              WHERE table_schema = '_slonbase' AND table_name = 'projects' AND column_name = 'url'",
@@ -894,7 +926,7 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         )
         .await?
         .is_some();
-    let projects = client
+    let projects = main
         .query(
             &format!(
                 "SELECT name, database, role, role_password, {} FROM _slonbase.projects ORDER BY name",
@@ -904,46 +936,92 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         )
         .await?;
     let open = |stored: Option<String>, what: &str, project: &str, column: &str| {
+        let context = crate::secrets::project_context(project, column);
         stored
             .map(|s| {
-                crate::secrets::open_text(
-                    &s,
-                    from.as_ref(),
-                    what,
-                    &crate::secrets::project_context(project, column),
-                )
+                open_either(from, to, |key| {
+                    crate::secrets::open_text(&s, key, what, &context)
+                })
             })
             .transpose()
     };
+
+    // every database is connected to and its secrets opened before any of them is changed
+    const UNCHANGED: &str = "nothing was changed";
+    check_rekey(&mut main, from, to)
+        .await
+        .with_context(|| format!("{UNCHANGED}: the main installation"))?;
     let mut targets = Vec::new();
     for row in &projects {
         let name: String = row.get(0);
+        let context = || format!("{UNCHANGED}: project {name}");
+        // a deletion that didn't finish can leave the row of a database that is gone
+        if row.get::<_, Option<String>>(4).is_none()
+            && crate::projects::is_left_by_deletion(&main, &name, &row.get::<_, String>(1))
+                .await
+                .with_context(context)?
+        {
+            eprintln!(
+                "project {name}: skipped, its deletion didn't finish and its database can't be \
+                 used; delete it again"
+            );
+            continue;
+        }
         let role = match (
             row.get::<_, Option<String>>(2),
-            open(row.get(3), "project role passwords", &name, "role_password")?,
+            open(row.get(3), "project role passwords", &name, "role_password")
+                .with_context(context)?,
         ) {
             (Some(role), Some(password)) => Some((role, password)),
             _ => None,
         };
-        let url = open(row.get(4), "project database URLs", &name, "url")?;
-        targets.push((name, row.get::<_, String>(1), role, url));
-    }
-    rekey(&mut client, from.as_ref(), to.as_ref()).await?;
-    for (name, database, role, url) in targets {
-        let project = crate::projects::project_config(loaded, &name, &database, role, url);
+        let url = open(row.get(4), "project database URLs", &name, "url").with_context(context)?;
+        let project =
+            crate::projects::project_config(loaded, &name, &row.get::<_, String>(1), role, url);
         let url = project
             .effective
             .database
             .url
             .clone()
             .expect("a project has a database");
-        let pool = db::connect(&url, &project.effective.database)?;
-        let mut client = pool.get().await.map_err(db::describe_pool_error)?;
-        rekey(&mut client, from.as_ref(), to.as_ref())
+        let database = project.effective.database;
+        // closed again before the next: a server has a limit on connections
+        check_at(&url, &database, from, to)
             .await
-            .with_context(|| format!("project {name}"))?;
+            .with_context(context)?;
+        targets.push((name, url, database));
     }
-    let projects = match projects.len() {
+
+    let count = targets.len();
+    // the projects first: the main installation, where their passwords are read from, last
+    let mut changed: Vec<String> = Vec::new();
+    let mut left: Vec<String> = targets
+        .iter()
+        .map(|(name, ..)| format!("project {name}"))
+        .chain(["the main installation".into()])
+        .collect();
+    let failed = |changed: &[String], left: &[String]| {
+        format!(
+            "the key was changed in: {}; not in: {}. Run the same command again, with the same \
+             current key, to finish; don't start slonbase before",
+            if changed.is_empty() {
+                "nothing".into()
+            } else {
+                changed.join(", ")
+            },
+            left.join(", ")
+        )
+    };
+    for (_, url, database) in targets {
+        rekey_at(&url, &database, from, to)
+            .await
+            .with_context(|| failed(&changed, &left))?;
+        changed.push(left.remove(0));
+    }
+    rekey(&mut main, from, to)
+        .await
+        .with_context(|| failed(&changed, &left))?;
+    let projects = match count {
         0 => String::new(),
         1 => " and 1 project".into(),
         n => format!(" and {n} projects"),
@@ -958,6 +1036,36 @@ async fn rekey_command(loaded: &config::Loaded, to: Option<String>) -> Result<()
         );
     }
     Ok(())
+}
+
+/// [`secrets::check_rekey`](crate::secrets::check_rekey) on a connection of its own.
+async fn check_at(
+    url: &str,
+    config: &config::DatabaseConfig,
+    from: Option<&crate::secrets::SecretsKey>,
+    to: Option<&crate::secrets::SecretsKey>,
+) -> Result<()> {
+    let pool = db::connect(url, config)?;
+    let mut client = pool.get().await.map_err(db::describe_pool_error)?;
+    let checked = crate::secrets::check_rekey(&mut client, from, to).await;
+    drop(client);
+    pool.close();
+    checked
+}
+
+/// [`secrets::rekey`](crate::secrets::rekey) on a connection of its own.
+async fn rekey_at(
+    url: &str,
+    config: &config::DatabaseConfig,
+    from: Option<&crate::secrets::SecretsKey>,
+    to: Option<&crate::secrets::SecretsKey>,
+) -> Result<()> {
+    let pool = db::connect(url, config)?;
+    let mut client = pool.get().await.map_err(db::describe_pool_error)?;
+    let changed = crate::secrets::rekey(&mut client, from, to).await;
+    drop(client);
+    pool.close();
+    changed.map(|_| ())
 }
 
 async fn core_for(cfg: &config::Config) -> Result<std::sync::Arc<crate::core::Core>> {
@@ -1107,15 +1215,19 @@ async fn superuser_command(
     action: SuperuserAction,
 ) -> Result<()> {
     use crate::collections::model::SUPERUSERS_COLLECTION_NAME as SUPERUSERS;
+    // as sign-in finds an account: whatever case the address is written in
     let find = |email: String| {
         let core = core.clone();
         async move {
-            let mut params = serde_json::Map::new();
-            params.insert("email".into(), serde_json::Value::String(email.clone()));
-            core.find_records_by_filter(SUPERUSERS, "email = {:email}", "", 1, 0, &params)
+            let superusers = core
+                .registry()
+                .get(SUPERUSERS)
+                .cloned()
+                .context("the superusers collection is missing")?;
+            crate::records::auth_api::find_by_email(&core, &superusers, &email)
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))
-                .map(|found| found.into_iter().next())
+                .map(|found| found.map(|record| record.id().to_string()))
         }
     };
     let save = |data: serde_json::Map<String, serde_json::Value>| {
@@ -1131,10 +1243,10 @@ async fn superuser_command(
             })
         }
     };
-    let password_data = |id: Option<&serde_json::Value>, email: &str, password: &str| {
+    let password_data = |id: Option<&str>, email: &str, password: &str| {
         let mut data = serde_json::Map::new();
         if let Some(id) = id {
-            data.insert("id".into(), id.clone());
+            data.insert("id".into(), id.into());
         } else {
             data.insert("email".into(), serde_json::Value::String(email.to_string()));
         }
@@ -1151,8 +1263,7 @@ async fn superuser_command(
     match action {
         SuperuserAction::Upsert { email, password } => {
             let existing = find(email.clone()).await?;
-            let id = existing.as_ref().and_then(|r| r.get("id"));
-            save(password_data(id, &email, &password)).await?;
+            save(password_data(existing.as_deref(), &email, &password)).await?;
             println!(
                 "{} superuser {email}",
                 if existing.is_some() {
@@ -1166,18 +1277,13 @@ async fn superuser_command(
             let existing = find(email.clone())
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("no superuser has the email {email:?}"))?;
-            save(password_data(existing.get("id"), &email, &password)).await?;
+            save(password_data(Some(&existing), &email, &password)).await?;
             println!("Updated superuser {email}");
         }
         SuperuserAction::Delete { email } => {
-            let existing = find(email.clone())
+            let id = find(email.clone())
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("no superuser has the email {email:?}"))?;
-            let id = existing
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
             core.delete_record(SUPERUSERS, &id)
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))?;
@@ -1320,12 +1426,16 @@ async fn serve(
     let fatal = std::sync::Arc::new(std::sync::Mutex::new(None));
     let restart = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopping = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut signals = server::shutdown_signals();
+    // how many signals had arrived when the stop began: one more ends it at once
+    let (began, mut beginning) = tokio::sync::watch::channel(None);
     let shutdown = {
         let (fatal, restart, stopping) = (fatal.clone(), restart.clone(), stopping.clone());
         let app = app.clone();
+        let mut signals = signals.clone();
         async move {
             tokio::select! {
-                _ = server::shutdown_signal() => {}
+                Ok(_) = signals.wait_for(|count| *count > 0) => {}
                 Ok(err) = fatal_rx => {
                     *fatal.lock().expect("fatal lock") = Some(err);
                 }
@@ -1338,9 +1448,21 @@ async fn serve(
             if let Ok(core) = app.core() {
                 core.realtime.disconnect_all();
             }
+            began.send_replace(Some(*signals.borrow()));
             stopping.notify_one();
         }
     };
+    let forced = async move {
+        let seen = match beginning.wait_for(|seen| seen.is_some()).await {
+            Ok(seen) => seen.expect("checked"),
+            Err(_) => return std::future::pending().await,
+        };
+        if signals.wait_for(|count| *count > seen).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(forced);
+    let mut now = false;
 
     let terminating = app.clone();
     let serve = axum::serve(
@@ -1355,17 +1477,27 @@ async fn serve(
             stopping.notified().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => {}
+        () = &mut forced => now = true,
     }
 
     let restarting = restart.load(std::sync::atomic::Ordering::SeqCst);
+    // no further job is taken, here or in the projects, also when nothing is waited for: one
+    // taken now would be cut off, its attempt spent
+    let cores = job_cores(&terminating);
+    cores
+        .iter()
+        .for_each(|core| crate::queue::stop_claiming(core));
     // what the jobs and a restore are in the middle of is finished first, here and in the
     // projects: ending the process in the middle of them leaves half of the work done
     // (a second signal ends the wait)
-    tokio::select! {
-        _ = drain_jobs(&terminating) => {}
-        _ = server::shutdown_signal() => {
-            tracing::warn!("stopping now: the running jobs were not waited for");
+    if !now {
+        tokio::select! {
+            _ = drain_jobs(&cores) => {}
+            () = &mut forced => now = true,
         }
+    }
+    if now {
+        tracing::warn!("stopping now: the running jobs were not waited for");
     }
     if let Ok(core) = terminating.core() {
         crate::hooks::terminate(&core, restarting).await;
@@ -1386,19 +1518,24 @@ async fn serve(
 /// A job that outlasts it is handled as [`crate::queue::drain`] says; a second signal ends the wait.
 const JOBS_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Stops the job queues of the main installation and of its projects, and waits for the work
-/// that runs, for at most [`JOBS_GRACE`] in all.
-async fn drain_jobs(app: &std::sync::Arc<crate::app::App>) {
+/// The cores of the main installation and of its projects, whose jobs a stop ends.
+fn job_cores(app: &std::sync::Arc<crate::app::App>) -> Vec<std::sync::Arc<crate::core::Core>> {
     let mut cores = Vec::new();
     if let Ok(core) = app.core() {
         cores.push(core);
     }
     cores.extend(
         app.projects()
-            .list()
+            .apps_to_drain()
             .iter()
-            .filter_map(|project| project.app.core().ok()),
+            .filter_map(|app| app.core().ok()),
     );
+    cores
+}
+
+/// Stops the job queues of `cores`, and waits for the work that runs, for at most
+/// [`JOBS_GRACE`] in all.
+async fn drain_jobs(cores: &[std::sync::Arc<crate::core::Core>]) {
     futures_util::future::join_all(
         cores
             .iter()
@@ -1519,6 +1656,67 @@ mod unix_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_work_without_a_value_and_take_false() {
+        let parse = |args: &[&str]| {
+            let cli = Cli::try_parse_from(["slonbase"].iter().chain(args)).unwrap();
+            [
+                cli.sql_console,
+                cli.sql_console_writes,
+                cli.no_compression,
+                cli.dev,
+            ]
+        };
+        let flags = [
+            "--sql-console",
+            "--sql-console-writes",
+            "--no-compression",
+            "--dev",
+        ];
+        assert_eq!(parse(&[&flags[..], &["serve"]].concat()), [Some(true); 4]);
+        let off = flags.map(|flag| format!("{flag}=false"));
+        assert_eq!(parse(&off.each_ref().map(String::as_str)), [Some(false); 4]);
+    }
+
+    /// What the packaged service and compose.yaml allow a stop outlasts what a stop may take.
+    #[test]
+    fn packaged_stop_limits_outlast_a_stop() {
+        let needed = (SHUTDOWN_GRACE + JOBS_GRACE).as_secs();
+        for (file, text, setting) in [
+            (
+                "packaging/slonbase.service",
+                include_str!("../packaging/slonbase.service"),
+                "TimeoutStopSec=",
+            ),
+            (
+                "compose.yaml",
+                include_str!("../compose.yaml"),
+                "stop_grace_period: ",
+            ),
+            (
+                "docs/installation.md",
+                include_str!("../docs/installation.md"),
+                "AppStopMethodConsole ",
+            ),
+        ] {
+            let value: u64 = text
+                .split_once(setting)
+                .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|digits| digits.parse().ok())
+                .unwrap_or_else(|| panic!("{file} has no {setting}"));
+            // (NSSM counts in milliseconds)
+            let seconds = if setting.starts_with("App") {
+                value / 1000
+            } else {
+                value
+            };
+            assert!(
+                seconds > needed,
+                "{file}: {seconds} s, a stop takes {needed}"
+            );
+        }
+    }
 
     #[test]
     fn a_subcommands_help_puts_the_server_options_under_their_own_heading() {

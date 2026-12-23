@@ -241,7 +241,10 @@ skip anything by itself, because the tag is the marker. To resume:
 1. Open the failed **Release** run, and use **Re-run failed jobs**. The jobs that already
    succeeded keep their artifacts, and the failed one runs again.
 2. If the run is too old to re-run, start **Release** by hand (Actions, Release, Run workflow)
-   on the release's tag. A tag run requires CI to have passed on that commit.
+   on `main` with `image_tag` set to the release's tag (e.g. `v2.8.1`). It builds only the
+   image, from the release's published archives after checking them against `SHA256SUMS`, and
+   then updates the package repositories. Without `image_tag`, a run for a released version does
+   nothing and says so.
 3. A release page with no image yet is safe to leave for a day: the packages and checksums
    are already complete, and `latest` of the image only moves when its job succeeds.
 

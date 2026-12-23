@@ -7,6 +7,7 @@
 //! announced on [`CHANNEL`], so every instance starts and stops the same projects.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
@@ -94,10 +95,185 @@ pub struct Projects {
     active: AtomicBool,
     /// Serializes changes to the list within this instance.
     lock: tokio::sync::Mutex<()>,
+    /// One restart at a time. Apart from `lock`: a restart waits for its app, which for a
+    /// database that can't be reached takes the whole wait.
+    restarting: tokio::sync::Mutex<()>,
+    /// The app that restart is starting, with its project's name: not in the list yet, and
+    /// stopped with its project all the same.
+    pending: std::sync::Mutex<Option<(String, Arc<App>)>>,
     /// How long a restart waits for the new app to be ready before it takes over (milliseconds;
     /// tests make it short).
     #[doc(hidden)]
     pub restart_wait_ms: std::sync::atomic::AtomicU64,
+}
+
+/// With a project's name, the `_slonbase.params` key that marks it as being deleted: it isn't
+/// served, and its row goes once its database is dropped.
+const DELETING_PARAM: &str = "project_deleting:";
+
+/// What is left of a project's database.
+#[derive(PartialEq)]
+enum DatabaseState {
+    Usable,
+    /// Dropped part of the way: PostgreSQL only lets it be dropped again.
+    Invalid,
+    Missing,
+}
+
+async fn database_state(
+    client: &tokio_postgres::Client,
+    database: &str,
+) -> Result<DatabaseState, tokio_postgres::Error> {
+    let row = client
+        .query_opt(
+            "SELECT datconnlimit = -2 FROM pg_database WHERE datname = $1",
+            &[&database],
+        )
+        .await?;
+    Ok(match row.map(|r| r.get::<_, bool>(0)) {
+        Some(false) => DatabaseState::Usable,
+        Some(true) => DatabaseState::Invalid,
+        None => DatabaseState::Missing,
+    })
+}
+
+/// Whether an unfinished deletion left this project without a database to connect to.
+pub(crate) async fn is_left_by_deletion(
+    client: &tokio_postgres::Client,
+    name: &str,
+    database: &str,
+) -> Result<bool, tokio_postgres::Error> {
+    Ok(match database_state(client, database).await? {
+        DatabaseState::Usable => false,
+        DatabaseState::Invalid => true,
+        DatabaseState::Missing => client
+            .query_opt(
+                "SELECT 1 FROM _slonbase.params WHERE key = $1",
+                &[&format!("{DELETING_PARAM}{name}")],
+            )
+            .await?
+            .is_some(),
+    })
+}
+
+/// Held by a deletion from its mark to its end, so that a mark nobody holds is known to be left
+/// over. A transaction's lock: it goes with the connection, also behind a pooler.
+const DELETION_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+const TRY_DELETION_LOCK: &str = "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))";
+
+/// Settles the deletions that stopped part-way (the process ended, or its connection did): a
+/// project whose database is gone loses its row, and any other is listed and served again, to
+/// be deleted again.
+async fn recover_deletions(core: &Core, projects: &Path) -> anyhow::Result<()> {
+    let mut client = core
+        .db()
+        .get()
+        .await
+        .map_err(crate::db::describe_pool_error)?;
+    let marks = client
+        .query(
+            "SELECT key FROM _slonbase.params WHERE starts_with(key, $1)",
+            &[&DELETING_PARAM],
+        )
+        .await?;
+    for mark in marks {
+        let mark: String = mark.get(0);
+        let name = mark.strip_prefix(DELETING_PARAM).unwrap_or_default();
+        let tx = client.transaction().await?;
+        // (held: the deletion is under way)
+        if !tx
+            .query_one(TRY_DELETION_LOCK, &[&mark])
+            .await?
+            .get::<_, bool>(0)
+        {
+            continue;
+        }
+        // read again under the lock: the deletion may have ended meanwhile
+        let row = tx
+            .query_opt(
+                "SELECT p.database, p.role FROM _slonbase.params m
+                 JOIN _slonbase.projects p ON p.name = $2 WHERE m.key = $1",
+                &[&mark, &name],
+            )
+            .await?;
+        let gone = match &row {
+            Some(row) => database_state(tx.client(), row.get(0)).await? == DatabaseState::Missing,
+            None => false,
+        };
+        tx.execute("DELETE FROM _slonbase.params WHERE key = $1", &[&mark])
+            .await?;
+        if gone {
+            let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
+            // (before the row: the name stays taken until the files are out of its way)
+            if let Err(err) = move_aside(&projects.join(name), &stamp) {
+                tracing::warn!(project = %name, error = %err, "failed to move a deleted project's files");
+                continue;
+            }
+            tx.execute("DELETE FROM _slonbase.projects WHERE name = $1", &[&name])
+                .await?;
+        }
+        tx.commit().await?;
+        if gone {
+            if let Some(role) = row.and_then(|r| r.get::<_, Option<String>>(1))
+                && let Err(err) = client
+                    .batch_execute(&format!("DROP ROLE IF EXISTS {}", quote_ident(&role)))
+                    .await
+            {
+                tracing::warn!(%role, error = %err, "failed to drop the project's role");
+            }
+            tracing::warn!(project = %name, "finished a deletion that was interrupted");
+        } else {
+            tracing::warn!(project = %name, "a deletion was interrupted: the project is kept, delete it again");
+        }
+    }
+    Ok(())
+}
+
+/// Renames a deleted project's directory to `<name>.deleted-<stamp>`, so that a new project of
+/// the same name starts empty. Returns its new path, `None` when there is no directory.
+fn move_aside(dir: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
+    let Some(name) = dir.file_name().filter(|_| dir.exists()) else {
+        return Ok(None);
+    };
+    let mut target = name.to_os_string();
+    target.push(format!(".deleted-{stamp}"));
+    let target = dir.with_file_name(target);
+    std::fs::rename(dir, &target)?;
+    Ok(Some(target))
+}
+
+/// The app of a restart under way (see [`Projects::set_pending`]). One that didn't take over,
+/// also because the restart was dropped, is ended.
+struct Pending<'a> {
+    projects: &'a Projects,
+    app: Arc<App>,
+    installed: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.projects
+            .pending
+            .lock()
+            .expect("pending lock")
+            .take_if(|(_, app)| Arc::ptr_eq(app, &self.app));
+        if !self.installed {
+            shut_down(&self.app, "the restart didn't take over");
+        }
+    }
+}
+
+/// Ends a project's app: its start, its streams and listener, and its connections.
+fn shut_down(app: &App, status: &str) {
+    app.stop_bootstrap();
+    if let Mode::Ready { core } = app.mode() {
+        core.realtime.disconnect_all();
+        core.realtime.stop_listening();
+        core.db().close();
+    }
+    app.set_mode(Mode::Starting {
+        status: status.into(),
+    });
 }
 
 /// A row of `_slonbase.projects`.
@@ -156,6 +332,8 @@ impl Projects {
             projects: RwLock::new(HashMap::new()),
             active: AtomicBool::new(false),
             lock: tokio::sync::Mutex::new(()),
+            restarting: tokio::sync::Mutex::new(()),
+            pending: std::sync::Mutex::new(None),
             restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
         }
     }
@@ -250,6 +428,9 @@ impl Projects {
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("stopped"))?;
         let core = root.core().map_err(|e| anyhow::anyhow!(e.message))?;
+        if let Err(err) = recover_deletions(&core, &root.config().effective.projects.path).await {
+            tracing::warn!(error = %format!("{err:#}"), "failed to settle an interrupted deletion");
+        }
         let rows = load_rows(&core).await?;
 
         let current: Vec<String> = self
@@ -286,6 +467,7 @@ impl Projects {
                 }
                 _ => match start(&root, row).await {
                     Ok(project) => {
+                        self.stop_pending(&project.name);
                         project.app.spawn_bootstrap();
                         self.insert(project);
                     }
@@ -299,7 +481,8 @@ impl Projects {
     /// Restarts a project on this instance (its hooks changed, or a superuser asked): the new
     /// app takes over once it's ready, and requests in flight finish on the old one.
     pub async fn restart(&self, name: &str) -> anyhow::Result<()> {
-        let _guard = self.lock.lock().await;
+        let _restarting = self.restarting.lock().await;
+        let guard = self.lock.lock().await;
         let root = self
             .root
             .upgrade()
@@ -308,14 +491,26 @@ impl Projects {
             return Ok(());
         };
         let project = start(&root, old.row()).await?;
+        let mut pending = self.set_pending(name, project.app.clone());
         // in a task of its own: a start that takes longer than the wait goes on (dropped, it
         // would leave the project starting for good)
         let mut bootstrap = project.app.spawn_bootstrap();
+        // (the others are created, deleted and followed while this one gets ready)
+        drop(guard);
         let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
         if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
             tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
         }
-        self.insert(project);
+        let _guard = self.lock.lock().await;
+        // deleted or replaced meanwhile: the new app serves nobody (and `pending` ends it)
+        let Some(current) = self.get(name).filter(|p| Arc::ptr_eq(&p.app, &old.app)) else {
+            return Ok(());
+        };
+        self.insert(Project {
+            hosts: current.hosts.clone(),
+            ..project
+        });
+        pending.installed = true;
         // (the old app's own start, if it never ended, has nothing left to start)
         old.app.stop_bootstrap();
         if let Mode::Ready { core } = old.app.mode() {
@@ -339,20 +534,59 @@ impl Projects {
         project
     }
 
+    /// Records the app a restart is starting, until what is returned is dropped.
+    fn set_pending(&self, name: &str, app: Arc<App>) -> Pending<'_> {
+        *self.pending.lock().expect("pending lock") = Some((name.to_string(), app.clone()));
+        Pending {
+            projects: self,
+            app,
+            installed: false,
+        }
+    }
+
+    /// Ends the app a restart is starting for `name`: its project was stopped or replaced.
+    fn stop_pending(&self, name: &str) {
+        let pending = self
+            .pending
+            .lock()
+            .expect("pending lock")
+            .take_if(|(of, _)| of == name);
+        if let Some((_, app)) = pending {
+            shut_down(&app, "the project was stopped");
+        }
+    }
+
+    /// The app a restart is starting. Public for the integration tests.
+    #[doc(hidden)]
+    pub fn pending_app(&self) -> Option<Arc<App>> {
+        let pending = self.pending.lock().expect("pending lock");
+        pending.as_ref().map(|(_, app)| app.clone())
+    }
+
+    /// The apps whose work a stop of the server waits for: the projects', and the one a
+    /// restart is starting, whose start ends here if it isn't ready yet (it would run jobs
+    /// nobody waits for). Public for the integration tests.
+    #[doc(hidden)]
+    pub fn apps_to_drain(&self) -> Vec<Arc<App>> {
+        // (read first: a restart lists its app before it lets go of it)
+        let pending = self.pending_app();
+        let mut apps: Vec<_> = self.list().iter().map(|p| p.app.clone()).collect();
+        if let Some(app) = pending {
+            if !matches!(app.mode(), Mode::Ready { .. }) {
+                app.stop_bootstrap();
+            }
+            apps.push(app);
+        }
+        apps
+    }
+
     /// Stops a project on this instance: its requests answer 503 and its background
     /// work ends once the last request holding its core finishes.
     fn stop(&self, name: &str) {
+        self.stop_pending(name);
         let removed = self.projects.write().expect("projects lock").remove(name);
         if let Some(project) = removed {
-            project.app.stop_bootstrap();
-            if let Mode::Ready { core } = project.app.mode() {
-                core.realtime.disconnect_all();
-                core.realtime.stop_listening();
-                core.db().close();
-            }
-            project.app.set_mode(Mode::Starting {
-                status: "the project was deleted".into(),
-            });
+            shut_down(&project.app, "the project was deleted");
             tracing::info!(project = %name, "stopped project");
         }
     }
@@ -657,6 +891,14 @@ impl Projects {
         let url = url_of(&core, name, row.get(3)).map_err(ApiError::internal)?;
         let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
 
+        // after an interrupted deletion there may be nothing left to back up
+        let backup = backup
+            && (url.is_some()
+                || database_state(&client, &database)
+                    .await
+                    .map_err(|e| ApiError::internal(e.into()))?
+                    == DatabaseState::Usable);
+
         // the backup comes first: no backup, no delete
         let mut backup_in_s3 = false;
         let backup_name = format!("pre-delete-{stamp}.zip");
@@ -673,6 +915,22 @@ impl Projects {
                         role: role.clone(),
                         url: url.clone(),
                     };
+                    // a start retries until the database answers, with the lock held
+                    let config =
+                        project_config(&root.config(), name, &database, role.clone(), url.clone());
+                    let reached = async {
+                        let url = config.effective.database.url.as_deref().unwrap_or_default();
+                        let pool = crate::db::connect(url, &config.effective.database)?;
+                        let reached = pool.get().await.map(drop);
+                        pool.close();
+                        reached.map_err(crate::db::describe_pool_error)
+                    };
+                    reached.await.map_err(|err| {
+                        ApiError::bad_request(format!(
+                            "The project can't be backed up: its database can't be reached \
+                             ({err:#}). Delete it without a backup to go ahead anyway."
+                        ))
+                    })?;
                     let project = start(&root, row).await.map_err(ApiError::internal)?;
                     // (it serves nobody: broken hooks don't stand in the way of the backup)
                     project
@@ -700,8 +958,38 @@ impl Projects {
             tracing::info!(project = %name, backup = %backup_name, "backed up the project before deleting it");
         }
 
+        // the row stays until the database is gone, so that a deletion that fails can be
+        // repeated; meanwhile the mark has every instance stop the project
+        let mark = format!("{DELETING_PARAM}{name}");
+        let statement = if url.is_none() {
+            "INSERT INTO _slonbase.params (key, value) VALUES ($1, 'true')
+             ON CONFLICT (key) DO NOTHING"
+        } else {
+            // (a connected database is kept: nothing can fail after the row is gone)
+            "DELETE FROM _slonbase.projects WHERE name = $1"
+        };
+        let target = if url.is_none() { mark.as_str() } else { name };
+        // (on a connection of its own: the pool may have none to spare beside `client`)
+        let mut database_config = root.config().effective.database.clone();
+        database_config.max_connections = 1;
+        let lock_pool = crate::db::connect(
+            database_config.url.as_deref().unwrap_or_default(),
+            &database_config,
+        )
+        .map_err(ApiError::internal)?;
+        let mut lock_client = lock_pool.get().await?;
+        let lock = lock_client
+            .transaction()
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
+        lock.batch_execute("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
+        lock.execute(DELETION_LOCK, &[&mark])
+            .await
+            .map_err(|e| ApiError::internal(e.into()))?;
         client
-            .execute("DELETE FROM _slonbase.projects WHERE name = $1", &[&name])
+            .execute(statement, &[&target])
             .await
             .map_err(|e| ApiError::internal(e.into()))?;
         self.stop(name);
@@ -727,17 +1015,48 @@ impl Projects {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            client
+            let dropped = client
                 .batch_execute(&format!(
                     "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                     quote_ident(&database)
                 ))
+                .await;
+            if let Err(err) = dropped {
+                // the project is served again, and the deletion can be repeated
+                client
+                    .execute("DELETE FROM _slonbase.params WHERE key = $1", &[&mark])
+                    .await
+                    .map_err(|e| ApiError::internal(e.into()))?;
+                let _ = client
+                    .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &name])
+                    .await;
+                drop(lock);
+                // (the reload takes connections of its own)
+                drop(client);
+                drop(_guard);
+                // (not from the command line, which serves no projects)
+                if self.active.load(Ordering::SeqCst)
+                    && let Err(err) = self.reload().await
+                {
+                    tracing::error!(error = %format!("{err:#}"), "failed to reload the projects");
+                }
+                let reason = err
+                    .as_db_error()
+                    .map_or_else(|| err.to_string(), |db| db.message().to_string());
+                tracing::warn!(project = %name, %database, %reason, "failed to drop a project's database");
+                return Err(ApiError::bad_request(format!(
+                    "The project wasn't deleted: its database couldn't be dropped ({reason}). \
+                     Delete it again once that is solved."
+                )));
+            }
+            client
+                .execute(
+                    "WITH mark AS (DELETE FROM _slonbase.params WHERE key = $2)
+                     DELETE FROM _slonbase.projects WHERE name = $1",
+                    &[&name, &mark],
+                )
                 .await
-                .map_err(|e| {
-                    ApiError::internal(
-                        anyhow::anyhow!(e).context("failed to drop the project's database"),
-                    )
-                })?;
+                .map_err(|e| ApiError::internal(e.into()))?;
         } else {
             tracing::info!(project = %name, %database, "kept the connected database of a deleted project");
         }
@@ -751,17 +1070,10 @@ impl Projects {
         }
 
         let dir = root.config().effective.projects.path.join(name);
-        let mut kept = None;
-        if dir.exists() {
-            let target = dir.with_file_name(format!("{name}.deleted-{stamp}"));
-            match std::fs::rename(&dir, &target) {
-                Ok(()) => kept = Some(target),
-                Err(err) => {
-                    tracing::warn!(dir = %dir.display(), error = %err, "failed to move a deleted project's files");
-                    kept = Some(dir);
-                }
-            }
-        }
+        let kept = move_aside(&dir, &stamp).unwrap_or_else(|err| {
+            tracing::warn!(dir = %dir.display(), error = %err, "failed to move a deleted project's files");
+            Some(dir.clone())
+        });
         let backup = backup.then(|| {
             if backup_in_s3 {
                 format!("{backup_name} in the project's backups bucket")
@@ -1154,8 +1466,10 @@ async fn load_rows(core: &Core) -> anyhow::Result<Vec<Row>> {
             "SELECT name, database, hosts,
                     to_char(created AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS\"Z\"'),
                     role, role_password, url
-             FROM _slonbase.projects ORDER BY name",
-            &[],
+             FROM _slonbase.projects p
+             WHERE NOT EXISTS (SELECT 1 FROM _slonbase.params WHERE key = $1 || p.name)
+             ORDER BY name",
+            &[&DELETING_PARAM],
         )
         .await?;
     rows.iter()

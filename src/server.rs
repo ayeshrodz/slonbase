@@ -836,6 +836,37 @@ pub async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
+/// Counts the stop signals received from now on: each call of [`shutdown_signal`] only hears
+/// what arrives while it waits, and a second signal must not be missed.
+pub(crate) fn shutdown_signals() -> tokio::sync::watch::Receiver<u32> {
+    let (sender, receiver) = tokio::sync::watch::channel(0);
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        for kind in [SignalKind::interrupt(), SignalKind::terminate()] {
+            // (registered here, not in the task: nothing is missed before it first runs)
+            let Ok(mut signals) = signal(kind) else {
+                continue;
+            };
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                while signals.recv().await.is_some() {
+                    tracing::info!("shutting down");
+                    sender.send_modify(|count| *count += 1);
+                }
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::spawn(async move {
+        while tokio::signal::ctrl_c().await.is_ok() {
+            tracing::info!("shutting down");
+            sender.send_modify(|count| *count += 1);
+        }
+    });
+    receiver
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

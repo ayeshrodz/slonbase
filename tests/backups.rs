@@ -1841,3 +1841,198 @@ async fn a_marker_that_cannot_be_read_keeps_every_staged_folder() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "{ torn");
     tdb.drop_db().await;
 }
+
+/// `meanwhile` is SQL that the restore's commit runs, and `staged` whether the files stay staged.
+/// Returns the restore's answer and the database, the storage directory and the temporary one.
+async fn restore_with_a_lost_commit_answer(
+    meanwhile: &str,
+    staged: bool,
+) -> Option<(StatusCode, serde_json::Value, TestDb, tempfile::TempDir)> {
+    let tdb = TestDb::create().await?;
+    let (relay, through) = relay_to(&tdb).await;
+    let (app, token, dir) = ready_app(&through).await;
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(storage.join("kept.txt"), "in the backup").unwrap();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "lost.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    std::fs::remove_file(storage.join("kept.txt")).unwrap();
+
+    // the restore's commit waits for a lock the test holds
+    let (client, connection) = tokio_postgres::connect(&tdb.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.stuck_commit() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN PERFORM pg_advisory_xact_lock(424243); {meanwhile} RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER stuck_commit AFTER INSERT OR UPDATE ON _slonbase.params
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+               WHEN (NEW.key = 'restore_files_pending')
+               EXECUTE FUNCTION public.stuck_commit();
+             SELECT pg_advisory_lock(424243);"
+        ))
+        .await
+        .unwrap();
+
+    let restore = {
+        let (app, token) = (app.clone(), token.clone());
+        tokio::spawn(async move {
+            admin(&app, &token, "POST", "/api/backups/lost.zip/restore", None).await
+        })
+    };
+    let mut waiting = false;
+    for _ in 0..200 {
+        waiting = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                 AND objid = 424243 AND NOT granted
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(waiting, "the restore didn't reach its commit");
+    // the answer can't arrive any more; the server goes on and commits a moment later
+    relay.cut();
+    if !staged {
+        let beside = std::fs::read_dir(dir.path()).unwrap();
+        let beside: Vec<_> = beside.map(|entry| entry.unwrap().path()).collect();
+        let files: Vec<_> = beside
+            .iter()
+            .filter(|path| path.is_dir() && path.join("kept.txt").exists())
+            .collect();
+        assert_eq!(files.len(), 1, "{beside:?}");
+        std::fs::remove_dir_all(files[0]).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    client
+        .batch_execute("SELECT pg_advisory_unlock(424243)")
+        .await
+        .unwrap();
+
+    let (status, res) = restore.await.unwrap();
+    Some((status, res, tdb, dir))
+}
+
+/// The database commits a restore and the connection fails before the answer arrives: the
+/// restored files are put in place, not removed.
+#[tokio::test]
+async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
+    let Some((status, res, tdb, dir)) = restore_with_a_lost_commit_answer("", true).await else {
+        return;
+    };
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("storage/kept.txt")).unwrap(),
+        "in the backup"
+    );
+    assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}
+
+/// A restore known to have committed isn't answered as done when the server then can't read
+/// what it restored.
+#[tokio::test]
+async fn a_lost_commit_answer_doesnt_hide_a_failed_reload() {
+    let broken = "UPDATE _slonbase.params SET value = '1' WHERE key = 'settings:meta';";
+    let Some((status, res, tdb, _dir)) = restore_with_a_lost_commit_answer(broken, true).await
+    else {
+        return;
+    };
+    assert!(
+        status.is_server_error() || status.is_client_error(),
+        "{status} {res}"
+    );
+    tdb.drop_db().await;
+}
+
+/// Nor when the files to be put in place are gone.
+#[tokio::test]
+async fn a_lost_commit_answer_with_the_files_gone_is_not_a_success() {
+    let Some((status, res, tdb, _dir)) = restore_with_a_lost_commit_answer("", false).await else {
+        return;
+    };
+    assert!(
+        status.is_server_error() || status.is_client_error(),
+        "{status} {res}"
+    );
+    assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}
+
+/// A file that is listed and gone before it is read (deleted meanwhile, here a link to
+/// nothing) is left out of the backup, which succeeds.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_deleted_during_a_backup_is_left_out() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(storage.join("there.txt"), "kept").unwrap();
+    std::os::unix::fs::symlink(storage.join("deleted"), storage.join("gone.txt")).unwrap();
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/backups",
+        Some(json!({ "name": "gone.zip" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let archive = download(&app, &token, "gone.zip").await;
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    assert!(names.iter().any(|n| n == "storage/there.txt"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "storage/gone.txt"), "{names:?}");
+    tdb.drop_db().await;
+}
+
+/// Old automatic backups that can't be listed (and so not removed) don't make the new one,
+/// which is stored, count as failed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_automatic_backup_succeeds_when_old_ones_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir) = ready_app(&tdb).await;
+    let backups = dir.path().join("slonbase_data/backups");
+    let core = app.core().unwrap();
+    // (made once, so that the directory exists wherever it is)
+    let first = slonbase::backups::run_auto_backup(&core).await.unwrap();
+    let backups = if backups.join(&first).is_file() {
+        backups
+    } else {
+        dir.path().join("backups")
+    };
+    assert!(backups.join(&first).is_file(), "{}", backups.display());
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // writable, but not listable
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(&backups, mode(0o300)).unwrap();
+    let made = slonbase::backups::run_auto_backup(&core).await;
+    std::fs::set_permissions(&backups, mode(0o755)).unwrap();
+    let name = made.expect("the backup is made");
+    assert!(backups.join(name).is_file());
+    tdb.drop_db().await;
+}

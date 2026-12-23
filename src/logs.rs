@@ -7,7 +7,7 @@
 //! entries are dropped rather than slowing requests down.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,8 @@ pub struct Logger {
     sender: mpsc::Sender<Entry>,
     /// `logs.maxDataSize`
     max_data_size: Arc<AtomicI64>,
+    /// Whether `logs.maxDays` keeps entries: with 0, none are stored.
+    enabled: Arc<AtomicBool>,
     /// Entries dropped since the start because the queue was full.
     dropped: Arc<AtomicU64>,
 }
@@ -84,6 +86,7 @@ impl Logger {
         Self {
             sender,
             max_data_size: Arc::new(AtomicI64::new(max_data_size)),
+            enabled: Arc::new(AtomicBool::new(true)),
             dropped: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -99,7 +102,15 @@ impl Logger {
         self.max_data_size.store(max_data_size, Ordering::Relaxed);
     }
 
+    /// Applies a changed `logs.maxDays`: with 0, nothing is stored (as in PocketBase).
+    pub fn set_max_days(&self, max_days: u32) {
+        self.enabled.store(max_days != 0, Ordering::Relaxed);
+    }
+
     pub fn push(&self, mut entry: Entry) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let limit = match self.max_data_size.load(Ordering::Relaxed) {
             n if n <= 0 => DEFAULT_MAX_DATA,
             n => usize::try_from(n).unwrap_or(usize::MAX),
@@ -188,6 +199,10 @@ async fn write(pool: &Pool, batch: &[Entry]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The longest `logs.maxDays` keeps entries: a century. More is refused on save, and a larger
+/// value stored by an earlier version counts as this.
+pub(crate) const MAX_DAYS: u32 = 36_500;
+
 /// Deletes entries older than `max_days`.
 pub async fn cleanup(pool: &Pool, max_days: u32, max_rows: u32) -> anyhow::Result<()> {
     let mut client = pool.get().await.map_err(crate::db::describe_pool_error)?;
@@ -196,7 +211,7 @@ pub async fn cleanup(pool: &Pool, max_days: u32, max_rows: u32) -> anyhow::Resul
     tx.batch_execute(crate::db::NO_STATEMENT_TIMEOUT).await?;
     tx.execute(
         "DELETE FROM _slonbase.logs WHERE created < now() - $1::int * interval '1 day'",
-        &[&(max_days.max(1) as i32)],
+        &[&(max_days.clamp(1, MAX_DAYS) as i32)],
     )
     .await?;
     if max_rows > 0 {

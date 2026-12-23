@@ -14,7 +14,8 @@ ExecStart=/usr/bin/slonbase serve --config /etc/slonbase/config.toml --storage-p
 WorkingDirectory=/var/lib/slonbase
 Restart=on-failure
 RestartSec=2
-TimeoutStopSec=30
+# more than the 35 seconds a stop may take: requests in flight, then running jobs
+TimeoutStopSec=40
 UMask=0077
 
 # Hardening

@@ -84,13 +84,35 @@ fn clear_waiting_status(main_app: bool, failures: u32) {
     }
 }
 
+/// Why the database can't be used yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Waiting {
+    Unreachable,
+    /// A PostgreSQL server older than slonbase supports.
+    ServerTooOld,
+    /// A database migrated by a newer slonbase.
+    SchemaTooNew,
+}
+
+impl Waiting {
+    fn of(err: &anyhow::Error) -> Self {
+        if err.chain().any(|e| e.is::<crate::db::UnsupportedVersion>()) {
+            Self::ServerTooOld
+        } else if err.chain().any(|e| e.is::<migrations::NewerSchema>()) {
+            Self::SchemaTooNew
+        } else {
+            Self::Unreachable
+        }
+    }
+}
+
 /// The service's status line while the database is not usable: a server that answers but is too
-/// old is not "not ready".
-fn waiting_status(too_old: bool, target: &str, error: &str) -> String {
-    let what = if too_old {
-        "PostgreSQL version not supported"
-    } else {
-        "database not ready"
+/// old, or a database that is too new, is not "not ready".
+fn waiting_status(why: Waiting, target: &str, error: &str) -> String {
+    let what = match why {
+        Waiting::ServerTooOld => "PostgreSQL version not supported",
+        Waiting::SchemaTooNew => "database newer than this slonbase",
+        Waiting::Unreachable => "database not ready",
     };
     format!("{what} ({target}): {error}")
 }
@@ -216,9 +238,15 @@ impl App {
 
     /// Switches to `Ready`, and for the main installation starts its projects.
     pub(crate) fn ready(&self, core: Arc<Core>) {
-        if self.project.is_none() {
+        // the queued jobs run from here on: none while the start is still under way, when a
+        // stop wouldn't know to wait for them
+        let workers = if self.project.is_none() {
             self.projects.activate();
-        }
+            crate::core::MAIN_JOB_WORKERS
+        } else {
+            crate::core::PROJECT_JOB_WORKERS
+        };
+        crate::queue::spawn_workers(&core, workers);
         self.set_mode(Mode::Ready { core });
     }
 
@@ -328,6 +356,11 @@ impl App {
         // fails only on configuration errors (bad URL, unreadable CA file)
         let pool = db::connect_api(&url, &config.effective.database)?;
         let key = crate::secrets::from_config(&config.effective)?;
+        // and the direct connection (`listen_url`), which is only used once connected
+        if let Some(direct) = config.effective.database.listen_url.as_deref() {
+            db::manager(direct, &config.effective.database)
+                .context("database.listen_url is not a usable PostgreSQL URL")?;
+        }
         // the console's login too: a malformed URL stops startup like a malformed database URL
         if let Some(console_url) = config.effective.server.sql_console_url.as_deref() {
             let console = db::connect(console_url, &config.effective.database)
@@ -390,9 +423,18 @@ impl App {
                 }
                 Err(err) => {
                     let status = format!("{err:#}");
-                    let too_old = err.chain().any(|e| e.is::<crate::db::UnsupportedVersion>());
+                    let why = Waiting::of(&err);
                     failures += 1;
-                    if failures == next_report && too_old {
+                    if failures == next_report && why == Waiting::SchemaTooNew {
+                        next_report += REPORT_EVERY;
+                        tracing::error!(
+                            target = %database_target(&url),
+                            error = %status,
+                            attempts = failures,
+                            "a newer slonbase has migrated this database: run that version or a \
+                             later one, or restore a backup made before the upgrade"
+                        );
+                    } else if failures == next_report && why == Waiting::ServerTooOld {
                         next_report += REPORT_EVERY;
                         tracing::error!(
                             target = %database_target(&url),
@@ -422,7 +464,7 @@ impl App {
                     // whose start may be stopped)
                     if self.project.is_none() && failures >= UNREACHABLE_AFTER {
                         crate::service_status::set(&waiting_status(
-                            too_old,
+                            why,
                             &database_target(&url),
                             &status,
                         ));
@@ -515,18 +557,38 @@ pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey
 
 #[cfg(test)]
 mod target_tests {
-    use super::{database_target, waiting_status};
+    use super::{Waiting, database_target, waiting_status};
+
+    #[test]
+    fn a_database_too_new_is_not_reported_as_not_ready() {
+        let err = anyhow::Error::new(crate::migrations::NewerSchema::for_test(99, 35))
+            .context("failed to apply migrations");
+        assert_eq!(Waiting::of(&err), Waiting::SchemaTooNew);
+        let line = waiting_status(
+            Waiting::of(&err),
+            "u@h:5432 database d",
+            &format!("{err:#}"),
+        );
+        assert!(
+            line.starts_with("database newer than this slonbase ("),
+            "{line}"
+        );
+    }
 
     #[test]
     fn a_server_too_old_is_not_reported_as_not_ready() {
         let target = "postgres@127.0.0.1:5432/db";
-        let old = waiting_status(true, target, "PostgreSQL 14.25 is not supported");
+        let old = waiting_status(
+            Waiting::ServerTooOld,
+            target,
+            "PostgreSQL 14.25 is not supported",
+        );
         assert!(
             old.starts_with("PostgreSQL version not supported (postgres@"),
             "{old}"
         );
         assert!(!old.contains("not ready"), "{old}");
-        let down = waiting_status(false, target, "connection refused");
+        let down = waiting_status(Waiting::Unreachable, target, "connection refused");
         assert!(down.starts_with("database not ready ("), "{down}");
     }
 

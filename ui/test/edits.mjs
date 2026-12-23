@@ -24,6 +24,9 @@ export async function edits({ browser, base, api, email, password, viewport, fai
   const open = async (name, run, as) => {
     if (only && !name.includes(only)) return;
     const context = await browser.newContext({ viewport, bypassCSP: true, reducedMotion: "reduce" });
+    // interception is on from the start: switched on by a later route, a request sent straight
+    // after (by a key press, which waits for nothing) can get past it
+    await context.route("**/*", (route) => route.fallback());
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     page.on("pageerror", (e) => errors.push(`${name}: ${e}`));

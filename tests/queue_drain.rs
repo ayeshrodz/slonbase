@@ -400,6 +400,257 @@ async fn a_run_that_is_not_made_is_in_the_history() {
     tdb.drop_db().await;
 }
 
+/// Queued jobs wait while the start is still under way (here, on a migration that fails): a
+/// stop then has no job to wait for.
+#[cfg(feature = "js")]
+#[tokio::test]
+async fn jobs_start_when_the_application_is_ready() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, dir) = ready_app(&tdb).await;
+    drop(app);
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts)
+             VALUES ('nothing', 'early', '{}', 1)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let migrations = dir.path().join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("1_fails.js"),
+        "migrate((app) => { throw new Error('not yet') })",
+    )
+    .unwrap();
+
+    let app = new_app_configured(
+        &dir.path().join("config.toml"),
+        Some(tdb.url.clone()),
+        Default::default(),
+        {
+            let migrations = migrations.clone();
+            move |o| o.migrations_dir = Some(migrations)
+        },
+    );
+    let starting = tokio::spawn({
+        let app = app.clone();
+        async move { app.bootstrap().await }
+    });
+    assert!(
+        eventually(async || matches!(
+            app.mode(),
+            slonbase::app::Mode::Starting { status } if status.contains("not yet")
+        ))
+        .await
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(state(&tdb, "early").await.as_deref(), Some("queued"));
+
+    std::fs::remove_file(migrations.join("1_fails.js")).unwrap();
+    assert!(eventually(async || state(&tdb, "early").await.as_deref() != Some("queued")).await);
+    starting.await.unwrap().unwrap();
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A core started by a program that uses the crate runs its queued jobs.
+#[tokio::test]
+async fn a_core_started_from_the_library_runs_jobs() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, _token, _dir) = ready_app(&tdb).await;
+    drop(app);
+    // (queued before the workers start: a row written by SQL wakes none of them, so they would
+    // only see it at their next look)
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts)
+             VALUES ('nothing', 'library', '{}', 1)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let config = slonbase::config::Config::default();
+    let core = slonbase::core::Core::start(
+        tdb.pool(),
+        &tdb.url,
+        &config,
+        Arc::new(slonbase::hooks::Hooks::default()),
+    )
+    .await
+    .unwrap();
+    assert!(eventually(async || state(&tdb, "library").await.as_deref() != Some("queued")).await);
+    drop(core);
+    drop(client);
+    tdb.drop_db().await;
+}
+
+/// After a second signal no job is taken any more, also while the hooks of the stop run.
+#[cfg(all(unix, feature = "js"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_signal_takes_no_further_job() {
+    use tokio::io::AsyncWriteExt;
+
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // set up, so the server has a core from its start
+    drop(ready_app(&tdb).await);
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = dir.path().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("main.pb.js"),
+        "onTerminate((e) => { sleep(3000); e.next() });
+         cronAdd('later', '15 4 1 1 *', () => {})",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let address = format!("127.0.0.1:{port}");
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+        .arg("serve")
+        .arg("--config")
+        .arg(dir.path().join("slonbase.toml"))
+        .arg("--storage-path")
+        .arg(dir.path().join("storage"))
+        .arg("--hooks-dir")
+        .arg(&hooks)
+        .args(["--bind", &address])
+        .env("SLONBASE_DATABASE_URL", &tdb.url)
+        .env("RUST_LOG", "error")
+        .current_dir(dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(eventually(async || healthy(&address).await).await);
+    // (a request whose body never arrives keeps the stop waiting for the second signal)
+    let mut held = tokio::net::TcpStream::connect(&address).await.unwrap();
+    held.write_all(
+        b"POST /api/collections/_superusers/auth-with-password HTTP/1.1\r\nHost: x\r\n\
+          Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let terminate = || {
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &server.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    terminate();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminate();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts)
+             VALUES ('cron', 'later', '{}', 1);
+             SELECT pg_notify('slonbase', 'queued');",
+        )
+        .await
+        .unwrap();
+    assert!(server.try_wait().unwrap().is_none(), "the hooks still run");
+    let started = Instant::now();
+    while server.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(state(&tdb, "later").await.as_deref(), Some("queued"));
+    tdb.drop_db().await;
+}
+
+/// Whether the server at `address` answers its health check.
+#[cfg(unix)]
+async fn healthy(address: &str) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(mut connection) = tokio::net::TcpStream::connect(address).await else {
+        return false;
+    };
+    let request = "GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    let mut answer = String::new();
+    connection.write_all(request.as_bytes()).await.is_ok()
+        && connection.read_to_string(&mut answer).await.is_ok()
+        && answer.starts_with("HTTP/1.1 200")
+}
+
+/// A second signal ends the stop at once, also while the open requests are still waited for.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_signal_stops_at_once() {
+    use tokio::io::AsyncWriteExt;
+
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let address = format!("127.0.0.1:{port}");
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+        .arg("serve")
+        .arg("--config")
+        .arg(dir.path().join("slonbase.toml"))
+        .arg("--storage-path")
+        .arg(dir.path().join("storage"))
+        .args(["--bind", &address])
+        .env("SLONBASE_DATABASE_URL", &tdb.url)
+        .env("RUST_LOG", "error")
+        .current_dir(dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(eventually(async || healthy(&address).await).await);
+    // a request whose body never arrives holds up the stop for its whole grace
+    let mut held = tokio::net::TcpStream::connect(&address).await.unwrap();
+    held.write_all(
+        b"POST /api/collections/_superusers/auth-with-password HTTP/1.1\r\nHost: x\r\n\
+          Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let terminate = || {
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &server.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let started = Instant::now();
+    terminate();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminate();
+    while server.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the second signal was ignored: {:?}",
+        started.elapsed()
+    );
+    tdb.drop_db().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_history_that_cant_be_read_delays_a_code_job_and_doesnt_drop_it() {
     let Some(tdb) = TestDb::create().await else {

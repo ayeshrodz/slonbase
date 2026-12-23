@@ -25,6 +25,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A project that is restarting no longer holds up the others.** While a restart waited for a
+  project whose database couldn't be reached (up to 30 seconds), projects couldn't be created or
+  deleted, and changes to them weren't followed.
 - **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
   sort order or page size, or a record leaving the list, now unselects it, and emptying the last
   page shows the one before.
@@ -173,6 +176,67 @@ changes, listed in its **Upgrading** section.
   wakes the other instances. A run that isn't made, because the previous one is still going or
   because it waited more than 10 minutes, now appears in the history with the status `skipped`
   and the reason.
+- **A restore whose commit gets no answer keeps the restored files (#471).** When the connection
+  to the database failed just as a restore committed, the files staged for it were removed,
+  leaving the restored records without their files. The database is now asked whether the restore
+  committed, once its transaction has ended: if it did, the restore is finished and succeeds.
+- **`rekey` that can't finish no longer leaves two keys in use for good (#472).** It now checks
+  that every database can be reached and its secrets read before changing any, names what was
+  changed if it stops part-way, and can be run again with the same current key to finish. It
+  connects to one project at a time, and passes over a project whose unfinished deletion left no
+  database to use.
+- **"Clear thumbnails" keeps the files of ids that begin with `thumbs_` (#485).** A collection or
+  record with such an id, which a client can choose, was taken for a thumbnail folder and its
+  files were deleted. They no longer count as thumbnails in the storage figures either.
+- **A project whose database can't be dropped is no longer lost (#501).** It was removed from the
+  list first, so a failed drop left a database that slonbase couldn't remove and a name that
+  couldn't be used again. The project is now kept and served again, the answer (400) gives
+  PostgreSQL's reason, and the deletion can be repeated. A deletion
+  that was interrupted can be repeated too, and a running server settles it, moving the
+  project's files aside as a deletion does.
+- **The packaged service and `compose.yaml` allow a stop to finish (#497).** They ended slonbase
+  after 30 and 10 seconds, while a stop may take 35: both now allow 40, as do the Windows service
+  instructions (keep your own limit at 40 seconds or more). Queued jobs now start only once the
+  application is ready, so none runs where a stop wouldn't wait for it, and a second stop signal
+  is heard from the first on.
+- **SQL console: writing statements run with writes on (#481).** A `WITH ... INSERT`, a `SELECT`
+  of a function that writes, `SELECT ... INTO`, `SELECT ... FOR UPDATE` and `EXPLAIN ANALYZE` of a
+  write were refused; they now run once and commit, in SQL cron jobs and automations too. With
+  writes on, a `SELECT` or `WITH` now runs to the end, so a large read can take longer. A script's
+  large result is no longer held in memory.
+- **A PostgreSQL server with translated messages (`lc_messages`) behaves like an English one
+  (#481).** Console scripts failed, reads could answer 500 after a table was altered outside
+  slonbase, and a record breaking an exclude constraint's range answered 500.
+- **`import-pocketbase` imports what it can and names the rest (#476).** A rule slonbase can't
+  evaluate, or a field name beginning with an underscore, ended the whole import without saying
+  which collection. Such a rule is now left so that it grants the least (`null`, superusers
+  only), such a field is left out, as is an index PostgreSQL refuses (and signing in with a field
+  that lost its index; a collection left with none of its identity fields has password sign-in
+  off, or with MFA no sign-in at all), and the report names each.
+- **`import-pocketbase` works in the container image and with a read-only `pb_data` (#477).** It
+  extracts a backup zip beside slonbase's backups and no longer needs a temporary directory, and
+  reads a copy of a database it can't open where it is.
+- **`false` turns a switch of the configuration file off (#499).** `SLONBASE_SQL_CONSOLE=false`,
+  `SLONBASE_SQL_CONSOLE_WRITES=false`, `SLONBASE_DEV=false` and `SLONBASE_NO_COMPRESSION=false`
+  were ignored, so the file's setting stood. After upgrading they override it: check for such a
+  variable if you rely on the file. The flags still work without a value.
+- **`slonbase superuser upsert`, `update` and `delete` find an address written in another case
+  (#492),** as sign-in does.
+- **A malformed `database.listen_url` or a database from a newer slonbase are no longer reported
+  as unreachable (#490).** The first ends the start with an error naming the setting (it was
+  retried for ever); the second has its own message in the log and the service status.
+- **A file deleted while a backup runs no longer fails it (#491).** The backup answered 500; the
+  file is now left out and the number of such files logged. The docs say when files are read.
+- **Log retention (#494).** A very large `logs.maxDays` deleted every log or stopped the cleanup:
+  more than 36500 is now refused on save, and a larger stored value counts as that. With
+  `maxDays` 0 the application's warnings and errors are no longer stored either (they were kept
+  for ever); they still go to the process's output.
+- **A release whose image wasn't published can be recovered (#503).** Running the Release
+  workflow by hand for an existing tag did nothing and reported success. It now takes an
+  `image_tag` input that builds only the images from the release's published archives, after
+  checking their checksums, and a run with nothing to do says so (see `MAINTAINING.md`).
+- **An automatic backup is no longer reported as failed, and made again, when only removing old
+  ones fails (#493).** The failure to remove them is logged.
 
 ## [2.8.2] - 2026-12-23
 

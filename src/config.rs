@@ -495,7 +495,7 @@ pub struct Overrides {
     pub sql_console_role: Option<String>,
     pub sql_console_url: Option<String>,
     pub compression: Option<bool>,
-    pub dev: bool,
+    pub dev: Option<bool>,
     pub hooks_dir: Option<PathBuf>,
     pub hooks_pool_size: Option<usize>,
     pub hooks_watch: Option<bool>,
@@ -637,8 +637,8 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if let Some(enabled) = overrides.compression {
         effective.server.compression = enabled;
     }
-    if overrides.dev {
-        effective.server.dev = true;
+    if let Some(dev) = overrides.dev {
+        effective.server.dev = dev;
     }
     if let Some(dir) = overrides.hooks_dir {
         effective.hooks.dir = dir;
@@ -869,6 +869,39 @@ mod tests {
         keep_paths(&mut fresh, &loaded.effective, &dir.path().join("none.toml"));
         assert!(fresh.storage.path.is_absolute());
         assert_eq!(fresh.migrations.dir, defaults.migrations.dir);
+    }
+
+    /// A switch given as `false` (by a flag or the environment) turns off what the file turns
+    /// on, and the other way round.
+    #[test]
+    fn switches_override_the_file_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for on in [true, false] {
+            fs::write(
+                &path,
+                format!(
+                    "[server]\nsql_console = {on}\nsql_console_writes = {on}\n\
+                     compression = {on}\ndev = {on}\n"
+                ),
+            )
+            .unwrap();
+            let overrides = Overrides {
+                sql_console: Some(!on),
+                sql_console_writes: Some(!on),
+                compression: Some(!on),
+                dev: Some(!on),
+                ..Default::default()
+            };
+            let server = read(&path, overrides).unwrap().effective.server;
+            let kept = read(&path, Overrides::default()).unwrap().effective.server;
+            for (server, expected) in [(server, !on), (kept, on)] {
+                assert_eq!(server.sql_console, expected);
+                assert_eq!(server.sql_console_writes, expected);
+                assert_eq!(server.compression, expected);
+                assert_eq!(server.dev, expected);
+            }
+        }
     }
 
     #[test]

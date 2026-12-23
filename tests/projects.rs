@@ -2020,3 +2020,362 @@ async fn delete_blog(app: &std::sync::Arc<slonbase::app::App>, admin: &[(&str, &
     let (status, res) = request(app, "DELETE", uri, admin, None).await;
     assert!(status.is_success(), "{res}");
 }
+
+/// A project whose database can't be dropped stays, is served again, and can be deleted once
+/// the database can be dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_whose_database_cannot_be_dropped_is_kept() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (status, res) = admin(
+        &app,
+        &token,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "stuck", "superuserEmail": "p@example.com",
+                     "superuserPassword": "project-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let database = format!("{}_stuck", tdb.name);
+    let answers = async || {
+        request(&app, "GET", "/p/stuck/api/health", &[], None)
+            .await
+            .0
+            == StatusCode::OK
+    };
+    assert!(eventually(answers).await);
+
+    // (PostgreSQL doesn't drop a template database)
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {database} IS_TEMPLATE true"),
+    )
+    .await;
+    let delete = "/api/projects/stuck?confirm=stuck&backup=false";
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"].as_str().unwrap().contains("template"),
+        "{res}"
+    );
+    assert!(database_exists(&tdb, &database).await);
+    let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
+    assert!(list.to_string().contains("\"stuck\""), "{list}");
+    assert!(eventually(answers).await, "the project is served again");
+
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER DATABASE {database} IS_TEMPLATE false"),
+    )
+    .await;
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!database_exists(&tdb, &database).await);
+    let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
+    assert!(!list.to_string().contains("\"stuck\""), "{list}");
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A project is deleted, or stays served when its database can't be dropped, also where the
+/// main installation has a single connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_connection_is_enough_to_delete_a_project() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_with_file(&tdb, "[database]\nmax_connections = 1\n").await;
+    let body = json!({ "name": "only", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let database = format!("{}_only", tdb.name);
+    let template = async |is: bool| {
+        let sql = format!("ALTER DATABASE {database} IS_TEMPLATE {is}");
+        admin_exec(&tdb.admin_url, &sql).await;
+    };
+    let delete = "/api/projects/only?confirm=only&backup=false";
+
+    template(true).await;
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        app.projects().get("only").is_some(),
+        "it is served again at once"
+    );
+    template(false).await;
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!database_exists(&tdb, &database).await);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A deletion that stopped part-way (its mark is left) can be completed, and a running server
+/// settles it: without the database the project goes, with it the project is served again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_deletion_is_settled() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    for name in ["again", "gone", "kept"] {
+        let (status, res) = admin(
+            &app,
+            &token,
+            "POST",
+            "/api/projects",
+            Some(json!({ "name": name, "superuserEmail": "p@example.com",
+                         "superuserPassword": "project-password-1" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let client = tdb.pool().get().await.unwrap();
+    let mark = async |name: &str| {
+        client
+            .execute(
+                "INSERT INTO _slonbase.params (key, value) VALUES ($1, 'true')",
+                &[&format!("project_deleting:{name}")],
+            )
+            .await
+            .unwrap();
+    };
+    let drop_database = async |name: &str| {
+        let sql = format!("DROP DATABASE {}_{name} WITH (FORCE)", tdb.name);
+        admin_exec(&tdb.admin_url, &sql).await;
+    };
+    // a deletion holds this lock while it is under way, and the server leaves its mark alone: the
+    // steps of one are taken under it, so that no reload settles it half-way
+    let deletion = tdb.pool().get().await.unwrap();
+    let lock = async |name: &str, function: &str| {
+        let sql = format!("SELECT {function}(hashtextextended($1, 0))");
+        deletion
+            .execute(&sql, &[&format!("project_deleting:{name}")])
+            .await
+            .unwrap();
+    };
+    let registered = async |name: &str| {
+        client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM _slonbase.projects WHERE name = $1)",
+                &[&name],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    };
+
+    // deleting again completes it, with the backup that is asked for by default
+    lock("again", "pg_advisory_lock").await;
+    mark("again").await;
+    drop_database("again").await;
+    let delete = admin(
+        &app,
+        &token,
+        "DELETE",
+        "/api/projects/again?confirm=again",
+        None,
+    );
+    // (the lock goes once the request waits for it: it holds off the reloads from then on)
+    let release = async {
+        let waits = async || {
+            client
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                     WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted)",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        };
+        assert!(eventually(waits).await);
+        lock("again", "pg_advisory_unlock").await;
+    };
+    let ((status, res), ()) = tokio::join!(delete, release);
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!registered("again").await);
+
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("gone").join("hooks")).unwrap();
+    std::fs::write(projects.join("gone").join("hooks/old.txt"), "old").unwrap();
+    lock("gone", "pg_advisory_lock").await;
+    mark("gone").await;
+    drop_database("gone").await;
+    lock("gone", "pg_advisory_unlock").await;
+    mark("kept").await;
+    client
+        .execute("SELECT pg_notify('slonbase_projects', 'gone')", &[])
+        .await
+        .unwrap();
+    assert!(eventually(async || !registered("gone").await).await);
+    // its files are moved aside, so a new project of this name doesn't take them over
+    assert!(!projects.join("gone").exists());
+    let moved = std::fs::read_dir(&projects)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("gone.deleted-"))
+        .expect("the folder is kept");
+    assert!(moved.join("hooks/old.txt").is_file());
+    let listed = async || {
+        let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
+        list.to_string().contains("\"kept\"")
+    };
+    assert!(eventually(listed).await);
+    assert!(registered("kept").await);
+    delete_project(&app, &token, "kept").await;
+    drop(client);
+    drop(deletion);
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A restart that waits for a database that can't be reached holds up nothing else, and one
+/// whose project is deleted meanwhile doesn't bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_that_waits_holds_up_no_other_change() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let create = async |name: &str| {
+        let body = json!({ "name": name, "superuserEmail": "p@example.com",
+                           "superuserPassword": "project-password-1" });
+        let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    };
+    create("stuck").await;
+    let sql = format!("DROP DATABASE {}_stuck WITH (FORCE)", tdb.name);
+    admin_exec(&tdb.admin_url, &sql).await;
+    let wait = Duration::from_secs(30);
+    app.projects().restart_wait_ms.store(
+        wait.as_millis() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let restarting = tokio::spawn({
+        let app = app.clone();
+        async move { app.projects().restart("stuck").await }
+    });
+    let pending = pending_app(&app).await;
+
+    tokio::time::timeout(Duration::from_secs(25), create("other"))
+        .await
+        .expect("it waits for the restart");
+    assert!(!restarting.is_finished());
+    // the deletion ends the start the restart waits for, so a new project of this name doesn't
+    // get its database taken by it
+    let delete = "/api/projects/stuck?confirm=stuck&backup=false";
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    tokio::time::timeout(Duration::from_secs(10), restarting)
+        .await
+        .expect("the restart goes on waiting")
+        .unwrap()
+        .unwrap();
+    assert!(app.projects().get("stuck").is_none());
+    create("stuck").await;
+    assert!(matches!(
+        pending.mode(),
+        slonbase::app::Mode::Starting { .. }
+    ));
+    for name in ["other", "stuck"] {
+        delete_project(&app, &token, name).await;
+    }
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// Deletes a project, and with it its database, which [`TestDb::drop_db`] leaves.
+async fn delete_project(app: &Arc<App>, token: &str, name: &str) {
+    let delete = format!("/api/projects/{name}?confirm={name}&backup=false");
+    let (status, res) = admin(app, token, "DELETE", &delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+/// The app a restart under way is starting.
+async fn pending_app(app: &Arc<App>) -> Arc<App> {
+    assert!(eventually(async || app.projects().pending_app().is_some()).await);
+    app.projects().pending_app().unwrap()
+}
+
+/// The app a restart is still starting is stopped when the restart is dropped, and when the
+/// server stops, which also waits for its work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_app_a_restart_is_starting_is_not_left_behind() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let body = json!({ "name": "blog", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let project_url =
+        tdb.url
+            .replacen(&format!("/{}", tdb.name), &format!("/{}_blog", tdb.name), 1);
+    let (client, connection) = tokio_postgres::connect(&project_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema_lock = async |function: &str| {
+        let sql = format!("SELECT {function}($1)");
+        client
+            .execute(&sql, &[&slonbase::migrations::SCHEMA_LOCK_KEY])
+            .await
+            .unwrap();
+    };
+    let restart = || {
+        let app = app.clone();
+        tokio::spawn(async move { app.projects().restart("blog").await })
+    };
+    let ready = |app: &Arc<App>| matches!(app.mode(), slonbase::app::Mode::Ready { .. });
+    let served = app.projects().get("blog").unwrap().app.clone();
+
+    // dropped while it waits
+    schema_lock("pg_advisory_lock").await;
+    let restarting = restart();
+    let dropped = pending_app(&app).await;
+    restarting.abort();
+    assert!(restarting.await.unwrap_err().is_cancelled());
+    assert!(app.projects().pending_app().is_none());
+    schema_lock("pg_advisory_unlock").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !ready(&dropped),
+        "the dropped restart's app went on starting"
+    );
+    assert!(Arc::ptr_eq(
+        &served,
+        &app.projects().get("blog").unwrap().app
+    ));
+
+    // the server stops while it waits
+    schema_lock("pg_advisory_lock").await;
+    let restarting = restart();
+    let pending = pending_app(&app).await;
+    let drained = app.projects().apps_to_drain();
+    assert!(drained.iter().any(|a| Arc::ptr_eq(a, &pending)));
+    schema_lock("pg_advisory_unlock").await;
+    restarting.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!ready(&pending), "it started after the stop");
+    delete_project(&app, &token, "blog").await;
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A request with a superuser's token.
+async fn admin(
+    app: &std::sync::Arc<slonbase::app::App>,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let auth = format!("Bearer {token}");
+    request(app, method, uri, &[("authorization", auth.as_str())], body).await
+}

@@ -51,10 +51,18 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Slot>> {
     CACHE.get_or_init(Default::default)
 }
 
-fn walk(root: &Path, skip: &[PathBuf]) -> Usage {
+/// Thumbnails are stored as `{collection}/{record}/thumbs_{file}/…` (see [`crate::records::files`]):
+/// only a directory inside a record's, this deep, holds them. Collection and record ids can be
+/// chosen by clients, so a name higher up may begin with `thumbs_` too.
+fn is_thumbs_dir(depth: usize, name: &str) -> bool {
+    depth == 3 && name.starts_with("thumbs_")
+}
+
+/// The usage of `dir`, which is `depth` directories below the storage's.
+fn walk(root: &Path, depth: usize, skip: &[PathBuf]) -> Usage {
     let mut usage = Usage::default();
-    let mut stack = vec![(root.to_path_buf(), None::<String>, false)];
-    while let Some((dir, collection, thumbs)) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), depth, None::<String>, false)];
+    while let Some((dir, depth, collection, thumbs)) = stack.pop() {
         // (a directory kept inside the storage's, like the backups', isn't uploads)
         if skip.iter().any(|s| s == &dir) {
             continue;
@@ -72,8 +80,9 @@ fn walk(root: &Path, skip: &[PathBuf]) -> Usage {
                 let collection = collection.clone().or_else(|| Some(name.clone()));
                 stack.push((
                     entry.path(),
+                    depth + 1,
                     collection,
-                    thumbs || name.starts_with("thumbs_"),
+                    thumbs || is_thumbs_dir(depth + 1, &name),
                 ));
             } else if meta.is_file() {
                 let size = meta.len();
@@ -114,7 +123,7 @@ fn usage(root: &Path, changes: (u64, u64), skip: Vec<PathBuf>, refresh: bool) ->
         map.insert(root.to_path_buf(), Slot::Measuring(current.clone()));
         let root = root.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let measured = walk(&root, &skip);
+            let measured = walk(&root, 0, &skip);
             let mut map = cache().lock().expect("usage lock");
             map.insert(root, Slot::Done(Instant::now(), changes, measured));
         });
@@ -247,8 +256,8 @@ pub async fn clear_thumbs(
     let root = local.root().to_path_buf();
     let (dirs, bytes) = tokio::task::spawn_blocking(move || {
         let mut removed = (0u64, 0u64);
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
+        let mut stack = vec![(root.clone(), 0)];
+        while let Some((dir, depth)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -260,14 +269,14 @@ pub async fn clear_thumbs(
                 if !meta.is_dir() {
                     continue;
                 }
-                if entry.file_name().to_string_lossy().starts_with("thumbs_") {
-                    let size = walk(&path, &[]).bytes;
+                if is_thumbs_dir(depth + 1, &entry.file_name().to_string_lossy()) {
+                    let size = walk(&path, depth + 1, &[]).bytes;
                     if std::fs::remove_dir_all(&path).is_ok() {
                         removed.0 += 1;
                         removed.1 += size;
                     }
-                } else {
-                    stack.push(path);
+                } else if depth + 1 < 3 {
+                    stack.push((path, depth + 1));
                 }
             }
         }

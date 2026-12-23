@@ -9,7 +9,8 @@
 //!   `EXPLAIN`, `VALUES`, `TABLE`), in a `READ ONLY` transaction. The statement is prepared
 //!   first, which PostgreSQL refuses for more than one, so `SELECT 1; COMMIT; DELETE ...` can't
 //!   end the transaction and write.
-//! - **Writes**: any statement or script, in one transaction that commits.
+//! - **Writes**: any statement or script, in one transaction that commits. A single statement
+//!   that begins like a read is tried read-only first, and run again when it writes.
 //!
 //! Either way the rows come through a cursor, at most `maxRows` (5,000) and 16 MB of them, so a
 //! large table is never loaded whole; statements stop after 30 s (5 s waiting for a lock); two
@@ -22,8 +23,10 @@ use std::time::Instant;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use futures_util::TryStreamExt as _;
 use serde_json::{Value, json};
 use tokio_postgres::SimpleQueryMessage;
+use tokio_postgres::error::SqlState;
 
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -155,7 +158,13 @@ struct Collected {
     affected: u64,
 }
 
-fn collect(messages: Vec<SimpleQueryMessage>, max_rows: usize) -> Collected {
+/// Reads a simple-protocol answer as it arrives, keeping only what is shown: the rows past the
+/// limits are dropped as they come, so a large result is never held whole.
+async fn collect(
+    tx: &tokio_postgres::Transaction<'_>,
+    sql: &str,
+    max_rows: usize,
+) -> Result<Collected, tokio_postgres::Error> {
     let mut out = Collected {
         columns: vec![],
         rows: vec![],
@@ -163,7 +172,8 @@ fn collect(messages: Vec<SimpleQueryMessage>, max_rows: usize) -> Collected {
         affected: 0,
     };
     let mut bytes = 0usize;
-    for message in messages {
+    let mut messages = std::pin::pin!(tx.client().simple_query_raw(sql).await?);
+    while let Some(message) = messages.try_next().await? {
         match message {
             SimpleQueryMessage::RowDescription(description) => {
                 // the last statement's result is the one shown
@@ -192,7 +202,14 @@ fn collect(messages: Vec<SimpleQueryMessage>, max_rows: usize) -> Collected {
             _ => {}
         }
     }
-    out
+    Ok(out)
+}
+
+/// Whether PostgreSQL's error has this SQLSTATE and was raised by this function of its source:
+/// unlike the message, neither is translated (`lc_messages`).
+fn raised_by(e: &tokio_postgres::Error, code: &SqlState, routine: &str) -> bool {
+    e.as_db_error()
+        .is_some_and(|d| d.code() == code && d.routine() == Some(routine))
 }
 
 /// `POST /api/sql` (`{"query", "maxRows"?}`), superusers only.
@@ -308,6 +325,14 @@ pub(crate) async fn console_client(
     }
 }
 
+/// Whether the transaction has changed anything (it has an id only then).
+async fn wrote(tx: &deadpool_postgres::Transaction<'_>) -> Result<bool, tokio_postgres::Error> {
+    let row = tx
+        .query_one("SELECT pg_current_xact_id_if_assigned() IS NOT NULL", &[])
+        .await?;
+    Ok(row.get(0))
+}
+
 async fn run_on(
     client: &mut deadpool_postgres::Object,
     core: &Arc<crate::core::Core>,
@@ -347,9 +372,7 @@ async fn run_on(
     let statement = match prepared {
         Ok(statement) => Some(statement),
         Err(e) => {
-            let several = e
-                .as_db_error()
-                .is_some_and(|d| d.message().contains("multiple commands"));
+            let several = raised_by(&e, &SqlState::SYNTAX_ERROR, "exec_parse_message");
             if !several {
                 return Err(failed(e));
             }
@@ -363,7 +386,6 @@ async fn run_on(
             None
         }
     };
-    let read_only = !writes || (statement.is_some() && READ_KEYWORDS.contains(&keyword));
     let types: Vec<String> = statement.as_ref().map_or(vec![], |s| {
         s.columns()
             .iter()
@@ -371,13 +393,17 @@ async fn run_on(
             .collect()
     });
 
-    let mut read_only = read_only;
+    // with writes off every transaction is read-only. With writes on a statement runs once, in a
+    // writable one (running it a second time would repeat what a rollback doesn't undo, such as
+    // a function's HTTP call); one that reads by its first word is kept only if it wrote
+    let reads = statement.is_some() && READ_KEYWORDS.contains(&keyword);
     let mut through_cursor = statement.is_some() && CURSOR_KEYWORDS.contains(&keyword);
     let started = Instant::now();
+    let read_only;
     let collected = loop {
         let tx = client
             .build_transaction()
-            .read_only(read_only)
+            .read_only(!writes)
             .start()
             .await
             .map_err(failed)?;
@@ -386,41 +412,72 @@ async fn run_on(
         tx.batch_execute(&limits)
             .await
             .map_err(|e| ApiError::internal(e.into()))?;
-        let collected = if through_cursor {
+        let ran = if through_cursor {
             // through a cursor, so only the rows shown are read (the query is one statement:
             // the declaration can't carry another)
             let body = query.trim_end().trim_end_matches(';');
-            if let Err(e) = tx.batch_execute(&format!("{CURSOR_PREFIX}{body}")).await {
-                // `WITH x AS (DELETE ...) SELECT`: a write, which a cursor can't hold
-                let modifies = e.as_db_error().is_some_and(|d| {
-                    d.code() == &tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED
-                        && d.message().contains("data-modifying")
-                });
-                if !modifies {
-                    return Err(query_error(&e, query, CURSOR_PREFIX.chars().count()));
+            match tx.batch_execute(&format!("{CURSOR_PREFIX}{body}")).await {
+                Ok(()) => {
+                    let fetch = format!("FETCH FORWARD {} FROM slonbase_console", max_rows + 1);
+                    collect(&tx, &fetch, max_rows).await.map_err(|e| (e, 0))
                 }
-                tx.rollback().await.map_err(failed)?;
-                if !writes {
-                    return Err(ApiError::forbidden(
-                        "The SQL console is read-only: this statement changes data. Start \
-                         slonbase with --sql-console-writes (or SLONBASE_SQL_CONSOLE_WRITES=true) \
-                         to change data.",
-                    ));
+                Err(e) => {
+                    // (the statement was prepared, so nothing is wrong with its syntax as a
+                    // statement, and nothing of it has run: it is one a cursor can't hold)
+                    if writes {
+                        tx.rollback().await.map_err(failed)?;
+                        through_cursor = false;
+                        continue;
+                    }
+                    // `WITH x AS (DELETE ...) SELECT`
+                    if raised_by(
+                        &e,
+                        &SqlState::FEATURE_NOT_SUPPORTED,
+                        "transformDeclareCursorStmt",
+                    ) {
+                        return Err(ApiError::forbidden(
+                            "The SQL console is read-only: this statement changes data. Start \
+                             slonbase with --sql-console-writes (or \
+                             SLONBASE_SQL_CONSOLE_WRITES=true) to change data.",
+                        ));
+                    }
+                    Err((e, CURSOR_PREFIX.chars().count()))
                 }
-                (read_only, through_cursor) = (false, false);
-                continue;
             }
-            let fetched = tx
-                .simple_query(&format!(
-                    "FETCH FORWARD {} FROM slonbase_console",
-                    max_rows + 1
-                ))
+        } else {
+            collect(&tx, query, max_rows).await.map_err(|e| (e, 0))
+        };
+        let mut collected = match ran {
+            Ok(collected) => collected,
+            Err((e, offset)) => return Err(query_error(&e, query, offset)),
+        };
+        // a cursor runs its query only as far as it is read: with writes on, the rest is run
+        // too, or a function would have written for the rows shown only
+        if writes && through_cursor && collected.truncated {
+            tx.batch_execute("SAVEPOINT slonbase_rest")
                 .await
                 .map_err(failed)?;
-            collect(fetched, max_rows)
-        } else {
-            collect(tx.simple_query(query).await.map_err(failed)?, max_rows)
-        };
+            match tx
+                .execute("MOVE FORWARD ALL FROM slonbase_console", &[])
+                .await
+            {
+                Ok(rest) => collected.affected += rest,
+                Err(e) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT slonbase_rest")
+                        .await
+                        .map_err(failed)?;
+                    // (a read that is too long to finish still answers with its rows; any other
+                    // failure is the statement's, which may have done what a rollback leaves,
+                    // as `nextval` does)
+                    if e.code() != Some(&SqlState::QUERY_CANCELED)
+                        || wrote(&tx).await.map_err(failed)?
+                    {
+                        return Err(query_error(&e, query, 0));
+                    }
+                }
+            }
+        }
+        read_only = !writes || (reads && !wrote(&tx).await.map_err(failed)?);
         if read_only {
             tx.rollback().await.map_err(failed)?;
         } else {

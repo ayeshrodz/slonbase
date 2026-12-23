@@ -32,6 +32,8 @@ services:
     image: ghcr.io/ayeshrodz/slonbase:${SLONBASE_VERSION:-latest}
     build: .
     restart: unless-stopped
+    # a stop may take 35 seconds (requests in flight, then running jobs); Docker allows 10
+    stop_grace_period: 40s
     depends_on:
       postgres:
         condition: service_healthy

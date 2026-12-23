@@ -9,6 +9,27 @@ use deadpool_postgres::Pool;
 
 use crate::db::describe_pool_error;
 
+/// The database was migrated by a newer slonbase: waiting doesn't change it.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the database schema (version {newer}) is newer than this slonbase build supports (version \
+     {latest_known}); upgrade slonbase"
+)]
+pub struct NewerSchema {
+    newer: i32,
+    latest_known: i32,
+}
+
+#[cfg(test)]
+impl NewerSchema {
+    pub(crate) fn for_test(newer: i32, latest_known: i32) -> Self {
+        Self {
+            newer,
+            latest_known,
+        }
+    }
+}
+
 /// Advisory lock key for schema changes ("slonbase" in ASCII).
 pub const SCHEMA_LOCK_KEY: i64 = 0x736c_6f6e_6261_7365;
 
@@ -230,10 +251,11 @@ async fn run_list(pool: &Pool, migrations: &[Migration]) -> Result<Vec<i32>> {
     // its schema may be incompatible with this binary
     let latest_known = migrations.iter().map(|m| m.version).max().unwrap_or(0);
     if let Some(newer) = applied.iter().copied().filter(|v| *v > latest_known).max() {
-        anyhow::bail!(
-            "the database schema (version {newer}) is newer than this slonbase build \
-             supports (version {latest_known}); upgrade slonbase"
-        );
+        return Err(NewerSchema {
+            newer,
+            latest_known,
+        }
+        .into());
     }
 
     let mut newly_applied = Vec::new();

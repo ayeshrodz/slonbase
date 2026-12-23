@@ -335,7 +335,7 @@ async fn abandoned(folder: &Path) -> bool {
 /// backup or restore is using, here or on another instance that shares the directory.
 async fn remove_leftovers(core: &Core) {
     // (before the staged files of a restore that committed are taken for leftovers)
-    recover_swap(core).await;
+    let _ = recover_swap(core).await;
     for path in leftovers(core).await {
         match tokio::fs::remove_dir_all(&path).await {
             Ok(()) => tracing::info!(
@@ -659,6 +659,7 @@ fn write_zip(path: &Path, manifest: &Manifest, dir: &Path, files: Option<&Path>)
         zip.start_file(&table.file, options)?;
         std::io::copy(&mut std::fs::File::open(dir.join(&table.file))?, &mut zip)?;
     }
+    let mut gone = 0u64;
     if let Some(root) = files {
         let mut stack = vec![root.to_path_buf()];
         while let Some(current) = stack.pop() {
@@ -692,10 +693,26 @@ fn write_zip(path: &Path, manifest: &Manifest, dir: &Path, files: Option<&Path>)
                 } else {
                     options
                 };
+                // opened before the entry is started: a file deleted or replaced since it was
+                // listed is left out, not archived empty
+                let mut file = match std::fs::File::open(&path) {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        gone += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
                 zip.start_file(format!("storage/{relative}"), entry_options)?;
-                std::io::copy(&mut std::fs::File::open(&path)?, &mut zip)?;
+                std::io::copy(&mut file, &mut zip)?;
             }
         }
+    }
+    if gone > 0 {
+        tracing::warn!(
+            files = gone,
+            "files were deleted while the backup was made, and aren't in it"
+        );
     }
     zip.finish()?;
     Ok(())
@@ -980,6 +997,34 @@ async fn restore_locked(
         None => None,
     };
     if let Err(err) = restore_database(core, &manifest, &tmp.0, pending.as_deref()).await {
+        if let Some(lost) = err.downcast_ref::<CommitLost>() {
+            // the database may hold the restored data: it is asked, and the staged files are
+            // only removed when it says that the restore didn't commit
+            let recovery = match &staged {
+                Some(_) => recover_swap_after_lost_commit(core).await,
+                None => Recovery::Unknown,
+            };
+            // (whatever committed is served from now on; other instances were told by it)
+            let reloaded = after_restore(core).await;
+            if matches!(recovery, Recovery::Finished | Recovery::FilesMissing) {
+                tracing::warn!(
+                    backup = %name,
+                    error = %lost.0,
+                    "the answer to the restore's commit was lost; the database says that it committed"
+                );
+                reloaded?;
+                if matches!(recovery, Recovery::FilesMissing) {
+                    return Err(BackupError::Other(anyhow::anyhow!(
+                        "the database was restored, but the files to be put in place are gone"
+                    )));
+                }
+                return Ok(());
+            }
+            if let Err(err) = reloaded {
+                tracing::warn!(error = %format!("{err:#}"), "failed to reload after a restore");
+            }
+            return Err(BackupError::Other(err));
+        }
         if let Some(staged) = &staged {
             let _ = tokio::fs::remove_dir_all(staged).await;
             let _ = tokio::fs::remove_file(pending_marker(core.local_storage_path())).await;
@@ -1008,11 +1053,37 @@ async fn restore_locked(
             .map_err(BackupError::Other)?;
         finish_pending(core).await;
     }
+    after_restore(core).await?;
+    tracing::info!(backup = %name, elapsed = ?started.elapsed(), "restored a backup");
+    Ok(())
+}
+
+/// Serves what the database holds after a restore.
+async fn after_restore(core: &Arc<Core>) -> Result<()> {
     // collections created after the backup's version (e.g. new system collections)
     crate::collections::system::ensure_with(&core.pool, core.secrets_key()).await?;
     core.reload_and_notify_hooks().await?;
-    tracing::info!(backup = %name, elapsed = ?started.elapsed(), "restored a backup");
     Ok(())
+}
+
+/// The COMMIT of a restore got no answer: whether it committed is not known from the error.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct CommitLost(String);
+
+/// [`recover_swap`] right after a lost commit, when the connections of the pool may be gone too:
+/// asked again for a while ([`Recovery::Unknown`] when it still can't be told: the files are then
+/// kept for the next run).
+async fn recover_swap_after_lost_commit(core: &Core) -> Recovery {
+    for attempt in 0..10 {
+        match recover_swap(core).await {
+            Recovery::Unknown if attempt < 9 => {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            recovery => return recovery,
+        }
+    }
+    Recovery::Unknown
 }
 
 /// The message for a restore that a view, foreign key or other object outside slonbase stopped
@@ -1252,7 +1323,17 @@ async fn restore_database(
     }
     // other instances reload when this commits
     crate::cluster::send(&tx, &crate::cluster::Message::Restored).await?;
-    tx.commit().await?;
+    if let Err(err) = tx.commit().await {
+        return Err(if crate::records::txtask::commit_outcome_unknown(&err) {
+            CommitLost(format!(
+                "the connection failed while the restore was being committed, and whether it \
+                 was committed is not known ({err})"
+            ))
+            .into()
+        } else {
+            err.into()
+        });
+    }
     Ok(())
 }
 
@@ -1559,29 +1640,51 @@ async fn finish_pending(core: &Core) {
     }
 }
 
+/// What [`recover_swap`] found.
+enum Recovery {
+    /// No restore was waiting for its files, or the one that was never committed.
+    Nothing,
+    /// A committed restore's files are in place.
+    Finished,
+    /// A committed restore whose staged files are not there: it was cleared, as the swap may
+    /// have been made before.
+    FilesMissing,
+    /// The marker and the staged files are kept for the next run.
+    Unknown,
+}
+
 /// Finishes a restore that stopped between the commit of its database part and the swap of its
 /// files (the process ended, or the swap failed): the database holds the restored data and the
 /// storage directory the old files. Only with the backup lock held, so no restore is under way.
 /// A marker the database doesn't know (the restore never committed) is removed with its files.
-async fn recover_swap(core: &Core) {
+async fn recover_swap(core: &Core) -> Recovery {
     let target = core.local_storage_path();
     let marker = pending_marker(target);
     let _ = tokio::fs::remove_file(pending_tmp(&marker)).await;
     let bytes = match tokio::fs::read(&marker).await {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
-        Err(err) => return unreadable_marker(&marker, &err.to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Recovery::Nothing,
+        Err(err) => {
+            unreadable_marker(&marker, &err.to_string());
+            return Recovery::Unknown;
+        }
     };
     let Ok(pending) = serde_json::from_slice::<Pending>(&bytes) else {
-        return unreadable_marker(&marker, "its content is not a restore marker");
+        unreadable_marker(&marker, "its content is not a restore marker");
+        return Recovery::Unknown;
     };
     let committed = async {
-        let client = core
+        let mut client = core
             .db()
             .get()
             .await
             .map_err(crate::db::describe_pool_error)?;
-        let row = client
+        // the restore holds the schema lock until its transaction ends: waiting for it means a
+        // COMMIT that is still under way is not taken for one that didn't happen
+        let tx = client.transaction().await?;
+        tx.execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
+            .await?;
+        let row = tx
             .query_opt(
                 "SELECT value #>> '{}' FROM _slonbase.params WHERE key = $1",
                 &[&PENDING_PARAM],
@@ -1593,18 +1696,22 @@ async fn recover_swap(core: &Core) {
     let staged = target.with_file_name(&pending.staged);
     match committed {
         // (the database can't be asked: the marker and the staged files wait for the next run)
-        Err(err) => tracing::warn!(
-            error = %format!("{err:#}"),
-            "failed to check whether a restore was interrupted; its files are kept"
-        ),
+        Err(err) => {
+            tracing::warn!(
+                error = %format!("{err:#}"),
+                "failed to check whether a restore was interrupted; its files are kept"
+            );
+            Recovery::Unknown
+        }
         Ok(true) => {
             let there = match tokio::fs::try_exists(&staged).await {
                 Ok(there) => there,
                 Err(err) => {
                     tracing::error!(error = %err, staged = %staged.display(), "failed to look for the files of an interrupted restore; they are kept");
-                    return;
+                    return Recovery::Unknown;
                 }
             };
+            let mut recovery = Recovery::Finished;
             if there {
                 match swap_dirs(target, &staged).await {
                     Ok(()) => {
@@ -1620,7 +1727,7 @@ async fn recover_swap(core: &Core) {
                             staged = %staged.display(),
                             "failed to finish an interrupted restore: the database is restored and its files wait in the staged folder"
                         );
-                        return;
+                        return Recovery::Unknown;
                     }
                 }
             } else {
@@ -1634,12 +1741,15 @@ async fn recover_swap(core: &Core) {
                     "the files of an interrupted restore are not there: if the swap had not been done, the storage holds the files from before the restore"
                 );
                 note_old_files(target).await;
+                recovery = Recovery::FilesMissing;
             }
             finish_pending(core).await;
+            recovery
         }
         Ok(false) => {
             let _ = tokio::fs::remove_dir_all(&staged).await;
             let _ = tokio::fs::remove_file(&marker).await;
+            Recovery::Nothing
         }
     }
 }
@@ -1683,7 +1793,7 @@ pub(crate) async fn recover_at_start(core: &Core) {
     }
     match lock(core).await {
         Ok(locks) => {
-            recover_swap(core).await;
+            let _ = recover_swap(core).await;
             locks.release().await;
         }
         Err(BackupError::Busy) => {}
@@ -1848,7 +1958,10 @@ pub async fn run_auto_backup(core: &Arc<Core>) -> Result<String, BackupError> {
         chrono::Utc::now().format("%Y%m%d%H%M%S")
     );
     create(core, &name).await?;
-    prune_automatic(core).await?;
+    // (the backup is made: failing to remove old ones neither fails it nor makes it again)
+    if let Err(err) = prune_automatic(core).await {
+        tracing::warn!(error = %err, "failed to remove old automatic backups");
+    }
     Ok(name)
 }
 
