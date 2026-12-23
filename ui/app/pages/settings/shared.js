@@ -46,7 +46,7 @@ export function useSettings() {
   const [draft, setDraft] = useState(null);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
-  // counts the discards, so that the form starts over (text typed into a list too)
+  // counts the discards: keys the inputs that keep their own text (lists), to start them over
   const [version, setVersion] = useState(0);
   useEffect(() => {
     api
