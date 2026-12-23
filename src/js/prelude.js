@@ -305,7 +305,18 @@
       }
       const setter = this._modifier(String(key));
       if (setter) setter(value);
-      else this._data[key] = value;
+      else this._data[key] = this._fieldValue(key, value);
+    }
+    // a Date of a date field as PocketBase writes dates
+    _fieldValue(key, value) {
+      if (!(value instanceof Date)) return value;
+      let c = null;
+      try {
+        c = this.collection();
+      } catch (_) {}
+      const field = ((c && c.fields) || []).find((f) => f.name === key);
+      if (!field || (field.type !== "date" && field.type !== "autodate")) return value;
+      return Number.isNaN(value.getTime()) ? "" : value.toISOString().replace("T", " ");
     }
     _modifier(key) {
       if (!(key.startsWith("+") || key.endsWith("+") || key.endsWith("-") || key.endsWith(":autogenerate"))) {
@@ -372,7 +383,7 @@
         if (key === "expand") {
           this._expand = data.expand || {};
         } else if (!NON_FIELDS.includes(key)) {
-          this._data[key] = data[key];
+          this._data[key] = this._fieldValue(key, data[key]);
         }
       }
     }
@@ -548,7 +559,8 @@
       return this.publicExport();
     }
     clone() {
-      const r = new Record(this._c || (this._ref && this._ref.name), this._data);
+      const r = new Record(this._c || (this._ref && this._ref.name), clone(this._data));
+      r._expand = clone(this._expand);
       r._ref = this._ref;
       r._original = clone(this._original);
       r._before = this._before;
@@ -1136,8 +1148,15 @@
       if (!raw) throw new NotFoundError("sql: no rows in result set");
       return stored(raw);
     },
-    countRecords: (collection, filter, params) =>
-      call("countRecords", collectionName(collection), filter || "", params || {}),
+    // a filter and its params, or $dbx expressions, as PocketBase takes
+    countRecords: (collection, ...by) => {
+      const [filter, params] = by;
+      if (typeof filter === "string" || !by.some((x) => x)) {
+        return call("countRecords", collectionName(collection), filter || "", params || {});
+      }
+      const name = $app.findCollectionByNameOrId(collectionName(collection)).name;
+      return new SelectQuery(["count(*) as n"]).from(name).where($dbx.and(...by)).one().n;
+    },
     save: (model) => {
       if (model instanceof Collection) {
         model._load(call("saveCollection", JSON.parse(JSON.stringify(model))));
@@ -1206,6 +1225,7 @@
     },
     newMailClient: () => ({
       send: (message) => {
+        checkMail(message);
         const to = (Array.isArray(message.to) ? message.to : [message.to])
           .map((t) => (typeof t === "string" ? t : t && t.address))
           .filter(Boolean);
@@ -1215,6 +1235,22 @@
     logger: () => g.console,
     isBootstrapped: () => call("isReady"),
   };
+
+  // a mail has recipients, a subject and a body: what would be left out of it is an error
+  function checkMail(message) {
+    const given = (v) => !!v && (typeof v !== "object" || Object.keys(v).length > 0);
+    for (const key of ["cc", "bcc", "headers", "attachments", "inlineAttachments"]) {
+      if (given(message[key])) throw new BadRequestError("Mail sent from hooks can't have " + key + ".");
+    }
+    // (the sender is the one of the settings; naming it is fine)
+    const from = typeof message.from === "string" ? { address: message.from } : message.from;
+    if (from && (from.address || from.name)) {
+      const meta = $app.settings().meta;
+      if ((from.address && from.address !== meta.senderAddress) || (from.name && from.name !== meta.senderName)) {
+        throw new BadRequestError("Mail sent from hooks can't have another sender than the one of the settings (from).");
+      }
+    }
+  }
 
   function collectionName(c) {
     return typeof c === "string" ? c : c && (c.name || c.id);
@@ -1238,7 +1274,9 @@
     send: (options) => {
       const o = Object.assign({ method: "GET", headers: {}, body: "", timeout: 120 }, options || {});
       const body = typeof o.body === "string" ? o.body : JSON.stringify(o.body);
-      const res = call("http", o.url || "", String(o.method).toUpperCase(), o.headers || {}, body, o.timeout);
+      // (as PocketBase, no timeout given, or 0, is the default one)
+      const timeout = o.timeout > 0 ? o.timeout : 120;
+      const res = call("http", o.url || "", String(o.method).toUpperCase(), o.headers || {}, body, timeout);
       let json = null;
       try {
         json = res.raw === "" ? null : JSON.parse(res.raw);
@@ -1476,8 +1514,14 @@
     if (modules[resolved.path]) return modules[resolved.path].exports;
     const module = { exports: {} };
     modules[resolved.path] = module;
-    const fn = new Function("module", "exports", "require", "__filename", resolved.source);
-    fn(module, module.exports, require, resolved.path);
+    // (a module that failed is loaded again the next time, not handed out half made)
+    try {
+      const fn = new Function("module", "exports", "require", "__filename", resolved.source);
+      fn(module, module.exports, require, resolved.path);
+    } catch (err) {
+      delete modules[resolved.path];
+      throw err;
+    }
     return module.exports;
   }
 
@@ -1697,6 +1741,10 @@
       e.record._original = clone(e.record._data);
     }
     e.next = () => {
+      checkMail(e.message);
+      if (Array.isArray(e.message.to) && e.message.to.length > 1) {
+        throw new BadRequestError("An email of onMailerSend has one recipient: send another one for the others.");
+      }
       const res = callNext({ message: e.message });
       e.message = res.message;
     };
@@ -1773,7 +1821,13 @@
   function middlewareEvent(raw) {
     const e = requestEvent(raw);
     e.next = () => {
-      callNext({});
+      // (the rest of the request answered with an error: thrown here, and kept to tell it
+      // from the handler's own)
+      const res = callNext({});
+      if (res && res.error) {
+        e._passed = toError(res.error);
+        throw e._passed;
+      }
     };
     e._state = () => ({ response: e._response, headers: e._headers });
     return e;
@@ -2142,12 +2196,14 @@
       return e.next();
     },
     requireSuperuserAuth: () => (e) => {
-      if (!e.hasSuperuserAuth()) throw new UnauthorizedError("The request requires valid superuser authorization token.");
+      if (!e.auth) throw new UnauthorizedError("The request requires valid superuser authorization token.");
+      if (!e.hasSuperuserAuth()) throw new ForbiddenError("The authorized record is not allowed to perform this action.");
       return e.next();
     },
     requireSuperuserOrOwnerAuth: (param) => (e) => {
       const id = e.request.pathValue(param || "id");
-      if (!e.hasSuperuserAuth() && !(e.auth && e.auth.id === id)) {
+      if (!e.auth) throw new UnauthorizedError("The request requires superuser or record authorization token.");
+      if (!e.hasSuperuserAuth() && e.auth.id !== id) {
         throw new ForbiddenError("The authorized record is not allowed to perform this action.");
       }
       return e.next();
@@ -2194,21 +2250,28 @@
   // the {ok}/{err} JSON of a handler that returned `result`: an error it returns counts as
   // thrown
   function outcomeOf(e, result) {
-    if (result instanceof Error) return JSON.stringify({ err: errorJson(result) });
+    if (result instanceof Error) return failureOf(e, result);
     try {
       return JSON.stringify({ ok: e._state() });
     } catch (err) {
       return JSON.stringify({ err: errorJson(err) });
     }
   }
+  // the answer for a handler that threw `error`: the error of `e.next()` let through leaves
+  // the response the rest of the request made
+  function failureOf(e, error) {
+    if (e && error && error === e._passed) return outcomeOf(e, undefined);
+    return JSON.stringify({ err: errorJson(error) });
+  }
   let settle = null;
   // called by the runtime: runs handler `index` with the event JSON, returns {ok}/{err} JSON,
   // or null for an async handler, whose answer __settle gives once the pending jobs ran
   g.__dispatch = (index, json) => {
+    let e = null;
     try {
       collectionRules.clear();
       const handler = handlers[index];
-      const e = builders[handler.event](JSON.parse(json));
+      e = builders[handler.event](JSON.parse(json));
       if (e.next) e.next = once(e.next);
       const result = handler.fn(e);
       if (!isThenable(result)) return outcomeOf(e, result);
@@ -2221,12 +2284,12 @@
         if (!settled) {
           return JSON.stringify({ err: errorJson(new Error("an async handler didn't finish")) });
         }
-        if ("error" in settled) return JSON.stringify({ err: errorJson(settled.error) });
+        if ("error" in settled) return failureOf(e, settled.error);
         return outcomeOf(e, settled.value);
       };
       return null;
     } catch (err) {
-      return JSON.stringify({ err: errorJson(err) });
+      return failureOf(e, err);
     }
   };
   g.__settle = () => {

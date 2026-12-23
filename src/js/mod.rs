@@ -34,7 +34,7 @@ use crate::collections::api::to_json as collection_json;
 use crate::collections::model::Collection;
 use crate::config::{HooksConfig, Loaded};
 use crate::core::Core;
-use crate::error::ApiError;
+use crate::error::{ApiError, ErrorInfo};
 use crate::filter::RequestInfo;
 use crate::hooks::{
     AuthRequestEvent, BoxFuture, CollectionErrorEvent, CollectionEvent, DataEvent, HookResult,
@@ -2202,6 +2202,7 @@ fn request_event_json(
         .map(|ip| ip.to_string())
         .unwrap_or_default();
     let raw_query = parts.uri.query().unwrap_or_default().to_string();
+    // (a repeated parameter has its first value, as in PocketBase)
     let query: Map<String, Value> = crate::extract::first_values(&raw_query)
         .into_iter()
         .map(|(k, v)| (k, Value::String(v)))
@@ -2297,8 +2298,17 @@ async fn middleware(
             Box::pin(async move {
                 let e = slot.lock().expect("event lock").take().expect("event");
                 let e = next.run(e).await?;
+                // an error the rest of the request answered with is one of `next`
+                let error = e.response.as_ref().and_then(|response| {
+                    let info = response.extensions().get::<ErrorInfo>()?;
+                    Some(json!({
+                        "status": response.status().as_u16(),
+                        "message": info.message,
+                        "data": info.data,
+                    }))
+                });
                 *slot.lock().expect("event lock") = Some(e);
-                Ok(json!({}))
+                Ok(json!({ "error": error }))
             })
         })
     };
