@@ -25,6 +25,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A project that is restarting no longer holds up the others.** While a restart waited for a
+  project whose database couldn't be reached (up to 30 seconds), projects couldn't be created or
+  deleted, and changes to them weren't followed.
 - **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
   sort order or page size, or a record leaving the list, now unselects it, and emptying the last
   page shows the one before.

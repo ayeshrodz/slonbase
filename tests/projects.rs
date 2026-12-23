@@ -2199,6 +2199,51 @@ async fn an_interrupted_deletion_is_settled() {
     tdb.drop_db().await;
 }
 
+/// A restart that waits for a database that can't be reached holds up nothing else, and one
+/// whose project is deleted meanwhile doesn't bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_that_waits_holds_up_no_other_change() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let create = async |name: &str| {
+        let body = json!({ "name": name, "superuserEmail": "p@example.com",
+                           "superuserPassword": "project-password-1" });
+        let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    };
+    create("stuck").await;
+    let sql = format!("DROP DATABASE {}_stuck WITH (FORCE)", tdb.name);
+    admin_exec(&tdb.admin_url, &sql).await;
+    let wait = Duration::from_secs(30);
+    app.projects().restart_wait_ms.store(
+        wait.as_millis() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let restarting = tokio::spawn({
+        let app = app.clone();
+        async move { app.projects().restart("stuck").await }
+    });
+    // (time to take the lock and reach the wait)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let others = async {
+        create("other").await;
+        let delete = "/api/projects/stuck?confirm=stuck&backup=false";
+        let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    };
+    tokio::time::timeout(Duration::from_secs(25), others)
+        .await
+        .expect("they wait for the restart");
+    assert!(!restarting.is_finished());
+    restarting.await.unwrap().unwrap();
+    assert!(app.projects().get("stuck").is_none());
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// A request with a superuser's token.
 async fn admin(
     app: &std::sync::Arc<slonbase::app::App>,

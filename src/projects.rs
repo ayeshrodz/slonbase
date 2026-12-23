@@ -95,6 +95,9 @@ pub struct Projects {
     active: AtomicBool,
     /// Serializes changes to the list within this instance.
     lock: tokio::sync::Mutex<()>,
+    /// One restart at a time. Apart from `lock`: a restart waits for its app, which for a
+    /// database that can't be reached takes the whole wait.
+    restarting: tokio::sync::Mutex<()>,
     /// How long a restart waits for the new app to be ready before it takes over (milliseconds;
     /// tests make it short).
     #[doc(hidden)]
@@ -236,6 +239,19 @@ fn move_aside(dir: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(target))
 }
 
+/// Ends a project's app: its start, its streams and listener, and its connections.
+fn shut_down(app: &App, status: &str) {
+    app.stop_bootstrap();
+    if let Mode::Ready { core } = app.mode() {
+        core.realtime.disconnect_all();
+        core.realtime.stop_listening();
+        core.db().close();
+    }
+    app.set_mode(Mode::Starting {
+        status: status.into(),
+    });
+}
+
 /// A row of `_slonbase.projects`.
 #[derive(Clone)]
 struct Row {
@@ -292,6 +308,7 @@ impl Projects {
             projects: RwLock::new(HashMap::new()),
             active: AtomicBool::new(false),
             lock: tokio::sync::Mutex::new(()),
+            restarting: tokio::sync::Mutex::new(()),
             restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
         }
     }
@@ -438,7 +455,8 @@ impl Projects {
     /// Restarts a project on this instance (its hooks changed, or a superuser asked): the new
     /// app takes over once it's ready, and requests in flight finish on the old one.
     pub async fn restart(&self, name: &str) -> anyhow::Result<()> {
-        let _guard = self.lock.lock().await;
+        let _restarting = self.restarting.lock().await;
+        let guard = self.lock.lock().await;
         let root = self
             .root
             .upgrade()
@@ -447,6 +465,8 @@ impl Projects {
             return Ok(());
         };
         let project = start(&root, old.row()).await?;
+        // (the others are created, deleted and followed while this one gets ready)
+        drop(guard);
         // in a task of its own: a start that takes longer than the wait goes on (dropped, it
         // would leave the project starting for good)
         let mut bootstrap = project.app.spawn_bootstrap();
@@ -454,7 +474,16 @@ impl Projects {
         if tokio::time::timeout(wait, &mut bootstrap).await.is_err() {
             tracing::warn!(project = %name, "the restarted project isn't ready yet; it goes on starting");
         }
-        self.insert(project);
+        let _guard = self.lock.lock().await;
+        // deleted or replaced meanwhile: the new app serves nobody
+        let Some(current) = self.get(name).filter(|p| Arc::ptr_eq(&p.app, &old.app)) else {
+            shut_down(&project.app, "the project changed while it restarted");
+            return Ok(());
+        };
+        self.insert(Project {
+            hosts: current.hosts.clone(),
+            ..project
+        });
         // (the old app's own start, if it never ended, has nothing left to start)
         old.app.stop_bootstrap();
         if let Mode::Ready { core } = old.app.mode() {
@@ -483,15 +512,7 @@ impl Projects {
     fn stop(&self, name: &str) {
         let removed = self.projects.write().expect("projects lock").remove(name);
         if let Some(project) = removed {
-            project.app.stop_bootstrap();
-            if let Mode::Ready { core } = project.app.mode() {
-                core.realtime.disconnect_all();
-                core.realtime.stop_listening();
-                core.db().close();
-            }
-            project.app.set_mode(Mode::Starting {
-                status: "the project was deleted".into(),
-            });
+            shut_down(&project.app, "the project was deleted");
             tracing::info!(project = %name, "stopped project");
         }
     }
