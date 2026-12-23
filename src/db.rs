@@ -180,6 +180,9 @@ pub fn connect(url: &str, cfg: &DatabaseConfig) -> Result<Pool> {
     Pool::builder(manager(url, cfg)?)
         .max_size(cfg.max_connections)
         .runtime(Runtime::Tokio1)
+        // the connection returned last goes out first, so those a burst opened stay idle
+        // and can be closed
+        .queue_mode(deadpool::managed::QueueMode::Lifo)
         .create_timeout(Some(CONNECT_TIMEOUT))
         .wait_timeout(Some(POOL_TIMEOUT))
         .recycle_timeout(Some(POOL_TIMEOUT))

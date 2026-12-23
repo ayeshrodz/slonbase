@@ -212,6 +212,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   without closing its connections, as in a failover, left requests on pooled connections
   without an answer. Connections now set `tcp_user_timeout` and keepalives of 10 seconds,
   unless the database URL sets them.
+- **Connections opened by a burst are closed again (#529).** The pool handed out the connection
+  that had waited longest, so light traffic kept them all in use.
 
 ## [2.8.1] - 2026-12-21
 
