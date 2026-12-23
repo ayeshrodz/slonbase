@@ -821,8 +821,13 @@ record that isn't there (`author.name = ""`), and two empty values are equal. A 
 field is different: `meta.k = ""` matches the key that holds `""`, not a missing key. `~` and
 `!~` never match a missing related record or JSON key, and read an empty date as `""`. In
 filters and rules an empty date is below every date, as in PocketBase: `due < @now` includes a
-record without a `due`, so write `due != "" && due < @now` to leave it out. That doesn't
-apply to the date of a related record that isn't there, to an empty value the request gives
+record without a `due`, so write `due != "" && due < @now` to leave it out. An index can't
+read such a comparison as a range: paging back with `due < …` and `sort=-due` reads every newer
+entry first. With `due != "" &&` beside it, on a field of the record itself, it can. An
+`autodate` set on create, such as `created`, is compared as it is: a record from before the
+field was added (or imported without a value) has none and isn't before any date, unlike in
+PocketBase, and so is the time field of a time-series collection. The case of the empty date
+doesn't apply to the date of a related record that isn't there, to an empty value the request gives
 (`due <= @request.query.until` matches no empty `due` when `until` is empty), or to the filters
 of [cleanup jobs and automations](automations.md), where a record without a date is before none: a cleanup of
 `expiresAt < @now` keeps the records that never expire. A number or bool ordered against a text

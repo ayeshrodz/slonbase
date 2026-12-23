@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use common::*;
 use serde_json::{Value, json};
 use slonbase::app::App;
+use slonbase::filter::{Params, RequestInfo, Scope, to_sql};
 
 async fn admin(
     app: &Arc<App>,
@@ -203,6 +204,125 @@ async fn empty_dates_sort_below_every_date() {
             .map(|row| row.get(0))
             .collect();
         assert!(plan.join("\n").contains("i_d"), "{order}: {plan:?}");
+    }
+    tdb.drop_db().await;
+}
+
+/// `logs` with the autodate `made` (set on create), the autodate `touched` (set on update
+/// only) and the date `d`: `new` has all it gets, `old` is as a record from before the fields.
+/// `refs` point at them: `p` to `old`, `q` to `new`.
+async fn setup_logs(tdb: &TestDb, app: &Arc<App>, token: &str) {
+    let body = json!({
+        "name": "logs",
+        "fields": [
+            { "name": "name", "type": "text" },
+            { "name": "made", "type": "autodate", "onCreate": true },
+            { "name": "touched", "type": "autodate", "onUpdate": true },
+            { "name": "d", "type": "date" },
+        ],
+        "indexes": [
+            "CREATE INDEX i_made ON logs (made DESC)",
+            "CREATE INDEX i_d ON logs (d DESC)",
+        ],
+    });
+    let (status, logs) = admin(app, token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{logs}");
+    let relation = |name: &str, many: u32| json!({ "name": name, "type": "relation", "collectionId": logs["id"], "maxSelect": many });
+    let body = json!({
+        "name": "refs",
+        "fields": [{ "name": "name", "type": "text" }, relation("log", 1), relation("logs", 3)],
+    });
+    let (status, res) = admin(app, token, "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    for (name, reference) in [("old", "p"), ("new", "q")] {
+        let uri = "/api/collections/logs/records";
+        let (status, log) = admin(app, token, "POST", uri, Some(json!({ "name": name }))).await;
+        assert_eq!(status, StatusCode::OK, "{log}");
+        let body = json!({ "name": reference, "log": log["id"], "logs": [log["id"]] });
+        let uri = "/api/collections/refs/records";
+        let (status, res) = admin(app, token, "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("UPDATE slonbase.logs SET made = NULL WHERE name = 'old'")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_date_set_on_create_is_compared_as_it_is() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    setup_logs(&tdb, &app, &token).await;
+    for (collection, filter, expected) in [
+        ("logs", "made < @now", "new"),
+        ("logs", "made <= @now", "new"),
+        ("logs", "@now > made", "new"),
+        // any other date may be empty on any record
+        ("logs", "touched < @now", "newold"),
+        ("logs", "d < @now", "newold"),
+        ("logs", "d != \"\" && d < @now", ""),
+        ("logs", "d < @now && d != null", ""),
+        ("logs", "d < @now || d != \"\"", "newold"),
+        ("refs", "log.made < @now", "q"),
+        ("refs", "logs.made ?< @now", "q"),
+        ("refs", "logs.made < @now", "q"),
+        (
+            "refs",
+            "@collection.logs.id ?= log && @collection.logs.made ?< @now",
+            "q",
+        ),
+        ("refs", "log.d < @now", "pq"),
+        ("refs", "logs.d ?< @now", "pq"),
+    ] {
+        let got = matched(&app, &token, collection, filter).await;
+        assert_eq!(got, expected, "{collection}: {filter}");
+    }
+
+    // an index on the date serves the comparison as a range, for paging back by date
+    let collection = app.core().unwrap().collection("logs").unwrap();
+    let request = RequestInfo::new("GET");
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("SET enable_seqscan = off; SET enable_bitmapscan = off")
+        .await
+        .unwrap();
+    for (filter, column) in [("made < @now", "made"), ("d != \"\" && d < @now", "d")] {
+        let scope = Scope {
+            collection: &collection,
+            alias: "t",
+            request: &request,
+            allow_hidden: true,
+        };
+        let mut params = Params::default();
+        let mut sql = to_sql(filter, &scope, &mut params).unwrap();
+        for (i, value) in params.0.iter().enumerate().rev() {
+            sql = sql.replace(
+                &format!("${}", i + 1),
+                &format!("'{}'", value.as_ref().unwrap()),
+            );
+        }
+        let explain = format!(
+            "EXPLAIN SELECT id FROM slonbase.logs t WHERE {sql} \
+             ORDER BY t.{column} DESC NULLS LAST LIMIT 30"
+        );
+        let plan: Vec<String> = client
+            .query(&explain, &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let plan = plan.join("\n");
+        let range = format!("{column} < ");
+        assert!(
+            plan.lines()
+                .any(|line| line.contains("Index Cond") && line.contains(&range)),
+            "{filter}: {plan}"
+        );
     }
     tdb.drop_db().await;
 }

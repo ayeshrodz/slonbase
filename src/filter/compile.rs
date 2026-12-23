@@ -530,6 +530,12 @@ struct Compiler<'a, 'p> {
     /// The items of lists of dates reached through a relation, which have a `there` column:
     /// false for the placeholder of a list without related records.
     date_items: Vec<(String, String)>,
+    /// The date values that are compared without the case of an empty one: of fields filled
+    /// for every record.
+    filled_dates: Vec<String>,
+    /// The record's own date columns that the expression around the comparison asks to have
+    /// a date (`due != "" && ...`).
+    asked_dates: Vec<String>,
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
@@ -547,6 +553,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             dates_as_text: false,
             empty_dates_below: true,
             date_items: Vec::new(),
+            filled_dates: Vec::new(),
+            asked_dates: Vec::new(),
             ignoring_case: Vec::new(),
             loose_text: false,
         }
@@ -664,9 +672,66 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, CompileError> {
         match expr {
-            Expr::And(a, b) => Ok(format!("({} AND {})", self.expr(a)?, self.expr(b)?)),
+            Expr::And(a, b) => {
+                let asked = self.asked_dates.len();
+                self.note_asked_dates(expr);
+                let sql = format!("({} AND {})", self.expr(a)?, self.expr(b)?);
+                self.asked_dates.truncate(asked);
+                Ok(sql)
+            }
             Expr::Or(a, b) => Ok(format!("({} OR {})", self.expr(a)?, self.expr(b)?)),
             Expr::Cmp(cmp) => self.cmp(cmp),
+        }
+    }
+
+    /// Notes the record's date fields that the conjunction `expr` asks not to be empty, so
+    /// that its other comparisons of them are ones an index serves as a range.
+    fn note_asked_dates(&mut self, expr: &Expr) {
+        match expr {
+            Expr::And(a, b) => {
+                self.note_asked_dates(a);
+                self.note_asked_dates(b);
+            }
+            Expr::Cmp(cmp) if cmp.op == Op::Neq && !cmp.any => {
+                let empty = |operand: &Operand| match operand {
+                    Operand::Text(text) => text.is_empty(),
+                    Operand::Ident(name) => name == "null",
+                    _ => false,
+                };
+                let name = match (&cmp.left, &cmp.right) {
+                    (Operand::Ident(name), other) | (other, Operand::Ident(name))
+                        if empty(other) =>
+                    {
+                        name
+                    }
+                    _ => return,
+                };
+                let collection = self.scope.collection;
+                if let Some(field) = collection.field(name)
+                    && field.storage() == Storage::Date
+                {
+                    self.asked_dates.push(format!(
+                        "{}.{}",
+                        self.scope.alias,
+                        quote_ident(&field.name)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Remembers `column` if it is a date that every record has: an autodate set on create
+    /// (records from before the field have none, and aren't before any date) or the time of
+    /// a time-series collection.
+    fn note_filled_date(&mut self, collection: &Collection, field: &Field, column: &str) {
+        let set_on_create =
+            matches!(&field.kind, FieldKind::Autodate(options) if options.on_create);
+        if field.storage() == Storage::Date
+            && !collection.is_view()
+            && (set_on_create || !collection.sorts_empty_first(field))
+        {
+            self.filled_dates.push(column.to_string());
         }
     }
 
@@ -1156,6 +1221,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let alias = format!("__e{}", self.aliases);
                 // no related records behave like a single NULL value
                 let sql = format!("{alias}.v");
+                if self.filled_dates.contains(rows) {
+                    self.filled_dates.push(sql.clone());
+                }
                 let from = if *ty == Ty::Date {
                     self.date_items
                         .push((sql.clone(), format!("{alias}.there")));
@@ -1406,6 +1474,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         // (an empty value of the request is no limit)
         if lesser_of_request {
+            return None;
+        }
+        // (a date every record has, or one the filter asks for: the comparison stays a range)
+        if let Val::Scalar { sql, .. } = lesser
+            && (self.filled_dates.contains(sql) || self.asked_dates.contains(sql))
+        {
             return None;
         }
         let empty = self.is_empty(lesser);
@@ -2065,6 +2139,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let column = format!("{base_alias}.{}", quote_ident(&field.name));
         let column = self.visible_column(collection, base_alias, field, column);
         self.read_text(collection, field, &column);
+        self.note_filled_date(collection, field, &column);
 
         if !rest.is_empty() {
             return match field.kind {
@@ -2241,6 +2316,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
         let mut i = 0;
         let mut last_is_list = false;
+        let mut filled = false;
         let (value, ty) = loop {
             let part = rest[i];
             let last = i == rest.len() - 1;
@@ -2251,6 +2327,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let column = format!("{alias}.{}", quote_ident(&field.name));
             let column = self.visible_column(&collection, &alias, &field, column);
             self.read_text(&collection, &field, &column);
+            self.note_filled_date(&collection, &field, &column);
 
             if !last {
                 match &field.kind {
@@ -2307,6 +2384,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
 
             last_is_list = field.storage() == Storage::Multi;
+            filled = self.filled_dates.contains(&column);
             break match field.storage() {
                 Storage::Date if self.dates_as_text && modifier.is_none() => {
                     (date_text(&column), Ty::Text)
@@ -2342,6 +2420,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             joins.join(" ")
         );
         if multi {
+            if filled {
+                self.filled_dates.push(rows.clone());
+            }
             if modifier.is_some_and(|m| m != "each") {
                 return fail("modifiers are not supported on multi-valued relation paths");
             }
@@ -2355,8 +2436,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 request: false,
             });
         }
+        let sql = format!("({rows} LIMIT 1)");
+        if filled {
+            self.filled_dates.push(sql.clone());
+        }
         let val = Val::Scalar {
-            sql: format!("({rows} LIMIT 1)"),
+            sql,
             ty,
             nullable: true,
         };
