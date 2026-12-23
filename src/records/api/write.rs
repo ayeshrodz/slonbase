@@ -394,7 +394,7 @@ async fn allowed_record<'a>(
             .query_text_opt(&select(&where_sql), &params)
             .await?
             .ok_or_else(ApiError::not_found)?;
-        let current = row_values(fields, &row);
+        let current = row_values(fields, &row)?;
         let seen = rule_request(c, &current, request, uploads, false);
         if let Some(rule) = rule_sql(c, action, auth, &seen, &mut params)? {
             let check = format!(
@@ -421,7 +421,7 @@ async fn allowed_record<'a>(
         .query_text_opt(&select(&where_sql), &params)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    Ok((row_values(fields, &row), seen))
+    Ok((row_values(fields, &row)?, seen))
 }
 
 /// Creates a record in `tx` and returns it as the caller sees it; a failure is reported to
@@ -644,7 +644,13 @@ pub(super) async fn insert_record<C: TextQuery>(
             None => params.push_null(),
         };
         columns.push(quote_ident(&field.name));
-        placeholders.push(format!("({placeholder}){}", values::sql_cast(field)));
+        let value = format!("({placeholder}){}", values::sql_cast(field));
+        let stored = format!(
+            "(NULL::{}).{}",
+            table_ref(&c.name),
+            quote_ident(&field.name)
+        );
+        placeholders.push(typed_as_column(field, value, &stored));
     }
     let email_visible = email_visible_sql(c, auth, request, &mut params)?;
     let fields = visible_fields(c, auth.is_superuser());
@@ -665,7 +671,7 @@ pub(super) async fn insert_record<C: TextQuery>(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let mut record = output_record(c, &fields, &row, &email_visible);
+    let mut record = output_record(c, &fields, &row, &email_visible)?;
     read_stored(tx, c, &id, values).await?;
     super::marks::remember(c, values);
     // a record created verified by someone the manage rule doesn't let manage it is left
@@ -925,11 +931,10 @@ pub(super) async fn update_record(
             Some(p) => params.push(p),
             None => params.push_null(),
         };
-        sets.push(format!(
-            "{} = ({placeholder}){}",
-            quote_ident(&field.name),
-            values::sql_cast(field)
-        ));
+        let column = quote_ident(&field.name);
+        let value = format!("({placeholder}){}", values::sql_cast(field));
+        let value = typed_as_column(field, value, &format!("{ALIAS}.{column}"));
+        sets.push(format!("{column} = {value}"));
     }
     let id_param = params.push(id.to_string());
     let email_visible = email_visible_sql(c, auth, request, &mut params)?;
@@ -946,7 +951,18 @@ pub(super) async fn update_record(
         .map_err(|e| write_error(e, c, failed))?;
     read_stored(tx, c, id, values).await?;
     super::marks::remember(c, values);
-    Ok(output_record(c, &fields, &row, &email_visible))
+    Ok(output_record(c, &fields, &row, &email_visible)?)
+}
+
+/// `value`, which PostgreSQL refuses to write when the column (`stored`) no longer holds what
+/// the field did. A JSON list would otherwise be stored as text in a field that now takes one
+/// value; `value` is never null for a list, so `stored` only gives the type.
+fn typed_as_column(field: &Field, value: String, stored: &str) -> String {
+    if field.storage() == Storage::Multi {
+        format!("COALESCE({value}, {stored})")
+    } else {
+        value
+    }
 }
 
 /// Puts what PostgreSQL computed or rounded (generated fields, and vectors, which pgvector keeps
@@ -974,7 +990,7 @@ async fn read_stored(
         params.push(id.to_string())
     );
     let row = tx.query_text_one(&sql, &params).await?;
-    values.extend(row_values(&fields, &row));
+    values.extend(row_values(&fields, &row)?);
     Ok(())
 }
 
@@ -1028,7 +1044,7 @@ pub(super) async fn delete_checked(
             )
             .await?
             .ok_or_else(ApiError::not_found)?;
-        let mut record = row_values(&stored, &row);
+        let mut record = row_values(&stored, &row)?;
         record.remove(FIELD_PASSWORD);
         current = hook_view(c, &record);
         // changes are ignored: the record is deleted
