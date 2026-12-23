@@ -236,30 +236,41 @@ pub async fn authenticate_key(
     core: &Core,
     token: &str,
     ip: Option<std::net::IpAddr>,
-) -> Option<(AuthRecord, Role, String)> {
+) -> Result<Option<(AuthRecord, Role, String)>, ApiError> {
     let settings = core.settings();
     let digest = hash(token);
-    let key = settings
+    let Some(key) = settings
         .api_keys
         .iter()
-        .find(|k| crate::ids::constant_time_eq(&k.hash, &digest))?;
-    if !key.expires.is_empty() {
-        let expires = chrono::DateTime::parse_from_rfc3339(&key.expires).ok()?;
-        if expires < chrono::Utc::now() {
-            return None;
-        }
+        .find(|k| crate::ids::constant_time_eq(&k.hash, &digest))
+    else {
+        return Ok(None);
+    };
+    if !key.expires.is_empty()
+        && !chrono::DateTime::parse_from_rfc3339(&key.expires)
+            .is_ok_and(|expires| expires >= chrono::Utc::now())
+    {
+        return Ok(None);
     }
     if !key.allowed_ips.is_empty() && !ip.is_some_and(|ip| crate::ip::in_any(&key.allowed_ips, ip))
     {
-        return None;
+        return Ok(None);
     }
     let registry = core.registry();
-    let collection = registry.get(crate::collections::model::SUPERUSERS_COLLECTION_NAME)?;
-    let client = core.db().get().await.ok()?;
+    let Some(collection) = registry.get(crate::collections::model::SUPERUSERS_COLLECTION_NAME)
+    else {
+        return Ok(None);
+    };
+    let client = core.db().get().await?;
     let condition = format!("{}.id = $1", crate::records::store::ALIAS);
-    let values = crate::records::store::find_by(&client, collection, &condition, &key.superuser)
-        .await
-        .ok()??;
+    let Some(values) = crate::auth::found(
+        crate::records::store::find_by(&client, collection, &condition, &key.superuser)
+            .await
+            .map_err(Into::into),
+    )?
+    else {
+        return Ok(None);
+    };
     let record = AuthRecord {
         collection: collection.clone(),
         values,
@@ -271,7 +282,7 @@ pub async fn authenticate_key(
         .lock()
         .expect("keys lock")
         .insert(key.id.clone(), crate::datetime::format(&chrono::Utc::now()));
-    Some((record, role, key.id.clone()))
+    Ok(Some((record, role, key.id.clone())))
 }
 
 /// Whether the API key `id` still works: it exists and hasn't expired.

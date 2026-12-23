@@ -665,7 +665,9 @@ impl HealthProbe {
             .map(|(_, health)| health)
     }
 
-    pub(crate) async fn check(&self, pool: &deadpool_postgres::Pool) -> Health {
+    /// The connection is taken as a request takes one ([`crate::core::Core::db`], the reserve
+    /// included), so the check fails when requests would.
+    pub(crate) async fn check(&self, pool: &crate::connections::Connections) -> Health {
         if let Some(health) = self.fresh() {
             return health;
         }
@@ -744,7 +746,7 @@ async fn health(
                     data.insert("dev".into(), true.into());
                 }
             }
-            match core.health.check(&core.pool).await {
+            match core.health.check(core.db()).await {
                 Health::Up => Json(json!({
                     "code": 200,
                     "message": "API is healthy.",
@@ -888,6 +890,7 @@ mod tests {
             &Default::default(),
         )
         .unwrap();
+        let pool = crate::connections::Connections::new(pool);
         let probe = HealthProbe::default();
         assert_eq!(probe.check(&pool).await, Health::Down);
         let stamped = probe.last.lock().unwrap().unwrap().0;

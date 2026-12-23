@@ -1593,7 +1593,7 @@ async fn serve_file(
         let mut auth = if token.is_empty() {
             RequestAuth::default()
         } else {
-            authenticate_as(&core, token, TokenType::File).await
+            authenticate_as(&core, token, TokenType::File).await?
         };
         // a superuser's file token from outside the superuser IPs counts as a guest's
         let ip = client_ip.and_then(|e| e.0.0);
@@ -1699,7 +1699,7 @@ async fn serve_file(
 
     let hook = &core.hooks.on_file_download_request;
     if hook.has_handlers(Some(&c)) {
-        let auth = client_auth(&core, &query, &headers).await;
+        let auth = client_auth(&core, &query, &headers).await?;
         let mut public = record.clone();
         for f in c.fields.iter().filter(|f| f.is_secret()) {
             public.remove(&f.name);
@@ -2390,7 +2390,7 @@ async fn client_auth(
     core: &Core,
     query: &HashMap<String, String>,
     headers: &axum::http::HeaderMap,
-) -> RequestAuth {
+) -> Result<RequestAuth, ApiError> {
     if let Some(token) = query.get("token").filter(|t| !t.is_empty()) {
         return authenticate_as(core, token, TokenType::File).await;
     }
@@ -2400,7 +2400,7 @@ async fn client_auth(
         .and_then(crate::auth::token_from_header)
     {
         Some(token) => crate::auth::authenticate(core, token).await,
-        None => RequestAuth::default(),
+        None => Ok(RequestAuth::default()),
     }
 }
 

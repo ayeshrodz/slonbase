@@ -209,7 +209,17 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
                     crate::ip::remote_ip(request.extensions()),
                     &settings.trusted_proxy,
                 );
-                let auth = crate::guard::resolve_credentials(&core, &token, ip).await;
+                let auth = match crate::guard::resolve_credentials(&core, &token, ip).await {
+                    Ok(auth) => auth,
+                    Err(err) => {
+                        let mut response = err.into_response();
+                        if let Some(origin) = allowed {
+                            let h = response.headers_mut();
+                            h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+                        }
+                        return response;
+                    }
+                };
                 let superuser = auth.is_superuser();
                 // the guard takes it from here rather than resolving the credentials again
                 request

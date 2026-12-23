@@ -986,7 +986,8 @@ JPEG, GIF or WebP image. For a client app:
 Realtime is a Server-Sent Events stream (`GET /api/realtime`) whose subscriptions a client sets
 with `POST /api/realtime`; with the SDK, `pb.collection("posts").subscribe("*", ...)`.
 Topics are `posts/*` and `posts/{id}`, optionally with `filter`, `expand` and `fields` options.
-A client may hold at most 1000 subscriptions, each topic at most 2500 characters. Each
+A client may hold at most 1000 subscriptions, each topic at most 2500 characters and without
+line breaks. Each
 subscriber only receives events its list or view rule allows. Changes are announced through
 PostgreSQL `LISTEN/NOTIFY`, so they reach the subscribers of every instance sharing the database
 (see [several instances](deployment.md#several-instances)). A server can also cap open streams

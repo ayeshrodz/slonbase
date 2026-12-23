@@ -51,6 +51,9 @@ pub enum Message {
         instance: String,
         client: String,
     },
+    /// This instance holds the client of [`Message::Forward`] `id` and is running the request:
+    /// its sender waits the full time for the answer. Instances before 2.8.3 ignore it.
+    Holding { id: i64 },
     /// The answer to [`Message::Forward`] `id`: whether this instance held the client (and ran
     /// the request).
     Forwarded { id: i64, held: bool },
@@ -74,6 +77,7 @@ impl Message {
                 instance,
                 client,
             } => format!("forward:{id}:{instance}:{client}"),
+            Message::Holding { id } => format!("holding:{id}"),
             Message::Forwarded { id, held } => format!("forwarded:{id}:{}", u8::from(*held)),
         }
     }
@@ -109,6 +113,9 @@ impl Message {
                             client: parts.next()?.to_string(),
                         }
                     }
+                    "holding" => Message::Holding {
+                        id: rest.parse().ok()?,
+                    },
                     "forwarded" => {
                         let (id, held) = rest.split_once(':')?;
                         Message::Forwarded {
@@ -200,6 +207,7 @@ mod tests {
                 },
                 "forward:17:i9k2m4n6p8q0r1s:c1:with:colons",
             ),
+            (Message::Holding { id: 17 }, "holding:17"),
             (Message::Forwarded { id: 17, held: true }, "forwarded:17:1"),
             (
                 Message::Forwarded {
