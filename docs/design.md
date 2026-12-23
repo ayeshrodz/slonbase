@@ -595,9 +595,12 @@ between text formats, so a text file named `x.png` is rejected by an `image/png`
 - Deleting a collection deletes its files.
 
 **A client that leaves** doesn't stop a write. The server drops a request when its connection
-closes, so the routes that write records or collections, sign in with OAuth2, confirm an account
-change, or make or restore a backup run in a task of their own, which the request only waits for
-(`detach.rs`). A heavy write keeps its turn until that task ends, and a stop waits for it.
+closes, so once a request that writes records or collections, signs in with OAuth2, confirms an
+account change, manages a project, or makes or restores a backup has reached its handler, what is
+left of it goes on in a task of its own if the client leaves (`detach.rs`), and is still logged
+and counted. A heavy write keeps its turn until it ends, and a stop waits for it. Before the
+handler, and while a password write waits for its turn, the request goes with its client, so
+abandoned requests don't queue up.
 
 **Serving** (`/api/files/...`):
 - Images, video, audio and PDF are served inline. Everything else is an attachment (as in

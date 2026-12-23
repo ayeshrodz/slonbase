@@ -52,7 +52,8 @@ changes, listed in its **Upgrading** section.
 - A client that disconnects (a closed tab, a proxy's time limit) no longer stops a write, a
   backup or a restore part-way: a restore could be left with the restored database and the old
   files, a backup unfinished, uploaded files with no record, and a committed write without its
-  after-success hooks. Such work now runs to its end, and a stop waits for it (#470).
+  after-success hooks. Such work now runs to its end, and a stop waits for it. A request that
+  hasn't begun its work (waiting for its turn) is still dropped with its client (#470).
 - Realtime events are no longer lost without a sign when the database fails briefly or the
   connection pool is busy: delivery tries again, and when events can't be delivered (or were
   removed before they could be) the streams concerned are closed, so that clients reconnect and

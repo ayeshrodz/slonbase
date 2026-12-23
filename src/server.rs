@@ -48,7 +48,7 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 /// The routes of the main installation, without the projects.
-fn project_api(app: &App) -> Router<Arc<App>> {
+fn project_api(app: &Arc<App>) -> Router<Arc<App>> {
     if app.project().is_some() {
         return Router::new();
     }
@@ -67,6 +67,10 @@ fn project_api(app: &App) -> Router<Arc<App>> {
                 .patch(projects::update)
                 .delete(projects::delete),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::detach::layer,
+        ))
 }
 
 fn app_router(app: Arc<App>) -> Router {
@@ -145,7 +149,9 @@ fn app_router(app: Arc<App>) -> Router {
             "/api/crons/{id}",
             post(crate::sql_console::run_cron)
                 .patch(crate::cron_jobs::update)
-                .delete(crate::cron_jobs::delete),
+                .delete(crate::cron_jobs::delete)
+                // (the automatic backup is taken by the request that asks for it)
+                .layer(finish()),
         )
         // (automations: the same jobs under the name the dashboard gives them)
         .route(
@@ -156,7 +162,9 @@ fn app_router(app: Arc<App>) -> Router {
             "/api/automations/{id}",
             post(crate::sql_console::run_cron)
                 .patch(crate::cron_jobs::update)
-                .delete(crate::cron_jobs::delete),
+                .delete(crate::cron_jobs::delete)
+                // (the automatic backup is taken by the request that asks for it)
+                .layer(finish()),
         )
         .route(
             "/api/templates",
@@ -394,6 +402,8 @@ fn app_router(app: Arc<App>) -> Router {
             crate::metrics::middleware,
         ))
         .layer(axum::middleware::from_fn(security_headers))
+        // around everything, so that a write whose client leaves is still logged and counted
+        .layer(axum::middleware::from_fn(crate::detach::outlive_client))
         .with_state(app)
 }
 

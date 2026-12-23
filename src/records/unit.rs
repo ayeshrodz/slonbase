@@ -146,7 +146,7 @@ impl<'c> RecordWrite<'c> {
         F: for<'a> FnOnce(&'a Client, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
     {
         let outcome = async {
-            let _turn = password_turn(self.core, self.password).await;
+            let _turn = password_turn(self.core, self.password).await?;
             let client = pooled(self.core).await?;
             if let Some(staged) = self.staged.take() {
                 self.ledger.stage(staged.hand_over());
@@ -178,7 +178,7 @@ impl<'c> RecordWrite<'c> {
     {
         let mut unknown = false;
         let outcome = async {
-            let _turn = password_turn(self.core, self.password).await;
+            let _turn = password_turn(self.core, self.password).await?;
             let mut client = pooled(self.core).await?;
             let tx = begin(&mut client, self.unbounded).await?;
             if let Some(staged) = self.staged.take() {

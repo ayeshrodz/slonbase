@@ -228,3 +228,121 @@ async fn backups_and_restores_go_on_when_their_client_leaves() {
     drop(env.app);
     env.tdb.drop_db().await;
 }
+
+/// A write whose client left is logged like any other (and counted by the same means).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_whose_client_left_is_logged() {
+    let Some(env) = Env::new().await else { return };
+    env.leave_while_locked(
+        "slonbase.docs IN EXCLUSIVE MODE",
+        "POST",
+        "/api/collections/docs/records",
+        "application/json",
+        br#"{"title":"left"}"#.to_vec(),
+    )
+    .await;
+    env.until("its log entry", async |env| {
+        let (_, logs) = env.send("GET", "/api/logs?perPage=100", None).await;
+        logs["items"].as_array().is_some_and(|items| {
+            items.iter().any(|l| {
+                l["data"]["method"] == "POST" && l["data"]["url"] == "/api/collections/docs/records"
+            })
+        })
+    })
+    .await;
+
+    drop(env.app);
+    env.tdb.drop_db().await;
+}
+
+/// A client that leaves while its password write still waits for a turn takes it with it, so
+/// that such writes don't pile up behind the ones running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_write_still_waiting_for_its_turn_goes_with_its_client() {
+    let Some(env) = Env::new().await else { return };
+    let turns = env.app.core().unwrap().db().status().max_size / 2;
+    let body = |i: usize| {
+        let email = format!("u{i}@example.com");
+        serde_json::to_vec(&json!({
+            "email": email, "password": "secret-password", "passwordConfirm": "secret-password"
+        }))
+        .unwrap()
+    };
+    let people = json!({ "name": "people", "type": "auth", "createRule": "" });
+    let (status, made) = env.send("POST", "/api/collections", Some(people)).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    env.client
+        .batch_execute("BEGIN; LOCK TABLE slonbase.people IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let headers = [("content-type", "application/json")];
+    let send = |i: usize, wait: u64| {
+        let (app, body) = (&env.app, body(i));
+        async move {
+            let uri = "/api/collections/people/records";
+            let sent = raw_request(app, "POST", uri, &headers, body);
+            tokio::time::timeout(Duration::from_millis(wait), sent)
+                .await
+                .is_err()
+        }
+    };
+    // enough to take every turn (they wait for the lock while they hold them), then one more
+    let holding = futures_util::future::join_all((0..turns).map(|i| send(i, 1500)));
+    let waiting = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        send(turns, 500).await
+    };
+    let (held, waited) = tokio::join!(holding, waiting);
+    assert!(waited && held.iter().all(|h| *h));
+    env.client.batch_execute("COMMIT").await.unwrap();
+
+    let emails = async |env: &Env| {
+        let uri = "/api/collections/people/records?perPage=500";
+        let (status, body) = env.send("GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["totalItems"].as_u64().unwrap()
+    };
+    // the writes that had their turn are made; a few may still hash their passwords
+    env.until("the writes that had their turn", async |env| {
+        emails(env).await > 0
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let uri = format!("/api/collections/people/records?filter=(email='u{turns}@example.com')");
+    let (status, body) = env.send("GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totalItems"], 0, "the write that was still waiting");
+
+    drop(env.app);
+    env.tdb.drop_db().await;
+}
+
+/// The automatic backup started by hand is taken by the request itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_started_by_hand_goes_on_when_its_client_leaves() {
+    let Some(env) = Env::new().await else { return };
+    let (status, body) = env
+        .send(
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "backups": { "cron": "0 3 * * *" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    env.leave_while_locked(
+        "slonbase.docs IN ACCESS EXCLUSIVE MODE",
+        "POST",
+        "/api/crons/__pbAutoBackup__",
+        "application/json",
+        b"{}".to_vec(),
+    )
+    .await;
+    env.until("the backup", async |env| {
+        let (_, list) = env.send("GET", "/api/backups", None).await;
+        list.as_array().is_some_and(|l| !l.is_empty())
+    })
+    .await;
+
+    drop(env.app);
+    env.tdb.drop_db().await;
+}

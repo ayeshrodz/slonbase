@@ -467,7 +467,9 @@ pub(super) async fn transact(
             Action::Delete(_) => false,
         }
     });
-    let turn = super::api::password_turn(core, may_set_password).await;
+    let turn = super::api::password_turn(core, may_set_password)
+        .await
+        .map_err(|e| Box::new((None, e)))?;
 
     let (tx, effects, worker) = TxHandle::start(core);
 
