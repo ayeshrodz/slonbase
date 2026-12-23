@@ -31,7 +31,9 @@ which overrides the config file, which overrides the default.
 
 An option that takes `true` or `false` needs its value: `--automigrate=true`,
 `--hooks-watch=false`, `--require-backup-encryption=true`. `--sql-console`,
-`--sql-console-writes`, `--no-compression` and `--dev` are plain switches.
+`--sql-console-writes`, `--no-compression` and `--dev` also work without a value, meaning
+`true`; to turn one off that the config file turns on, give `false`
+(`--sql-console=false`, `SLONBASE_SQL_CONSOLE=false`).
 
 | Option | Environment variable | Default |
 |---|---|---|
