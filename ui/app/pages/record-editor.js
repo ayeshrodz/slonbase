@@ -1,10 +1,11 @@
 // The record sheet: every field, auth options, and actions.
-import { html, useState, useEffect, useRef } from "../lib/core.js";
+import { html, useState, useEffect, useRef, match } from "../lib/core.js";
 import { api, enc, qs } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
 import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Skeleton, Menu, Callout, CopyButton, toast, confirmDialog } from "../lib/ui.js";
 import { formatDate, relativeTime, recordLabel } from "../lib/format.js";
 import { FieldInput } from "./field-inputs.js";
+import { useUnsaved, mayDrop } from "../lib/guard.js";
 
 // a record to start a new one from (Duplicate)
 let pendingCopy = null;
@@ -83,6 +84,8 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     return start;
   });
   const [original, setOriginal] = useState(null);
+  // what a new record starts from: unchanged, there is nothing to lose
+  const [start] = useState(record);
   // counts the saves made while the editor stays open (a record need not have an updated field)
   const [saves, setSaves] = useState(0);
   const [files, setFiles] = useState({});
@@ -160,6 +163,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
       setFiles({});
       setPassword("");
       setPasswordConfirm("");
+      if (!keepOpen || isNew) holder.released = true;
       onSaved(saved, keepOpen, shown.current);
       if (keepOpen && !isNew) {
         setRecord({ ...saved, expand: record.expand });
@@ -184,6 +188,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     try {
       await api.delete(`/api/collections/${enc(c.name)}/records/${enc(recordId)}`);
       toast("Record deleted.");
+      holder.released = true;
       onDeleted(shown.current);
     } catch (err) {
       toast.error(err);
@@ -240,9 +245,20 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     return () => window.removeEventListener("keydown", fn);
   });
 
-  const dirty = isNew || invalid.length > 0 || Object.keys(files).length > 0 || (password && changePassword) || (original && JSON.stringify(record) !== JSON.stringify(original));
+  const before = isNew ? start : original;
+  const edited =
+    invalid.length > 0 ||
+    Object.values(files).some((f) => f.added?.length || f.removed?.length) ||
+    (changePassword && !!(password || passwordConfirm)) ||
+    (!!before && JSON.stringify(record) !== JSON.stringify(before));
+  const dirty = isNew || edited;
+  // another address than this record's closes the editor
+  const holder = useUnsaved(!readonly && edited, (path) => {
+    const to = match("/data/:collection/:tab/:record", path);
+    return !(to && to.tab === "records" && to.record === recordId && (to.collection === c.name || to.collection === c.id));
+  });
 
-  return html`<${Modal} size="drawer" onClose=${onClose}>
+  return html`<${Modal} size="drawer" onClose=${onClose} confirmClose=${() => mayDrop([holder])}>
     ${(close) => html`
       <${SheetHead}
         title=${isNew ? `New ${c.name} record` : record ? recordLabel(record, c) : "Loading…"}
@@ -257,7 +273,8 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
             {
               icon: "layers",
               label: "Duplicate",
-              onClick: () => {
+              onClick: async () => {
+                if (!(await mayDrop([holder], "The copy takes your changes; this record stays as it was saved."))) return;
                 const copy = { ...record, id: "" };
                 // files and unique values aren't copied
                 for (const f of c.fields) if (f.type === "file") copy[f.name] = f.maxSelect > 1 ? [] : "";

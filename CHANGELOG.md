@@ -337,6 +337,10 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Dashboard: a slow save no longer closes another record or replaces what was typed (#507).**
   The end of a save affects only the editor it was started from, and the form is locked while
   it runs.
+- **Dashboard: unsaved edits are no longer lost without a question (#505).** Closing an editor,
+  leaving a page, signing out or closing the tab now asks. When the session ends the page says
+  so, and unsaved edits are kept until you sign in again. A removed field's warning and its
+  Restore button stay across a change of tab.
 
 ## [2.8.1] - 2026-12-21
 

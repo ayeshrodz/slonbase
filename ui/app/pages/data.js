@@ -1,8 +1,9 @@
 // The data workspace: the collections panel and a collection's tabs. Schema, rules,
 // indexes, auth options and settings edit one draft, saved from the floating save bar.
-import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, cx, lazy } from "../lib/core.js";
+import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, match, cx, lazy } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
-import { app, loadCollections, upsertCollection, removeCollection } from "../lib/state.js";
+import { app, loadCollections, upsertCollection, removeCollection, collectionByName } from "../lib/state.js";
+import { useUnsaved } from "../lib/guard.js";
 import { Icon } from "../lib/icons.js";
 import { mergeCollection } from "../lib/merge.js";
 import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
@@ -447,6 +448,14 @@ function CollectionView({ collection, tab, recordId }) {
     setErrors({});
   }, [collection.updated]);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(collection), [draft, collection]);
+  // the draft lasts as long as this collection is shown (one deleted meanwhile has none)
+  useUnsaved(
+    () => dirty && !!collectionByName(collection.id),
+    (path) => {
+      const to = match("/data/:collection?/:tab?/:record?", path);
+      return !(to && to.collection && collectionByName(to.collection)?.id === collection.id);
+    }
+  );
   const locked = useStore(app, (s) => s.hideControls);
   const collections = useStore(app, (s) => s.collections);
   const tabs = TABS(collection, locked);

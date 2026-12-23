@@ -22,6 +22,7 @@ import {
 } from "../lib/ui.js";
 import { bytes, formatDate, relativeTime, plural } from "../lib/format.js";
 import { Card, useSettings } from "./settings/shared.js";
+import { useUnsaved } from "../lib/guard.js";
 import { Backups } from "./settings/operations.js";
 import { Storage } from "./settings/storage.js";
 import { Security, LogsSettings } from "./settings/security.js";
@@ -82,6 +83,8 @@ const SECTIONS = GROUPS.flatMap((g) => g.items);
 
 export function Settings({ section }) {
   const s = useSettings();
+  // the draft lasts while any section of the settings is shown
+  useUnsaved(!!s.dirty, (path) => !path.startsWith("/settings"));
   const active = SECTIONS.find((x) => x.id === section) || SECTIONS[0];
   const needsDraft = !["transfer", "users", "app-users", "extensions"].includes(active.id);
   return html`<div class="page enter">

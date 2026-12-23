@@ -296,7 +296,8 @@ const useTitleId = () => {
   return id.current;
 };
 
-export function Modal({ onClose, size = "", children, dismissable = true }) {
+// `confirmClose` answers, at once or later, whether the sheet may close (unsaved edits)
+export function Modal({ onClose, size = "", children, dismissable = true, confirmClose }) {
   const [closing, setClosing] = useState(false);
   const titleId = useTitleId();
   // how many titles are mounted (one can replace another in the same render)
@@ -305,16 +306,20 @@ export function Modal({ onClose, size = "", children, dismissable = true }) {
   const self = useRef({}).current;
   const sheetRef = useRef();
   useAutofocus(sheetRef);
-  const close = () => {
+  const close = async () => {
     if (closing) return;
+    if (confirmClose && !(await confirmClose())) return;
     setClosing(true);
     setTimeout(onClose, 180);
   };
+  // the latest render's: the Escape listener stays
+  const latest = useRef(close);
+  latest.current = close;
   useEffect(() => {
     const fn = (e) => {
       if (e.key === "Escape" && dismissable && openModals[openModals.length - 1] === self) {
         e.stopPropagation();
-        close();
+        latest.current();
       }
     };
     window.addEventListener("keydown", fn);
@@ -437,7 +442,7 @@ export function Toasts() {
 // ------------------------------------------------------------------ confirm
 
 // resolves true when confirmed; `typed` asks to type a word first
-export function confirmDialog({ title, message, confirm = "Confirm", danger = false, typed }) {
+export function confirmDialog({ title, message, confirm = "Confirm", cancel = "Cancel", danger = false, typed, focusCancel = false }) {
   return new Promise((resolve) => {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -475,14 +480,14 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
           </div>
           <div class="sheet-foot">
             <span class="spacer"></span>
-            <${Button} variant="ghost" onClick=${() => {
+            <${Button} variant="ghost" autofocus=${focusCancel} onClick=${() => {
               resolve(false);
               close();
-            }}>Cancel</${Button}>
+            }}>${cancel}</${Button}>
             <${Button}
               variant=${danger ? "danger" : "primary"}
               disabled=${!ok}
-              autofocus=${!typed}
+              autofocus=${!typed && !focusCancel}
               onClick=${() => {
                 resolve(true);
                 close();

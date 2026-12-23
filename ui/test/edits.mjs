@@ -14,14 +14,14 @@ export async function edits({ browser, base, api, email, password, viewport, fai
   // (rate limits off: these sign in often)
   await call("PATCH", "/api/settings", { rateLimits: { enabled: false } });
 
-  const signIn = async (page) => {
+  const signIn = async (page, as = email) => {
     await page.waitForLoadState("networkidle");
-    await page.fill("input[type=email]", email);
+    await page.fill("input[type=email]", as);
     await page.fill("input[type=password]", password);
     await page.click("button[type=submit]");
     await page.waitForSelector(".sidebar");
   };
-  const open = async (name, run) => {
+  const open = async (name, run, as) => {
     if (only && !name.includes(only)) return;
     const context = await browser.newContext({ viewport, bypassCSP: true, reducedMotion: "reduce" });
     const page = await context.newPage();
@@ -29,7 +29,7 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     page.on("pageerror", (e) => errors.push(`${name}: ${e}`));
     try {
       await page.goto(base + "/_/");
-      await signIn(page);
+      await signIn(page, as);
       await run(page, context);
     } catch (err) {
       failures.push(`${name}: ${String(err).split("\n")[0]}`);
@@ -220,5 +220,129 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect(typed === "two, saved" || typed === "" || shown === typed, `slow save: "${typed}" typed during it was replaced by "${shown}"`);
     await title.fill("two, again", { timeout: 2000 });
   });
+
+
+  // ------------------------------------------------------------------ leaving unsaved edits
+  await make("kept", [{ name: "title", type: "text" }, { name: "body", type: "text" }], [{ title: "kept" }]);
+  const keep = async (page, how) => {
+    const stay = button(page, "Keep editing");
+    await stay.waitFor({ timeout: 2000 }).catch(() => failures.push(`leaving: ${how} doesn't ask`));
+    if (await stay.count()) await stay.click();
+    await stay.waitFor({ state: "detached" });
+  };
+  await open("leaving: the record editor", async (page) => {
+    await visit(page, "/data/kept/records");
+    await rows(page).first().click();
+    await input(page, "title").fill("edited");
+    for (const [how, leave] of [
+      ["Escape", () => page.keyboard.press("Escape")],
+      ["a click beside it", () => page.mouse.click(20, 400)],
+      ["Cancel", () => button(page, "Cancel").click()],
+      ["the close button", () => page.getByRole("dialog").getByRole("button", { name: "Close" }).click()],
+      ["the browser's back button", () => page.goBack()],
+      ["another page", () => page.evaluate(() => (location.hash = "#/logs"))],
+    ]) {
+      await leave();
+      await keep(page, how);
+      expect((await input(page, "title").inputValue({ timeout: 1000 }).catch(() => "")) === "edited", `leaving: ${how} loses the edit`);
+    }
+    const prevented = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    expect(await prevented(), "leaving: closing the tab doesn't ask");
+    await page.keyboard.press("Escape");
+    await button(page, "Discard changes").click();
+    await page.locator(".record-fields").waitFor({ state: "detached" });
+    expect(!(await prevented()), "leaving: closing the tab asks with nothing unsaved");
+    // a new record without input closes at once
+    await button(page, "New record").click();
+    await page.locator(".record-fields").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".record-fields").waitFor({ state: "detached", timeout: 2000 });
+  });
+  await open("leaving: the collection editor", async (page) => {
+    await visit(page, "/data/kept/settings");
+    const name = page.locator(".card", { hasText: "General" }).locator("input").first();
+    await name.fill("renamed");
+    await page.locator(".side-nav").getByRole("link", { name: "Overview" }).click();
+    await keep(page, "leaving a collection's settings");
+    expect((await name.inputValue({ timeout: 1000 }).catch(() => "")) === "renamed", "leaving: the collection's edit is gone");
+    await page.locator(".side-nav").getByRole("link", { name: "Overview" }).click();
+    await button(page, "Discard changes").click();
+    await page.waitForFunction(() => location.hash === "#/");
+  });
+  await open("leaving: settings and mail templates", async (page) => {
+    await visit(page, "/settings/general");
+    const name = page.getByLabel("Application name");
+    await name.fill("Renamed");
+    await page.locator(".side-nav").getByRole("link", { name: "Logs" }).click();
+    await keep(page, "leaving the settings");
+    expect((await name.inputValue({ timeout: 1000 }).catch(() => "")) === "Renamed", "leaving: the settings' edit is gone");
+    await button(page, "Discard").click();
+    await visit(page, "/settings/mail");
+    const group = page.locator(".mail-group").first();
+    await group.getByRole("button", { name: "Verification" }).click();
+    await page.getByLabel("Subject").fill("Not saved yet");
+    await group.getByRole("button", { name: "Password reset" }).click();
+    await keep(page, "choosing another email");
+    await page.locator(".side-nav").getByRole("link", { name: "Logs" }).click();
+    await keep(page, "leaving an email template");
+    expect((await page.getByLabel("Subject").inputValue({ timeout: 1000 }).catch(() => "")) === "Not saved yet", "leaving: the template's edit is gone");
+  });
+  await open("leaving: an automation", async (page) => {
+    await visit(page, "/automations");
+    await button(page, "New automation").click();
+    await page.getByRole("dialog").locator("input").first().fill("Not saved yet");
+    await page.keyboard.press("Escape");
+    await keep(page, "closing an automation");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await button(page, "Discard changes").click();
+    await page.locator(".sheet.drawer").waitFor({ state: "detached" });
+  });
+  await open("leaving: signing out", async (page) => {
+    await visit(page, "/settings/general");
+    await page.getByLabel("Application name").fill("Renamed");
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await keep(page, "signing out");
+    expect((await page.locator(".sidebar").count()) === 1, "leaving: signed out after all");
+  });
+
+  await open("a removed field across tabs", async (page) => {
+    await visit(page, "/data/kept/schema");
+    const card = page.locator(".field-card").nth(2);
+    await card.getByRole("button", { name: "Remove" }).click();
+    const warning = page.getByText("Removing a field deletes its column");
+    await warning.waitFor();
+    await page.getByRole("tab", { name: "API rules" }).click();
+    await page.getByRole("tab", { name: /Schema/ }).click();
+    expect((await warning.count()) === 1, "removed field: the warning is gone after a change of tab");
+    await button(page, "Restore").click({ timeout: 2000 });
+    await button(page, "Save changes").waitFor({ state: "detached", timeout: 2000 }).catch(() => failures.push("removed field: restoring leaves the draft changed"));
+  });
+
+  // a session revoked while a record is being edited
+  const other = "leaver@example.com";
+  const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });
+  const revoke = () => call("POST", `/api/collections/_superusers/records/${leaver.id}/revoke-tokens`, {});
+  await open("session ended", async (page) => {
+    await visit(page, "/data/kept/records");
+    await rows(page).first().click();
+    await input(page, "title").fill("typed before the end");
+    await revoke();
+    // (the status bar asks every 30 seconds, and is the first to hear)
+    await page.getByText("Your session ended").waitFor({ timeout: 35000 });
+    await page.fill("input[type=email]", other);
+    await page.fill("input[type=password]", password);
+    await button(page, "Sign in").click();
+    await page.getByText("Your session ended").waitFor({ state: "detached" });
+    expect((await input(page, "title").inputValue({ timeout: 2000 }).catch(() => "")) === "typed before the end", "session ended: the draft is gone");
+    await button(page, "Save").click();
+    await page.locator(".record-fields").waitFor({ state: "detached" });
+    expect((await call("GET", "/api/collections/kept/records")).items[0].title === "typed before the end", "session ended: the draft can't be saved");
+    // with nothing to lose, the sign-in page says so
+    await revoke();
+    await page.evaluate(() => (location.hash = "#/logs"));
+    await page.getByText("Your session ended").waitFor({ timeout: 4000 });
+    expect((await page.locator(".sidebar").count()) === 0, "session ended: the pages stay with nothing unsaved");
+  }, other);
 
 }
