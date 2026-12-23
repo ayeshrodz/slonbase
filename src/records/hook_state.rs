@@ -1,22 +1,26 @@
 //! What the hooks of a write can't tell from the event they are given: the stored record an
-//! update changes, whether a record being validated is new, and whether the write of a request
+//! update or a delete changes, whether a record being validated is new, and whether the write of a request
 //! hook's `next` has been committed.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
 use crate::collections::model::Collection;
+use crate::realtime::Action;
+
+/// A collection's id and one of its records as stored.
+type Stored = (String, Map<String, Value>);
 
 /// The write whose hooks run.
 #[derive(Clone, Default)]
 pub(crate) struct Writing {
     #[cfg_attr(not(feature = "js"), allow(dead_code))]
     create: bool,
-    /// The collection's id and the record as stored before an update.
-    original: Arc<OnceLock<(String, Map<String, Value>)>>,
+    /// The collection's id and the record as stored before an update or a delete.
+    original: Arc<Mutex<Option<Stored>>>,
 }
 
 tokio::task_local! {
@@ -40,9 +44,33 @@ pub(crate) fn updating<F: Future>(write: F) -> impl Future<Output = F::Output> {
     WRITING.scope(Writing::default(), write)
 }
 
-/// Keeps the stored record of the running update (the first one told is kept).
+/// Keeps the stored record of the running update (the last one told is the one read under
+/// the row's lock).
 pub(crate) fn set_original(c: &Collection, record: &Map<String, Value>) {
-    let _ = WRITING.try_with(|w| w.original.set((c.id.clone(), record.clone())));
+    let _ = WRITING.try_with(|w| {
+        *w.original.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((c.id.clone(), record.clone()));
+    });
+}
+
+/// Runs the hooks that follow a write, committed or failed, with what was stored before it
+/// (`None` where that isn't known, or the write is a create).
+pub(crate) async fn after<F: Future>(
+    c: &Collection,
+    action: Action,
+    original: Option<Map<String, Value>>,
+    hooks: F,
+) -> F::Output {
+    if action == Action::Create {
+        return creating(hooks).await;
+    }
+    updating(async {
+        if let Some(original) = &original {
+            set_original(c, original);
+        }
+        hooks.await
+    })
+    .await
 }
 
 /// Whether the record being written is a new one.
@@ -56,7 +84,8 @@ pub(crate) fn is_create() -> bool {
 pub(crate) fn original(c: &Collection, record: &Map<String, Value>) -> Option<Map<String, Value>> {
     WRITING
         .try_with(|w| {
-            let (collection, stored) = w.original.get()?;
+            let original = w.original.lock().unwrap_or_else(|e| e.into_inner());
+            let (collection, stored) = original.as_ref()?;
             (*collection == c.id && stored.get("id") == record.get("id")).then(|| stored.clone())
         })
         .ok()

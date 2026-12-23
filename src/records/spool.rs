@@ -218,6 +218,7 @@ impl SpoolReader {
             collection: collection.clone(),
             action,
             values: line.v,
+            original: None,
         }))
     }
 }
@@ -252,6 +253,7 @@ mod tests {
             collection: c.clone(),
             action: Action::Delete,
             values,
+            original: None,
         }
     }
 
@@ -339,6 +341,7 @@ mod tests {
                 collection: c,
                 action: Action::Delete,
                 values,
+                original: None,
             })
             .await
             .unwrap();

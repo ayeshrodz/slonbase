@@ -805,16 +805,20 @@ impl Hooks {
         for field in change.collection.fields.iter().filter(|f| f.is_secret()) {
             change.values.remove(&field.name);
         }
+        let original = match change.action {
+            crate::realtime::Action::Delete => Some(change.values.clone()),
+            _ => change.original.take(),
+        };
         let e = RecordEvent {
             core: core.clone(),
             collection: change.collection.clone(),
             record: change.values,
         };
         let hook = hooks.after_hook(change.action);
-        if let Err(err) = hook
-            .trigger(Some(&change.collection), e, |e| async { Ok(e) })
-            .await
-        {
+        let run = hook.trigger(Some(&change.collection), e, |e| async { Ok(e) });
+        let run =
+            crate::records::hook_state::after(&change.collection, change.action, original, run);
+        if let Err(err) = run.await {
             tracing::error!(
                 collection = %change.collection.name,
                 error = %err.details.as_deref().unwrap_or(&err.message),
@@ -845,11 +849,17 @@ impl Hooks {
             for (change, error) in failures {
                 let c = change.collection.clone();
                 let mut record = Map::new();
+                let mut original = None;
                 if change.action != crate::realtime::Action::Create {
                     let id = change.values.get("id").and_then(Value::as_str);
                     if let Some(id) = id {
                         if let Ok(Some(stored)) = core.find_record_by_id(&c.name, id).await {
                             record = stored;
+                            let mut before = record.clone();
+                            for field in c.fields.iter().filter(|f| f.is_secret()) {
+                                before.remove(&field.name);
+                            }
+                            original = Some(before);
                         }
                     }
                 }
@@ -864,7 +874,9 @@ impl Hooks {
                     error,
                 };
                 let hook = hooks.error_hook(change.action);
-                if let Err(err) = hook.trigger(Some(&c), e, |e| async { Ok(e) }).await {
+                let run = hook.trigger(Some(&c), e, |e| async { Ok(e) });
+                let run = crate::records::hook_state::after(&c, change.action, original, run);
+                if let Err(err) = run.await {
                     tracing::error!(
                         collection = %c.name,
                         error = %err.details.as_deref().unwrap_or(&err.message),
@@ -909,6 +921,8 @@ pub(crate) struct Change {
     pub collection: Arc<Collection>,
     pub action: crate::realtime::Action,
     pub values: Map<String, Value>,
+    /// The record as stored before an update, where an after-success hook will see it.
+    pub(crate) original: Option<Map<String, Value>>,
 }
 
 /// Queues the custom cron jobs whose schedule fires this minute. Each is queued once for the

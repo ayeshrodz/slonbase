@@ -40,11 +40,7 @@ onRecordUpdateExecute((e) => {
   seen(e, "executed original=" + e.record.original().getString("title"));
 }, "notes");
 onRecordAfterUpdateSuccess((e) => {
-  try {
-    e.record.original();
-  } catch (err) {
-    seen(e, "after " + err.message);
-  }
+  seen(e, "after original=" + e.record.original().getString("title"));
   e.next();
 }, "notes");
 
@@ -160,8 +156,9 @@ async fn record_hooks_see_the_write_and_errors_after_it_dont_undo_the_answer() {
     // (the hook of the success runs in the background)
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let mut got = seen().await;
+    // (it runs in the background, so anywhere among the others)
     let after = got.iter().position(|w| w.starts_with("after ")).unwrap();
-    assert!(got.remove(after).contains("original()"), "{got:?}");
+    assert_eq!(got.remove(after), "after original=first");
     assert_eq!(
         got,
         [
