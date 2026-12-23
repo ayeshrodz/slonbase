@@ -350,6 +350,20 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     const hash = await page.evaluate(() => location.hash);
     expect(hash === "#/", `history: the entry before the list is ${hash}`);
   });
+  await open("leaving: a hook file's settings page", async (page) => {
+    await page.route("**/api/extensions/settings", (route) =>
+      route.fulfill({ json: [{ name: "shop", title: "Shop", fields: [{ name: "greeting", type: "text", label: "Greeting" }], values: { greeting: "hello" } }] })
+    );
+    await visit(page, "/settings/extensions");
+    const greeting = page.getByLabel("Greeting");
+    await greeting.fill("changed");
+    await page.locator(".side-nav").getByRole("link", { name: "Logs" }).click();
+    await keep(page, "leaving a hook file's settings");
+    expect((await greeting.inputValue({ timeout: 1000 }).catch(() => "")) === "changed", "leaving: the hook file's settings are gone");
+    await greeting.fill("hello");
+    await page.locator(".side-nav").getByRole("link", { name: "Logs" }).click();
+    await page.getByRole("heading", { name: "Logs" }).waitFor({ timeout: 2000 });
+  });
   // a session revoked while a record is being edited
   const other = "leaver@example.com";
   const leaver = await call("POST", "/api/collections/_superusers/records", { email: other, password, passwordConfirm: password });
