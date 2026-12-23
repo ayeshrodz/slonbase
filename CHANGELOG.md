@@ -221,6 +221,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   failure and was retried from the start, so the addresses before it got the message again. Each
   address is now tried, those reached are remembered, and an address the server refuses for good
   (an SMTP 5xx answer) is not retried, for mail jobs and for the email steps of automations.
+- **Cron expressions with both day fields set need both to match, as in PocketBase (#496).**
+  They ran when either the day of the month or the day of the week matched. **After upgrading,
+  such schedules run on fewer days**: `0 0 13 * 5` now means Friday the 13th only. To keep the
+  old days, make two jobs, one per day field. The dashboard also no longer describes an uneven
+  step such as `*/45` as "every 45 minutes".
 
 ## [2.8.1] - 2026-12-21
 
