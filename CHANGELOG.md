@@ -164,6 +164,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   named `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`, which answered 500 (#487).
 - As in PocketBase, the first of a repeated query parameter is used (before, the last), and
   `skipTotal` and `download` accept `1`, `t`, `T`, `TRUE`, `true` and `True` (#480).
+- Records without a date sort below every date, as in PocketBase: first by `sort=date`, last by
+  `sort=-date` (before, the other way round). Upgrading: indexes on date fields are made again
+  to match at the first start, which takes a while on a large table; those of a materialized
+  view follow when the view is next made again. Text still sorts by the database's collation,
+  which [filters don't use](docs/api.md) (#479).
 
 ## [2.8.1] - 2026-12-21
 

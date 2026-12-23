@@ -1022,6 +1022,16 @@ impl Collection {
         self.kind == CollectionKind::Auth
     }
 
+    /// Whether `field` is a date column that can be empty: sorts put those records before
+    /// every date, and indexes are ordered to match. (The time of a time series is required.)
+    pub(crate) fn sorts_empty_first(&self, field: &Field) -> bool {
+        field.storage() == Storage::Date
+            && self
+                .time_series
+                .as_ref()
+                .is_none_or(|options| options.field != field.name)
+    }
+
     pub fn is_view(&self) -> bool {
         self.kind == CollectionKind::View
     }
