@@ -154,7 +154,8 @@ changes, listed in its **Upgrading** section.
 - **Cron expressions with both day fields set need both to match, as in PocketBase (#496).**
   They ran when either the day of the month or the day of the week matched. **After upgrading,
   such schedules run on fewer days**: `0 0 13 * 5` now means Friday the 13th only. To keep the
-  old days, make two jobs, one per day field. The dashboard also no longer describes an uneven
+  old days, make two jobs that can't both run on one day: `0 0 13 * *`, and
+  `0 0 1-12,14-31 * 5` for the other Fridays. The dashboard also no longer describes an uneven
   step such as `*/45` as "every 45 minutes".
 - **One client's realtime checks can't hold up delivery for minutes.** A client with many
   subscriptions, each checked for just under the statement timeout, delayed events until they

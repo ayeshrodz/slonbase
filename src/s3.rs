@@ -690,20 +690,31 @@ impl Client {
         let response = self
             .send(Method::PUT, key, &[], Payload::File(path, size), &[], None)
             .await?;
-        ensure_success(response, "upload").await.map(|_| ())
+        self.upload_answer(response, "upload").await
+    }
+
+    /// Reads the answer to an upload sent without a request timeout (it takes as long as its
+    /// bytes do): once the answer has started, it can't stall for ever.
+    async fn upload_answer(&self, response: reqwest::Response, action: &str) -> Result<()> {
+        tokio::time::timeout(self.stall_limit, ensure_success(response, action))
+            .await
+            .map_err(|_| anyhow!("S3 {action} failed: the answer stalled"))?
+            .map(|_| ())
     }
 
     /// A multipart upload: `CreateMultipartUpload`, an `UploadPart` per part, then
     /// `CompleteMultipartUpload`; on failure the upload is aborted, so no parts are left
     /// behind (and billed).
     async fn put_file_in_parts(&self, key: &str, path: &std::path::Path, size: u64) -> Result<()> {
+        // goes with the object, and tells it apart from one another upload made
+        let mark = crate::ids::random_id(20);
         let response = self
             .send(
                 Method::POST,
                 key,
                 &[("uploads", "")],
                 Payload::Empty,
-                &[],
+                &[(UPLOAD_MARK, mark.clone())],
                 Some(REQUEST_TIMEOUT),
             )
             .await?;
@@ -713,12 +724,16 @@ impl Client {
             .next()
             .filter(|id| !id.is_empty())
             .context("S3 returned no multipart upload id")?;
-        let mut result = self.upload_parts(key, path, size, &upload_id).await;
-        // the answer to the completion may have been lost after S3 carried it out (sent again,
-        // it is then answered `NoSuchUpload`): the object says whether it was
-        if result.is_err() && matches!(self.size(key).await, Ok(Some(stored)) if stored == size) {
-            result = Ok(());
-        }
+        let result = match self.upload_parts(key, path, size, &upload_id).await {
+            Ok(parts) => match self.complete_upload(key, &upload_id, parts).await {
+                // the answer to the completion may have been lost after S3 carried it out
+                // (sent again, it is then answered `NoSuchUpload`): the object says whether
+                // this upload made it
+                Err(_) if self.has_mark(key, &mark).await => Ok(()),
+                completed => completed,
+            },
+            Err(err) => Err(err),
+        };
         if result.is_err() {
             let aborted = self
                 .send(
@@ -737,13 +752,35 @@ impl Client {
         result
     }
 
+    /// Whether the object `key` is there and carries `mark` (see [`UPLOAD_MARK`]).
+    async fn has_mark(&self, key: &str, mark: &str) -> bool {
+        let head = self
+            .send(
+                Method::HEAD,
+                key,
+                &[],
+                Payload::Empty,
+                &[],
+                Some(REQUEST_TIMEOUT),
+            )
+            .await;
+        head.is_ok_and(|response| {
+            response.status().is_success()
+                && response
+                    .headers()
+                    .get(UPLOAD_MARK)
+                    .is_some_and(|value| value == mark)
+        })
+    }
+
+    /// Uploads the file's parts, and returns their ETags.
     async fn upload_parts(
         &self,
         key: &str,
         path: &std::path::Path,
         size: u64,
         upload_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         use tokio::io::AsyncReadExt;
         let part_size = self.part_size.max(size.div_ceil(MAX_PARTS));
         let mut file = tokio::fs::File::open(path).await?;
@@ -772,14 +809,17 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default()
                 .to_string();
-            ensure_success(response, "part upload").await?;
+            self.upload_answer(response, "part upload").await?;
             if etag.is_empty() {
                 bail!("S3 returned no ETag for part {number}");
             }
             etags.push(etag);
             sent += len as u64;
         }
+        Ok(etags)
+    }
 
+    async fn complete_upload(&self, key: &str, upload_id: &str, etags: Vec<String>) -> Result<()> {
         let mut xml = String::from("<CompleteMultipartUpload>");
         for (i, etag) in etags.iter().enumerate() {
             xml.push_str(&format!(
@@ -865,6 +905,9 @@ impl Client {
 
 /// The most of an S3 answer (a listing, an error) read into memory.
 const MAX_ANSWER: usize = 16 << 20;
+
+/// The object metadata naming the multipart upload that made it.
+const UPLOAD_MARK: &str = "x-amz-meta-slonbase-upload";
 
 /// A response's body as text, as far as [`MAX_ANSWER`] (an endpoint that sends on without end
 /// must not fill the memory). `whole`: the body is the answer (a listing), so one cut short, by
@@ -1332,6 +1375,11 @@ mod tests {
         drop_parts: Arc<std::sync::atomic::AtomicUsize>,
         /// The completion is carried out, and its answer never sent.
         lose_completion: bool,
+        /// The completion is refused.
+        fail_completion: bool,
+        /// The upload mark given to the last upload started, and to each completed object.
+        mark: Arc<Mutex<Option<String>>>,
+        marks: Arc<Mutex<HashMap<String, String>>>,
     }
 
     /// Whether one more request is to be dropped.
@@ -1348,6 +1396,7 @@ mod tests {
         axum::extract::State(mock): axum::extract::State<MockS3>,
         method: axum::http::Method,
         uri: axum::http::Uri,
+        headers: axum::http::HeaderMap,
         body: Bytes,
     ) -> axum::response::Response {
         use axum::response::IntoResponse;
@@ -1356,15 +1405,25 @@ mod tests {
                 .into_owned()
                 .collect();
         let key = uri.path().to_string();
-        match (method.as_str(), query.get("uploadId"), query.get("partNumber")) {
+        match (
+            method.as_str(),
+            query.get("uploadId"),
+            query.get("partNumber"),
+        ) {
             ("POST", None, _) if query.contains_key("uploads") => {
+                *mock.mark.lock().unwrap() = headers
+                    .get(UPLOAD_MARK)
+                    .map(|v| v.to_str().unwrap().to_string());
                 "<InitiateMultipartUploadResult><UploadId>up-1</UploadId></InitiateMultipartUploadResult>"
                     .into_response()
             }
             ("PUT", Some(id), Some(n)) if id == "up-1" => {
                 let n: u32 = n.parse().unwrap();
                 if mock.fail_part == Some(n) {
-                    return (axum::http::StatusCode::BAD_REQUEST, "<Error><Code>Nope</Code></Error>")
+                    return (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        "<Error><Code>Nope</Code></Error>",
+                    )
                         .into_response();
                 }
                 // (a handler that panics closes its connection)
@@ -1377,6 +1436,10 @@ mod tests {
                     let gone = "<Error><Code>NoSuchUpload</Code></Error>";
                     return (axum::http::StatusCode::NOT_FOUND, gone).into_response();
                 }
+                if mock.fail_completion {
+                    let refused = "<Error><Code>InvalidPart</Code></Error>";
+                    return (axum::http::StatusCode::BAD_REQUEST, refused).into_response();
+                }
                 let xml = String::from_utf8(body.to_vec()).unwrap();
                 let parts = mock.parts.lock().unwrap();
                 let numbers = xml_values(&xml, "PartNumber");
@@ -1388,6 +1451,9 @@ mod tests {
                     assert_eq!(etag, &format!("\"etag-{n}\""));
                     object.extend_from_slice(&parts[&n]);
                 }
+                if let Some(mark) = mock.mark.lock().unwrap().clone() {
+                    mock.marks.lock().unwrap().insert(key.clone(), mark);
+                }
                 mock.objects.lock().unwrap().insert(key, object);
                 drop(parts);
                 assert!(!mock.lose_completion, "the answer is lost");
@@ -1398,7 +1464,10 @@ mod tests {
                 axum::http::StatusCode::NO_CONTENT.into_response()
             }
             ("HEAD", None, None) => match mock.objects.lock().unwrap().get(&key) {
-                Some(object) => object.clone().into_response(),
+                Some(object) => match mock.marks.lock().unwrap().get(&key) {
+                    Some(mark) => ([(UPLOAD_MARK, mark.clone())], object.clone()).into_response(),
+                    None => object.clone().into_response(),
+                },
                 None => axum::http::StatusCode::NOT_FOUND.into_response(),
             },
             _ => axum::http::StatusCode::NOT_IMPLEMENTED.into_response(),
@@ -1590,6 +1659,70 @@ mod tests {
             "the mock has no plain PUT"
         );
         assert!(mock.parts.lock().unwrap().is_empty());
+    }
+
+    /// An object of the same size that another upload made doesn't make a failed one succeed.
+    #[tokio::test]
+    async fn another_uploads_object_is_not_taken_for_this_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, vec![7u8; 1100]).unwrap();
+        // a part fails, or the completion does
+        for (fail_part, fail_completion) in [(Some(2), false), (None, true)] {
+            let mock = MockS3 {
+                fail_part,
+                fail_completion,
+                ..Default::default()
+            };
+            let there = ("/b/f.bin".to_string(), vec![1u8; 1100]);
+            mock.objects.lock().unwrap().extend([there]);
+            let client = start_mock(mock.clone()).await;
+            assert!(client.put_file("f.bin", &path).await.is_err());
+            assert_eq!(*mock.aborted.lock().unwrap(), vec!["up-1".to_string()]);
+        }
+    }
+
+    /// A server that takes an upload, starts its answer and never finishes it.
+    async fn half_answering_server() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let mut socket = listener.accept().await.unwrap().0;
+                let mut request = Vec::new();
+                while !request.ends_with(b"backup") {
+                    assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+                }
+                let head = "HTTP/1.1 200 OK\r\netag: \"e\"\r\ncontent-length: 100\r\n\r\n";
+                socket.write_all(head.as_bytes()).await.unwrap();
+                held.push(socket);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_an_upload_that_stalls_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, b"backup").unwrap();
+        let mut client = client_of(half_answering_server().await);
+        client.stall_limit = Duration::from_millis(300);
+        let limit = Duration::from_secs(20);
+        // a single upload, and a part
+        let single = tokio::time::timeout(limit, client.put_file("f.bin", &path))
+            .await
+            .expect("the upload ends")
+            .unwrap_err();
+        let part = tokio::time::timeout(limit, client.upload_parts("f.bin", &path, 6, "up-1"))
+            .await
+            .expect("the part ends")
+            .unwrap_err();
+        for err in [single, part] {
+            assert!(format!("{err:#}").contains("answer stalled"), "{err:#}");
+        }
     }
 
     fn client_of(endpoint: String) -> Client {

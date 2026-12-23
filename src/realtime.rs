@@ -556,8 +556,10 @@ impl Hub {
         let took = took.as_millis() as u64;
         let spent = target.spent.fetch_add(took, Relaxed) + took;
         if spent > self.check_limit_ms.load(Relaxed) && self.get(&target.client_id).is_some() {
+            // (not the whole topic: its options may carry credentials)
             tracing::warn!(
-                topic = %target.topic.raw,
+                client_id = %target.client_id,
+                collection = %target.topic.collection,
                 "a client's realtime checks took too long: its stream is ended"
             );
             self.remove(&target.client_id);

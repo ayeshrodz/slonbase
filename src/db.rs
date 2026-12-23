@@ -44,7 +44,7 @@ fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> 
     if pg.get_tcp_user_timeout().is_none() {
         pg.tcp_user_timeout(DEAD_AFTER);
     }
-    if !url.contains("keepalives_idle") {
+    if !sets_keepalives_idle(url) {
         pg.keepalives_idle(DEAD_AFTER);
     }
     if pg.get_keepalives_interval().is_none() {
@@ -52,6 +52,28 @@ fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> 
     }
     require_post_quantum(&mut pg, crate::tls::mode())?;
     Ok(pg)
+}
+
+/// Whether the URL sets `keepalives_idle` itself (what the driver parsed doesn't say: its
+/// default is a value too).
+fn sets_keepalives_idle(url: &str) -> bool {
+    let after_scheme = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"));
+    if let Some(rest) = after_scheme {
+        // (as the driver reads it: the user and password end at the first `@`)
+        let rest = rest.split_once('@').map_or(rest, |(_, after)| after);
+        return rest.split_once('?').is_some_and(|(_, query)| {
+            form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "keepalives_idle")
+        });
+    }
+    // `key=value` pairs: a setting put before them is replaced by one of theirs
+    let after = |first: u8| {
+        format!("keepalives_idle={first} {url}")
+            .parse::<tokio_postgres::Config>()
+            .map(|pg| pg.get_keepalives_idle())
+    };
+    matches!((after(1), after(2)), (Ok(one), Ok(two)) if one == two)
 }
 
 /// Whether every connection of `pg` stays on this machine: a Unix socket or a loopback
@@ -923,6 +945,22 @@ mod tests {
         assert!(pg.get_tcp_user_timeout().is_some_and(|t| *t != DEAD_AFTER));
         assert_eq!(pg.get_keepalives_idle(), Duration::from_secs(60));
         assert_eq!(pg.get_keepalives_interval(), Some(Duration::from_secs(20)));
+        // a parameter's name may be percent-encoded, and the text may appear elsewhere
+        for own in [
+            "postgres://u:p@db.example/app?keepalives%5fidle=60",
+            "host=db.example user=u keepalives_idle = 60",
+        ] {
+            let pg = parse_url(own, &cfg).unwrap();
+            assert_eq!(pg.get_keepalives_idle(), Duration::from_secs(60), "{own}");
+        }
+        for other in [
+            "postgres://u:p@db.example/app?application_name=keepalives_idle_monitor",
+            "postgres://u:keepalives_idle@db.example/app",
+            "host=db.example user=u application_name='keepalives_idle=60'",
+        ] {
+            let pg = parse_url(other, &cfg).unwrap();
+            assert_eq!(pg.get_keepalives_idle(), DEAD_AFTER, "{other}");
+        }
     }
 
     fn mode_after(url: &str, mode: KeyExchange) -> Result<SslMode> {

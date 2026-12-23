@@ -968,10 +968,7 @@ pub async fn discard_from(storage: &Storage, written: &mut Vec<NewFile>, len: us
 async fn remove_or_note(storage: &Storage, key: &str) {
     if let Err(err) = storage.delete(key).await {
         tracing::warn!(key, error = %format!("{err:#}"), "failed to remove a file");
-        let mut unremoved = unremoved();
-        if unremoved.len() < MAX_UNREMOVED {
-            unremoved.push((storage.describe(), key.to_string()));
-        }
+        note(&mut unremoved(), [(storage.describe(), key.to_string())]);
     }
 }
 
@@ -983,6 +980,12 @@ const MAX_UNREMOVED: usize = 10_000;
 
 fn unremoved() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
     UNREMOVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Adds `files` to the noted ones, as far as [`MAX_UNREMOVED`] goes.
+fn note(noted: &mut Vec<(String, String)>, files: impl IntoIterator<Item = (String, String)>) {
+    let room = MAX_UNREMOVED.saturating_sub(noted.len());
+    noted.extend(files.into_iter().take(room));
 }
 
 /// Records the noted files of this installation among the removals the cleanup repeats (see
@@ -1023,7 +1026,7 @@ async fn record_unremoved(core: &Core) {
     .await;
     if let Err(err) = recorded {
         tracing::warn!(error = %format!("{err:#}"), "failed to record the files left to remove");
-        unremoved().extend(ours);
+        note(&mut unremoved(), ours);
     }
 }
 
@@ -2535,6 +2538,15 @@ async fn client_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_noted_files_stay_within_their_limit() {
+        let file = ("s".to_string(), "k".to_string());
+        // some were noted while the drained ones couldn't be recorded
+        let mut noted = vec![file.clone()];
+        note(&mut noted, vec![file; MAX_UNREMOVED]);
+        assert_eq!(noted.len(), MAX_UNREMOVED);
+    }
 
     /// The names of the stored files under `dir` (without the temporary ones).
     fn on_disk(dir: &std::path::Path) -> Vec<String> {
