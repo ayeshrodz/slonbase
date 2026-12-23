@@ -357,3 +357,118 @@ async fn a_start_leaves_definitions_that_are_right() {
     assert_eq!(oids().await, before);
     tdb.drop_db().await;
 }
+
+async fn views_on(tdb: &TestDb) -> (Arc<App>, String, tempfile::TempDir) {
+    ready_app_configured(tdb, Default::default(), |o| o.sql_console = Some(true)).await
+}
+
+/// Views over a generated column, one of them materialized and one reading another view, don't
+/// keep it from being repaired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_repairs_a_generated_column_that_views_read() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = views_on(&tdb).await;
+    pairs(&app, &token).await;
+    let right = catalog(&tdb).await;
+    sql(&tdb, LEFT_BY_AN_EARLIER_VERSION).await;
+    let (status, body) = create(&app, &token, json!({ "a": 3, "b": 40 })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (name, materialized, query) in [
+        ("seen", false, "SELECT id, double FROM pairs"),
+        ("kept", true, "SELECT id, double FROM pairs"),
+        ("again", false, "SELECT id, double FROM seen"),
+    ] {
+        let (status, body) = admin(
+            &app,
+            &token,
+            "POST",
+            "/api/collections",
+            Some(json!({
+                "name": name, "type": "view", "materialized": materialized,
+                "viewQuery": query
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let app = start_again(&tdb).await;
+    assert_eq!(catalog(&tdb).await, right);
+    for view in ["seen", "kept", "again"] {
+        let uri = format!("/api/collections/{view}/records");
+        let (status, list) = admin(&app, &token, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{view}: {list}");
+        assert_eq!(list["items"][0]["double"], 6, "{view}: {list}");
+    }
+    tdb.drop_db().await;
+}
+
+/// A check the records break stays as it was when a generated column beside it is repaired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_check_is_left_beside_a_repaired_generated_column() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    pairs(&app, &token).await;
+    let right = catalog(&tdb).await;
+    sql(&tdb, LEFT_BY_AN_EARLIER_VERSION).await;
+    let (status, body) = create(&app, &token, json!({ "a": 200, "b": 1 })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    start_again(&tdb).await;
+    let after = catalog(&tdb).await;
+    assert_eq!(after[0], right[0], "{after:?}");
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert!(after[2].contains("(b < "), "{after:?}");
+    tdb.drop_db().await;
+}
+
+/// A check on the generated column that the records break keeps the column and the check as
+/// they were: the column can't be made again without dropping it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_column_with_a_broken_check_is_left_as_it_is() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let c = pairs(&app, &token).await;
+    let mut constraints = c["constraints"].clone();
+    constraints.as_array_mut().unwrap().push(json!(
+        { "name": "double_small", "type": "check", "expression": "double < 100" }
+    ));
+    let (status, body) = admin(
+        &app,
+        &token,
+        "PATCH",
+        "/api/collections/pairs",
+        Some(json!({ "constraints": constraints })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sql(&tdb, LEFT_BY_AN_EARLIER_VERSION).await;
+    sql(
+        &tdb,
+        "ALTER TABLE slonbase.pairs ADD CONSTRAINT double_small CHECK (double < 100)",
+    )
+    .await;
+    let left = catalog(&tdb).await;
+    let (status, body) = create(&app, &token, json!({ "a": 60, "b": 1 })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    start_again(&tdb).await;
+    let client = tdb.pool().get().await.unwrap();
+    let kept: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_constraint WHERE conname = 'double_small'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 1);
+    assert_eq!(catalog(&tdb).await[0], left[0]);
+    tdb.drop_db().await;
+}

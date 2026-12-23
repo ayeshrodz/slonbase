@@ -207,7 +207,7 @@ impl From<tokio_postgres::Error> for WriteError {
 
 /// Recreates a view collection from its query, updating its fields when the columns it
 /// returns changed.
-async fn rebuild_view(
+pub(super) async fn rebuild_view(
     tx: &deadpool_postgres::Transaction<'_>,
     view: &mut Collection,
     key: Option<&SecretsKey>,

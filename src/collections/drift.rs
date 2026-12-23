@@ -13,6 +13,7 @@ use deadpool_postgres::{Pool, Transaction};
 use super::indexes::Index;
 use super::model::{Collection, Field};
 use super::schema;
+use super::store::{self, Registry, WriteError};
 use crate::db::describe_pool_error;
 use crate::filter::quote_ident;
 use crate::migrations::SCHEMA_LOCK_KEY;
@@ -75,7 +76,7 @@ pub(super) async fn repair(pool: &Pool, key: Option<&SecretsKey>) -> Result<usiz
         if drift.is_empty() {
             continue;
         }
-        remake(&tx, c, drift).await?;
+        remake(&tx, &current, c, drift, key).await?;
         tx.commit().await?;
         repaired += 1;
     }
@@ -195,56 +196,43 @@ async fn constraint_of(tx: &Transaction<'_>, table: &str, name: &str) -> Result<
         .map(|row| row.get(0)))
 }
 
-async fn remake(tx: &Transaction<'_>, c: &Collection, mut drift: Drift<'_>) -> Result<()> {
+/// Makes what differs again, each part in a savepoint: one that fails leaves the table as it
+/// was and is reported.
+async fn remake(
+    tx: &Transaction<'_>,
+    all: &Registry,
+    c: &Collection,
+    mut drift: Drift<'_>,
+    key: Option<&SecretsKey>,
+) -> Result<()> {
     let table = schema::table_ref(&c.name);
-    let warn = |what: &str, name: &str, error: &tokio_postgres::Error| {
-        let reason = error
-            .as_db_error()
-            .map_or_else(|| error.to_string(), |db| db.message().to_string());
+    let warn = |what: &str, name: &str, reason: &str| {
         tracing::warn!(collection = %c.name, %name, %reason,
-            "{what} differs from its definition and could not be made again; \
-             correct the records it refuses and restart");
+            "{what} differs from its definition and could not be made again, so it is left \
+             as it is; correct what the reason names (records that break the definition, or \
+             an object of your own that depends on it) and restart");
     };
 
-    // a generated column is dropped to be made again, with what reads it
-    if !drift.generated.is_empty() {
-        let names: BTreeSet<&str> = drift.generated.iter().map(|f| f.name.as_str()).collect();
-        let reads = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
-        for index in schema::parsed_indexes(c) {
-            if schema::index_reads(&index, reads) && !drift.indexes.contains(&index) {
-                drift.indexes.push(index);
-            }
-        }
-        for (name, sql) in schema::constraint_definitions(c) {
-            let reads_it = c
-                .constraints
+    // a generated column is dropped to be made again, and what reads it goes with it: those
+    // are made with the column, all or nothing
+    let columns: BTreeSet<&str> = drift.generated.iter().map(|f| f.name.as_str()).collect();
+    let reads = |name: &str| columns.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let with_column: Vec<Index> = schema::parsed_indexes(c)
+        .into_iter()
+        .filter(|index| schema::index_reads(index, reads))
+        .collect();
+    let checked_with_column: Vec<(String, String)> = schema::constraint_definitions(c)
+        .into_iter()
+        .filter(|(name, _)| {
+            c.constraints
                 .iter()
-                .any(|k| k.name == name && k.fields().iter().any(|f| reads(f)));
-            if reads_it && !drift.constraints.iter().any(|(n, _)| *n == name) {
-                drift.constraints.push((name, sql));
-            }
-        }
-        let mut statements: Vec<String> = drift
-            .constraints
-            .iter()
-            .map(|(name, _)| drop_constraint(&table, name))
-            .collect();
-        for field in &drift.generated {
-            statements.push(format!(
-                "ALTER TABLE {table} DROP COLUMN IF EXISTS {}",
-                quote_ident(&field.name)
-            ));
-            statements.push(format!(
-                "ALTER TABLE {table} ADD COLUMN {}",
-                schema::column_def(c, field)
-            ));
-        }
-        match attempt(tx, &statements.join("; ")).await {
-            Ok(()) => tracing::warn!(collection = %c.name, columns = ?names,
-                "made generated columns again as their collection defines them"),
-            Err(error) => warn("a generated column", &format!("{names:?}"), &error),
-        }
-    }
+                .any(|k| k.name == *name && k.fields().iter().any(|f| reads(f)))
+        })
+        .collect();
+    drift.indexes.retain(|index| !with_column.contains(index));
+    drift
+        .constraints
+        .retain(|constraint| !checked_with_column.contains(constraint));
 
     for index in &drift.indexes {
         let mut statements = Vec::new();
@@ -260,7 +248,7 @@ async fn remake(tx: &Transaction<'_>, c: &Collection, mut drift: Drift<'_>) -> R
         match attempt(tx, &statements.join("; ")).await {
             Ok(()) => tracing::warn!(collection = %c.name, index = %index.name,
                 "made an index again as its collection defines it"),
-            Err(error) => warn("an index", &index.name, &error),
+            Err(error) => warn("an index", &index.name, &reason(&error.into())),
         }
     }
     for (name, sql) in &drift.constraints {
@@ -271,10 +259,123 @@ async fn remake(tx: &Transaction<'_>, c: &Collection, mut drift: Drift<'_>) -> R
         match attempt(tx, &statements.join("; ")).await {
             Ok(()) => tracing::warn!(collection = %c.name, constraint = %name,
                 "made a constraint again as its collection defines it"),
-            Err(error) => warn("a constraint", name, &error),
+            Err(error) => warn("a constraint", name, &reason(&error.into())),
+        }
+    }
+
+    // (last: making views again changes the search path of the transaction)
+    if drift.generated.is_empty() {
+        return Ok(());
+    }
+    let mut statements: Vec<String> = checked_with_column
+        .iter()
+        .map(|(name, _)| drop_constraint(&table, name))
+        .collect();
+    for field in &drift.generated {
+        statements.push(format!(
+            "ALTER TABLE {table} DROP COLUMN IF EXISTS {}",
+            quote_ident(&field.name)
+        ));
+        statements.push(format!(
+            "ALTER TABLE {table} ADD COLUMN {}",
+            schema::column_def(c, field)
+        ));
+    }
+    statements.extend(with_column.iter().map(|i| i.to_postgres_sql(&table)));
+    statements.extend(
+        checked_with_column
+            .iter()
+            .map(|(name, sql)| schema::add_constraint(&table, name, sql)),
+    );
+    tx.batch_execute("SAVEPOINT generated").await?;
+    match remake_under_views(tx, all, c, &statements.join("; "), key).await {
+        Ok(()) => {
+            tx.batch_execute("RELEASE SAVEPOINT generated").await?;
+            tracing::warn!(collection = %c.name, columns = ?columns,
+                "made generated columns again as their collection defines them");
+        }
+        Err(error) => {
+            tx.batch_execute("ROLLBACK TO SAVEPOINT generated; RELEASE SAVEPOINT generated")
+                .await?;
+            warn(
+                "a generated column",
+                &format!("{columns:?}"),
+                &reason(&error),
+            );
         }
     }
     Ok(())
+}
+
+/// Runs `sql` with the view collections that read the table, directly or through another view,
+/// dropped, and makes them again: PostgreSQL won't drop a column that a view reads.
+async fn remake_under_views(
+    tx: &Transaction<'_>,
+    all: &Registry,
+    c: &Collection,
+    sql: &str,
+    key: Option<&SecretsKey>,
+) -> Result<()> {
+    let mut readers: Vec<&Collection> = Vec::new();
+    let mut names = vec![c.name.clone()];
+    loop {
+        let before = readers.len();
+        for view in all.all().iter().filter(|v| v.is_view()) {
+            if !readers.iter().any(|r| r.id == view.id)
+                && names.iter().any(|n| store::view_reads(view, n))
+            {
+                names.push(view.name.clone());
+                readers.push(view);
+            }
+        }
+        if readers.len() == before {
+            break;
+        }
+    }
+    store::drop_views(tx, readers.iter().copied()).await?;
+    tx.batch_execute(sql).await?;
+
+    // a view that reads another waits until that one is there
+    let mut waiting: Vec<Collection> = readers.into_iter().cloned().collect();
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut left = Vec::new();
+        let mut refusal = None;
+        for mut view in waiting {
+            tx.batch_execute("SAVEPOINT rebuild_view").await?;
+            match store::rebuild_view(tx, &mut view, key).await {
+                Ok(()) => tx.batch_execute("RELEASE SAVEPOINT rebuild_view").await?,
+                Err(error) => {
+                    tx.batch_execute(
+                        "ROLLBACK TO SAVEPOINT rebuild_view; RELEASE SAVEPOINT rebuild_view",
+                    )
+                    .await?;
+                    refusal = Some(match error {
+                        WriteError::Conflict(message) | WriteError::Changed(message) => {
+                            anyhow::anyhow!(message)
+                        }
+                        WriteError::Other(error) => error,
+                    });
+                    left.push(view);
+                }
+            }
+        }
+        if left.len() == before {
+            return Err(refusal.expect("a view that was left was refused"));
+        }
+        waiting = left;
+    }
+    // (instances that are up reload their collections: a view's fields may have changed)
+    crate::cluster::send(tx, &crate::cluster::Message::Collections).await?;
+    Ok(())
+}
+
+/// What PostgreSQL said, without the values of the records.
+fn reason(error: &anyhow::Error) -> String {
+    error
+        .downcast_ref::<tokio_postgres::Error>()
+        .and_then(tokio_postgres::Error::as_db_error)
+        .map_or_else(|| error.to_string(), |db| db.message().to_string())
 }
 
 fn drop_constraint(table: &str, name: &str) -> String {
