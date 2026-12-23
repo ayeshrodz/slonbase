@@ -56,7 +56,8 @@ changes, listed in its **Upgrading** section.
 - Realtime events are no longer lost without a sign when the database fails briefly or the
   connection pool is busy: delivery tries again, and when events can't be delivered (or were
   removed before they could be) the streams concerned are closed, so that clients reconnect and
-  load their data again (#523).
+  load their data again. A subscription whose filter makes its access check run past
+  `database.statement_timeout` now has its stream ended (#523).
 
 ## [2.8.1] - 2026-12-21
 

@@ -3297,3 +3297,34 @@ async fn a_stream_that_would_miss_an_event_is_ended() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// A subscriber whose own check runs over the statement timeout loses its stream, and the
+/// others are delivered the event.
+#[tokio::test]
+async fn a_slow_filter_ends_only_its_own_stream() {
+    let Some((tdb, app, admin, mut stream, locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    let body = json!({ "name": "slow", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "name", "type": "text" }] });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(body)).await;
+    let mut slow = Stream::open(&app).await;
+    let topic = "posts/*?options=%7B%22query%22%3A%7B%22filter%22%3A%22%40collection.slow.name%20%21%3D%20%27x%27%22%7D%7D";
+    subscribe(&app, None, &slow.client_id, &[topic]).await;
+
+    post_delivered_while_locked(
+        &app,
+        &admin,
+        &locks,
+        "slonbase.slow",
+        "shared",
+        Duration::from_millis(3500),
+    )
+    .await;
+    let (_, data) = stream.next(Duration::from_secs(10)).await.expect("shared");
+    assert_eq!(data["record"]["name"], "shared");
+    assert!(slow.ends(Duration::from_secs(10)).await);
+
+    drop(app);
+    tdb.drop_db().await;
+}

@@ -1366,6 +1366,11 @@ async fn delivery_connection(core: &Core) -> anyhow::Result<deadpool_postgres::O
 /// Whether a step failed for want of the database (so that it may work later), rather than for
 /// what it asked (a rule that can't be evaluated, which fails the same way every time).
 fn unavailable(err: &anyhow::Error) -> bool {
+    outage(err) || overran(err)
+}
+
+/// Whether the database couldn't be reached or couldn't serve, whatever was asked of it.
+fn outage(err: &anyhow::Error) -> bool {
     if err.is::<NoConnection>() {
         return true;
     }
@@ -1373,10 +1378,13 @@ fn unavailable(err: &anyhow::Error) -> bool {
         return false;
     };
     match err.code() {
-        // connection lost, a conflict, out of resources, locked, stopped or canceled, internal
-        Some(code) => ["08", "25", "40", "53", "55", "57", "58", "XX"]
-            .iter()
-            .any(|class| code.code().starts_with(class)),
+        // connection lost, a conflict, out of resources, locked, stopped
+        Some(code) => {
+            !costly(code.code())
+                && ["08", "25", "40", "53", "55", "57", "58"]
+                    .iter()
+                    .any(|class| code.code().starts_with(class))
+        }
         None => {
             err.is_closed()
                 || std::error::Error::source(err).is_some_and(|s| s.is::<std::io::Error>())
@@ -1384,22 +1392,75 @@ fn unavailable(err: &anyhow::Error) -> bool {
     }
 }
 
-/// Runs a step of the delivery, again for a while when the database is unavailable.
-async fn retried<T, F, Fut>(core: &Core, what: &str, mut step: F) -> anyhow::Result<T>
+/// Whether a statement was ended for what it cost, or broke the server: it may be the database
+/// that is slow (a lock, the load), or the query itself, such as one subscriber's filter.
+fn overran(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<tokio_postgres::Error>()
+        .and_then(tokio_postgres::Error::code)
+        .is_some_and(|code| costly(code.code()))
+}
+
+/// The SQLSTATEs of [`overran`]: canceled (the statement timeout), out of memory, over a
+/// configured limit, and internal errors (which extensions raise for some values).
+fn costly(code: &str) -> bool {
+    matches!(code, "57014" | "53200" | "53400") || code.starts_with("XX")
+}
+
+/// How long the steps of one delivery are tried again, all together.
+struct Patience {
+    retry_for: Duration,
+    /// Set by the first step that has to wait.
+    until: std::sync::Mutex<Option<tokio::time::Instant>>,
+    /// The database stayed unavailable until then: nothing more is asked of it.
+    spent: std::sync::atomic::AtomicBool,
+}
+
+impl Patience {
+    fn new(retry_for: Duration) -> Self {
+        Self {
+            retry_for,
+            until: std::sync::Mutex::new(None),
+            spent: Default::default(),
+        }
+    }
+
+    fn until(&self) -> tokio::time::Instant {
+        *self
+            .until
+            .lock()
+            .expect("patience lock")
+            .get_or_insert_with(|| tokio::time::Instant::now() + self.retry_for)
+    }
+}
+
+/// Runs a step of the delivery, again while `again` says its failure may pass and the delivery
+/// has patience left.
+async fn retried<T, F, Fut>(
+    patience: &Patience,
+    what: &str,
+    again: fn(&anyhow::Error) -> bool,
+    mut step: F,
+) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
 {
-    let retry_for = Duration::from_millis(
-        core.realtime
-            .retry_for_ms
-            .load(std::sync::atomic::Ordering::Relaxed),
-    );
-    let deadline = tokio::time::Instant::now() + retry_for;
+    use std::sync::atomic::Ordering::Relaxed;
+    if patience.spent.load(Relaxed) {
+        return Err(anyhow::Error::new(NoConnection(anyhow::anyhow!(
+            "the database is still unavailable"
+        ))));
+    }
     let mut wait = Duration::from_millis(100);
     loop {
         match step().await {
-            Err(err) if unavailable(&err) && tokio::time::Instant::now() + wait < deadline => {
+            Err(err) if again(&err) => {
+                if tokio::time::Instant::now() + wait >= patience.until() {
+                    if outage(&err) {
+                        patience.spent.store(true, Relaxed);
+                    }
+                    return Err(err);
+                }
                 tracing::debug!(error = %format!("{err:#}"), "{what} failed, trying again");
                 tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(Duration::from_secs(2));
@@ -1410,7 +1471,12 @@ where
 }
 
 /// A published message for the subscribers of its topic who may receive it.
-async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<(Target, Message)> {
+async fn prepare_published(
+    core: &Arc<Core>,
+    patience: &Patience,
+    message: &Values,
+    xid: u64,
+) -> Vec<(Target, Message)> {
     use futures_util::FutureExt;
     let Some(name) = message.get("topic").and_then(Value::as_str) else {
         return Vec::new();
@@ -1452,7 +1518,7 @@ async fn prepare_published(core: &Arc<Core>, message: &Values, xid: u64) -> Vec<
                         Some((topic, matched)) => match &topic.rule {
                             None => false,
                             Some(rule) if rule.trim().is_empty() => true,
-                            Some(rule) => retried(core, "a topic rule check", || {
+                            Some(rule) => retried(patience, "a topic rule check", unavailable, || {
                                 may_receive(core, rule, name, matched, &target)
                             })
                             .await
@@ -1520,6 +1586,7 @@ async fn may_receive(
 /// The messages of a change for every subscriber allowed to see it (sent with [`send`]).
 async fn prepare(
     core: &Arc<Core>,
+    patience: &Patience,
     collection_id: &str,
     action: Action,
     mut record: Values,
@@ -1573,7 +1640,11 @@ async fn prepare(
     let mut checks = Vec::new();
     for chunk in targets.chunks(CHECK_CHUNK) {
         checks.push(
-            async move { (chunk, check_chunk(core, collection, checked, chunk).await) }.boxed(),
+            async move {
+                let results = check_chunk(core, patience, collection, checked, chunk).await;
+                (chunk, results)
+            }
+            .boxed(),
         );
     }
     let checks = run_several(checks).await;
@@ -1588,43 +1659,74 @@ async fn prepare(
     render_all(core, &c, action, &record, allowed).await
 }
 
-/// [`check_access`] for a chunk of an event's subscribers. Those it can't be told of for want
-/// of the database are disconnected. A check that fails otherwise is made for each subscriber
-/// alone, so that one whose filter can't be evaluated doesn't take the event from the others.
+/// [`check_access`] for a chunk of an event's subscribers. Those it can't be told of are
+/// disconnected. A check that fails for anything but an unreachable database is made for each
+/// subscriber alone, so that one whose filter can't be evaluated, or costs too much, doesn't
+/// take the event from the others.
 async fn check_chunk(
     core: &Core,
+    patience: &Patience,
     c: &Collection,
     record: &Values,
     targets: &[Target],
 ) -> Vec<Option<bool>> {
-    let check = async |targets: &[Target]| {
-        retried(core, "a realtime access check", || {
+    let check = |targets| {
+        retried(patience, "a realtime access check", outage, move || {
             check_access(core, c, record, targets)
         })
-        .await
     };
     let err = match check(targets).await {
         Ok(results) => return results,
         Err(err) => err,
     };
     tracing::error!(error = %format!("{err:#}"), "realtime access check failed");
-    let mut results = Vec::with_capacity(targets.len());
-    let mut lost = unavailable(&err);
-    for target in targets {
-        let alone = match lost {
-            true => None,
-            false => match check(std::slice::from_ref(target)).await {
-                Ok(results) => results.first().copied().flatten(),
-                Err(err) => {
-                    lost = unavailable(&err);
-                    None
+    let mut results = vec![None; targets.len()];
+    let remove = |i: usize| core.realtime.remove(&targets[i].client_id);
+    if outage(&err) {
+        (0..targets.len()).for_each(remove);
+        return results;
+    }
+
+    // Each alone. A check that overruns while others are answered is its own subscriber's doing;
+    // while none is, it may be a lock or the load, so it is made again for a while.
+    let until = patience.until();
+    let mut pending: Vec<usize> = (0..targets.len()).collect();
+    let mut answered = false;
+    let mut wait = Duration::from_millis(100);
+    loop {
+        let mut late = Vec::new();
+        for (n, wave) in pending.chunks(DELIVERY_QUERIES).enumerate() {
+            if n > 0 && !answered && tokio::time::Instant::now() >= until {
+                late.extend_from_slice(wave);
+                continue;
+            }
+            let checks = wave
+                .iter()
+                .map(|&i| check(std::slice::from_ref(&targets[i])));
+            let outcomes = futures_util::future::join_all(checks).await;
+            for (&i, outcome) in wave.iter().zip(outcomes) {
+                match outcome {
+                    Ok(found) => {
+                        answered = true;
+                        results[i] = found.first().copied().flatten();
+                    }
+                    Err(err) if overran(&err) => late.push(i),
+                    Err(err) if outage(&err) => remove(i),
+                    // (it can't be evaluated: the subscriber doesn't get the event)
+                    Err(_) => {}
                 }
-            },
-        };
-        if lost {
-            core.realtime.remove(&target.client_id);
+            }
         }
-        results.push(alone);
+        if late.is_empty() {
+            break;
+        }
+        if answered || tokio::time::Instant::now() + wait >= until {
+            late.into_iter().for_each(remove);
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(2));
+        pending = late;
     }
     results
 }
@@ -2200,7 +2302,12 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
 
 async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
     use futures_util::StreamExt;
-    let rows = retried(core, "reading events", || async {
+    let patience = &Patience::new(Duration::from_millis(
+        core.realtime
+            .retry_for_ms
+            .load(std::sync::atomic::Ordering::Relaxed),
+    ));
+    let rows = retried(patience, "reading events", unavailable, || async {
         let client = delivery_connection(core).await?;
         Ok(client
             .query(
@@ -2229,13 +2336,15 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
             let xid: u64 = row.get::<_, String>(3).parse().unwrap_or(u64::MAX);
             if collection_id == crate::topics::EVENTS_COLLECTION {
                 return match record {
-                    Value::Object(message) => prepare_published(core, &message, xid).await,
+                    Value::Object(message) => {
+                        prepare_published(core, patience, &message, xid).await
+                    }
                     _ => Vec::new(),
                 };
             }
             match (Action::parse(&action), record) {
                 (Some(action), Value::Object(record)) => {
-                    prepare(core, &collection_id, action, record, xid).await
+                    prepare(core, patience, &collection_id, action, record, xid).await
                 }
                 _ => Vec::new(),
             }
@@ -2831,6 +2940,28 @@ pub fn spawn_listener(core: &Arc<Core>, url: String, cfg: DatabaseConfig) {
 
 #[cfg(test)]
 mod tests {
+    /// Once a step of a delivery has given up on the database, the others don't wait again.
+    #[tokio::test]
+    async fn the_steps_of_a_delivery_share_their_patience() {
+        use super::{NoConnection, Patience, outage, retried};
+        let patience = Patience::new(std::time::Duration::from_millis(300));
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let step = || {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async { Err::<(), _>(anyhow::Error::new(NoConnection(anyhow::anyhow!("none")))) }
+        };
+        let err = retried(&patience, "a step", outage, step)
+            .await
+            .unwrap_err();
+        let first = attempts.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(outage(&err) && first > 1, "{first}");
+        let err = retried(&patience, "another", outage, step)
+            .await
+            .unwrap_err();
+        assert!(outage(&err));
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), first);
+    }
+
     #[test]
     fn a_snapshot_saw_what_had_committed() {
         let snapshot = super::Snapshot::parse("100:105:101,103").unwrap();
