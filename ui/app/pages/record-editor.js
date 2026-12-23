@@ -90,6 +90,9 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [changePassword, setChangePassword] = useState(isNew);
   const [errors, setErrors] = useState({});
+  // the JSON fields whose text doesn't parse: their value is still the last one that did
+  const [broken, setBroken] = useState({});
+  const invalid = Object.keys(broken).filter((name) => broken[name]);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(null);
 
@@ -110,6 +113,11 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   const autodates = c.fields.filter((f) => f.type === "autodate");
 
   const save = async (keepOpen = false) => {
+    if (invalid.length) {
+      setErrors(Object.fromEntries(invalid.map((name) => [name, "Not valid JSON."])));
+      toast.error(`${invalid.join(", ")}: not valid JSON. Nothing was saved.`);
+      return;
+    }
     setSaving(true);
     setErrors({});
     try {
@@ -218,7 +226,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
     return () => window.removeEventListener("keydown", fn);
   });
 
-  const dirty = isNew || Object.keys(files).length > 0 || (password && changePassword) || (original && JSON.stringify(record) !== JSON.stringify(original));
+  const dirty = isNew || invalid.length > 0 || Object.keys(files).length > 0 || (password && changePassword) || (original && JSON.stringify(record) !== JSON.stringify(original));
 
   return html`<${Modal} size="drawer" onClose=${onClose}>
     ${(close) => html`
@@ -290,6 +298,7 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
                   isNew=${isNew}
                   error=${errors[f.name]}
                   onChange=${(v) => set(f.name, v)}
+                  onInvalid=${(bad) => setBroken((now) => ({ ...now, [f.name]: bad }))}
                   files=${files[f.name]}
                   onFiles=${(state) => setFiles({ ...files, [f.name]: state })}
                 />`

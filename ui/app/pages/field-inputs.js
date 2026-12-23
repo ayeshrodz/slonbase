@@ -20,7 +20,8 @@ function fromLocalInput(value) {
   return isNaN(d) ? "" : d.toISOString().replace("T", " ");
 }
 
-function JsonInput({ value, onChange, invalid }) {
+// the text stays the input's own; `onInvalid` says whether it can be saved
+function JsonInput({ value, onChange, onInvalid, invalid }) {
   const [text, setText] = useState(() => (value === undefined || value === null ? "" : JSON.stringify(value, null, 2)));
   const [bad, setBad] = useState(false);
   return html`<div class="stack tight">
@@ -31,20 +32,21 @@ function JsonInput({ value, onChange, invalid }) {
       invalid=${invalid || bad}
       onInput=${(t) => {
         setText(t);
-        if (!t.trim()) {
-          setBad(false);
-          onChange(null);
-          return;
+        let parsed = null;
+        let broken = false;
+        if (t.trim()) {
+          try {
+            parsed = JSON.parse(t);
+          } catch (_) {
+            broken = true;
+          }
         }
-        try {
-          onChange(JSON.parse(t));
-          setBad(false);
-        } catch (_) {
-          setBad(true);
-        }
+        setBad(broken);
+        onInvalid(broken);
+        if (!broken) onChange(parsed);
       }}
     />
-    <span class=${"tiny " + (bad ? "" : "faint")} style=${bad ? "color:var(--danger)" : ""}>${bad ? "Not valid JSON yet — the last valid value is kept." : "JSON"}</span>
+    <span class=${"tiny " + (bad ? "" : "faint")} style=${bad ? "color:var(--danger)" : ""}>${bad ? "Not valid JSON: the record can't be saved until it is." : "JSON"}</span>
   </div>`;
 }
 
@@ -291,7 +293,7 @@ function GeoInput({ value, onChange }) {
 }
 
 // the input for one field; file fields use `files` state instead of `value`
-export function FieldInput({ field, value, record, onChange, error, files, onFiles, isNew }) {
+export function FieldInput({ field, value, record, onChange, onInvalid, error, files, onFiles, isNew }) {
   const meta = fieldMeta(field.type);
   const required = field.required && field.type !== "bool";
   const label = html`<span class="row" style="gap:6px"><${Icon} name=${meta.icon} size=${14} />${field.name}</span>`;
@@ -334,7 +336,7 @@ export function FieldInput({ field, value, record, onChange, error, files, onFil
       input = html`<${SelectInput} field=${field} value=${value} onChange=${onChange} />`;
       break;
     case "json":
-      input = html`<${JsonInput} value=${value} onChange=${onChange} invalid=${!!error} />`;
+      input = html`<${JsonInput} value=${value} onChange=${onChange} onInvalid=${onInvalid} invalid=${!!error} />`;
       break;
     case "editor":
       input = html`<${EditorInput} value=${value} onChange=${onChange} invalid=${!!error} />`;
