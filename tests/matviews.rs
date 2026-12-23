@@ -425,3 +425,52 @@ async fn a_scheduled_refresh_skips_a_view_being_refreshed() {
     assert_eq!(totals(&app).await, ["a:3"]);
     tdb.drop_db().await;
 }
+
+/// A save that changes no table's columns leaves the views and their rows as they are.
+#[tokio::test]
+async fn a_save_that_changes_no_column_doesnt_run_the_query() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    setup(&app, &token).await;
+    post(&app, &token, "/api/collections", view(true)).await;
+    // (a row the view holds only once its query runs again)
+    sale(&app, &token, "a", 2).await;
+
+    let uri = "/api/collections/sales";
+    let (_, sales) = admin(&app, &token, "GET", uri, None).await;
+    for body in [
+        json!({ "listRule": "" }),
+        json!({}),
+        json!({ "fields": sales["fields"] }),
+        json!({ "indexes": ["CREATE INDEX i_shop ON sales (shop)"] }),
+    ] {
+        let (status, res) = admin(&app, &token, "PATCH", uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        assert_eq!(totals(&app).await, ["a:1"], "{body}");
+    }
+    let other = json!({ "name": "other", "fields": [] });
+    post(&app, &token, "/api/collections", other).await;
+    assert_eq!(totals(&app).await, ["a:1"]);
+
+    // hiding a source field needs no DDL, yet the views built on it have to hide it too
+    let (_, sales) = admin(&app, &token, "GET", uri, None).await;
+    let mut fields = sales["fields"].clone();
+    for field in fields.as_array_mut().unwrap() {
+        if field["name"] == "shop" {
+            field["hidden"] = json!(true);
+        }
+    }
+    let body = json!({ "fields": fields });
+    let (status, res) = admin(&app, &token, "PATCH", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let uri = "/api/collections/totals/records";
+    let (status, res) = request(&app, "GET", uri, &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // (made again, so it holds what was added since)
+    assert_eq!(res["items"][0]["total"], 3, "{res}");
+    assert!(res["items"][0].get("shop").is_none(), "{res}");
+    tdb.drop_db().await;
+}
