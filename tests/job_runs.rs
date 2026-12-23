@@ -317,6 +317,14 @@ async fn a_run_that_is_going_still_holds_up_the_next() {
     );
     let runs = history(&app, &token, &id).await;
     assert_eq!(statuses(&runs), ["running", "skipped"], "{runs:?}");
+    // the job's last run is the one that is going, not the one skipped beside it
+    let (_, crons) = call(&app, &token, "GET", "/api/crons", None).await;
+    let job = crons
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == id.as_str());
+    assert_eq!(job.unwrap()["lastRun"]["status"], "running", "{crons}");
     tdb.drop_db().await;
 }
 
