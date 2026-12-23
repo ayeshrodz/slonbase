@@ -750,7 +750,7 @@ never writes them on the request path:
 - Levels and fields follow PocketBase (`data.status`, `data.auth`, `data.execTime`, ...), so the
   dashboard's views and filters work. Filters and sorts compile with the records' compiler,
   against the table described as a collection; `@rowid` sorts by an identity column.
-- Settings: `maxDays` (0 disables logging; older entries are deleted every minute), `minLevel`,
+- Settings: `maxDays` (0 disables logging, warnings and errors included; older entries are deleted every minute), `minLevel`,
   `logIP`, `logAuthId`. Dashboard files and successful health checks aren't logged.
 - `remoteIP` is the connection's address; `userIP` comes from the first `trustedProxy` header
   with an address (rightmost of a list, or leftmost with `useLeftmostIP`).

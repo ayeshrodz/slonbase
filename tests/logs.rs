@@ -310,3 +310,59 @@ async fn request_logs() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// With `logs.maxDays` 0 nothing is stored, errors included, and a number of days too large to
+/// mean anything is refused, or counts as the largest when it is stored already.
+#[tokio::test]
+async fn retention_of_no_days_and_of_too_many() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let days = |days: u64| Some(json!({ "logs": { "maxDays": days } }));
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", days(4_294_967_295)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["data"]["logs"]["maxDays"].is_object(), "{res}");
+
+    let core = app.core().unwrap();
+    let logged = async |message: &str| {
+        core.logs
+            .push(slonbase::logs::Entry::new(8, message, json!({})));
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let client = tdb.pool().get().await.unwrap();
+        client
+            .query_one(
+                "SELECT count(*) FROM _slonbase.logs WHERE message = $1",
+                &[&message],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", days(0)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(logged("while off").await, 0);
+    let (status, res) = admin(&app, &token, "PATCH", "/api/settings", days(36_500)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(logged("while on").await, 1);
+
+    // a number stored by an earlier version deletes nothing that is recent
+    for stored in [4_294_967_295, 1_000_000_000] {
+        slonbase::logs::cleanup(&tdb.pool(), stored, 0)
+            .await
+            .unwrap();
+        assert!(logged("still on").await > 0);
+    }
+    let client = tdb.pool().get().await.unwrap();
+    let kept: i64 = client
+        .query_one(
+            "SELECT count(*) FROM _slonbase.logs WHERE message = 'while on'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 1);
+    drop(client);
+    tdb.drop_db().await;
+}

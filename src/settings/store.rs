@@ -311,6 +311,16 @@ pub(crate) fn prepare_patch(
     if settings.realtime != current.realtime {
         validate_realtime(&settings.realtime, registry, &mut errors);
     }
+    // (only when it changes: a larger value saved by an earlier version, which the cleanup
+    // limits, doesn't stop other settings from being saved)
+    if settings.logs.max_days != current.logs.max_days
+        && settings.logs.max_days > crate::logs::MAX_DAYS
+    {
+        errors.invalid(
+            "logs.maxDays",
+            format!("Must be at most {}.", crate::logs::MAX_DAYS),
+        );
+    }
     if !errors.is_empty() {
         return Err(ApiError::invalid_data(
             "An error occurred while validating the submitted data.",
