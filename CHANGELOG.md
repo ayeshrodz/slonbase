@@ -261,7 +261,8 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   list first, so a failed drop left a database that slonbase couldn't remove and a name that
   couldn't be used again. The project is now kept and served again, the answer (400) gives
   PostgreSQL's reason, and the deletion can be repeated. A deletion
-  that was interrupted can be repeated too, and a running server settles it.
+  that was interrupted can be repeated too, and a running server settles it, moving the
+  project's files aside as a deletion does.
 - **The packaged service and `compose.yaml` allow a stop to finish (#497).** They ended slonbase
   after 30 and 10 seconds, while a stop may take 35: both now allow 40, as do the Windows service
   instructions (keep your own limit at 40 seconds or more). Queued jobs now start only once the
