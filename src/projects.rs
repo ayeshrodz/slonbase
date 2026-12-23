@@ -7,6 +7,7 @@
 //! announced on [`CHANNEL`], so every instance starts and stops the same projects.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
@@ -157,7 +158,7 @@ const TRY_DELETION_LOCK: &str = "SELECT pg_try_advisory_xact_lock(hashtextextend
 /// Settles the deletions that stopped part-way (the process ended, or its connection did): a
 /// project whose database is gone loses its row, and any other is listed and served again, to
 /// be deleted again.
-async fn recover_deletions(core: &Core) -> anyhow::Result<()> {
+async fn recover_deletions(core: &Core, projects: &Path) -> anyhow::Result<()> {
     let mut client = core
         .db()
         .get()
@@ -196,6 +197,12 @@ async fn recover_deletions(core: &Core) -> anyhow::Result<()> {
         tx.execute("DELETE FROM _slonbase.params WHERE key = $1", &[&mark])
             .await?;
         if gone {
+            let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
+            // (before the row: the name stays taken until the files are out of its way)
+            if let Err(err) = move_aside(&projects.join(name), &stamp) {
+                tracing::warn!(project = %name, error = %err, "failed to move a deleted project's files");
+                continue;
+            }
             tx.execute("DELETE FROM _slonbase.projects WHERE name = $1", &[&name])
                 .await?;
         }
@@ -214,6 +221,19 @@ async fn recover_deletions(core: &Core) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Renames a deleted project's directory to `<name>.deleted-<stamp>`, so that a new project of
+/// the same name starts empty. Returns its new path, `None` when there is no directory.
+fn move_aside(dir: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
+    let Some(name) = dir.file_name().filter(|_| dir.exists()) else {
+        return Ok(None);
+    };
+    let mut target = name.to_os_string();
+    target.push(format!(".deleted-{stamp}"));
+    let target = dir.with_file_name(target);
+    std::fs::rename(dir, &target)?;
+    Ok(Some(target))
 }
 
 /// A row of `_slonbase.projects`.
@@ -366,7 +386,7 @@ impl Projects {
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("stopped"))?;
         let core = root.core().map_err(|e| anyhow::anyhow!(e.message))?;
-        if let Err(err) = recover_deletions(&core).await {
+        if let Err(err) = recover_deletions(&core, &root.config().effective.projects.path).await {
             tracing::warn!(error = %format!("{err:#}"), "failed to settle an interrupted deletion");
         }
         let rows = load_rows(&core).await?;
@@ -945,17 +965,10 @@ impl Projects {
         }
 
         let dir = root.config().effective.projects.path.join(name);
-        let mut kept = None;
-        if dir.exists() {
-            let target = dir.with_file_name(format!("{name}.deleted-{stamp}"));
-            match std::fs::rename(&dir, &target) {
-                Ok(()) => kept = Some(target),
-                Err(err) => {
-                    tracing::warn!(dir = %dir.display(), error = %err, "failed to move a deleted project's files");
-                    kept = Some(dir);
-                }
-            }
-        }
+        let kept = move_aside(&dir, &stamp).unwrap_or_else(|err| {
+            tracing::warn!(dir = %dir.display(), error = %err, "failed to move a deleted project's files");
+            Some(dir.clone())
+        });
         let backup = backup.then(|| {
             if backup_in_s3 {
                 format!("{backup_name} in the project's backups bucket")

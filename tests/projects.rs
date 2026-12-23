@@ -2087,7 +2087,7 @@ async fn an_interrupted_deletion_is_settled() {
     let Some(tdb) = TestDb::create().await else {
         return;
     };
-    let (app, token, _dir) = ready_app(&tdb).await;
+    let (app, token, dir) = ready_app(&tdb).await;
     for name in ["again", "gone", "kept"] {
         let (status, res) = admin(
             &app,
@@ -2139,6 +2139,9 @@ async fn an_interrupted_deletion_is_settled() {
     assert_eq!(status, StatusCode::OK, "{res}");
     assert!(!registered("again").await);
 
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("gone").join("hooks")).unwrap();
+    std::fs::write(projects.join("gone").join("hooks/old.txt"), "old").unwrap();
     mark("gone").await;
     drop_database("gone").await;
     mark("kept").await;
@@ -2147,6 +2150,14 @@ async fn an_interrupted_deletion_is_settled() {
         .await
         .unwrap();
     assert!(eventually(async || !registered("gone").await).await);
+    // its files are moved aside, so a new project of this name doesn't take them over
+    assert!(!projects.join("gone").exists());
+    let moved = std::fs::read_dir(&projects)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("gone.deleted-"))
+        .expect("the folder is kept");
+    assert!(moved.join("hooks/old.txt").is_file());
     let listed = async || {
         let (_, list) = admin(&app, &token, "GET", "/api/projects", None).await;
         list.to_string().contains("\"kept\"")
