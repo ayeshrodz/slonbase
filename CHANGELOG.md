@@ -219,8 +219,10 @@ changes, listed in its **Upgrading** section.
   `onMailerSend`, or a `text` beside `html`, is an error instead of being left out; `$http.send` without a `timeout` (or 0)
   waits 120 seconds, not 1; a repeated query parameter has its first value; `record.clone()`
   copies nested values; a `Date` set on a date field is stored; `$app.countRecords` takes `$dbx`
-  expressions; a module that failed in `require()` is loaded again; `routerUse` can catch the
-  error of `e.next()`; a raw query may end in a `--` comment.
+  expressions; a module that failed in `require()` is loaded again; a raw query may end in a
+  `--` comment. In `routerUse`, `e.next()` now throws when the rest of the request fails with an
+  error (before, it returned as for a success), so the code after it is skipped: put what has to
+  run either way, such as an audit log or a count of refused sign-ins, in `try`/`finally`.
 - Hooks have `e.set`/`e.get`, `e.bindBody`, `$app.store()` and `record.original()`, and the
   migration guide lists what PocketBase's hook API has that slonbase's hasn't (#516).
 
