@@ -168,6 +168,8 @@ export function Records({ collection: c, recordId }) {
         remembered.set(listUrl, res);
         setResult(res);
         setError(null);
+        // a page that is no longer there (its records were deleted): the last one there is
+        if (page > Math.max(1, res.totalPages)) setPage(Math.max(1, res.totalPages));
       })
       .catch((err) => {
         if (alive && err.name !== "AbortError") setError(err);
@@ -179,9 +181,15 @@ export function Records({ collection: c, recordId }) {
     };
   }, [c.id, c.updated, page, perPage, sort, filter, tick]);
 
+  // only records that are seen stay selected, so that nothing else is deleted with them
   useEffect(() => {
     setSelected(new Set());
-  }, [c.id, filter, page]);
+  }, [c.id, filter, sort, page, perPage]);
+  useEffect(() => {
+    if (!result) return;
+    const listed = new Set(result.items.map((r) => r.id));
+    setSelected((now) => ([...now].every((id) => listed.has(id)) ? now : new Set([...now].filter((id) => listed.has(id)))));
+  }, [result]);
 
   // live updates
   const resultRef = useRef(result);
