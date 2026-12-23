@@ -32,7 +32,10 @@ changes, listed in its **Upgrading** section.
   backup could not be restored. After upgrading, the start makes the affected ones again; this
   builds indexes, which takes a while on large tables. One that the records already break is left
   as it is, with a warning in the log naming it: correct the records and restart. A restore
-  refused for such records names the collection and the constraint.
+  refused for such records names the collection and the constraint. View
+  collections that read a repaired generated column are made again, so privileges granted on them
+  outside slonbase have to be given again (default privileges, as the SQL console's role has, are
+  not affected).
 - **A collection change during a backup no longer empties it in the backup (#462).** A change
   that rewrote a table left it without rows in the archive, one that exchanged field names
   exchanged their values, and the backup reported success. Collection changes now wait until the
