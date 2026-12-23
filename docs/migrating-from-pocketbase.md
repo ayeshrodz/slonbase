@@ -50,7 +50,9 @@ Things it can't carry over are reported instead of failing the import:
   left `null`, so only superusers have that access (for `authRule`, nobody can sign in; an
   `mfa.rule` asks everyone for the second factor) until you write it again;
 - indexes PostgreSQL refuses, and fields whose names begin with an underscore, with their
-  values;
+  values. A field whose index is refused no longer signs anyone in; an auth collection left with
+  none of its identity fields has password sign-in turned off (with MFA, which needs two methods,
+  `authRule` is left `null` instead);
 - the superuser address allowlist (`superuserIPs`), which the import doesn't copy: set it again
   after the import, because while it is empty slonbase accepts superusers from any address
   ([configuration](configuration.md#trusted-proxy-and-superuser-ips));

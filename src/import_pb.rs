@@ -524,18 +524,19 @@ fn take_rules(c: &mut Map<String, Value>) -> Vec<(&'static str, Value)> {
 }
 
 /// Leaves `email` as the only identity field of an auth collection. Returns the other fields,
-/// and those of the original list that are accepted as they are (`email`, if it was there).
-fn take_identity_fields(c: &mut Map<String, Value>) -> (Vec<Value>, Vec<Value>) {
+/// and those of the original list that are accepted as they are (`email`, if it was there);
+/// `None` without such a list.
+fn take_identity_fields(c: &mut Map<String, Value>) -> Option<(Vec<Value>, Vec<Value>)> {
     let Some(Value::Array(fields)) = c
         .get_mut("passwordAuth")
         .and_then(|a| a.get_mut("identityFields"))
     else {
-        return Default::default();
+        return None;
     };
     let (email, others) = std::mem::replace(fields, vec![json!("email")])
         .into_iter()
         .partition(|f| f == "email");
-    (others, email)
+    Some((others, email))
 }
 
 fn set_rule(c: &mut Map<String, Value>, rule: &str, value: Value) {
@@ -629,7 +630,7 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
         import(core, bare.clone()).await.map_err(|e| {
             anyhow::anyhow!("failed to create the collections: {}", error_detail(&e))
         })?;
-        for (((mut c, indexes), taken), identities) in
+        for (((mut c, indexes), mut taken), identities) in
             bare.into_iter().zip(indexes).zip(taken).zip(identities)
         {
             for index in indexes
@@ -649,7 +650,10 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
                     )),
                 }
             }
-            let (others, mut accepted) = identities;
+            let Some((others, mut accepted)) = identities else {
+                rules.push((c, taken));
+                continue;
+            };
             for field in others {
                 let candidate: Vec<_> = accepted.iter().chain([&field]).cloned().collect();
                 let mut with = c.clone();
@@ -664,6 +668,42 @@ pub async fn run(core: &Arc<Core>, path: &Path, with_settings: bool) -> Result<R
                         c.get("name").unwrap_or(&Value::Null),
                         error_detail(&e)
                     )),
+                }
+            }
+            // none of the export's fields is left: the bare import's email sign-in, which the
+            // export didn't allow, doesn't stay on
+            let enabled = c.get("passwordAuth").and_then(|a| a.get("enabled"));
+            if accepted.is_empty() && enabled != Some(&json!(false)) {
+                let name = c.get("name").cloned().unwrap_or_default();
+                let mut with = c.clone();
+                if let Some(Value::Object(auth)) = with.get_mut("passwordAuth") {
+                    auth.insert("enabled".into(), json!(false));
+                }
+                match import(core, vec![with.clone()]).await {
+                    Ok(()) => {
+                        c = with;
+                        report.warnings.push(format!(
+                            "collection {name}: password sign-in is off, as none of its identity \
+                             fields was imported"
+                        ));
+                    }
+                    // (with MFA, which needs two methods: nobody signs in instead)
+                    Err(e) => {
+                        c.insert("authRule".into(), Value::Null);
+                        taken.retain(|(rule, _)| *rule != "authRule");
+                        import(core, vec![c.clone()]).await.map_err(|e| {
+                            anyhow::anyhow!(
+                                "failed to close sign-in of collection {name}: {}",
+                                error_detail(&e)
+                            )
+                        })?;
+                        report.warnings.push(format!(
+                            "collection {name}: nobody can sign in until authRule is set, as \
+                             none of its identity fields was imported and password sign-in \
+                             can't be turned off: {}",
+                            error_detail(&e)
+                        ));
+                    }
                 }
             }
             rules.push((c, taken));
