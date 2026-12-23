@@ -562,7 +562,12 @@ fn take_rules(c: &mut Map<String, Value>) -> Vec<(&'static str, Value)> {
             None => c.get_mut(rule),
         };
         let Some(slot) = slot else { continue };
-        if slot.as_str().is_some_and(|r| !r.trim().is_empty()) {
+        // (an empty `authRule` lets every account sign in: nobody does until the identity
+        // fields are the export's own)
+        if slot
+            .as_str()
+            .is_some_and(|r| !r.trim().is_empty() || rule == "authRule")
+        {
             let none = if rule.contains('.') {
                 json!("")
             } else {
@@ -980,4 +985,23 @@ async fn import_migration_history(core: &Core, source: &Source) -> Result<usize>
         )
         .await?;
     Ok(n as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_definition_without_its_rules_grants_the_least() {
+        let mut c = json!({ "listRule": "", "authRule": "", "mfa": { "rule": "" } })
+            .as_object()
+            .cloned()
+            .unwrap();
+        let taken = take_rules(&mut c);
+        assert_eq!(taken, vec![("authRule", json!(""))]);
+        assert_eq!(c["authRule"], Value::Null);
+        // (public in the export as in the import, and everyone is asked for a second factor)
+        assert_eq!(c["listRule"], "");
+        assert_eq!(c["mfa"]["rule"], "");
+    }
 }

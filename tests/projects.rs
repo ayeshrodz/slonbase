@@ -2080,6 +2080,40 @@ async fn a_project_whose_database_cannot_be_dropped_is_kept() {
     tdb.drop_db().await;
 }
 
+/// A project is deleted, or stays served when its database can't be dropped, also where the
+/// main installation has a single connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_connection_is_enough_to_delete_a_project() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app_with_file(&tdb, "[database]\nmax_connections = 1\n").await;
+    let body = json!({ "name": "only", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let database = format!("{}_only", tdb.name);
+    let template = async |is: bool| {
+        let sql = format!("ALTER DATABASE {database} IS_TEMPLATE {is}");
+        admin_exec(&tdb.admin_url, &sql).await;
+    };
+    let delete = "/api/projects/only?confirm=only&backup=false";
+
+    template(true).await;
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        app.projects().get("only").is_some(),
+        "it is served again at once"
+    );
+    template(false).await;
+    let (status, res) = admin(&app, &token, "DELETE", delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!database_exists(&tdb, &database).await);
+    drop(app);
+    tdb.drop_db().await;
+}
+
 /// A deletion that stopped part-way (its mark is left) can be completed, and a running server
 /// settles it: without the database the project goes, with it the project is served again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2193,6 +2227,7 @@ async fn an_interrupted_deletion_is_settled() {
     };
     assert!(eventually(listed).await);
     assert!(registered("kept").await);
+    delete_project(&app, &token, "kept").await;
     drop(client);
     drop(deletion);
     drop(app);
@@ -2247,8 +2282,18 @@ async fn a_restart_that_waits_holds_up_no_other_change() {
         pending.mode(),
         slonbase::app::Mode::Starting { .. }
     ));
+    for name in ["other", "stuck"] {
+        delete_project(&app, &token, name).await;
+    }
     drop(app);
     tdb.drop_db().await;
+}
+
+/// Deletes a project, and with it its database, which [`TestDb::drop_db`] leaves.
+async fn delete_project(app: &Arc<App>, token: &str, name: &str) {
+    let delete = format!("/api/projects/{name}?confirm={name}&backup=false");
+    let (status, res) = admin(app, token, "DELETE", &delete, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
 }
 
 /// The app a restart under way is starting.
@@ -2318,6 +2363,7 @@ async fn the_app_a_restart_is_starting_is_not_left_behind() {
     restarting.await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!ready(&pending), "it started after the stop");
+    delete_project(&app, &token, "blog").await;
     drop(app);
     tdb.drop_db().await;
 }

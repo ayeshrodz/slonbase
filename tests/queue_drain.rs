@@ -402,6 +402,7 @@ async fn a_run_that_is_not_made_is_in_the_history() {
 
 /// Queued jobs wait while the start is still under way (here, on a migration that fails): a
 /// stop then has no job to wait for.
+#[cfg(feature = "js")]
 #[tokio::test]
 async fn jobs_start_when_the_application_is_ready() {
     let Some(tdb) = TestDb::create().await else {
@@ -488,11 +489,107 @@ async fn a_core_started_from_the_library_runs_jobs() {
     tdb.drop_db().await;
 }
 
+/// After a second signal no job is taken any more, also while the hooks of the stop run.
+#[cfg(all(unix, feature = "js"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_signal_takes_no_further_job() {
+    use tokio::io::AsyncWriteExt;
+
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    // set up, so the server has a core from its start
+    drop(ready_app(&tdb).await);
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = dir.path().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("main.pb.js"),
+        "onTerminate((e) => { sleep(3000); e.next() });
+         cronAdd('later', '15 4 1 1 *', () => {})",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let address = format!("127.0.0.1:{port}");
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_slonbase"))
+        .arg("serve")
+        .arg("--config")
+        .arg(dir.path().join("slonbase.toml"))
+        .arg("--storage-path")
+        .arg(dir.path().join("storage"))
+        .arg("--hooks-dir")
+        .arg(&hooks)
+        .args(["--bind", &address])
+        .env("SLONBASE_DATABASE_URL", &tdb.url)
+        .env("RUST_LOG", "error")
+        .current_dir(dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(eventually(async || healthy(&address).await).await);
+    // (a request whose body never arrives keeps the stop waiting for the second signal)
+    let mut held = tokio::net::TcpStream::connect(&address).await.unwrap();
+    held.write_all(
+        b"POST /api/collections/_superusers/auth-with-password HTTP/1.1\r\nHost: x\r\n\
+          Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let terminate = || {
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &server.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    terminate();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminate();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO _slonbase.jobs (kind, ref, payload, max_attempts)
+             VALUES ('cron', 'later', '{}', 1);
+             SELECT pg_notify('slonbase', 'queued');",
+        )
+        .await
+        .unwrap();
+    assert!(server.try_wait().unwrap().is_none(), "the hooks still run");
+    let started = Instant::now();
+    while server.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(state(&tdb, "later").await.as_deref(), Some("queued"));
+    tdb.drop_db().await;
+}
+
+/// Whether the server at `address` answers its health check.
+#[cfg(unix)]
+async fn healthy(address: &str) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(mut connection) = tokio::net::TcpStream::connect(address).await else {
+        return false;
+    };
+    let request = "GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    let mut answer = String::new();
+    connection.write_all(request.as_bytes()).await.is_ok()
+        && connection.read_to_string(&mut answer).await.is_ok()
+        && answer.starts_with("HTTP/1.1 200")
+}
+
 /// A second signal ends the stop at once, also while the open requests are still waited for.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_signal_stops_at_once() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let Some(tdb) = TestDb::create().await else {
         return;
@@ -518,17 +615,7 @@ async fn a_second_signal_stops_at_once() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let healthy = async || {
-        let Ok(mut connection) = tokio::net::TcpStream::connect(&address).await else {
-            return false;
-        };
-        let request = "GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-        let mut answer = String::new();
-        connection.write_all(request.as_bytes()).await.is_ok()
-            && connection.read_to_string(&mut answer).await.is_ok()
-            && answer.starts_with("HTTP/1.1 200")
-    };
-    assert!(eventually(healthy).await);
+    assert!(eventually(async || healthy(&address).await).await);
     // a request whose body never arrives holds up the stop for its whole grace
     let mut held = tokio::net::TcpStream::connect(&address).await.unwrap();
     held.write_all(

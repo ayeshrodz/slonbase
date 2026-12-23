@@ -969,7 +969,15 @@ impl Projects {
             "DELETE FROM _slonbase.projects WHERE name = $1"
         };
         let target = if url.is_none() { mark.as_str() } else { name };
-        let mut lock_client = core.db().get().await?;
+        // (on a connection of its own: the pool may have none to spare beside `client`)
+        let mut database_config = root.config().effective.database.clone();
+        database_config.max_connections = 1;
+        let lock_pool = crate::db::connect(
+            database_config.url.as_deref().unwrap_or_default(),
+            &database_config,
+        )
+        .map_err(ApiError::internal)?;
+        let mut lock_client = lock_pool.get().await?;
         let lock = lock_client
             .transaction()
             .await
@@ -1023,6 +1031,8 @@ impl Projects {
                     .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &name])
                     .await;
                 drop(lock);
+                // (the reload takes connections of its own)
+                drop(client);
                 drop(_guard);
                 // (not from the command line, which serves no projects)
                 if self.active.load(Ordering::SeqCst)

@@ -153,6 +153,28 @@ async fn a_statement_that_writes_runs_once_and_completely() {
     tdb.drop_db().await;
 }
 
+/// With writes on, a statement that fails past the rows shown is an error: it ran that far.
+#[tokio::test]
+async fn a_statement_that_fails_past_the_rows_shown_fails() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = console(&tdb, true).await;
+    tables(&tdb).await;
+    // (advancing it assigns no transaction id, so nothing but the error tells that it ran)
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute("CREATE UNLOGGED SEQUENCE public.quiet")
+        .await
+        .unwrap();
+    let query = "SELECT CASE WHEN g < 20 THEN nextval('public.quiet') ELSE 1 / (g - g) END \
+                 FROM generate_series(1, 30) g";
+    let (status, res) = sql(&app, &token, query).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res.to_string().contains("division by zero"), "{res}");
+    tdb.drop_db().await;
+}
+
 #[tokio::test]
 async fn statements_that_write_are_refused_with_writes_off() {
     let Some(tdb) = TestDb::create().await else {

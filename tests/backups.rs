@@ -1842,13 +1842,13 @@ async fn a_marker_that_cannot_be_read_keeps_every_staged_folder() {
     tdb.drop_db().await;
 }
 
-/// The database commits a restore and the connection fails before the answer arrives: the
-/// restored files are put in place, not removed.
-#[tokio::test]
-async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
-    let Some(tdb) = TestDb::create().await else {
-        return;
-    };
+/// `meanwhile` is SQL that the restore's commit runs, and `staged` whether the files stay staged.
+/// Returns the restore's answer and the database, the storage directory and the temporary one.
+async fn restore_with_a_lost_commit_answer(
+    meanwhile: &str,
+    staged: bool,
+) -> Option<(StatusCode, serde_json::Value, TestDb, tempfile::TempDir)> {
+    let tdb = TestDb::create().await?;
     let (relay, through) = relay_to(&tdb).await;
     let (app, token, dir) = ready_app(&through).await;
     let storage = dir.path().join("storage");
@@ -1871,15 +1871,15 @@ async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
         .unwrap();
     tokio::spawn(connection);
     client
-        .batch_execute(
+        .batch_execute(&format!(
             "CREATE FUNCTION public.stuck_commit() RETURNS trigger LANGUAGE plpgsql AS
-               $$ BEGIN PERFORM pg_advisory_xact_lock(424243); RETURN NULL; END $$;
+               $$ BEGIN PERFORM pg_advisory_xact_lock(424243); {meanwhile} RETURN NULL; END $$;
              CREATE CONSTRAINT TRIGGER stuck_commit AFTER INSERT OR UPDATE ON _slonbase.params
                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
                WHEN (NEW.key = 'restore_files_pending')
                EXECUTE FUNCTION public.stuck_commit();
-             SELECT pg_advisory_lock(424243);",
-        )
+             SELECT pg_advisory_lock(424243);"
+        ))
         .await
         .unwrap();
 
@@ -1909,6 +1909,16 @@ async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
     assert!(waiting, "the restore didn't reach its commit");
     // the answer can't arrive any more; the server goes on and commits a moment later
     relay.cut();
+    if !staged {
+        let beside = std::fs::read_dir(dir.path()).unwrap();
+        let beside: Vec<_> = beside.map(|entry| entry.unwrap().path()).collect();
+        let files: Vec<_> = beside
+            .iter()
+            .filter(|path| path.is_dir() && path.join("kept.txt").exists())
+            .collect();
+        assert_eq!(files.len(), 1, "{beside:?}");
+        std::fs::remove_dir_all(files[0]).unwrap();
+    }
     tokio::time::sleep(Duration::from_millis(500)).await;
     client
         .batch_execute("SELECT pg_advisory_unlock(424243)")
@@ -1916,10 +1926,50 @@ async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
         .unwrap();
 
     let (status, res) = restore.await.unwrap();
+    Some((status, res, tdb, dir))
+}
+
+/// The database commits a restore and the connection fails before the answer arrives: the
+/// restored files are put in place, not removed.
+#[tokio::test]
+async fn a_restore_whose_commit_answer_is_lost_keeps_the_restored_files() {
+    let Some((status, res, tdb, dir)) = restore_with_a_lost_commit_answer("", true).await else {
+        return;
+    };
     assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
     assert_eq!(
-        std::fs::read_to_string(storage.join("kept.txt")).unwrap(),
+        std::fs::read_to_string(dir.path().join("storage/kept.txt")).unwrap(),
         "in the backup"
+    );
+    assert_eq!(pending_rows(&tdb).await, 0);
+    tdb.drop_db().await;
+}
+
+/// A restore known to have committed isn't answered as done when the server then can't read
+/// what it restored.
+#[tokio::test]
+async fn a_lost_commit_answer_doesnt_hide_a_failed_reload() {
+    let broken = "UPDATE _slonbase.params SET value = '1' WHERE key = 'settings:meta';";
+    let Some((status, res, tdb, _dir)) = restore_with_a_lost_commit_answer(broken, true).await
+    else {
+        return;
+    };
+    assert!(
+        status.is_server_error() || status.is_client_error(),
+        "{status} {res}"
+    );
+    tdb.drop_db().await;
+}
+
+/// Nor when the files to be put in place are gone.
+#[tokio::test]
+async fn a_lost_commit_answer_with_the_files_gone_is_not_a_success() {
+    let Some((status, res, tdb, _dir)) = restore_with_a_lost_commit_answer("", false).await else {
+        return;
+    };
+    assert!(
+        status.is_server_error() || status.is_client_error(),
+        "{status} {res}"
     );
     assert_eq!(pending_rows(&tdb).await, 0);
     tdb.drop_db().await;
