@@ -1359,12 +1359,16 @@ async fn serve(
     let fatal = std::sync::Arc::new(std::sync::Mutex::new(None));
     let restart = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopping = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut signals = server::shutdown_signals();
+    // how many signals had arrived when the stop began: one more ends it at once
+    let (began, mut beginning) = tokio::sync::watch::channel(None);
     let shutdown = {
         let (fatal, restart, stopping) = (fatal.clone(), restart.clone(), stopping.clone());
         let app = app.clone();
+        let mut signals = signals.clone();
         async move {
             tokio::select! {
-                _ = server::shutdown_signal() => {}
+                Ok(_) = signals.wait_for(|count| *count > 0) => {}
                 Ok(err) = fatal_rx => {
                     *fatal.lock().expect("fatal lock") = Some(err);
                 }
@@ -1377,9 +1381,21 @@ async fn serve(
             if let Ok(core) = app.core() {
                 core.realtime.disconnect_all();
             }
+            began.send_replace(Some(*signals.borrow()));
             stopping.notify_one();
         }
     };
+    let forced = async move {
+        let seen = match beginning.wait_for(|seen| seen.is_some()).await {
+            Ok(seen) => seen.expect("checked"),
+            Err(_) => return std::future::pending().await,
+        };
+        if signals.wait_for(|count| *count > seen).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(forced);
+    let mut now = false;
 
     let terminating = app.clone();
     let serve = axum::serve(
@@ -1394,17 +1410,21 @@ async fn serve(
             stopping.notified().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => {}
+        () = &mut forced => now = true,
     }
 
     let restarting = restart.load(std::sync::atomic::Ordering::SeqCst);
     // what the jobs and a restore are in the middle of is finished first, here and in the
     // projects: ending the process in the middle of them leaves half of the work done
     // (a second signal ends the wait)
-    tokio::select! {
-        _ = drain_jobs(&terminating) => {}
-        _ = server::shutdown_signal() => {
-            tracing::warn!("stopping now: the running jobs were not waited for");
+    if !now {
+        tokio::select! {
+            _ = drain_jobs(&terminating) => {}
+            () = &mut forced => now = true,
         }
+    }
+    if now {
+        tracing::warn!("stopping now: the running jobs were not waited for");
     }
     if let Ok(core) = terminating.core() {
         crate::hooks::terminate(&core, restarting).await;
@@ -1558,6 +1578,45 @@ mod unix_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the packaged service and compose.yaml allow a stop outlasts what a stop may take.
+    #[test]
+    fn packaged_stop_limits_outlast_a_stop() {
+        let needed = (SHUTDOWN_GRACE + JOBS_GRACE).as_secs();
+        for (file, text, setting) in [
+            (
+                "packaging/slonbase.service",
+                include_str!("../packaging/slonbase.service"),
+                "TimeoutStopSec=",
+            ),
+            (
+                "compose.yaml",
+                include_str!("../compose.yaml"),
+                "stop_grace_period: ",
+            ),
+            (
+                "docs/installation.md",
+                include_str!("../docs/installation.md"),
+                "AppStopMethodConsole ",
+            ),
+        ] {
+            let value: u64 = text
+                .split_once(setting)
+                .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|digits| digits.parse().ok())
+                .unwrap_or_else(|| panic!("{file} has no {setting}"));
+            // (NSSM counts in milliseconds)
+            let seconds = if setting.starts_with("App") {
+                value / 1000
+            } else {
+                value
+            };
+            assert!(
+                seconds > needed,
+                "{file}: {seconds} s, a stop takes {needed}"
+            );
+        }
+    }
 
     #[test]
     fn a_subcommands_help_puts_the_server_options_under_their_own_heading() {

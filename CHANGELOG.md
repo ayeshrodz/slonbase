@@ -255,6 +255,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   list first, so a failed drop left a database that slonbase couldn't remove and a name that
   couldn't be used again. The project is now kept and served again, the answer (400) gives
   PostgreSQL's reason, and the deletion can be repeated.
+- **The packaged service and `compose.yaml` allow a stop to finish (#497).** They ended slonbase
+  after 30 and 10 seconds, while a stop may take 35: both now allow 40, as do the Windows service
+  instructions (keep your own limit at 40 seconds or more). Queued jobs now start only once the
+  application is ready, so none runs where a stop wouldn't wait for it, and a second stop signal
+  is heard from the first on.
 
 ## [2.8.1] - 2026-12-21
 

@@ -97,7 +97,7 @@ On a stop or restart, slonbase finishes requests in flight for up to 5 seconds, 
 finish, and takes no new job meanwhile.
 A second `SIGINT` or `SIGTERM` ends the wait. Realtime clients are disconnected; the SDKs
 reconnect and resubscribe on their own. Give the service at least 35 seconds before it is killed
-(systemd's `TimeoutStopSec` is 90 seconds by default).
+(the packaged systemd unit and `compose.yaml` allow 40).
 
 ## Docker
 
@@ -109,7 +109,8 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 (`slonbase health`) fails while the server starts or can't reach the database. Pin a version tag
 (`ghcr.io/ayeshrodz/slonbase:2.8.2`) rather than `latest` in production. A stop takes up to
 35 seconds when jobs or a restore are running, and `docker stop` kills after 10 by default: set
-`stop_grace_period: 35s` (Compose) or `terminationGracePeriodSeconds: 35` (Kubernetes) or more.
+`stop_grace_period: 40s` (Compose, as the repository's `compose.yaml` does) or
+`terminationGracePeriodSeconds: 40` (Kubernetes) or more.
 
 ## PostgreSQL
 
