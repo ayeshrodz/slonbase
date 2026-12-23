@@ -258,7 +258,7 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/realtime",
-            get(realtime::connect).post(realtime::subscribe),
+            get(realtime::connect).post(realtime::subscribe_from),
         )
         .route(
             "/api/collections/{collection}/auth-with-password",
