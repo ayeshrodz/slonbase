@@ -328,6 +328,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - **Dashboard: deleting a selection removes only records that are shown (#508).** A change of
   sort order or page size, or a record leaving the list, now unselects it, and emptying the last
   page shows the one before.
+- **Dashboard: an emptied custom rule stays custom, and invalid JSON is an error (#510).**
+  Clearing a rule to type another switched it to "Everyone" and closed its editor. A record with
+  invalid text in a JSON field was saved with its last valid value: nothing is saved now.
 
 ## [2.8.1] - 2026-12-21
 

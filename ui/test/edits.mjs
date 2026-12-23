@@ -101,4 +101,42 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await rows(page).count()) === 20, "selection: the last page emptied doesn't go to the one before");
     expect((await page.getByText("No records yet").count()) === 0, "selection: an emptied last page reads as an empty collection");
   });
+
+  // ------------------------------------------------------------------ rules and JSON
+  await make("ruled", [{ name: "meta", type: "json" }], [{ meta: { a: 1 } }]);
+  await call("PATCH", "/api/collections/ruled", { listRule: "id != ''" });
+  await open("emptied rule", async (page) => {
+    await visit(page, "/data/ruled/rules");
+    const card = page.locator(".rule-card", { hasText: "List & search" });
+    const rule = card.locator("textarea");
+    await rule.click();
+    await rule.press("Control+a");
+    await rule.press("Backspace");
+    expect((await rule.count()) === 1, "emptied rule: its editor closes");
+    expect((await card.getByRole("button", { name: "Custom" }).getAttribute("class")) === "on", "emptied rule: another choice is selected");
+    expect(/everyone|anyone/i.test(await card.locator(".rule-open").innerText({ timeout: 1000 }).catch(() => "")), "emptied rule: nothing says it is open to everyone");
+    await rule.pressSequentially("id = 'x'", { timeout: 2000 });
+    await button(page, "Save changes").click();
+    await button(page, "Save changes").waitFor({ state: "hidden" });
+    expect((await call("GET", "/api/collections/ruled")).listRule === "id = 'x'", "emptied rule: the new rule isn't stored");
+    await card.getByRole("button", { name: "Everyone" }).click();
+    expect((await rule.count()) === 0, "emptied rule: Everyone keeps the editor");
+  });
+  await open("invalid JSON", async (page) => {
+    await visit(page, "/data/ruled/records");
+    await rows(page).first().click();
+    const meta = input(page, "meta");
+    const writes = [];
+    page.on("request", (r) => ["POST", "PATCH"].includes(r.method()) && r.url().includes("/records") && writes.push(r.url()));
+    await meta.fill('{"a": 2,}');
+    await button(page, "Save").click({ timeout: 2000 });
+    await page.waitForTimeout(400);
+    expect(writes.length === 0, "invalid JSON: the record is saved anyway");
+    expect((await page.locator(".record-fields .error", { hasText: "JSON" }).count()) === 1, "invalid JSON: the field has no error");
+    await meta.fill('{"a": 2}');
+    await button(page, "Save").click();
+    await page.locator(".record-fields").waitFor({ state: "hidden" });
+    expect((await call("GET", "/api/collections/ruled/records")).items[0].meta.a === 2, "invalid JSON: the corrected value isn't stored");
+  });
+
 }
