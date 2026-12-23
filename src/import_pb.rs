@@ -236,8 +236,9 @@ fn make_storable(field: &crate::collections::model::Field, value: &mut Value) ->
     let date = value
         .as_str()
         .filter(|d| field.storage() == Storage::Date && !d.is_empty());
+    // (only whitespace normalizes to an empty date, which PostgreSQL refuses as it stands)
     if let Some(date) = date
-        && values::normalize(field, value).is_err()
+        && !values::normalize(field, value).is_ok_and(|d| d != "")
     {
         done.push(format!(
             "{date:?} isn't a date in the years 1 to 9999: left empty"
