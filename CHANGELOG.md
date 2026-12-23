@@ -82,7 +82,11 @@ Read these before upgrading: several change what a rule, a filter or a hook does
   includes the records that have none, in API filters, API rules, realtime subscriptions and
   hooks' queries. **Check your rules and hooks before upgrading:** some rules now show or allow
   more, and a hook that deletes or changes what such a filter finds now reaches those records.
-  Write `publishAt != "" && publishAt <= @now` to leave them out. Unchanged: check constraints,
+  Write `publishAt != "" && publishAt <= @now` to leave them out. **Speed:** an index can't
+  read `publishAt <= @now` as a range any more (which matters when paging back by date);
+  with `publishAt != "" &&` beside it, it can. An `autodate` set on create, such as `created`,
+  is compared as before: records from before the field was added have no value and aren't
+  matched, unlike in PocketBase. Unchanged: check constraints,
   the date of a related record that isn't there, an empty value the request gives, and the
   filters of cron cleanup jobs and automations.
 
