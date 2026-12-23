@@ -325,6 +325,14 @@ pub(crate) async fn console_client(
     }
 }
 
+/// Whether the transaction has changed anything (it has an id only then).
+async fn wrote(tx: &deadpool_postgres::Transaction<'_>) -> Result<bool, tokio_postgres::Error> {
+    let row = tx
+        .query_one("SELECT pg_current_xact_id_if_assigned() IS NOT NULL", &[])
+        .await?;
+    Ok(row.get(0))
+}
+
 async fn run_on(
     client: &mut deadpool_postgres::Object,
     core: &Arc<crate::core::Core>,
@@ -385,16 +393,17 @@ async fn run_on(
             .collect()
     });
 
-    // a statement that reads by its first word runs read-only; with writes on, one that turns
-    // out to write (`WITH ... INSERT`, a function that writes, `EXPLAIN ANALYZE`) is rolled
-    // back and run again in a writable transaction
-    let mut read_only = !writes || (statement.is_some() && READ_KEYWORDS.contains(&keyword));
+    // with writes off every transaction is read-only. With writes on a statement runs once, in a
+    // writable one (running it a second time would repeat what a rollback doesn't undo, such as
+    // a function's HTTP call); one that reads by its first word is kept only if it wrote
+    let reads = statement.is_some() && READ_KEYWORDS.contains(&keyword);
     let mut through_cursor = statement.is_some() && CURSOR_KEYWORDS.contains(&keyword);
     let started = Instant::now();
+    let read_only;
     let collected = loop {
         let tx = client
             .build_transaction()
-            .read_only(read_only)
+            .read_only(!writes)
             .start()
             .await
             .map_err(failed)?;
@@ -415,9 +424,9 @@ async fn run_on(
                 Err(e) => {
                     // (the statement was prepared, so nothing is wrong with its syntax as a
                     // statement, and nothing of it has run: it is one a cursor can't hold)
-                    if writes && read_only {
+                    if writes {
                         tx.rollback().await.map_err(failed)?;
-                        (read_only, through_cursor) = (false, false);
+                        through_cursor = false;
                         continue;
                     }
                     // `WITH x AS (DELETE ...) SELECT`
@@ -438,19 +447,33 @@ async fn run_on(
         } else {
             collect(&tx, query, max_rows).await.map_err(|e| (e, 0))
         };
-        let collected = match ran {
+        let mut collected = match ran {
             Ok(collected) => collected,
-            Err((e, _))
-                if writes
-                    && read_only
-                    && e.code() == Some(&SqlState::READ_ONLY_SQL_TRANSACTION) =>
-            {
-                tx.rollback().await.map_err(failed)?;
-                (read_only, through_cursor) = (false, false);
-                continue;
-            }
             Err((e, offset)) => return Err(query_error(&e, query, offset)),
         };
+        // a cursor runs its query only as far as it is read: with writes on, the rest is run
+        // too, or a function would have written for the rows shown only
+        if writes && through_cursor && collected.truncated {
+            tx.batch_execute("SAVEPOINT slonbase_rest")
+                .await
+                .map_err(failed)?;
+            match tx
+                .execute("MOVE FORWARD ALL FROM slonbase_console", &[])
+                .await
+            {
+                Ok(rest) => collected.affected += rest,
+                Err(e) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT slonbase_rest")
+                        .await
+                        .map_err(failed)?;
+                    // (a read that is too long to finish still answers with its rows)
+                    if wrote(&tx).await.map_err(failed)? {
+                        return Err(query_error(&e, query, 0));
+                    }
+                }
+            }
+        }
+        read_only = !writes || (reads && !wrote(&tx).await.map_err(failed)?);
         if read_only {
             tx.rollback().await.map_err(failed)?;
         } else {
