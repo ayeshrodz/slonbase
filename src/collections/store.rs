@@ -1006,8 +1006,9 @@ fn without_comments_and_strings(sql: &str) -> String {
     out
 }
 
-/// The stored files of the file fields of `old` that `new` no longer has, read before their
-/// columns are dropped.
+/// The stored files that the change from `old` to `new` leaves without a record: those of the
+/// file fields that `new` no longer has, and all but the last of a field that takes one file
+/// now. Read before the columns change.
 async fn files_of_removed_fields(
     tx: &deadpool_postgres::Transaction<'_>,
     old: &Collection,
@@ -1019,12 +1020,25 @@ async fn files_of_removed_fields(
     }
     let table = schema::table_ref(&old.name);
     for field in &old.fields {
-        if !matches!(field.kind, FieldKind::File(_)) || new.fields.iter().any(|f| f.id == field.id)
-        {
+        if !matches!(field.kind, FieldKind::File(_)) {
+            continue;
+        }
+        let kept = new.fields.iter().find(|f| f.id == field.id);
+        // a field that now takes one file keeps the last of each record's
+        let narrowed = field.is_multi() && kept.is_some_and(|f| !f.is_multi());
+        if kept.is_some() && !narrowed {
             continue;
         }
         let column = crate::filter::quote_ident(&field.name);
-        let sql = if field.is_multi() {
+        let sql = if narrowed {
+            // (held from here, so that no write adds a file before the column is changed)
+            tx.batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+                .await?;
+            format!(
+                "SELECT t.id, v FROM {table} t, jsonb_array_elements_text(t.{column}) v \
+                 WHERE v IS DISTINCT FROM t.{column} ->> -1"
+            )
+        } else if field.is_multi() {
             format!("SELECT t.id, v FROM {table} t, jsonb_array_elements_text(t.{column}) v")
         } else {
             format!("SELECT id, {column} FROM {table} WHERE {column} <> ''")

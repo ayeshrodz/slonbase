@@ -137,6 +137,9 @@ Read these before upgrading: several change what a rule, a filter or a hook does
 - Reading or writing while a field changes between single and multiple values, or on an instance
   that hasn't seen such a change yet, answers 409 (try again). Before, the connection was dropped,
   the write was answered 500, or a list was stored as text in the single field (#474).
+- Files no record refers to are no longer kept in storage: a single-file field that is sent
+  several files stores only the last, and lowering a file field's `maxSelect` to 1 removes the
+  files it drops (#483).
 
 ## [2.8.1] - 2026-12-21
 

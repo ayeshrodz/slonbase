@@ -748,6 +748,15 @@ pub fn apply(
         );
         list.splice(0..0, prepended);
 
+        // a single field keeps the last: the others sent with it aren't stored
+        if !field.is_multi() && list.len() > 1 {
+            let dropped: HashSet<String> = list
+                .drain(..list.len() - 1)
+                .map(|name| file_key(&c.id, &record_id, &name))
+                .collect();
+            plan.new.retain(|file| !dropped.contains(&file.key));
+        }
+
         plan.removed
             .extend(existing.iter().filter(|n| !list.contains(n)).cloned());
         let value = if field.is_multi() {
