@@ -27,7 +27,7 @@ pub async fn list(
     } = listing(&c, &query, &auth, &request)?;
     let skip_total = query
         .get("skipTotal")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
     let Paging { page, per_page } = paging;
     let offset = paging.offset();
 

@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::extract::Query;
 use axum::Json;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -628,7 +629,7 @@ pub async fn list(
     let Paging { page, per_page } = paging;
     let skip_total = query
         .get("skipTotal")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
 
     let mut params = Params::default();
     let condition = filter_sql(&query, &mut params)?;

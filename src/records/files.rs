@@ -13,10 +13,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::extract::Query;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::multipart::MultipartError;
-use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
+use axum::extract::{FromRequest, Multipart, Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
@@ -1752,7 +1753,7 @@ async fn serve_file(
     let storage = core.storage();
     let download = query
         .get("download")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "t"));
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
     if core.settings().s3.presigned_downloads {
         if let Some(client) = storage.s3_client() {
             let mut response = presigned_redirect(

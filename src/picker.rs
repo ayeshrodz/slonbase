@@ -399,7 +399,7 @@ fn underscore_ok(s: &str) -> bool {
 }
 
 /// Go's `strconv.ParseBool`, false for anything else.
-fn go_parse_bool(s: &str) -> bool {
+pub(crate) fn go_parse_bool(s: &str) -> bool {
     matches!(s, "1" | "t" | "T" | "TRUE" | "true" | "True")
 }
 
