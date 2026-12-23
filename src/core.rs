@@ -213,6 +213,12 @@ impl Published {
 }
 
 impl Core {
+    /// Takes a turn of the heavy writes until the guard is dropped, so a test can make one wait.
+    #[doc(hidden)]
+    pub async fn hold_heavy_turn(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.heavy_writes.clone().acquire_owned().await.ok()
+    }
+
     /// Loads the core and starts the listener that delivers realtime events and keeps
     /// collections and settings in sync with other instances.
     pub async fn start(
