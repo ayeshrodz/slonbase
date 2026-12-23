@@ -68,6 +68,67 @@ changes, listed in its **Upgrading** section.
   again"; restart to try it again. Those of a materialized
   view follow when the view is next made again. Text still sorts by the database's collation,
   which [filters don't use](docs/api.md) (#479).
+- **During a database outage requests answer 503, and signed-in callers aren't treated as
+  guests (#498).** A connection that couldn't be made or was lost is answered `503`
+  ("The database is unavailable; try again.") instead of `500`. When a token or API key can't
+  be checked for that reason, the answer is that `503` too: before, the caller counted as a
+  guest, so a valid session got a `401`, and a collection open to guests answered with a
+  guest's view. `/api/health` takes its connection as requests do, the jobs' reserve included.
+- **Realtime requests forwarded between instances keep their credentials (#488).** A subscribe
+  request made with an API key was treated as a guest's when another instance held the stream,
+  and with three or more instances one that took over two seconds answered `404` although it was
+  applied. A subscription with a line break is now refused with `400`: the first event sent for
+  it ended the stream.
+- **S3 uploads may take longer than 60 seconds, and `$http.send` follows its `timeout`
+  (#520).** An upload to S3 that took longer always failed, and `$http.send` stopped waiting
+  after 60 seconds whatever `timeout` said. An upload of a backup now ends only when S3 takes
+  nothing more for 60 seconds. A file that can't be stored before its write is no longer
+  transferred again while the write holds a database connection.
+- **A dropped S3 connection is tried again, and a finished multipart upload is no longer
+  reported as failed (#519).**
+- **No stray files from thumbnails and failed writes (#521).** A thumbnail that was being made
+  while its file was deleted or replaced stayed in storage, as did the files of a failed write
+  when removing them failed too. Such removals are now repeated by the cleanup.
+- **`f` thumbnails don't enlarge, and capitals in file names stay together, as in PocketBase
+  (#522).** A thumbnail size with `f` now leaves a smaller picture at its size (clear the
+  thumbnails to make existing ones again), and `IMG_1.png` is stored as `img_1_….png` instead
+  of `i_m_g_1_….png`. Names already stored don't change.
+- **Unknown URLs get the usual 404 (#500).** On the main installation, a URL that matches no
+  route was answered with an empty body and left out of the logs. It now gets the JSON error,
+  headers and log entry of any other request.
+- **Requests no longer hang when the database host disappears (#524).** A host that vanished
+  without closing its connections, as in a failover, left requests on pooled connections
+  without an answer. Connections now set `tcp_user_timeout` and keepalives of 10 seconds,
+  unless the database URL sets them.
+- **Connections opened by a burst are closed again (#529).** The pool handed out the connection
+  that had waited longest, so light traffic kept them all in use.
+- **Scheduled jobs run without the listening connection (#525).** With a `listen_url` that
+  couldn't be reached, an instance ran no scheduled backups, cron jobs or cleanups, and Health
+  showed nothing. They now run regardless, and Health shows a sync error meanwhile.
+- **A retried mail job writes to each address once (#495).** A mail job stopped at the first
+  failure and was retried from the start, so the addresses before it got the message again. Each
+  address is now tried, those reached are remembered, and an address the server refuses for good
+  (an SMTP 5xx answer) is not retried, for mail jobs and for the email steps of automations.
+- **Cron expressions with both day fields set need both to match, as in PocketBase (#496).**
+  They ran when either the day of the month or the day of the week matched. **After upgrading,
+  such schedules run on fewer days**: `0 0 13 * 5` now means Friday the 13th only. To keep the
+  old days, make two jobs, one per day field. The dashboard also no longer describes an uneven
+  step such as `*/45` as "every 45 minutes".
+- **One client's realtime checks can't hold up delivery for minutes.** A client with many
+  subscriptions, each checked for just under the statement timeout, delayed events until they
+  were pruned. The checks made for one client alone now have 30 seconds for an event; a client
+  whose checks take longer has its stream ended and should reconnect and load its data again.
+- **One very large change no longer stops the record automations (#526).** The pending changes
+  were read as one JSON value, which failed past 256 MB until they were removed a day later.
+  They are now read a batch at a time, and a failure to dispatch is logged as a warning.
+- **A stop waits for after-success hooks and emails (#528).** Those still running for requests
+  already answered were cut off without a log line. A stop or restart now waits for them within
+  the same time as for jobs, and logs what is left.
+- **Slow jobs no longer hold up all background work (#527).** A cron job of the code doesn't run
+  twice at once, and such jobs take all of an instance's background workers but one. A queued job
+  wakes the other instances. A run that isn't made, because the previous one is still going or
+  because it waited more than 10 minutes, now appears in the history with the status `skipped`
+  and the reason.
 
 ## [2.8.2] - 2026-12-23
 
