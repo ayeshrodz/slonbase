@@ -139,7 +139,7 @@ A hook that uses one of these fails when that line runs, so search your hooks fo
 | --- | --- |
 | Record: `getRaw`, `setRaw`, `setIfFieldExists`, `replaceModifiers` | `get`, `set` (which applies `+` and `-` modifiers), `collection().fields` |
 | Record: `tokenKey`, `setTokenKey`, `refreshTokenKey`, `setRandomPassword` | hooks never see the token key; `setPassword` with `$security.randomString(30)` changes it too |
-| Record: `fresh`, `original` in after-success and after-error hooks | `$app.findRecordById` reads the stored record; read `original()` in an earlier hook |
+| Record: `fresh` | `$app.findRecordById` reads the stored record |
 | Record: `getUploadedFiles`, `getUnsavedFiles`, `findFileFieldByFile`, `baseFilesPath` | `e.findUploadedFiles` in request hooks and routes; `collection().fields` |
 | Record: `getGeoPoint`, `getInt64`, `unmarshalJSONField`, `setExpand`, `mergeExpand` | `get`, `getInt`; read relations with `$app.findRecordsByIds` |
 | Record: `customData`, `fieldsData`, `dbExport`, `pk`, `lastSavedPK`, `markAsNotNew`, `tableName`, `marshalJSON`, `unmarshalJSON`, `postScan`, `hookTags`, `ignoreUnchangedFields` | `id`, `publicExport()`, `toJSON()`, `load()`, `withCustomData`; the others are Go internals |

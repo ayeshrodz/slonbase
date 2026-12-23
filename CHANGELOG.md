@@ -61,8 +61,11 @@ changes, listed in its **Upgrading** section.
 - As in PocketBase, the first of a repeated query parameter is used (before, the last), and
   `skipTotal` and `download` accept `1`, `t`, `T`, `TRUE`, `true` and `True` (#480).
 - Records without a date sort below every date, as in PocketBase: first by `sort=date`, last by
-  `sort=-date` (before, the other way round). Upgrading: indexes on date fields are made again
-  to match at the first start, which takes a while on a large table; those of a materialized
+  `sort=-date` (before, the other way round). **Upgrading:** stop every instance first, not one
+  by one: indexes on date fields are made again to match at the first start. An instance isn't
+  ready until they are, and their tables can't be read or written meanwhile, so give health
+  checks and start timeouts room on large tables. The log names an index that "could not be made
+  again"; restart to try it again. Those of a materialized
   view follow when the view is next made again. Text still sorts by the database's collation,
   which [filters don't use](docs/api.md) (#479).
 - **During a database outage requests answer 503, and signed-in callers aren't treated as
