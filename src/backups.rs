@@ -1946,7 +1946,10 @@ pub async fn run_auto_backup(core: &Arc<Core>) -> Result<String, BackupError> {
         chrono::Utc::now().format("%Y%m%d%H%M%S")
     );
     create(core, &name).await?;
-    prune_automatic(core).await?;
+    // (the backup is made: failing to remove old ones neither fails it nor makes it again)
+    if let Err(err) = prune_automatic(core).await {
+        tracing::warn!(error = %err, "failed to remove old automatic backups");
+    }
     Ok(name)
 }
 
