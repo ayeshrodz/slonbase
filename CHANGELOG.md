@@ -14,6 +14,18 @@ changes, listed in its **Upgrading** section.
   extending the server, operating it, and the rest under About. Search results are grouped the
   same way. The quickstart shows its first write with curl and with JavaScript.
 
+### Fixed
+
+- **Record ids PocketBase refuses are refused** (#552). With an id pattern of its own, a
+  collection took ids with characters such as `/`, which put one record's files inside another's
+  folder: deleting record `a` also deleted the files of record `a/b`. As in PocketBase, those
+  characters and Windows' device names are now refused when a record is created, from any source,
+  and so is an `autogeneratePattern` that would make them. A collection already saved with such a
+  pattern can't create records without an `id`, or be changed, until the pattern is fixed: check
+  custom `id` patterns before upgrading. Ids already stored stay as they are: if files were
+  uploaded to records with `/` in their ids, don't delete the record named by the part before the
+  `/` without copying them first.
+
 ## [2.8.3] - 2026-12-24
 
 **Security fixes, and fixes across the server and dashboard.** Fixes in sign-in, roles, access
