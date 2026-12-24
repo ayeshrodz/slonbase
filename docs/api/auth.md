@@ -407,10 +407,7 @@ phone for instance, revoke its tokens. The account itself or a superuser may; a 
 
 ```js
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
-await sb.send(`/api/collections/users/records/${sb.authStore.record.id}/revoke-tokens`, {
-  method: "POST",
-});
-sb.authStore.clear();
+await sb.collection("users").revokeTokens(sb.authStore.record.id); // signs this client out too
 ```
 
 ```sh

@@ -1,8 +1,8 @@
 # API
 
 slonbase serves your data over a REST API, with a realtime stream for changes. Call it with
-[slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`), with
-any HTTP client, or with PocketBase's [JavaScript](https://ganigeorgiev.com/pocketbase/js-sdk) and
+[slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`) or its
+[Python SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`), with any HTTP client, or with PocketBase's [JavaScript](https://ganigeorgiev.com/pocketbase/js-sdk) and
 [Dart](https://ganigeorgiev.com/pocketbase/dart-sdk) SDKs. The JavaScript one is
 [tested](../compat/) against slonbase in CI; the Dart one is expected to work but isn't tested.
 

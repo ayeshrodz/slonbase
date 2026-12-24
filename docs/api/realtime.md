@@ -166,8 +166,9 @@ whose checks take longer has its stream ended.
 ## Custom realtime topics
 
 Besides record changes, clients can receive messages on topics of your own: subscribe to
-`custom/<name>` (with the SDKs, `sb.realtime.subscribe("custom/room-1", onMessage)`), and publish
-from SQL or a [hook](../extending.md):
+`custom/<name>` (with slonbase's JavaScript SDK, `sb.topic("room-1").subscribe(onMessage)`; with
+PocketBase's, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish from SQL or a
+[hook](../extending.md):
 
 ```sql
 SELECT _slonbase.publish('room-1', '{"typing": "ann"}');

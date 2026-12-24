@@ -8,7 +8,8 @@ over time, slow reports and large imports. All of it is slonbase's own.
 A `geoPoint` field holds `{ "lon": …, "lat": … }`, filtered with `geoDistance()`.
 
 - `sort=@nearest(loc,[23.32,42.69])` lists the closest to a place (longitude, latitude) first,
-  and last the records without a point (an empty one is `{"lon": 0, "lat": 0}`).
+  and last the records without a point (an empty one is `{"lon": 0, "lat": 0}`). With slonbase's
+  JavaScript SDK: `sb.collection("places").nearest("loc", { lon: 23.32, lat: 42.69 })`.
 - A GiST index of the field, `CREATE INDEX i ON places USING gist (loc)`, narrows filters such
   as `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` to a box around the place before
   measuring. It serves a `<` or `<=` (or the same written the other way round) with the place
@@ -55,7 +56,8 @@ and return a list of numbers, or `null`.
   `sb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
 - `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first (`-@nearest(…)`, the
   farthest), records without a vector last. Records at the same distance are in no particular
-  order. A long vector makes a long URL: check your proxy's limit.
+  order. A long vector makes a long URL: check your proxy's limit. With slonbase's JavaScript
+  SDK: `sb.collection("docs").nearest("embedding", vector)`.
 - An index makes `@nearest` fast on many records:
   `CREATE INDEX i ON docs USING hnsw (embedding)` (or `ivfflat`); the operator class follows the
   metric. Such indexes are approximate, and leave out records without a vector. slonbase turns
@@ -179,7 +181,8 @@ on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute
 
 ### POST /api/collections/{collection}/refresh
 
-Runs the view's query again. Superusers.
+Runs the view's query again. Superusers. In slonbase's JavaScript SDK:
+`sb.collection("totals").refresh()`.
 
 ## Bulk import
 
@@ -214,4 +217,6 @@ the lowest `row` are listed.
 
 ### POST /api/collections/{collection}/import
 
-Loads the request's CSV or NDJSON body, as described above. Superusers.
+Loads the request's CSV or NDJSON body, as described above. Superusers. In slonbase's JavaScript
+SDK: `sb.collection("posts").importRecords(data, { format: "csv", atomic: true })`; `data` can
+also be a list of objects, without `format`.

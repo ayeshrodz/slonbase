@@ -358,11 +358,8 @@ slonbase only.
 <!-- tabs -->
 
 ```js
-// slonbase 0.1 has upsert() in a batch only: send() calls the endpoint itself
-await sb.send("/api/collections/posts/records", {
-  method: "PUT",
-  body: { id: "post00000000001", title: "Hello again", author: sb.authStore.record.id },
-});
+await sb.collection("posts").upsert({ id: "post00000000001", title: "Hello again", author: sb.authStore.record.id });
+// by the fields of a unique index instead: upsert(body, { onConflict: ["sku"] })
 ```
 
 ```sh
@@ -477,13 +474,11 @@ them. slonbase only.
 <!-- tabs -->
 
 ```js
-const { items } = await sb.send("/api/collections/posts/aggregate", {
-  query: {
-    groupBy: "status",
-    aggregate: "count(), sum(views) as views",
-    filter: "views >= 0",
-    sort: "-views",
-  },
+const { items } = await sb.collection("posts").aggregate({
+  aggregate: ["count()", "sum(views) as views"],
+  groupBy: ["status"],
+  filter: "views >= 0",
+  sort: "-views",
 });
 console.log(items); // [{ status: "live", count: 2, views: 165 }, ...]
 ```
@@ -547,7 +542,7 @@ and who made it. slonbase only.
 
 ```js
 await sb.collection("posts").update("post00000000001", { title: "Hello, world" });
-const history = await sb.send("/api/collections/posts/records/post00000000001/history", {});
+const history = await sb.collection("posts").getHistory("post00000000001");
 console.log(history.items[0].before.title, "->", history.items[0].after.title);
 ```
 

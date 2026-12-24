@@ -4,6 +4,20 @@ What a team does to run an installation. These endpoints are for superusers and 
 their [role](#roles). Backups and logs follow PocketBase's API; see the dashboard or
 PocketBase's SDK methods `sb.backups` and `sb.logs`, which slonbase's SDK has too.
 
+For slonbase's own services, its JavaScript SDK has a second import, so that apps in a browser
+don't load it:
+
+```js
+import { admin } from "slonbase/admin";
+
+const ops = admin(sb); // sb signed in as a superuser, or with an API key
+const { key } = await ops.team.createKey({ name: "CI", role: "developer", expiresDays: 90 });
+const status = await ops.system.getStatus();
+```
+
+It has `ops.team`, `ops.automations`, `ops.jobs`, `ops.templates`, `ops.branding`,
+`ops.extensions`, `ops.system` and `ops.projects`.
+
 ## Roles
 
 Each superuser of an installation has a role (Settings → Team); one without is an owner, as
