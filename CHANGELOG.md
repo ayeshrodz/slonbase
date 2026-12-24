@@ -8,6 +8,8 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.3] - 2026-12-24
+
 ### Security
 
 Read these before upgrading: several change what a request, a rule or a role may do.
@@ -3772,7 +3774,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...HEAD
+[2.8.3]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...v2.8.3
 [2.8.2]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/ayeshrodz/slonbase/compare/v2.7.5...v2.8.0
