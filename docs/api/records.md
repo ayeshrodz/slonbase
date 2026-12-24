@@ -171,8 +171,7 @@ they are. It is a read in every way: the list rule, hooks, roles and API keys tr
 `GET`, rules see `@request.method = "GET"` and the body as `@request.query`, and rate limit
 rules count it as `list`. A rule written for `GET /api/collections/posts/records` applies to it.
 
-[Aggregates](#group-and-total-records) take their parameters the same way, as a `POST` to their
-own address.
+[Aggregates](#post-apicollectionscollectionaggregate) take their parameters the same way.
 
 ## View a record
 
@@ -555,8 +554,17 @@ The columns of the answer:
 - Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
   the `email` of auth collections are the superusers'.
 - Where a list or enrich hook can change what a list shows, only superusers can aggregate.
-- Long parameters can go in the body of a `POST` to the same address, as with
-  [lists](#post-apicollectionscollectionquery).
+
+### POST /api/collections/{collection}/aggregate
+
+slonbase only. The same totals, with the parameters above in a JSON body, as a
+[list in a body](#post-apicollectionscollectionquery) takes them.
+
+```sh
+curl http://localhost:8090/api/collections/posts/aggregate \
+  -H "Authorization: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"aggregate": "count(), sum(views) as views", "groupBy": "status"}'
+```
 
 ## Record history
 
