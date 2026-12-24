@@ -27,6 +27,8 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **An optional [MCP server](mcp/README.md)** for connecting AI clients to slonbase over stdio or local Streamable HTTP. It starts in read-only mode.
+
 - **A web app guide**, a complete task app with sign-in, API rules, protected files and live
   updates.
 - **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.

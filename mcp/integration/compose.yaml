@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: slonbase
+      POSTGRES_USER: slonbase
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U slonbase"]
+      interval: 2s
+      retries: 30
+  slonbase:
+    image: ghcr.io/ayeshrodz/slonbase:2.8.3
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SLONBASE_DATABASE_URL: postgres://slonbase:${POSTGRES_PASSWORD:?}@postgres:5432/slonbase?sslmode=disable
+      SLONBASE_SQL_CONSOLE: "true"
+      SLONBASE_CONFIG: /fixture.toml
+      SLONBASE_HOOKS_DIR: /hooks
+    volumes:
+      - ./fixture.toml:/fixture.toml:ro
+      - ./hooks:/hooks:ro
+      - data:/data
+    ports:
+      - "127.0.0.1::8090"
+    healthcheck:
+      test: ["CMD", "/slonbase", "health"]
+      interval: 2s
+      retries: 30
+  mail:
+    image: axllent/mailpit:v1.27
+    network_mode: service:slonbase
+  s3mock:
+    image: adobe/s3mock:3.12.0
+    environment:
+      initialBuckets: sample
+volumes:
+  data:
