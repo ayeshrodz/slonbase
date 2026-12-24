@@ -171,23 +171,29 @@ test("expand, relation paths and back-relations", async () => {
   assert.equal(nested.expand.post.expand.author.name, "Ann");
 });
 
-test("a back-relation over a unique relation is one record", async () => {
+test("a back-relation over a unique relation is one record", async (t) => {
+  const peopleName = uid("people");
+  const passports = uid("passports");
+  const via = `${passports}_via_owner`;
+  t.after(async () => {
+    for (const name of [passports, peopleName]) await pb.collections.delete(name).catch(() => {});
+  });
   const people = await pb.collections.create({
-    name: "bru_people",
+    name: peopleName,
     type: "base",
     fields: [{ name: "name", type: "text" }],
   });
   await pb.collections.create({
-    name: "bru_passports",
+    name: passports,
     type: "base",
     fields: [{ name: "owner", type: "relation", collectionId: people.id, maxSelect: 1 }],
-    indexes: ["CREATE UNIQUE INDEX idx_bru_passports_owner ON bru_passports (owner)"],
+    indexes: [`CREATE UNIQUE INDEX idx_${passports} ON ${passports} (owner)`],
   });
-  const ann = await pb.collection("bru_people").create({ name: "Ann" });
-  const passport = await pb.collection("bru_passports").create({ owner: ann.id });
+  const ann = await pb.collection(peopleName).create({ name: "Ann" });
+  const passport = await pb.collection(passports).create({ owner: ann.id });
 
-  const { expand } = await pb.collection("bru_people").getOne(ann.id, { expand: "bru_passports_via_owner" });
-  assert.equal(expand.bru_passports_via_owner.id, passport.id);
+  const { expand } = await pb.collection(peopleName).getOne(ann.id, { expand: via });
+  assert.equal(expand[via].id, passport.id);
 });
 
 test("rules", async () => {

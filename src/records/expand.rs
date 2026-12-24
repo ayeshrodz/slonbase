@@ -364,8 +364,10 @@ pub fn apply<'a>(
                     .unwrap_or_default()
                     .to_string();
                 if let Some(mut list) = grouped.remove(&id) {
-                    let value = if single {
-                        list.swap_remove(0) // never empty
+                    // (a list still, should the index have been dropped since the registry was
+                    // read and more records came: none is left out)
+                    let value = if single && list.len() == 1 {
+                        list.swap_remove(0)
                     } else {
                         Value::Array(list)
                     };
