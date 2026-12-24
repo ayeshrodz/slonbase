@@ -137,6 +137,12 @@ Save this as `index.html`: a form to sign in, and the list, which stays hidden u
 
 ## 3. The code
 
+`app.js` imports slonbase's JavaScript SDK straight into the browser, so there is nothing to build:
+[jsDelivr](https://www.jsdelivr.com/) serves the npm package, `@0.3.0` pins its version and `+esm`
+asks for it as a browser module. With a bundler such as Vite, run `npm install slonbase` and write
+`import Slonbase from "slonbase"` instead, which also keeps a third party out of the code that
+handles sign-ins.
+
 Save this as `app.js`:
 
 ```js
