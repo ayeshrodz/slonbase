@@ -117,6 +117,8 @@ pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
+    // (a sent email is remembered for as long as another of its kind is held back)
+    let mail_retention = core.settings().security.auth_email_interval.max(3600);
     // (a backlog of a day of events may take a while)
     let tx = client.transaction().await?;
     tx.batch_execute(&format!(
@@ -124,8 +126,8 @@ pub async fn prune_expired(core: &Core) -> anyhow::Result<()> {
              {}
              DELETE FROM _slonbase.instances WHERE seen < now() - interval '10 minutes';
              DELETE FROM _slonbase.realtime_forwards WHERE created < now() - interval '1 minute';
-             DELETE FROM _slonbase.rate_limits WHERE started < now() - interval '1 hour';
-             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '1 hour';
+             DELETE FROM _slonbase.rate_limits WHERE expires < now();
+             DELETE FROM _slonbase.mail_sent WHERE sent_at < now() - interval '{mail_retention} seconds';
              DELETE FROM _slonbase.otps WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
              DELETE FROM _slonbase.mfas WHERE created < now() - interval '{AUTH_RETENTION_SECS} seconds';
              DELETE FROM _slonbase.history h USING _slonbase.collections c

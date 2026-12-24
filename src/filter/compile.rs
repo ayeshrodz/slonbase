@@ -531,6 +531,16 @@ struct Compiler<'a, 'p> {
     /// `@collection` lookups, and what is made of them), each by its SQL with the condition
     /// that the record is. Noted where the value is made: see [`Compiler::read_from`].
     presence: Vec<(String, String)>,
+    /// The lengths of lists read from `@collection` lookups, NULL where there is no row.
+    lookup_lengths: Vec<String>,
+    /// The `geoPoint`s read whole from `@collection` lookups and their relations, which compare
+    /// as JSON: each by its SQL (the rows, for one through a multiple relation) with the
+    /// condition that there is one to compare.
+    lookup_points: Vec<(String, String)>,
+    /// What else is read from `@collection` lookups and their relations.
+    lookup_reads: Vec<String>,
+    /// The lengths of texts read from `@collection` lookups, 0 where there is no row.
+    lookup_text_lengths: Vec<String>,
     /// The date values that are compared without the case of an empty one: of fields filled
     /// for every record.
     filled_dates: Vec<String>,
@@ -554,6 +564,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             dates_as_text: false,
             empty_dates_below: true,
             presence: Vec::new(),
+            lookup_lengths: Vec::new(),
+            lookup_points: Vec::new(),
+            lookup_reads: Vec::new(),
+            lookup_text_lengths: Vec::new(),
             filled_dates: Vec::new(),
             asked_dates: Vec::new(),
             ignoring_case: Vec::new(),
@@ -750,7 +764,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if std::mem::take(&mut self.unreadable) {
             return Ok(self.undecided());
         }
-        let sql = self.compare(left, cmp.op, cmp.any, right)?;
+        // (a set is compared item by item: what its rows require goes around the comparison)
+        let set = matches!(left, Val::Set { .. }) || matches!(right, Val::Set { .. });
+        let required = match set && self.reading != Reading::Previous {
+            true => self.required_rows(&left, cmp.op, &right),
+            false => Vec::new(),
+        };
+        let sql = with_rows(required, self.compare(left, cmp.op, cmp.any, right)?);
         Ok(match self.within_box(cmp) {
             Some(narrowed) => format!("({sql} AND {narrowed})"),
             None => sql,
@@ -993,7 +1013,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         {
             return Ok("FALSE".into());
         }
-        // a lookup without a row has no list: nothing is found in it, or missing from it
+        // a lookup without a row has no list: nothing is found in it, or missing from it, and
+        // nothing in it is ordered against anything
+        let equality = matches!(op, Op::Eq | Op::Neq);
         let absent: Vec<String> = [&left, &right]
             .into_iter()
             .filter_map(|v| match v {
@@ -1001,10 +1023,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     source,
                     nullable: true,
                     ..
-                } if !previous
-                    && (matches!(op, Op::Like | Op::NotLike)
-                        || left.is_list() && right.is_list()) =>
-                {
+                } if !previous && (!equality || left.is_list() && right.is_list()) => {
                     Some(source.clone())
                 }
                 _ => None,
@@ -1054,9 +1073,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         // for `=` with a text, the comparison can only hold when the operand's array lists that
         // text: said first, in a form a GIN index serves (the comparison itself decides, as
-        // before); the pair is the array and the text. A NULL array (a lookup without a row)
-        // has no items: `?=` is false either way, but `=` holds for all of none, so the
-        // containment would change its answer
+        // before); the pair is the array and the text. The NULL array of a lookup without a row
+        // isn't the empty one `=` compares it as, so its `=` is left to the comparison
         let containment = match (&left, &right) {
             (values, Val::Lit(Lit::Text(text))) | (Val::Lit(Lit::Text(text)), values)
                 if op == Op::Eq && !text.is_empty() =>
@@ -1083,6 +1101,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     | (Val::Scalar { nullable: true, .. }, list)
                     if list.is_bare_list()
             );
+        // where every item has to match, the list of a lookup without a row is an empty one, not
+        // a list whose (no) items all match
+        let every = !previous && !any && equality;
+        let or_empty = |list: Val| match list {
+            Val::Multi {
+                source,
+                nullable: true,
+                bare,
+            } if every => Val::Multi {
+                source: format!("COALESCE({source}, '[]'::jsonb)"),
+                nullable: true,
+                bare,
+            },
+            other => other,
+        };
+        let (left, right) = (or_empty(left), or_empty(right));
         // multi-valued operands are compared item by item
         let left_set = self.set_of(&left);
         let right_set = self.set_of(&right);
@@ -1296,6 +1330,89 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn compare_scalars(&mut self, left: Val, op: Op, right: Val) -> Result<String, CompileError> {
+        if self.reading == Reading::Previous {
+            return self.compare_values(left, op, right);
+        }
+        if op != Op::Neq {
+            let required = self.required_rows(&left, op, &right);
+            let compared = self.compare_values(left, op, right)?;
+            return Ok(with_rows(required, compared));
+        }
+        // the list of a lookup without a row has no items: its length differs from no zero
+        let counted = |val: Val| match val {
+            Val::Scalar { sql, ty, nullable } if self.lookup_lengths.contains(&sql) => {
+                Val::Scalar {
+                    sql: format!("COALESCE({sql}, 0)"),
+                    ty,
+                    nullable,
+                }
+            }
+            other => other,
+        };
+        let (left, right) = (counted(left), counted(right));
+        // `!= ""` and `!= null` ask for a value, and a record that isn't there has none, also
+        // for a column that is never NULL where the record is. (What may be NULL anyway is
+        // asked whether it is empty; a JSON key that isn't there differs from "".)
+        let empty = |v: &Val| match v {
+            Val::Null => true,
+            Val::Lit(Lit::Text(text)) => text.is_empty(),
+            _ => false,
+        };
+        let asked = match (&left, &right) {
+            (value, other) | (other, value) if empty(other) => Some(value),
+            _ => None,
+        };
+        let there = asked
+            .filter(|v| {
+                matches!(
+                    v,
+                    Val::Scalar {
+                        nullable: false,
+                        ..
+                    }
+                )
+            })
+            .and_then(|v| self.there(v));
+        let mut required: Vec<String> = there.into_iter().collect();
+        required.extend(self.required_rows(&left, op, &right));
+        let compared = self.compare_values(left, op, right)?;
+        Ok(with_rows(required, compared))
+    }
+
+    /// What else must hold for a lookup without a row not to pass: the length of its text is no
+    /// number to compare, and its point, which compares as JSON and so differs from "", differs
+    /// from no empty value.
+    fn required_rows(&self, left: &Val, op: Op, right: &Val) -> Vec<String> {
+        let mut required = Vec::new();
+        for (value, other) in [(left, right), (right, left)] {
+            let (Val::Scalar { sql, .. } | Val::Set { rows: sql, .. }) = value else {
+                continue;
+            };
+            if op != Op::Neq {
+                if self.lookup_text_lengths.contains(sql)
+                    && let Some(there) = self.there(value)
+                {
+                    required.push(there);
+                }
+                continue;
+            }
+            let Some((_, there)) = self.lookup_points.iter().find(|(read, _)| read == sql) else {
+                continue;
+            };
+            match other {
+                Val::Null => required.push(there.clone()),
+                Val::Lit(Lit::Text(text)) if text.is_empty() => required.push(there.clone()),
+                Val::Scalar { sql, ty, .. } => required.push(format!(
+                    "({there} OR COALESCE({}, '') <> '')",
+                    scalar_text(sql, *ty)
+                )),
+                _ => {}
+            }
+        }
+        required
+    }
+
+    fn compare_values(&mut self, left: Val, op: Op, right: Val) -> Result<String, CompileError> {
         if matches!(op, Op::Like | Op::NotLike) {
             return self.like(left, op, right);
         }
@@ -1371,16 +1488,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
 
         // two empty values are equal, whether they are stored as '' or NULL
-        // a column of a lookup without a row is NULL too: taken as empty by `!=`, so that it
-        // doesn't differ from another empty value
-        let looked_up = |v: &Val| {
-            op == Op::Neq
-                && matches!(v, Val::Scalar { sql, .. } if self
-                    .lookups
-                    .iter()
-                    .any(|l| sql.starts_with(&format!("{}.", l.1))))
-        };
-        let (looked_up_left, looked_up_right) = (looked_up(&left), looked_up(&right));
+        // a value of a record that may not be there (a lookup without a row) is NULL too,
+        // however it is read: taken as empty by `!=`, so that it doesn't differ from another
+        // empty value
+        let may_be_missing = |v: &Val| op == Op::Neq && self.there(v).is_some();
+        // (then the other side is taken as empty too: it may be NULL without being marked so,
+        // as a column of a view is)
+        let missing = may_be_missing(&left) || may_be_missing(&right);
         let may_be_null = match (&left, &right) {
             (
                 Val::Scalar {
@@ -1394,9 +1508,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 && !matches!(self.reading, Reading::Check | Reading::Previous)
                 && *a != Ty::Dyn
                 && *b != Ty::Dyn
-                && (*x || *y) =>
+                && (*x || *y || missing) =>
             {
-                Some((*x || looked_up_left, *y || looked_up_right))
+                Some((*x || missing, *y || missing))
             }
             _ => None,
         };
@@ -2172,6 +2286,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ty: Ty::Dyn,
                         nullable: true,
                     };
+                    if row.is_some()
+                        && let Val::Scalar { sql, .. } = &val
+                    {
+                        self.lookup_reads.push(sql.clone());
+                    }
                     let val = self.read_from(val, row);
                     self.apply_modifier(val, modifier)
                 }
@@ -2204,8 +2323,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         bare: modifier.is_none(),
                     }),
                     Some("length") => {
+                        let sql = format!("jsonb_array_length({column})");
+                        if row.is_some() {
+                            self.lookup_lengths.push(sql.clone());
+                        }
                         let val = Val::Scalar {
-                            sql: format!("jsonb_array_length({column})"),
+                            sql,
                             ty: Ty::Number,
                             nullable: false,
                         };
@@ -2270,6 +2393,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "the :each modifier requires a multi-valued field ({name:?})"
             ));
         }
+        if let Some(there) = &row
+            && let Val::Scalar { sql, .. } = &val
+        {
+            self.lookup_reads.push(sql.clone());
+            if matches!(field.kind, FieldKind::GeoPoint(_)) {
+                self.lookup_points.push((sql.clone(), there.clone()));
+            }
+        }
         let val = self.read_from(val, row);
         self.apply_modifier(val, modifier)
     }
@@ -2332,6 +2463,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let mut joins = Vec::new();
         let mut hops = 1;
+        // the alias of the lookup the path starts at
+        let lookup = self
+            .lookups
+            .iter()
+            .map(|l| l.1.clone())
+            .find(|l| first_column.starts_with(&format!("{l}.")));
+        let mut point = false;
 
         let mut i = 0;
         let mut last_is_list = false;
@@ -2402,6 +2540,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
 
+            point = matches!(field.kind, FieldKind::GeoPoint(_));
             last_is_list = field.storage() == Storage::Multi;
             filled = self.filled_dates.contains(&column);
             break match field.storage() {
@@ -2445,6 +2584,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if modifier.is_some_and(|m| m != "each") {
                 return fail("modifiers are not supported on multi-valued relation paths");
             }
+            if point && let Some(lookup) = &lookup {
+                let row = format!("{lookup}.\"id\" IS NOT NULL");
+                self.lookup_points.push((rows.clone(), row));
+            }
             // `relation.id` returns only ids the relation column lists
             let within = (first.is_multi() && rest == ["id"]).then_some(first_column);
             return Ok(Val::Set {
@@ -2460,6 +2603,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.filled_dates.push(sql.clone());
         }
         let there = format!("EXISTS (SELECT 1 FROM {sql} AS __r)");
+        if lookup.is_some() {
+            self.lookup_reads.push(sql.clone());
+            if point {
+                self.lookup_points.push((sql.clone(), there.clone()));
+            }
+        }
         let val = Val::Scalar {
             sql,
             ty,
@@ -2472,7 +2621,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn apply_modifier(&mut self, val: Val, modifier: Option<&str>) -> Result<Val, CompileError> {
         // what may not be there may not be there modified either
         let there = self.there(&val);
+        let read_from_lookup =
+            matches!(&val, Val::Scalar { sql, .. } if self.lookup_reads.contains(sql));
         let modified = self.modified(val, modifier)?;
+        if modifier == Some("length")
+            && read_from_lookup
+            && let Val::Scalar { sql, .. } = &modified
+        {
+            self.lookup_text_lengths.push(sql.clone());
+        }
         Ok(self.read_from(modified, there))
     }
 
@@ -3223,6 +3380,14 @@ fn number_and_text(left: &Val, op: Op, right: &Val) -> Option<String> {
     } else {
         "FALSE".into()
     })
+}
+
+/// `compared`, holding only where the records of `required` are there.
+fn with_rows(required: Vec<String>, compared: String) -> String {
+    match required.is_empty() {
+        true => compared,
+        false => format!("({} AND {compared})", required.join(" AND ")),
+    }
 }
 
 fn scalar_text(sql: &str, ty: Ty) -> String {

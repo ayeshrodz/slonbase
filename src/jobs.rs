@@ -490,6 +490,25 @@ pub(crate) async fn prune(core: &Core) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The error of a failed SQL job can quote the database, which a viewer doesn't read: they see
+/// that the run failed. That holds for every job made in the dashboard, as one that ran SQL may
+/// be of another type now, or gone.
+pub(crate) fn hide_job_error(run: &mut Value) {
+    // (a run that waits to be tried again is still running, and says why the attempt failed)
+    // (a skipped run never reached the database: its reason is the server's own)
+    if run["kind"] != CRON
+        || run["status"] == "ok"
+        || run["status"] == "skipped"
+        || run["detail"].as_str().is_none_or(str::is_empty)
+        || !run["job"]
+            .as_str()
+            .is_some_and(|job| job.starts_with(crate::cron_jobs::ID_PREFIX))
+    {
+        return;
+    }
+    run["detail"] = json!("The run failed. Owners, admins and developers can see why.");
+}
+
 fn run_json(row: &tokio_postgres::Row) -> Value {
     let started: chrono::DateTime<chrono::Utc> = row.get("started");
     let finished: Option<chrono::DateTime<chrono::Utc>> = row.get("finished");
@@ -583,10 +602,36 @@ pub async fn runs(
         .commit()
         .await
         .map_err(|e| ApiError::internal(e.into()))?;
+    let mut items: Vec<Value> = rows.iter().map(run_json).collect();
+    if crate::roles::is_viewer(&core, &auth) {
+        items.iter_mut().for_each(hide_job_error);
+    }
     Ok(Json(json!({
-        "items": rows.iter().map(run_json).collect::<Vec<_>>(),
+        "items": items,
         "total": totals.get::<_, i64>(0),
         "ok": totals.get::<_, i64>(1),
         "errors": totals.get::<_, i64>(2),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_the_database_may_have_said_is_hidden() {
+        let shown = |status: &str| {
+            let job = format!("{}gone", crate::cron_jobs::ID_PREFIX);
+            let mut run =
+                json!({ "kind": CRON, "job": job, "status": status, "detail": "the reason" });
+            hide_job_error(&mut run);
+            run["detail"] == "the reason"
+        };
+        for status in ["ok", "skipped"] {
+            assert!(shown(status), "{status}");
+        }
+        for status in ["error", "running"] {
+            assert!(!shown(status), "{status}");
+        }
+    }
 }

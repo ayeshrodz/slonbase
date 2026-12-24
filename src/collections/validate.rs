@@ -250,7 +250,7 @@ fn prepare_inner(
     prepare_indexes(c, old, registry, &mut errors);
     validate_time_series(c, old, registry, &mut errors);
     prepare_constraints(c, registry, &mut errors);
-    validate_auth_options(c, registry, &mut errors);
+    validate_auth_options(c, old, registry, &mut errors);
 
     errors
 }
@@ -344,7 +344,12 @@ fn prepare_auth(c: &mut Collection, errors: &mut Errors) {
     }
 }
 
-fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Errors) {
+fn validate_auth_options(
+    c: &Collection,
+    old: Option<&Collection>,
+    registry: &Registry,
+    errors: &mut Errors,
+) {
     let Some(auth) = c.auth_options() else { return };
 
     let tokens = [
@@ -377,17 +382,27 @@ fn validate_auth_options(c: &Collection, registry: &Registry, errors: &mut Error
         );
     }
     for name in &auth.password_auth.identity_fields {
+        // a collection saved under earlier rules is held to the whole of this one only once
+        // its identity fields or indexes change
+        let kept = old.is_some_and(|o| {
+            o.indexes == c.indexes
+                && o.auth_options()
+                    .is_some_and(|a| a.password_auth.identity_fields.contains(name))
+        });
         let ok = match c.field(name) {
             Some(f) if f.name == FIELD_EMAIL => true,
-            Some(f) if f.storage() == Storage::Text && !f.is_secret() => {
-                indexes.iter().any(|i| i.unique_on(&f.name).is_some())
-            }
+            Some(f) if f.storage() == Storage::Text && !f.is_secret() => indexes
+                .iter()
+                .any(|i| i.unique_on(&f.name).is_some() && (kept || i.covers_non_empty(&f.name))),
             _ => false,
         };
         if !ok {
             errors.invalid(
                 "passwordAuth.identityFields",
-                format!("{name:?} must be a text field with a unique index."),
+                format!(
+                    "{name:?} must be a text field with a unique index over every record that \
+                     has a value (no condition, or only {name} != '')."
+                ),
             );
         }
     }

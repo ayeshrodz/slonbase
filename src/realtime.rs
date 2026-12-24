@@ -47,6 +47,8 @@ use crate::settings::Settings;
 use crate::{db, ids, scheduler};
 
 const CLIENT_BUFFER: usize = 512;
+/// The most bytes of events that wait for one client (one event is taken whatever its size).
+const CLIENT_BUFFER_BYTES: usize = 32 << 20;
 
 const MAX_SUBSCRIPTIONS: usize = 1000;
 const MAX_TOPIC_LENGTH: usize = 2500;
@@ -198,6 +200,153 @@ struct Message {
     data: String,
 }
 
+/// What waits to be written to a client's stream: at most [`CLIENT_BUFFER`] events of
+/// [`CLIENT_BUFFER_BYTES`] in all. The sender can let them go while the stream isn't read,
+/// which a channel's can't.
+mod outbox {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::sync::Notify;
+
+    use super::{CLIENT_BUFFER, CLIENT_BUFFER_BYTES, Message};
+
+    #[derive(Default)]
+    struct Queue {
+        state: Mutex<State>,
+        ready: Notify,
+    }
+
+    #[derive(Default)]
+    struct State {
+        messages: VecDeque<Message>,
+        bytes: usize,
+        /// No more messages are taken: one of the two ends is gone.
+        closed: bool,
+    }
+
+    pub(super) struct Sender(Arc<Queue>);
+
+    pub(super) struct Receiver<T> {
+        queue: Arc<Queue>,
+        /// Held for as long as the stream is.
+        _held: T,
+    }
+
+    pub(super) fn channel<T>(held: T) -> (Sender, Receiver<T>) {
+        let queue = Arc::new(Queue::default());
+        let receiver = Receiver {
+            queue: queue.clone(),
+            _held: held,
+        };
+        (Sender(queue), receiver)
+    }
+
+    fn size(message: &Message) -> usize {
+        message.event.len() + message.data.len()
+    }
+
+    impl Sender {
+        /// Adds a message: false when there is no room, or nobody to read it.
+        pub(super) fn push(&self, message: Message) -> bool {
+            let mut state = self.0.state.lock().expect("outbox lock");
+            let full = state.messages.len() >= CLIENT_BUFFER
+                || (!state.messages.is_empty()
+                    && state.bytes + size(&message) > CLIENT_BUFFER_BYTES);
+            if state.closed || full {
+                return false;
+            }
+            state.bytes += size(&message);
+            state.messages.push_back(message);
+            drop(state);
+            self.0.ready.notify_one();
+            true
+        }
+
+        /// Ends the stream without what waits for it.
+        pub(super) fn discard(&self) {
+            let mut state = self.0.state.lock().expect("outbox lock");
+            state.closed = true;
+            state.bytes = 0;
+            state.messages = VecDeque::new();
+            drop(state);
+            self.0.ready.notify_one();
+        }
+    }
+
+    impl Drop for Sender {
+        /// The stream ends once it has read what waits.
+        fn drop(&mut self) {
+            self.0.state.lock().expect("outbox lock").closed = true;
+            self.0.ready.notify_one();
+        }
+    }
+
+    impl<T> Receiver<T> {
+        /// The next message, or `None` when no more will come.
+        pub(super) async fn recv(&mut self) -> Option<Message> {
+            loop {
+                {
+                    let mut state = self.queue.state.lock().expect("outbox lock");
+                    if let Some(message) = state.messages.pop_front() {
+                        state.bytes -= size(&message);
+                        return Some(message);
+                    }
+                    if state.closed {
+                        return None;
+                    }
+                }
+                // (a message added since the look above left a permit)
+                self.queue.ready.notified().await;
+            }
+        }
+    }
+
+    impl<T> Drop for Receiver<T> {
+        fn drop(&mut self) {
+            let mut state = self.queue.state.lock().expect("outbox lock");
+            state.closed = true;
+            state.messages = VecDeque::new();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn message(bytes: usize) -> Message {
+            Message {
+                event: String::new(),
+                data: "x".repeat(bytes),
+            }
+        }
+
+        #[tokio::test]
+        async fn what_waits_is_bounded() {
+            let (sender, mut receiver) = channel(());
+            // one event of any size is taken, and nothing behind one over the limit
+            assert!(sender.push(message(CLIENT_BUFFER_BYTES + 1)));
+            assert!(!sender.push(message(1)));
+            assert!(receiver.recv().await.is_some());
+            for _ in 0..CLIENT_BUFFER {
+                assert!(sender.push(message(1)));
+            }
+            assert!(!sender.push(message(1)));
+            sender.discard();
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn a_dropped_sender_ends_the_stream_after_what_waits() {
+            let (sender, mut receiver) = channel(());
+            assert!(sender.push(message(1)));
+            drop(sender);
+            assert!(receiver.recv().await.is_some());
+            assert!(receiver.recv().await.is_none());
+        }
+    }
+}
+
 #[derive(Default)]
 struct Subscriptions {
     /// The auth state set by the last subscribe request (`None` = guest).
@@ -206,10 +355,8 @@ struct Subscriptions {
 }
 
 struct Client {
-    sender: mpsc::Sender<Message>,
+    sender: outbox::Sender,
     subscriptions: Mutex<Subscriptions>,
-    /// The client's address, kept only while a per-address limit is set.
-    ip: Option<std::net::IpAddr>,
     /// The `expand` of this client (with the collection) that has been refused for asking for
     /// too much for an event: later events are sent without it instead of paying for the same
     /// refusal again. Kept on the client, not on its topics, which are replaced whenever it
@@ -289,8 +436,26 @@ impl Clients {
     }
 }
 
+/// The connections whose stream hasn't ended, with the client's address (kept only while a
+/// per-address limit is set): what the limits count. A client the hub no longer sends to is
+/// among them until its connection lets the stream go.
+type Open = Arc<Mutex<HashMap<String, Option<std::net::IpAddr>>>>;
+
+/// A connection's place under the limits, given back when dropped.
+struct Slot {
+    open: Open,
+    id: String,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.open.lock().expect("open lock").remove(&self.id);
+    }
+}
+
 pub struct Hub {
     clients: Mutex<Clients>,
+    open: Open,
     limits: Limits,
     /// This instance's id in `_slonbase.instances`.
     instance: String,
@@ -352,6 +517,7 @@ impl Default for Hub {
     fn default() -> Self {
         Self {
             clients: Mutex::default(),
+            open: Default::default(),
             limits: Limits::default(),
             instance: ids::random_id(15),
             forwards: Mutex::default(),
@@ -424,15 +590,14 @@ impl Hub {
         &self,
         id: &str,
         ip: Option<std::net::IpAddr>,
-    ) -> Result<mpsc::Receiver<Message>, ApiError> {
-        let (sender, receiver) = mpsc::channel(CLIENT_BUFFER);
+    ) -> Result<outbox::Receiver<Slot>, ApiError> {
         let mut clients = self.clients.lock().expect("hub lock");
-        let clients = &mut clients.all;
+        let mut open = self.open.lock().expect("open lock");
         let limits = &self.limits;
-        let busy = (limits.max_connections > 0 && clients.len() >= limits.max_connections)
+        let busy = (limits.max_connections > 0 && open.len() >= limits.max_connections)
             || (limits.max_per_ip > 0
                 && ip.is_some_and(|ip| {
-                    clients.values().filter(|c| c.ip == Some(ip)).count() >= limits.max_per_ip
+                    open.values().filter(|of| **of == Some(ip)).count() >= limits.max_per_ip
                 }));
         if busy {
             return Err(ApiError::new(
@@ -440,12 +605,17 @@ impl Hub {
                 "Too many realtime connections.",
             ));
         }
-        clients.insert(
+        open.insert(id.to_string(), ip.filter(|_| limits.max_per_ip > 0));
+        let slot = Slot {
+            open: self.open.clone(),
+            id: id.to_string(),
+        };
+        let (sender, receiver) = outbox::channel(slot);
+        clients.all.insert(
             id.to_string(),
             Arc::new(Client {
                 sender,
                 subscriptions: Mutex::new(Subscriptions::default()),
-                ip: if limits.max_per_ip > 0 { ip } else { None },
                 expand_refused: Mutex::default(),
                 subscribing: Default::default(),
                 pending: Default::default(),
@@ -716,7 +886,7 @@ pub async fn connect(
         &auth,
         &core.registry(),
     ));
-    let opened: Arc<Mutex<Option<mpsc::Receiver<Message>>>> = Default::default();
+    let opened: Arc<Mutex<Option<outbox::Receiver<Slot>>>> = Default::default();
     let e = DataEvent {
         core: core.clone(),
         collection: None,
@@ -803,7 +973,7 @@ pub async fn connect(
 struct StreamState {
     /// `PB_CONNECT`, until it's sent.
     first: Option<Message>,
-    receiver: mpsc::Receiver<Message>,
+    receiver: outbox::Receiver<Slot>,
     guard: ClientGuard,
     /// The connect request (for the message hook).
     request: Arc<RequestInfo>,
@@ -1439,13 +1609,10 @@ pub fn send_to_client(core: &Core, client_id: &str, topic: &str, data: String) -
         .iter()
         .any(|t| t.raw == topic);
     subscribed
-        && client
-            .sender
-            .try_send(Message {
-                event: topic.to_string(),
-                data,
-            })
-            .is_ok()
+        && client.sender.push(Message {
+            event: topic.to_string(),
+            data,
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -1921,9 +2088,11 @@ fn send(core: &Core, messages: Vec<(Target, Message)>) {
             core.realtime.remove(&target.client_id);
             continue;
         }
-        if target.client.sender.try_send(message).is_err() {
-            // a client that can't keep up (or is gone) is disconnected
+        if !target.client.sender.push(message) {
+            // a client that can't keep up (or is gone) is disconnected, and what waits for
+            // it is let go
             tracing::warn!(client = %target.client_id, "realtime client too slow, disconnecting");
+            target.client.sender.discard();
             core.realtime.remove(&target.client_id);
         }
     }

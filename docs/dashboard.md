@@ -208,7 +208,7 @@ without a role is an owner. A table shows what each role can do, as the server e
 | Role | Can |
 |---|---|
 | Owner | Everything, including the team, restores and the SQL console |
-| Admin | Run the installation: settings, backups, projects and keys, but not the team, restores or the SQL console |
+| Admin | Run the installation: settings, backups, projects and keys, but not the team, backup downloads, restores, the SQL console, or where mail goes, the mail layout, the application URL, the proxy headers, the superuser IPs and where backups are kept |
 | Developer | Build: collections, records and files, and run automations; the rest only to look at |
 | Viewer | Look at everything, change nothing |
 
@@ -218,5 +218,5 @@ The exact rules are in [Roles](api.md#roles).
 in days (0 for none) and, if you like, a list of IP addresses or ranges it may be used from. The
 key is shown once. Send it as `Authorization: Bearer <key>`. Whatever its role, a key can't
 restore or upload a backup, use the SQL console, change members' roles or superusers, or make or
-delete keys, and it can't change where mail goes, the application URL, the proxy headers, the
+delete keys, and it can't change where mail goes, the mail layout, the application URL, the proxy headers, the
 superuser IPs or where backups are kept.

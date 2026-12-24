@@ -1051,3 +1051,46 @@ async fn an_empty_file_input_is_not_an_upload() {
     assert_eq!(res[0]["body"]["one"], "", "{res}");
     env.tdb.drop_db().await;
 }
+
+/// The view rule of a protected file sees the download's query and headers, to require a value
+/// and to exclude by one.
+#[tokio::test]
+async fn a_protected_file_rule_sees_the_query_and_headers() {
+    let Some(env) = setup().await else { return };
+    let auth = env.auth();
+    let (status, res) = request(
+        &env.app,
+        "PATCH",
+        "/api/collections/docs",
+        &[("authorization", auth.as_str())],
+        Some(json!({
+            "viewRule": "@request.query.pass = 'open' && @request.headers.x_blocked != 'yes'",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, record) = env
+        .upload(
+            "POST",
+            "/api/collections/docs/records",
+            &[("title", "private")],
+            &[("secret", "s.txt", b"top secret")],
+        )
+        .await;
+    let id = record["id"].as_str().unwrap();
+    let file = record["secret"].as_str().unwrap();
+    let uri = format!("/api/files/docs/{id}/{file}");
+
+    for (query, blocked, expected) in [
+        ("?pass=open", None, StatusCode::OK),
+        ("?pass=open", Some("yes"), StatusCode::NOT_FOUND),
+        ("?pass=shut", None, StatusCode::NOT_FOUND),
+        ("", None, StatusCode::NOT_FOUND),
+    ] {
+        let headers: Vec<(&str, &str)> = blocked.iter().map(|v| ("x-blocked", *v)).collect();
+        let uri = format!("{uri}{query}");
+        let (status, _, _) = raw_request(&env.app, "GET", &uri, &headers, vec![]).await;
+        assert_eq!(status, expected, "{query} {blocked:?}");
+    }
+    env.tdb.drop_db().await;
+}

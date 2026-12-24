@@ -73,16 +73,7 @@ pub async fn update(
             merge(target, value.clone());
         }
     }
-    // where mail goes is not for an API key of any role to change: a superuser's password reset
-    // needs no sign-in and is sent by mail, so a key that could name the mail server (or the
-    // sender) could read the link and sign in as the superuser, with neither of the key's limits
-    if auth.credential.api_key.is_some() {
-        if let Some(what) = key_may_not_change(&old, &new) {
-            return Err(ApiError::forbidden(format!(
-                "An API key can't change {what}."
-            )));
-        }
-    }
+    refuse_protected_change(&core, &auth, &old, &new)?;
     let request = request_info(
         &core,
         &auth,
@@ -138,33 +129,58 @@ pub async fn update(
     })
 }
 
-/// Refuses an API key a settings patch that changes what it may not (see `key_may_not_change`).
-pub(crate) fn refuse_key_settings_change(
+/// Refuses a change of the protected settings (see `key_may_not_change`) by an API key, or by
+/// a superuser who isn't an owner. `main` is the installation whose roles count.
+fn refuse_protected_change(
+    main: &Core,
+    auth: &RequestAuth,
+    old: &Value,
+    new: &Value,
+) -> Result<(), ApiError> {
+    let Some(what) = key_may_not_change(old, new) else {
+        return Ok(());
+    };
+    if auth.credential.api_key.is_some() {
+        return Err(ApiError::forbidden(format!(
+            "An API key can't change {what}."
+        )));
+    }
+    let owner = auth.superuser.as_ref().is_some_and(|su| {
+        auth.role
+            .unwrap_or_else(|| crate::roles::role_of(main, su.id()))
+            == crate::roles::Role::Owner
+    });
+    if !owner {
+        return Err(ApiError::forbidden(format!(
+            "Only owners can change {what}."
+        )));
+    }
+    Ok(())
+}
+
+/// [`refuse_protected_change`] for a patch that isn't applied yet.
+pub(crate) fn refuse_protected_patch(
+    main: &Core,
     auth: &RequestAuth,
     old: &Value,
     patch: &Map<String, Value>,
 ) -> Result<(), ApiError> {
-    if auth.credential.api_key.is_none() {
-        return Ok(());
-    }
     let mut new = old.clone();
     for (section, value) in patch {
         if let Some(target) = new.get_mut(section) {
             merge(target, value.clone());
         }
     }
-    if let Some(what) = key_may_not_change(old, &new) {
-        return Err(ApiError::forbidden(format!(
-            "An API key can't change {what}."
-        )));
-    }
-    Ok(())
+    refuse_protected_change(main, auth, old, &new)
 }
 
-/// What `new` changes in `old` that an API key of any role (an owner's too) may not, if anything.
-/// A key may expire and be limited to some addresses; these would let it open a way in that has
-/// neither limit, or take away what keeps one out:
+/// What `new` changes in `old` that only an owner may, and no API key (an owner's neither), if
+/// anything. These are ways to another superuser's account. A key may expire and be limited to
+/// some addresses; these would let it open a way in that has neither limit, or take away what
+/// keeps one out:
 ///
+/// * the layout around every email (it is filled with the token of the email it wraps, and its
+///   markup surrounds the link),
 /// * where mail goes (a superuser's password reset needs no sign-in and is sent by mail, so a
 ///   key that could name the mail server or the sender could read the link),
 /// * the application's URL (the links in those mails),
@@ -178,6 +194,8 @@ pub(crate) fn key_may_not_change(old: &Value, new: &Value) -> Option<&'static st
         || sender(old, "senderName") != sender(new, "senderName")
     {
         Some("the mail settings (smtp, the sender)")
+    } else if old["mailLayout"] != new["mailLayout"] {
+        Some("the mail layout")
     } else if sender(old, "appURL") != sender(new, "appURL") {
         Some("the application URL")
     } else if old["trustedProxy"] != new["trustedProxy"] {

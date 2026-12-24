@@ -12,7 +12,7 @@ import { Card } from "./shared.js";
 
 export const ROLES = [
   { value: "owner", label: "Owner", description: "Everything, including the team, restores and the SQL console" },
-  { value: "admin", label: "Admin", description: "Runs the installation: settings, backups, projects and keys, but not the team, restores or the SQL console" },
+  { value: "admin", label: "Admin", description: "Runs the installation: settings, backups, projects and keys, but not the team, backup downloads, restores or the SQL console" },
   { value: "developer", label: "Developer", description: "Builds on it: collections, records and files, and runs automations; the rest only to look at" },
   { value: "viewer", label: "Viewer", description: "Looks at everything, changes nothing" },
 ];
@@ -62,6 +62,13 @@ export function useMyRole() {
       .catch(() => setRole("owner"));
   }, []);
   return role;
+}
+
+// above the settings only owners may change: the server refuses the save of anyone else
+export function OwnerNote({ what = "these" }) {
+  const role = useMyRole();
+  if (role === null || role === "owner") return null;
+  return html`<${Callout} kind="info">Only owners can change ${what}.</${Callout}>`;
 }
 
 function RolesTable({ team, myRole }) {
@@ -121,8 +128,8 @@ function AddMember({ onClose, onDone }) {
     setBusy(true);
     setErrors({});
     try {
-      const rec = await api.post("/api/collections/_superusers/records", { email, password, passwordConfirm: password, verified: true });
-      if (role !== "owner") await api.patch(`/api/team/members/${enc(rec.id)}`, { role });
+      // one request: the account is never there without its role
+      await api.post(`/api/collections/_superusers/records?role=${enc(role)}`, { email, password, passwordConfirm: password, verified: true });
       toast(`${email} can sign in now.`);
       onDone();
       onClose();
@@ -203,7 +210,7 @@ function NewKey({ myRole, onClose, onDone }) {
           <${Field} label="Only from these IPs" error=${Object.keys(errors).find((k) => k.startsWith("allowedIPs")) && "Each must be an IP address or a CIDR range."} help="IPs or CIDR ranges, separated by commas; empty: anywhere">
             <${Input} class="mono" value=${ips} onInput=${setIps} placeholder="203.0.113.7, 10.0.0.0/8" />
           </${Field}>
-          <div class="small muted">Whatever its role, a key can't restore or upload a backup, use the SQL console, change team roles or superusers, or make or delete keys. It can't change where mail goes, the application URL, where the client address is read from, where superusers may sign in from, or where backups are kept.</div>
+          <div class="small muted">Whatever its role, a key can't restore or upload a backup, use the SQL console, change team roles or superusers, or make or delete keys. Only owners can change where mail goes, the mail layout, the application URL, where the client address is read from, where superusers may sign in from, or where backups are kept; a key can't, whatever its role.</div>
           <div class="row"><span class="spacer"></span><${Button} variant="ghost" onClick=${onClose}>Cancel</${Button}><${Button} variant="primary" type="submit" icon="key" loading=${busy}>Create key</${Button}></div>
         </form>`}
   </${Modal}>`;

@@ -331,8 +331,8 @@ async fn a_gin_index_serves_membership_filters() {
 }
 
 /// An `@collection` lookup with no rows gives NULL lists, and a relation that is empty or points at
-/// no record has no list: the filters on them select what they selected before an index could
-/// serve them, rules included.
+/// no record has no list: an index that serves the filters on them doesn't change what they
+/// select, rules included. A list that isn't there holds no value, as in PocketBase.
 #[tokio::test]
 async fn lookups_without_rows_select_as_before() {
     let Some(tdb) = TestDb::create().await else {
@@ -362,16 +362,16 @@ async fn lookups_without_rows_select_as_before() {
 
     // (filter on people, the people it selects, by position)
     let cases: Vec<(String, Vec<usize>)> = vec![
-        // no list at all holds every item equal
-        ("@collection.nothing.labels = 'a'".into(), vec![0, 1]),
-        ("'a' = @collection.nothing.labels".into(), vec![0, 1]),
+        // no list at all holds nothing
+        ("@collection.nothing.labels = 'a'".into(), vec![]),
+        ("'a' = @collection.nothing.labels".into(), vec![]),
         (
             "@collection.nothing.labels = 'a' && name = 'ann'".into(),
-            vec![0],
+            vec![],
         ),
         (
             "@collection.nothing.labels = 'a' || name = 'ann'".into(),
-            vec![0, 1],
+            vec![0],
         ),
         ("@collection.nothing.labels ?= 'a'".into(), vec![]),
         (
@@ -379,7 +379,7 @@ async fn lookups_without_rows_select_as_before() {
             vec![0],
         ),
         ("@collection.nothing.labels ?!= 'a'".into(), vec![]),
-        (format!("@collection.nothing.members = '{ann}'"), vec![0, 1]),
+        (format!("@collection.nothing.members = '{ann}'"), vec![]),
         (format!("@collection.nothing.members ?= '{ann}'"), vec![]),
         (format!("@collection.nothing.members.id = '{ann}'"), vec![]),
         (
@@ -420,7 +420,7 @@ async fn lookups_without_rows_select_as_before() {
     assert_eq!(status, StatusCode::OK, "{res}");
     let (status, res) = request(&app, "GET", "/api/collections/people/records", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{res}");
-    assert_eq!(res["totalItems"], 2, "{res}");
+    assert_eq!(res["totalItems"], 0, "{res}");
 
     // lists reached through a single relation that is empty or points at no record
     let things_id = admin(&app, &token, "GET", "/api/collections/things", None)

@@ -329,8 +329,13 @@ pub(crate) async fn update_settings(
     auth.require_superuser()?;
     let core = project_core(&app, &name)?;
     let patch = Map::from_iter(body);
-    // a key can't move a project's mail either (its superuser's password reset goes by mail)
-    crate::settings::refuse_key_settings_change(&auth, &core.settings().public_json(), &patch)?;
+    // a project's mail is protected as the installation's own (password resets go by mail)
+    crate::settings::refuse_protected_patch(
+        &*app.core()?,
+        &auth,
+        &core.settings().public_json(),
+        &patch,
+    )?;
     let saved = crate::settings::apply_patch(&core, patch).await?;
     tracing::info!(project = %name, sections = ?saved.public_json().as_object().map(|o| o.len()), "changed a project's settings from the main installation");
     Ok(Json(saved.public_json()))

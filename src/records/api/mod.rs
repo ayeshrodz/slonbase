@@ -548,7 +548,9 @@ fn creates_without_transaction(
             .is_some_and(|r| !r.trim().is_empty());
     // (who made a change is told to the database for the transaction: history needs one)
     let recorded = c.history.is_some() && crate::origin::actor().is_some();
+    // (a superuser's role is written with the account: see `write::create_in`)
     !related
+        && !c.is_superusers()
         && !rule_checked
         && !manager_checked
         && !recorded

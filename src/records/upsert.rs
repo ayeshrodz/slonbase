@@ -21,6 +21,7 @@ use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::indexes::{Expression, Index, Pred};
 use crate::collections::model::{Collection, FIELD_EMAIL, Field, Storage};
+use crate::collections::schema::email_key;
 use crate::error::ApiError;
 use crate::filter::{Params, RequestContext, RequestInfo, quote_ident};
 use crate::records::store::ALIAS;
@@ -187,6 +188,9 @@ impl<'a> ConflictKey<'a> {
                 (Storage::Number, _) => format!("{column} = ({param})::double precision"),
                 (Storage::Integer, _) => format!("{column} = ({param})::bigint"),
                 (Storage::Decimal, _) => format!("{column} = ({param})::numeric"),
+                _ if c.is_auth() && field.system && field.name == FIELD_EMAIL => {
+                    format!("{} = {}", email_key(&column), email_key(&param))
+                }
                 _ if collated => format!("{column} = {param}"),
                 (_, true) => format!("lower({column}) = lower({param})"),
                 (_, false) => format!("{column} = {param}"),

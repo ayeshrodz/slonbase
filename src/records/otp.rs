@@ -1,7 +1,9 @@
 //! One-time passwords sent by email (`request-otp`, `auth-with-otp`), compatible with
 //! PocketBase. Only a bcrypt hash of each password is stored; a password is single-use,
-//! expires after the collection's `otp.duration` and is invalidated after a few wrong
-//! attempts.
+//! expires after the collection's `otp.duration`, ends with the record's token key and
+//! is invalidated after too many wrong attempts. The attempts are counted by address: the one
+//! that asked for the password has its own, so that others' guesses don't use them up, and
+//! the others share more than a few addresses can use (see [`max_other_attempts`]).
 
 use std::sync::Arc;
 
@@ -9,6 +11,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::auth_api::{
     METHOD_OTP, METHOD_PASSWORD, auth_collection, auth_rule_allows, body_str, find_by_email,
@@ -31,8 +34,20 @@ use crate::ids;
 use crate::mail;
 use crate::validation::Errors;
 
-/// Wrong passwords tried before an OTP is invalidated.
+/// Passwords the address that asked for an OTP may try against it.
 const MAX_ATTEMPTS: i32 = 5;
+/// Passwords each other address may try against it.
+const MAX_ATTEMPTS_ELSEWHERE: i32 = 3;
+
+/// Passwords that all the other addresses may try against an OTP of `length` digits, together:
+/// one guess for every 20,000 codes there are, from 15 (short codes) to 95, which with the five
+/// of the address that asked stays at 100 wrong guesses a code (NIST SP 800-63B's most for an
+/// account). A code of the default 8 digits is then guessed at odds of one in a million, and
+/// 32 addresses are needed to use a code up for its owner.
+fn max_other_attempts(length: usize) -> i32 {
+    let codes = 10_u64.saturating_pow(u32::try_from(length.clamp(4, 32)).unwrap_or(32));
+    (codes / 20_000).clamp(15, 95) as i32
+}
 /// Unexpired OTPs a record can have; further requests reuse the last one (no new email).
 const MAX_ACTIVE: i64 = 9;
 const OTP_COST: u32 = 10;
@@ -77,6 +92,7 @@ pub async fn request_otp(
     let password =
         ids::generate_from_pattern(&format!("[0-9]{{{length}}}")).expect("valid pattern");
 
+    let caller = caller_of(&core, &ctx);
     let ctx = ctx.with_body(&body);
     let e = ctx.event(
         &core,
@@ -94,6 +110,7 @@ pub async fn request_otp(
                 e.record.clone(),
                 e.str("password").to_string(),
                 email,
+                caller,
             )
             .await?;
             e.response = Some(Json(json!({ "otpId": otp_id })).into_response());
@@ -111,6 +128,7 @@ async fn create_otp(
     record: Option<AuthRecord>,
     password: String,
     email: String,
+    caller: String,
 ) -> Result<String, ApiError> {
     let Some(record) = record else {
         // asked again within the interval, an unknown email gets the same id back, as a known
@@ -119,7 +137,11 @@ async fn create_otp(
         let account = format!(
             "{}/unknown/{}",
             c.id,
-            email.to_lowercase().chars().take(254).collect::<String>()
+            email
+                .to_ascii_lowercase()
+                .chars()
+                .take(254)
+                .collect::<String>()
         );
         return Ok(
             match crate::guard::claim_mail(&core, &account, "otp", &id).await {
@@ -136,7 +158,12 @@ async fn create_otp(
             "SELECT id FROM _slonbase.otps
              WHERE collection_id = $1 AND record_id = $2 AND attempts < $4
                AND created > now() - $3::bigint * interval '1 second'",
-            &[&c.id, &record.id(), &options.duration, &MAX_ATTEMPTS],
+            &[
+                &c.id,
+                &record.id(),
+                &options.duration,
+                &max_other_attempts(options.length),
+            ],
         )
         .await?;
     drop(client);
@@ -158,6 +185,7 @@ async fn create_otp(
     // hashing, saving and sending happen in the background, so the answer takes as long
     // as for an unknown email
     let otp_id = id.clone();
+    let token_key = token_key_fingerprint(&record);
     let running = core.detached.enter();
     tokio::spawn(async move {
         let _running = running;
@@ -167,9 +195,18 @@ async fn create_otp(
             let client = core.db().get().await?;
             client
                 .execute(
-                    "INSERT INTO _slonbase.otps (id, collection_id, record_id, password_hash, sent_to)
-                     VALUES ($1, $2, $3, $4, $5)",
-                    &[&id, &c.id, &record.id(), &hash, &record.email()],
+                    "INSERT INTO _slonbase.otps
+                         (id, collection_id, record_id, password_hash, sent_to, requester, token_key)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    &[
+                        &id,
+                        &c.id,
+                        &record.id(),
+                        &hash,
+                        &record.email(),
+                        &caller,
+                        &token_key,
+                    ],
                 )
                 .await?;
             anyhow::Ok(())
@@ -181,6 +218,27 @@ async fn create_otp(
         send_otp(&core, &record, &id, &password);
     });
     Ok(otp_id)
+}
+
+/// The address a caller's guesses are counted under (empty when it isn't known).
+fn caller_of(core: &Core, ctx: &Ctx) -> String {
+    ctx.client
+        .ip(&core.settings().trusted_proxy)
+        .map(|ip| crate::guard::limit_key(ip).to_string())
+        .unwrap_or_default()
+}
+
+/// What an OTP keeps of the token key it was made under.
+fn token_key_fingerprint(record: &AuthRecord) -> String {
+    let key = record
+        .values
+        .get(FIELD_TOKEN_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Emails the record a one-time password (with its id).
@@ -242,16 +300,31 @@ pub async fn auth_with_otp(
         ));
     }
 
+    let caller = caller_of(&core, &ctx);
     let client = core.db().get().await?;
     // each guess takes an attempt before it's checked, in the statement that checks the
-    // limit, so guesses sent at the same time can't get past it
+    // limits, so guesses sent at the same time can't get past them
     let row = client
         .query_opt(
-            "UPDATE _slonbase.otps SET attempts = attempts + 1
-             WHERE id = $1 AND collection_id = $2 AND attempts < $3
+            "UPDATE _slonbase.otps SET
+                 attempts = attempts + CASE WHEN requester = $5 THEN 0 ELSE 1 END,
+                 callers = jsonb_set(callers, ARRAY[$5::text],
+                                     to_jsonb(COALESCE((callers ->> $5)::int, 0) + 1))
+             WHERE id = $1 AND collection_id = $2
+               AND COALESCE((callers ->> $5)::int, 0)
+                   < CASE WHEN requester <> $5 THEN $7::int4 ELSE $3::int4 END
+               AND (requester = $5 OR attempts < $6)
                AND created > now() - $4::bigint * interval '1 second'
-             RETURNING record_id, password_hash, sent_to",
-            &[&otp_id, &c.id, &MAX_ATTEMPTS, &options.duration],
+             RETURNING record_id, password_hash, sent_to, token_key",
+            &[
+                &otp_id,
+                &c.id,
+                &MAX_ATTEMPTS,
+                &options.duration,
+                &caller,
+                &max_other_attempts(options.length),
+                &MAX_ATTEMPTS_ELSEWHERE,
+            ],
         )
         .await?
         .ok_or_else(invalid)?;
@@ -270,6 +343,12 @@ pub async fn auth_with_otp(
         values,
         refreshable: true,
     };
+    // (a password change, a change of address or the end of all sessions since it was sent;
+    // a code from before an upgrade has no key and ends with its duration)
+    let made_under: Option<String> = row.get(3);
+    if made_under.is_some_and(|key| key != token_key_fingerprint(&record)) {
+        return Err(invalid());
+    }
     let otp = json!({
         "id": otp_id,
         "collectionRef": c.id,
@@ -460,9 +539,17 @@ pub async fn issue(
         .map_err(crate::db::describe_pool_error)?;
     client
         .execute(
-            "INSERT INTO _slonbase.otps (id, collection_id, record_id, password_hash, sent_to)
-             VALUES ($1, $2, $3, $4, $5)",
-            &[&id, &c.id, &record.id(), &hash, &record.email()],
+            "INSERT INTO _slonbase.otps
+                 (id, collection_id, record_id, password_hash, sent_to, token_key)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+            &[
+                &id,
+                &c.id,
+                &record.id(),
+                &hash,
+                &record.email(),
+                &token_key_fingerprint(&record),
+            ],
         )
         .await?;
     Ok((id, password))

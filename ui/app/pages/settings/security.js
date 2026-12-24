@@ -6,6 +6,7 @@ import { app } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
 import { Button, IconButton, Field, Input, TextArea, NumberInput, ListInput, Switch, Select, Callout } from "../../lib/ui.js";
 import { Card } from "./shared.js";
+import { OwnerNote } from "./team.js";
 
 function CurrentIp() {
   const health = useStore(app, (st) => st.health);
@@ -155,6 +156,7 @@ export function Security({ s }) {
       <div class="small muted">Apps that aren't browsers (servers, mobile apps) aren't concerned: they can always call the API.</div>
     </${Card}>
     <${Card} title="Superuser access" subtitle="Restrict where superusers can work from" icon="shield">
+      <${OwnerNote} />
       <${Field} label="Allowed IPs" error=${s.errors.superuserIPs} help="IPs or CIDR ranges, separated by commas; empty allows any. Don't lock yourself out.">
         <${ListInput} key=${s.version} class="mono" value=${d.superuserIPs} onChange=${(v) => s.set("superuserIPs", v)} placeholder="10.0.0.0/8, 203.0.113.7" />
       </${Field}>
@@ -180,6 +182,7 @@ export function Security({ s }) {
       ${sec.hsts && !https && html`<${Callout} kind="warn">Sent only when the application URL is https (Settings → Application).</${Callout}>`}
     </${Card}>
     <${Card} title="Trusted proxy" subtitle="Read the client IP from proxy headers" icon="server">
+      <${OwnerNote} />
       <${Field} label="Headers" help="e.g. X-Forwarded-For, CF-Connecting-IP — only set these behind a proxy you control">
         <${ListInput} key=${s.version} class="mono" value=${d.trustedProxy.headers} onChange=${(v) => s.set("trustedProxy.headers", v)} />
       </${Field}>

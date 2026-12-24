@@ -327,6 +327,12 @@ pub struct ServerConfig {
     /// server with a private certificate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_ca_file: Option<PathBuf>,
+    /// Hosts (names or addresses) of OAuth2 providers that may be private, such as an identity
+    /// server on the internal network. A provider's token, user info and key URLs are set in a
+    /// collection's options, so a private address (loopback, 10.x, 192.168.x...) is refused
+    /// unless its host is listed here; metadata-service addresses are never allowed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub oauth2_allow_hosts: Vec<String>,
     /// Encrypts the settings and the token signing secret in the database (32 characters in
     /// PocketBase's `PB_ENCRYPTION` format, or longer, up to 1024; AES-256-GCM). Every instance needs the same one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,10 +363,20 @@ pub struct ServerConfig {
     /// waiting for it (1024 by default; 0: no minimum).
     #[serde(skip_serializing_if = "is_default_body_rate")]
     pub request_body_min_bytes_per_second: u64,
+    /// Seconds a client may take nothing of what is being sent to it before its connection
+    /// is closed (60 by default; 0: no limit). A client that reads very slowly (around
+    /// 1 KB/s at 60 seconds) can look the same. On Linux only.
+    #[serde(skip_serializing_if = "is_default_write_timeout")]
+    pub response_write_timeout_seconds: u64,
 }
 
+const DEFAULT_WRITE_TIMEOUT: u64 = 60;
 const DEFAULT_BODY_TIMEOUT: u64 = 30;
 const DEFAULT_BODY_RATE: u64 = 1024;
+
+fn is_default_write_timeout(seconds: &u64) -> bool {
+    *seconds == DEFAULT_WRITE_TIMEOUT
+}
 
 fn is_default_body_timeout(seconds: &u64) -> bool {
     *seconds == DEFAULT_BODY_TIMEOUT
@@ -396,6 +412,7 @@ impl Default for ServerConfig {
             dev: false,
             metrics_bind: None,
             http_ca_file: None,
+            oauth2_allow_hosts: Vec::new(),
             encryption_key: None,
             realtime_max_connections: 0,
             realtime_max_connections_per_ip: 0,
@@ -403,6 +420,7 @@ impl Default for ServerConfig {
             realtime_max_timeout_seconds: 0,
             request_body_timeout_seconds: DEFAULT_BODY_TIMEOUT,
             request_body_min_bytes_per_second: DEFAULT_BODY_RATE,
+            response_write_timeout_seconds: DEFAULT_WRITE_TIMEOUT,
         }
     }
 }
@@ -983,12 +1001,14 @@ mod tests {
             "guard_http",
             "allow_hosts",
             "s3_allow_hosts",
+            "oauth2_allow_hosts",
             "realtime_max_connections",
             "realtime_max_connections_per_ip",
             "realtime_idle_timeout_seconds",
             "realtime_max_timeout_seconds",
             "request_body_timeout_seconds",
             "request_body_min_bytes_per_second",
+            "response_write_timeout_seconds",
             "db_wait_seconds",
             "files_dir",
             "job_connections",

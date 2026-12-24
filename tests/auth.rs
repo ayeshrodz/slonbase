@@ -1416,3 +1416,59 @@ async fn filters_cant_read_hidden_fields_of_the_caller() {
     assert_eq!(res["totalItems"], 1, "{res}");
     env.finish().await;
 }
+
+/// Two accounts must not be able to share a name they sign in with: the unique index of an
+/// identity field holds every record with a value.
+#[tokio::test]
+async fn an_identity_field_needs_an_index_over_every_value() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {admin}");
+    let headers = [("authorization", auth.as_str())];
+    let collection = |index: &str| {
+        json!({
+            "name": "players", "type": "auth",
+            "fields": [{ "name": "handle", "type": "text" }],
+            "indexes": [index],
+            "passwordAuth": { "enabled": true, "identityFields": ["handle"] },
+        })
+    };
+    let partial = "CREATE UNIQUE INDEX i_handle ON players (handle) WHERE verified = TRUE";
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &headers,
+        Some(collection(partial)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["data"]["passwordAuth"]["identityFields"].is_object(),
+        "{res}"
+    );
+
+    let whole = "CREATE UNIQUE INDEX i_handle ON players (handle) WHERE handle != ''";
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &headers,
+        Some(collection(whole)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    // nor can it be narrowed afterwards
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        "/api/collections/players",
+        &headers,
+        Some(json!({ "indexes": [partial] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}

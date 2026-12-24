@@ -441,13 +441,39 @@ pub(crate) async fn create_in<C: TextQuery + GenericClient>(
         .on_record_after_create_error
         .has_handlers(Some(c))
         .then(|| hook_record(c, values::defaults(c), &body));
-    let result = create_checked(ctx, tx, c, body, uploads, effects).await;
+    // the role asked for a new superuser is read first, so a wrong one makes nothing
+    let role = new_superuser_role(ctx, c)?;
+    let mut result = create_checked(ctx, tx, c, body, uploads, effects).await;
+    if let (Some(role), Ok(record)) = (role, &result) {
+        let id = record["id"].as_str().unwrap_or_default();
+        if let Err(err) = crate::settings::set_role_in(ctx.core, tx, effects, id, role).await {
+            result = Err(err);
+        }
+    }
     if let (Err(err), Some(values)) = (&result, attempted) {
         if reported(err) {
             failed_change(effects, ctx.registry, c, Action::Create, values, None, err);
         }
     }
     result
+}
+
+/// The role other than owner that the `role` query parameter of a create asks for a new
+/// superuser, if it does.
+fn new_superuser_role(
+    ctx: &WriteContext<'_>,
+    c: &Collection,
+) -> Result<Option<crate::roles::Role>, ApiError> {
+    if !c.is_superusers() {
+        return Ok(None);
+    }
+    let Some(asked) = ctx.request.query.get("role") else {
+        return Ok(None);
+    };
+    crate::roles::require_role(ctx.core, ctx.auth, crate::roles::Role::Owner)?;
+    let role = crate::roles::Role::parse(asked)
+        .ok_or_else(|| ApiError::bad_request("role must be owner, admin, developer or viewer."))?;
+    Ok((role != crate::roles::Role::Owner).then_some(role))
 }
 
 /// Updates a record in `tx` and returns it as the caller sees it; a failure is reported to
@@ -648,9 +674,12 @@ async fn create_checked_inner<C: TextQuery + GenericClient>(
     // reported with the other errors, as PocketBase does
     check_relations(tx, ctx.registry, c, &values, None, &mut errors).await?;
     if !errors.is_empty() {
-        return Err(ApiError::invalid_data(failed, &errors));
+        let error = ApiError::invalid_data(failed, &errors);
+        return Err(withhold_details(ctx, tx, c, &values, &seen, failed, error).await);
     }
-    validate_hook(ctx, c, &values).await?;
+    if let Err(error) = validate_hook(ctx, c, &values).await {
+        return Err(withhold_details(ctx, tx, c, &values, &seen, failed, error).await);
+    }
     apply_secrets(c, &mut values, &changes, false).await?;
     if !file_plan.new.is_empty() {
         let id = values.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -675,6 +704,86 @@ async fn create_checked_inner<C: TextQuery + GenericClient>(
     .await?;
     record_change(effects, ctx.registry, c, Action::Create, values, None);
     Ok(record)
+}
+
+/// Whether what is wrong with a new record's fields is only told to a caller for whom the
+/// create rule holds: it says whether an address or another unique value is taken, and
+/// whether a related record exists.
+fn field_errors_need_the_rule(c: &Collection, auth: &RequestAuth) -> bool {
+    !auth.is_superuser()
+        && c.rule(RuleAction::Create)
+            .is_some_and(|r| !r.trim().is_empty())
+}
+
+/// `error`, without its field errors when the create rule doesn't hold for the submitted
+/// record (or can't be asked), as PocketBase answers.
+async fn withhold_details<C: TextQuery>(
+    ctx: &WriteContext<'_>,
+    tx: &C,
+    c: &Collection,
+    values: &Values,
+    seen: &RequestInfo,
+    failed: &str,
+    error: ApiError,
+) -> ApiError {
+    if error.data.is_empty()
+        || !field_errors_need_the_rule(c, ctx.auth)
+        || create_rule_holds(ctx, tx, c, values, seen)
+            .await
+            .unwrap_or(false)
+    {
+        return error;
+    }
+    ApiError::bad_request(failed)
+}
+
+/// Whether the create rule holds for `values`, which haven't been (or couldn't be) inserted:
+/// it is asked of a row made of them.
+async fn create_rule_holds<C: TextQuery>(
+    ctx: &WriteContext<'_>,
+    tx: &C,
+    c: &Collection,
+    values: &Values,
+    seen: &RequestInfo,
+) -> Result<bool, ApiError> {
+    let mut params = Params::default();
+    let mut columns = Vec::new();
+    let mut generated = Vec::new();
+    for field in &c.fields {
+        let name = quote_ident(&field.name);
+        if field.is_generated() {
+            let compiled = crate::collections::generated::compile(c, field)
+                .map_err(|e| ApiError::internal(anyhow::anyhow!("generated field: {e}")))?;
+            generated.push(format!(", ({}) AS {name}", compiled.sql));
+            continue;
+        }
+        let value = values
+            .get(&field.name)
+            .cloned()
+            .unwrap_or_else(|| values::default_value(field));
+        let placeholder = match values::to_param(field, &value) {
+            Some(p) => params.push(p),
+            None => params.push_null(),
+        };
+        let cast = match values::sql_cast(field) {
+            "" => "::text",
+            cast => cast,
+        };
+        let collation = match field.is_case_insensitive() {
+            true => format!(" COLLATE {}", crate::collections::model::CASE_COLLATION),
+            false => String::new(),
+        };
+        columns.push(format!("(({placeholder}){cast}){collation} AS {name}"));
+    }
+    let Some(rule) = rule_sql(c, RuleAction::Create, ctx.auth, seen, &mut params)? else {
+        return Ok(true);
+    };
+    let sql = format!(
+        "SELECT 1 FROM (SELECT submitted.*{} FROM (SELECT {}) AS submitted) AS {ALIAS} WHERE {rule}",
+        generated.concat(),
+        columns.join(", ")
+    );
+    Ok(tx.query_text_opt(&sql, &params).await?.is_some())
 }
 
 /// The write of a create: inserts the record, checks the create rule against it and queues
@@ -718,10 +827,25 @@ pub(super) async fn insert_record<C: TextQuery>(
         placeholders.join(", "),
         output_select(&fields, &email_visible)
     );
-    let row = tx
-        .query_text_one(&sql, &params)
-        .await
-        .map_err(|e| write_error(e, c, failed))?;
+    // (a failed statement ends its transaction, unless it can go back to before it: the
+    // create rule is still to be asked about who may see what went wrong)
+    let guarded = field_errors_need_the_rule(c, auth);
+    if guarded {
+        tx.query_text_opt("SAVEPOINT slonbase_create", &Params::default())
+            .await?;
+    }
+    let row = match tx.query_text_one(&sql, &params).await {
+        Ok(row) => row,
+        Err(e) => {
+            let error = write_error(e, c, failed);
+            if !guarded {
+                return Err(error);
+            }
+            tx.query_text_opt("ROLLBACK TO SAVEPOINT slonbase_create", &Params::default())
+                .await?;
+            return Err(withhold_details(ctx, tx, c, values, request, failed, error).await);
+        }
+    };
 
     let id = values
         .get("id")

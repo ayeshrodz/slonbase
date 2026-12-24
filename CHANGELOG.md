@@ -8,6 +8,53 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Security
+
+Read these before upgrading: several change what a request, a rule or a role may do.
+
+- **One-time codes are harder for others to use up, and end when the account is recovered.** Wrong
+  attempts are counted by client address. The address that asked for a code has 5; every other
+  address has 3, and together they have one for each 20,000 codes of the password's length, at
+  least 15 and at most 95. A pending code stops working when the account's tokens are revoked or
+  its password or address changes. Behind a reverse proxy, set the trusted proxy headers. An
+  identity field now needs a unique index over every record that has a value; a saved collection is
+  held to this once its identity fields or indexes change.
+- **Email addresses differ unless only the case of their ASCII letters does.** The database's
+  locale folded some other letters into ASCII ones, so account recovery could be skipped for
+  lookalike addresses. The unique email indexes are rebuilt at the upgrade; the server doesn't
+  start, and names the records, if two addresses then count as one.
+- **OAuth2 providers are reached on public addresses only.**
+  **Action may be needed:** list a provider on a private network in `server.oauth2_allow_hosts`.
+  Requests to unlisted providers no longer use `HTTP_PROXY` or `HTTPS_PROXY`; list the hosts if the
+  server needs the proxy to reach them.
+- **Only owners change where mail and links go.** Admins can no longer change the mail settings,
+  the mail layout, the application URL, the proxy headers, the addresses superusers may sign in
+  from or where backups are kept. An API key with a limit that can't be read, and an impersonation
+  with a `duration` that isn't a whole number, are refused. The dashboard adds a superuser and its
+  role in one request. Viewers no longer see why a job made in the dashboard failed (the error of a
+  SQL job can quote the database), in the run history or the logs.
+- **Only owners download backups,** which hold the signing secrets.
+  **Action may be needed:** an Admin can no longer download one; sign in as an owner.
+- **Realtime clients that don't read their stream stay within the limits.** At most 512 events or
+  32 MiB wait for a client, and it counts until its connection ends. On Linux, a connection that
+  takes nothing for 60 seconds is closed (`server.response_write_timeout_seconds`), which a client
+  reading very slowly can be too.
+- **The view rule of a protected file sees the download's query and headers.** **Check such
+  rules:** conditions on them were evaluated as empty.
+- **A refused create no longer says what else was wrong.** Field errors are given only where the
+  create rule holds for the submitted values. Verification and password reset emails are sent after
+  the answer, so it doesn't show whether the account exists.
+- **Rate limits longer than an hour are kept for their whole window.** With several instances they
+  started again every hour, and `authEmailInterval` above an hour was shortened to one.
+- **CSV and TSV exports guard every value starting with a minus sign unless it is a number.**
+- **An `@collection` lookup without a row no longer passes for a value.** `!= ""` and `!= null` on
+  one of its columns don't match, nor do `=` with a value, `!= ""`, `:length != 0` and ordering
+  comparisons on one of its lists (`@collection.teams.roles = "admin"` held while there was no
+  team). `!=` no longer holds between its column and an empty value, also a plain field's, with
+  `:lower` or for an email. So do `!= ""` on a `geoPoint` and `= 0` and ordering comparisons with
+  the `:length` of a text or JSON value, also through the lookup's relations. A JSON field is
+  otherwise compared as before. **Check such rules:** they now match fewer records.
+
 ### Changed
 
 - **An empty date is below every date in filters and rules, as in PocketBase.** `<` and `<=` (and

@@ -26,7 +26,7 @@ use crate::collections::indexes::Index;
 use crate::collections::model::{
     Collection, EmailTemplate, FIELD_EMAIL, FIELD_PASSWORD, FIELD_TOKEN_KEY, FIELD_VERIFIED,
 };
-use crate::collections::schema::table_ref;
+use crate::collections::schema::{email_key, table_ref};
 use crate::core::Core;
 use crate::db::TextQuery;
 use crate::error::ApiError;
@@ -408,8 +408,9 @@ pub(crate) async fn find_by_email(
 ) -> Result<Option<AuthRecord>, ApiError> {
     let client = core.db().get().await?;
     let condition = format!(
-        "lower({ALIAS}.{}) = lower($1::text)",
-        quote_ident(FIELD_EMAIL)
+        "{} = {}",
+        email_key(&format!("{ALIAS}.{}", quote_ident(FIELD_EMAIL))),
+        email_key("$1::text")
     );
     let values = store::find_by(&client, c, &condition, email.trim()).await?;
     Ok(values.map(|values| AuthRecord {
@@ -453,6 +454,26 @@ pub(super) async fn mail_allowed(core: &Core, record: &AuthRecord, kind: &'stati
     crate::guard::claim_mail(core, &account, kind, "")
         .await
         .is_ok()
+}
+
+/// Sends the record an email that anyone may ask for, unless one went out within the
+/// interval, without the request waiting for either: a known address is answered as fast as an
+/// unknown one.
+fn send_in_background(
+    core: &Arc<Core>,
+    record: AuthRecord,
+    kind: &'static str,
+    send: fn(&Core, &AuthRecord),
+) {
+    let core = core.clone();
+    // (answered already: a stop waits for the email all the same)
+    let running = core.detached.enter();
+    tokio::spawn(async move {
+        let _running = running;
+        if mail_allowed(&core, &record, kind).await {
+            send(&core, &record);
+        }
+    });
 }
 
 /// Emails the record a link to verify its email.
@@ -647,7 +668,9 @@ pub async fn auth_with_password(
                 i.unique_on(&field.name).is_some_and(|item| item.nocase)
                     && i.covers_non_empty(&field.name)
             });
-        let condition = if field.name == FIELD_EMAIL || nocase {
+        let condition = if field.name == FIELD_EMAIL {
+            format!("{} = {}", email_key(&column), email_key("$1::text"))
+        } else if nocase {
             format!("lower({column}) = lower($1::text)")
         } else {
             format!("{column} = $1::text")
@@ -842,10 +865,14 @@ pub async fn impersonate(
             )));
         }
     }
-    let duration = match body.get("duration").and_then(Value::as_i64) {
-        None | Some(0) => None,
-        Some(d) if (1..=365 * 86_400).contains(&d) => Some(d),
-        Some(_) => return Err(ApiError::bad_request("Invalid duration.")),
+    // (refused rather than ignored: the token would last longer than was asked for)
+    let duration = match body.get("duration") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_i64() {
+            Some(0) => None,
+            Some(d) if (1..=365 * 86_400).contains(&d) => Some(d),
+            _ => return Err(ApiError::bad_request("Invalid duration.")),
+        },
     };
     let client = core.db().get().await?;
     let values = store::find_by_id(&client, &c, &id)
@@ -892,8 +919,8 @@ pub async fn request_verification(
                 .get(FIELD_VERIFIED)
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if !verified && mail_allowed(&e.core, &record, "verification").await {
-                send_verification(&e.core, &record);
+            if !verified {
+                send_in_background(&e.core, record, "verification", send_verification);
             }
             e.response = Some(no_content());
             Ok(e)
@@ -1042,9 +1069,7 @@ pub async fn request_password_reset(
         e,
         |mut e| async move {
             let record = auth_hooks::record_of(&e)?;
-            if mail_allowed(&e.core, &record, "passwordReset").await {
-                send_password_reset(&e.core, &record);
-            }
+            send_in_background(&e.core, record, "passwordReset", send_password_reset);
             e.response = Some(no_content());
             Ok(e)
         },

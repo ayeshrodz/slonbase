@@ -120,7 +120,7 @@ pub fn rule_of(op: &Operation) -> Rule {
     match op {
         Operation::Read => rule(Viewer, AtLeast(Viewer)),
         Operation::ReadExtensions => rule(Developer, AtLeast(Developer)),
-        Operation::DownloadBackup => rule(Admin, AtLeast(Admin)),
+        Operation::DownloadBackup => rule(Owner, AtLeast(Owner)),
         Operation::Session => rule(Viewer, AtLeast(Viewer)),
         // a key acts for its superuser, and a read-only key must not take over the account
         Operation::SuperuserAccount => rule(Viewer, AtLeast(Owner)),

@@ -101,8 +101,10 @@ Starting ──(no database configured, or no superuser yet)──▶ Setup ─�
 - Record ids keep PocketBase's 15-character `[a-z0-9]` format. Unlike pgbase (which sorts and
   counts by `ctid`, a physical row address that changes on updates), default ordering will use a
   stable column.
-- Emails are compared case-insensitively through `lower(email)` indexes. pgbase's ICU collation
-  at level 1 also ignores accents, which would make `josé@` and `jose@` collide.
+- Emails are compared case-insensitively through `lower(email COLLATE "C")` indexes: only the
+  case of ASCII letters is ignored, as in PocketBase. The database locale's `lower()` also folds
+  some other letters into ASCII ones (the Kelvin sign into `k`), and pgbase's ICU collation at
+  level 1 ignores accents, which would make `josé@` and `jose@` collide.
 
 ### Migrations
 
@@ -236,7 +238,7 @@ this
 phase didn't allow (partial indexes came later), so auth collections get two system-managed unique
 indexes that aren't listed
 in `indexes`:
-- `lower(email) WHERE email <> ''` (case-insensitive, empty emails allowed)
+- `lower(email COLLATE "C") WHERE email <> ''` (ASCII case-insensitive, empty emails allowed)
 - `tokenKey`
 
 **Identity fields** other than `email` must have a unique index, so a login can't match several
@@ -285,9 +287,9 @@ deleted with the record, and expired OTPs and MFA sessions are pruned by the lis
 **OTP.** `request-otp` answers `{"otpId"}` for any email, and does the work for registered ones
 (bcrypt hash, insert, email) in the background, so neither the answer nor its timing reveals
 which emails exist. Only the hash is stored. An OTP is single-use (deleted with a `DELETE` whose
-row count decides a race), expires after `otp.duration`, and is invalidated after 5 wrong
-passwords. A record can have at most 9 active OTPs; further requests return the latest id without
-a new email. Signing in with an OTP marks the record verified when it went to its email. The
+row count decides a race), expires after `otp.duration`, and takes a limited number of wrong
+passwords, counted by client address (see [the API](api.md)). A record can have at most 9 active
+OTPs; further requests return the latest id without a new email. Signing in with an OTP marks the record verified when it went to its email. The
 email template gets `{OTP}` and `{OTP_ID}`.
 
 **MFA.** When `mfa.enabled` and the record matches `mfa.rule` (empty: every record), a sign-in
@@ -818,7 +820,7 @@ exports what it owns itself:
   Each scheduled minute is queued once in the job queue (see
   [Services, the job queue and the settings' sections](#services-the-job-queue-and-the-settings-sections)),
   so one instance runs it; a failed backup is tried again after 1, 5 and 15 minutes. Automatic backups beyond `cronMaxKeep` are deleted, oldest first.
-- Downloads need a superuser file token (and an allowed IP); uploads are streamed to disk, have no
+- Downloads need an owner's file token (and an allowed IP); uploads are streamed to disk, have no
   size limit, and must contain a valid manifest (one encrypted for an offline key is checked when
   it's restored: the server can't open it before).
 

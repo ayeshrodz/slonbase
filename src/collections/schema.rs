@@ -19,6 +19,13 @@ fn seq_index_name(collection_id: &str) -> String {
     format!("_seq_{collection_id}")
 }
 
+/// An email address as the unique email index holds it: the case of ASCII letters doesn't
+/// matter, as in PocketBase. The database's own locale would also fold other letters into
+/// ASCII ones (the Kelvin sign into `k`), making two addresses one account.
+pub fn email_key(expression: &str) -> String {
+    format!("lower({expression} COLLATE \"C\")")
+}
+
 /// System-managed unique index names of auth collections (not listed in `indexes`).
 pub fn email_index_name(collection_id: &str) -> String {
     format!("_email_{collection_id}")
@@ -315,8 +322,9 @@ pub fn create(c: &Collection) -> Vec<String> {
         // case-insensitive, and empty emails don't conflict
         let email = quote_ident(FIELD_EMAIL);
         statements.push(format!(
-            "CREATE UNIQUE INDEX {} ON {table} (lower({email})) WHERE {email} <> ''",
-            quote_ident(&email_index_name(&c.id))
+            "CREATE UNIQUE INDEX {} ON {table} ({}) WHERE {email} <> ''",
+            quote_ident(&email_index_name(&c.id)),
+            email_key(&email)
         ));
     }
     if let Some(options) = &c.time_series {

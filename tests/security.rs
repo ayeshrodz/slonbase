@@ -244,3 +244,106 @@ async fn security_headers_and_quiet_health() {
         "{message}"
     );
 }
+
+/// A create that the create rule refuses doesn't say what else was wrong with it: whether an
+/// address or another unique value is taken, or whether a related record exists.
+#[tokio::test]
+async fn a_refused_create_says_nothing_about_other_records() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let teams = as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        json!({ "name": "teams" }),
+    )
+    .await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        json!({
+            "name": "members", "type": "auth",
+            "fields": [
+                { "name": "invite", "type": "text" },
+                { "name": "handle", "type": "text" },
+                { "name": "team", "type": "relation", "collectionId": teams["id"], "maxSelect": 1 },
+                { "name": "nick", "type": "text", "caseInsensitive": true },
+                { "name": "code", "type": "text", "generated": "lower(handle)" },
+            ],
+            "indexes": ["CREATE UNIQUE INDEX i_handle ON members (handle) WHERE handle != ''"],
+            "createRule": "@request.body.invite = 'open' && code != 'x' && nick != 'x'",
+        }),
+    )
+    .await;
+    let member = |email: &str, more: Value| {
+        let mut body = json!({
+            "email": email, "password": "password-123", "passwordConfirm": "password-123",
+        });
+        for (key, value) in more.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    let uri = "/api/collections/members/records";
+    let (status, res) = request(
+        &app,
+        "POST",
+        uri,
+        &[],
+        Some(member(
+            "ada@x.com",
+            json!({ "invite": "open", "handle": "ada" }),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // a taken address (refused with the other fields), a taken value of an index (refused by
+    // the insert) and a related record that isn't there
+    let attempts = [
+        ("email", member("ada@x.com", json!({}))),
+        ("handle", member("bo@x.com", json!({ "handle": "ada" }))),
+        (
+            "team",
+            member("bo@x.com", json!({ "team": "nosuchrecord000" })),
+        ),
+    ];
+    for (field, body) in attempts {
+        let (status, res) = request(&app, "POST", uri, &[], Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {res}");
+        assert_eq!(res["data"], json!({}), "{field}: {res}");
+
+        // the same from a caller the rule lets in says what is wrong
+        let mut allowed = body;
+        allowed["invite"] = json!("open");
+        let (status, res) = request(&app, "POST", uri, &[], Some(allowed)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {res}");
+        assert!(res["data"][field]["code"].is_string(), "{field}: {res}");
+    }
+
+    // and so in a batch
+    as_admin(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/settings",
+        json!({ "batch": { "enabled": true, "maxRequests": 5 } }),
+    )
+    .await;
+    let batch = json!({ "requests": [
+        { "method": "POST", "url": uri, "body": member("ada@x.com", json!({})) },
+    ] });
+    let (status, res) = request(&app, "POST", "/api/batch", &[], Some(batch)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["requests"]["0"]["response"]["data"],
+        json!({}),
+        "{res}"
+    );
+    tdb.drop_db().await;
+}

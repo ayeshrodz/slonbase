@@ -215,6 +215,21 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "file_removals",
         sql: include_str!("../migrations/0035_file_removals.sql"),
     },
+    Migration {
+        version: 36,
+        name: "email_folding",
+        sql: include_str!("../migrations/0036_email_folding.sql"),
+    },
+    Migration {
+        version: 37,
+        name: "otp_callers",
+        sql: include_str!("../migrations/0037_otp_callers.sql"),
+    },
+    Migration {
+        version: 38,
+        name: "window_ends",
+        sql: include_str!("../migrations/0038_window_ends.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.

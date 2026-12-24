@@ -6,6 +6,7 @@ import { Icon } from "../../lib/icons.js";
 import { Field, Input, Switch, Button } from "../../lib/ui.js";
 import { ACCENTS, accentKind, applyAccent } from "../../lib/branding.js";
 import { Card } from "./shared.js";
+import { OwnerNote } from "./team.js";
 
 const MODES = [
   { id: "system", label: "System", description: "Follow the device" },
@@ -102,6 +103,7 @@ export function Application({ s }) {
           <${Input} value=${d.meta.appURL} onInput=${(v) => s.set("meta.appURL", v)} placeholder="https://api.example.com" />
         </${Field}>
       </div>
+      <${OwnerNote} what="the application URL" />
       <${Switch} checked=${d.meta.hideControls} onChange=${(v) => s.set("meta.hideControls", v)} label="Hide schema controls (lock collection editing in the dashboard)" />
     </${Card}>
     <${Appearance} s=${s} />

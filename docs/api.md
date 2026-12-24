@@ -36,7 +36,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | PB | `POST /api/collections/{collection}/request-verification`, `confirm-verification` | Email verification |
 | PB | `POST /api/collections/{collection}/request-password-reset`, `confirm-password-reset` | Password reset by email |
 | PB | `POST /api/collections/{collection}/request-email-change`, `confirm-email-change` | Email change (signed in) |
-| PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers) |
+| PB | `POST /api/collections/{collection}/impersonate/{id}` | A non-refreshable token for any record (superusers); `duration` is a whole number of seconds, up to a year |
 | SB | `POST /api/collections/{collection}/records/{id}/revoke-tokens` | Signs a record out everywhere: gives it a new token key, so every token it holds stops working on every instance. The record itself, or a superuser. A superuser's tokens are revoked by that superuser or an owner |
 | PB+ | `GET/PATCH /api/settings` | Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime` (see [application settings](configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below |
 | SB | `GET /api/settings/warnings` | What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers |
@@ -60,7 +60,7 @@ description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md
 | SB | `POST /api/sql` | The SQL console (when enabled): `{"query", "maxRows"?}` |
 | PB | `GET /api/logs`, `GET /api/logs/{id}`, `GET /api/logs/stats` | Logs (filter, sort, per-hour stats), superusers |
 | SB | `DELETE /api/logs` | Deletes every stored log entry (superusers) |
-| PB+ | `GET/POST /api/backups`, `POST /api/backups/upload`, `GET/DELETE /api/backups/{key}`, `POST /api/backups/{key}/restore` | Backups (download with a superuser file token). Restoring a backup encrypted for an offline key takes its identity: `{"identity": "..."}` (see [backups](configuration.md#backups)) |
+| PB+ | `GET/POST /api/backups`, `POST /api/backups/upload`, `GET/DELETE /api/backups/{key}`, `POST /api/backups/{key}/restore` | Backups (download with an owner's file token). Restoring a backup encrypted for an offline key takes its identity: `{"identity": "..."}` (see [backups](configuration.md#backups)) |
 | PB+ | `GET /api/crons`, `POST /api/crons/{id}` | Scheduled jobs (hooks', the automatic backup and the ones made in the dashboard), with their schedule in words, next run and last run; the second runs one now. See [automations through the API](automations.md#through-the-api) for who sees a job's settings |
 | SB | `POST /api/crons`, `PATCH /api/crons/{id}`, `DELETE /api/crons/{id}` | Make, change and delete a cron job of the dashboard (`{name, expression, type, enabled, config, retries?, retryDelaySeconds?, notify?, copyOf?}`; the fields are in [automations through the API](automations.md#through-the-api)). Admins and owners; their ids start with `user:` |
 | SB | `POST /api/cron-preview` | Checks a job without saving it: its schedule in words, the next runs and, for a cleanup, how many records match now |
@@ -100,13 +100,21 @@ every superuser was before 2.0.
 | Role | May |
 |---|---|
 | owner | everything |
-| admin | everything but superusers and roles, restoring backups, deleting projects and the SQL console |
+| admin | everything but superusers and roles, downloading and restoring backups, deleting projects, the SQL console and the settings listed below as owners only |
 | developer | read everything but backups' files and the settings of cron jobs and automations; write collections, records and files; run cron jobs (not SQL jobs) |
-| viewer | read, with these limits: no backups' files; `GET /api/settings` without the details of the servers and addresses behind it (the SMTP host, user name and local name, the S3 bucket, endpoint and access key of storage and backups, `trustedProxy.peers` and `superuserIPs` come back empty; what is on or off, and passwords and secrets, as for everyone); cron jobs without their settings |
+| viewer | read, with these limits: no backups' files; `GET /api/settings` without the details of the servers and addresses behind it (the SMTP host, user name and local name, the S3 bucket, endpoint and access key of storage and backups, `trustedProxy.peers` and `superuserIPs` come back empty; what is on or off, and passwords and secrets, as for everyone); cron jobs without their settings, and failed jobs made in the dashboard without their error |
 
 A viewer can still read `GET /api/logs` (request logs, with addresses and paths) and
 `GET /api/team` (the other superusers' emails and roles). Give the role to people who may see
 those, or use `developer`/`admin` only where they need more.
+
+Only owners change where mail goes (`smtp`, the sender), the layout around the emails
+(`mailLayout`), the application URL, the proxy headers
+(`trustedProxy`), `superuserIPs` and where backups are kept (`backups.s3`): each of them leads to
+another superuser's account or data.
+
+An owner adds a superuser with its role in one request:
+`POST /api/collections/_superusers/records?role=developer`.
 
 Every superuser may sign in, refresh their session and change their own password. A request
 the role doesn't allow gets `403`. There's always at least one owner.
@@ -121,8 +129,7 @@ limited to some addresses, so it can't do what would open a way in without those
 the superusers or their OAuth2 links, impersonate a user, restore a backup or add one to restore,
 change a member's role, run SQL by any route (the **SQL console**, a view's query, an SQL job or an
 automation's SQL step: they read every table, password hashes and the signing secret included, and
-are for owners signed in as themselves), or change the mail settings, the application URL,
-the proxy headers, the addresses superusers may sign in from, or where backups are kept.
+are for owners signed in as themselves), or change the settings above that are for owners.
 
 ```sh
 # create a collection anyone can read and add to
@@ -701,6 +708,10 @@ PocketBase folds ASCII only.) A partial index does this only when its condition 
 `field != ''`: with another one, such as `verified = TRUE`, two accounts can differ only in
 case, so the identity is matched exactly.
 
+An identity field needs a unique index over every record that has a value (no condition, or only
+`field != ''`), so two accounts can't share a name. A collection saved with another index keeps
+working, and is held to this once its identity fields or indexes change.
+
 Indexes are built when the collection is saved, and writes to it wait until they are.
 
 ### Full-text search
@@ -747,7 +758,16 @@ by superusers only. Password fields and an auth collection's `email` and `tokenK
   refuse redirects from `https://` to `http://` on its requests. Only emails the provider has
   verified are used to find existing records. Client secrets are never returned by the API.
 - **OTP:** a numeric code sent with the `otp.emailTemplate` (`{OTP}`, `{OTP_ID}`). It's
-  single-use, it expires, and it's invalidated after 5 wrong attempts.
+  single-use and it expires. Wrong attempts are counted by client address (an IPv6 one by its
+  /64). The address that asked for the password has 5. Every other address has 3, and together
+  they have one for each 20,000 codes there are, at least 15 and at most 95 (by `otp.length`:
+  15 up to 5 digits, 50 for 6, 95 from 7), so a code takes at most 100 wrong guesses, and using
+  one up takes 5 addresses or more (32 with the default 8 digits). Keep the default length
+  where codes matter. Someone who asks for another's code first is the one with 5, and the
+  owner then has 3, out of what others have left. Behind a reverse proxy, set the
+  [trusted proxy headers](configuration.md#application-settings): without them every client has
+  the proxy's address, and five wrong guesses end a code for everyone. A pending password stops
+  working when the account's tokens are revoked or its password or address changes.
 - **MFA:** with `mfa.enabled`, the first sign-in answers `401 {"mfaId"}`, and a sign-in with
   another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records. It
   is read against the record signing in (also as `@request.auth`), and it holds, asking for the
@@ -810,6 +830,10 @@ function.
 A rule of `null` allows superusers only, and `""` allows anyone. Filters are compiled to
 parameterized SQL, so PostgreSQL's planner and your indexes do the work.
 
+**A refused create** answers 400 without field errors: whether an address or another unique
+value is taken, or a related record exists, is only told to a caller for whom the create rule
+holds on the submitted values.
+
 **Values that aren't there.** An operand is *missing* when the request doesn't give it: `null`,
 any `@request.auth.*` of a guest, an auth field the caller's collection doesn't have, a
 `@request.query.*`, `@request.headers.*` or `@request.body.*` value that wasn't sent, or a JSON
@@ -837,6 +861,16 @@ that isn't a number is the lower one (`price < ""` matches, `price > ""` doesn't
 value the request gives (`@request.auth.*`, `.query.*`, `.headers.*`, `.body.*`) orders nothing
 against a number or bool, a `:length` or a `geoDistance()`, so `amount <= @request.auth.limit`
 matches nothing for a caller whose `limit` is `""`. PocketBase matches there.
+
+**A lookup without a row.** When an `@collection` lookup finds no record, its text, number and bool
+columns have no value: `= ""`, `= null`, `!= ""` and `!= null` don't match them (PocketBase matches
+the first two). A date column is still empty to `=`, and so are a JSON field and a `geoPoint` to `=
+null`. `!=` doesn't hold between such a column and another empty value. Its lists hold nothing, so
+`=` with a value, `!= ""`, `:length != 0` and ordering comparisons on them don't match. Nor is the
+`:length` of its text a number: `:length = 0` doesn't match. Through a relation, a lookup without a
+row (or a single relation that leads to no record) reads as a missing related record: `= null`
+matches it, and so does `= ""`, except on a `geoPoint` or a JSON value. `!= ""` on a `geoPoint` and
+`:length = 0` still don't match.
 
 **Lists.** `~` on a multiple field (`tags ~ "a"`) holds when any item contains the text, `!~` and
 `?!~` when none does, and `"[]"` is the empty list. The other operators ask for every item, and
@@ -974,6 +1008,9 @@ JPEG, GIF or WebP image. For a client app:
   for the same new thumbnail wait for one to be made. A few thumbnails are made at the same time
   (by the number of CPUs), so a page that asks for hundreds new ones at once is answered as they
   are made.
+- **Protected files** are served when the view rule of the record holds for the download: for
+  the account of the file token (`?token=`), and the request's `@request.query.*` and
+  `@request.headers.*`.
 - **Caching:** public files and their thumbnails are served with `Cache-Control: max-age=2592000,
   stale-while-revalidate=86400` (protected ones with `private, no-store`), `Access-Control-Allow-Origin`
   and `Cross-Origin-Resource-Policy: cross-origin`, so an app on another origin can show them, also
@@ -996,7 +1033,11 @@ PostgreSQL `LISTEN/NOTIFY`, so they reach the subscribers of every instance shar
 (see [several instances](deployment.md#several-instances)). A server can also cap open streams
 (`realtime_max_connections`, `realtime_max_connections_per_ip`) and close idle or old ones
 (`realtime_idle_timeout_seconds`, `realtime_max_timeout_seconds`); see
-[the server configuration](configuration.md#server-configuration).
+[the server configuration](configuration.md#server-configuration). A client that doesn't keep up
+(512 events or 32 MiB waiting for it) is disconnected, and counts towards the caps until its
+connection has ended; on Linux, a connection that takes nothing for
+`response_write_timeout_seconds` (60) is closed, which a client reading very slowly (around 1 KB/s)
+can be too.
 
 Every change of a collection table is announced, whatever makes it: the records API, auth flows
 (verifying an email, resetting a password), hooks and migrations writing SQL, the SQL console,

@@ -71,7 +71,10 @@ OAuth2 providers (`_externalAuths`), since a link to a superuser signs in as the
 the collection itself: an import is checked, definition by definition, as a direct change of the
 collection it replaces. A superuser of any role can unlink their own account from a provider.
 
-**Outbound calls.** The OAuth2 avatar download and the *Call a URL* and *Send a signed
+**Outbound calls.** The token, user info and key requests to OAuth2 providers reach public
+addresses only, unless the configuration lists the provider's host
+([OAuth2 providers on private networks](configuration.md#oauth2-providers-on-private-networks)).
+The OAuth2 avatar download and the *Call a URL* and *Send a signed
 webhook* steps of automations (and cron jobs of those types) only reach public addresses: every address a name resolves to must be public (no loopback, private,
 link-local or metadata address), the connection goes to the addresses just checked, and each
 redirect is checked the same way (the same goes for the webhook that reports a failing automation). Only admins and owners can

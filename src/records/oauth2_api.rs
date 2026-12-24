@@ -121,10 +121,12 @@ pub async fn auth_with_oauth2(
         .exchange(code, verifier, redirect_url)
         .await
         .map_err(|e| {
+            report_refused_address(&provider.name, &e);
             tracing::debug!(provider = %provider.name, error = %format!("{e:#}"), "OAuth2 code exchange failed");
             ApiError::bad_request("Failed to fetch OAuth2 token.")
         })?;
     let mut user = provider.user(&token).await.map_err(|e| {
+        report_refused_address(&provider.name, &e);
         tracing::debug!(provider = %provider.name, error = %format!("{e:#}"), "fetching the OAuth2 user failed");
         ApiError::bad_request("Failed to fetch OAuth2 user.")
     })?;
@@ -423,6 +425,15 @@ async fn link(
             })
         })
         .await
+}
+
+/// Says in the log, where an operator sees it, that a provider wasn't called because of where
+/// it is: the answer to the client only says that the sign-in failed.
+fn report_refused_address(provider: &str, error: &anyhow::Error) {
+    let error = format!("{error:#}");
+    if error.contains("server.oauth2_allow_hosts") || error.contains("metadata-service") {
+        tracing::warn!(provider, %error, "an OAuth2 provider's address was refused");
+    }
 }
 
 /// Updates an existing record signing in with a provider. An unverified record with the

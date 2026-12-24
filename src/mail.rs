@@ -156,16 +156,37 @@ fn fill(template: &str, settings: &Settings, token: &str, html: bool) -> String 
             html_escape(&logo_url)
         )
     };
-    template
-        .replace("{APP_NAME}", &name)
-        .replace("{APP_URL}", &escape(base))
-        .replace("{APP_LOGO_URL}", &escape(&logo_url))
-        .replace("{APP_LOGO}", &logo)
-        .replace(
+    // in one pass: what a value holds is put in as it is, so that a name or an address set
+    // in the settings can't bring the token (or another value) in
+    let values = [
+        ("{APP_NAME}", name),
+        ("{APP_URL}", escape(base)),
+        ("{APP_LOGO_URL}", escape(&logo_url)),
+        ("{APP_LOGO}", logo),
+        (
             "{ACCENT}",
-            crate::settings::accent_hex(&settings.meta.accent_color),
-        )
-        .replace("{TOKEN}", token)
+            crate::settings::accent_hex(&settings.meta.accent_color).to_string(),
+        ),
+        ("{TOKEN}", token.to_string()),
+    ];
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        match values.iter().find(|(name, _)| rest.starts_with(name)) {
+            Some((name, value)) => {
+                out.push_str(value);
+                rest = &rest[name.len()..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The email's HTML: `body` in the layout (Settings → Mail), unless the layout is off or the
@@ -349,6 +370,16 @@ fn local_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_brings_in_no_placeholder() {
+        let mut settings = Settings::default();
+        settings.meta.app_name = "{TOKEN}".into();
+        assert_eq!(
+            render("{APP_NAME} {{TOKEN} {x", &settings, "secret"),
+            "{TOKEN} {secret {x"
+        );
+    }
 
     #[test]
     fn smtp_tls_fails_closed_when_its_provider_cant_meet_pq_required() {

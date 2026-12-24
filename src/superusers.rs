@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use deadpool_postgres::Pool;
 
+use crate::collections::schema::email_key;
 use crate::db::describe_pool_error;
 use crate::ids;
 use crate::migrations::SCHEMA_LOCK_KEY;
@@ -120,7 +121,11 @@ pub async fn id_of(core: &crate::core::Core, email: &str) -> Result<Option<Strin
     let client = core.pool.get().await.map_err(describe_pool_error)?;
     let row = client
         .query_opt(
-            &format!("SELECT id FROM {TABLE} WHERE lower(email) = lower($1)"),
+            &format!(
+                "SELECT id FROM {TABLE} WHERE {} = {}",
+                email_key("email"),
+                email_key("$1::text")
+            ),
             &[&email.trim()],
         )
         .await?;
@@ -131,7 +136,11 @@ pub async fn verify(pool: &Pool, email: &str, password: &str) -> Result<bool> {
     let client = pool.get().await.map_err(describe_pool_error)?;
     let row = client
         .query_opt(
-            &format!("SELECT password FROM {TABLE} WHERE lower(email) = lower($1)"),
+            &format!(
+                "SELECT password FROM {TABLE} WHERE {} = {}",
+                email_key("email"),
+                email_key("$1::text")
+            ),
             &[&email.trim()],
         )
         .await?;

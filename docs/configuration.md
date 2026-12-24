@@ -42,12 +42,14 @@ file, and then the defaults.
 | `--sql-console-url` | `SLONBASE_SQL_CONSOLE_URL` | `server.sql_console_url` | none (slonbase's own login; a login of its own for the console, see [the SQL console](#sql-console)) |
 | `--no-compression` | `SLONBASE_NO_COMPRESSION` | `server.compression` | on ([gzip for JSON](api.md#compression)) |
 | | | `storage.s3_allow_hosts` | `[]` (S3 endpoints that may be on a private address, such as a MinIO on the internal network; see [files in S3](configuration.md#s3-endpoints-on-private-networks)) |
+| | | `server.oauth2_allow_hosts` | `[]` (OAuth2 providers that may be on a private address, such as an identity server on the internal network; see [OAuth2 providers on private networks](#oauth2-providers-on-private-networks)) |
 | | | `server.realtime_max_connections` | `0` (most open realtime connections on this instance; a new one gets `429`; `0`: no limit) |
 | | | `server.realtime_max_connections_per_ip` | `0` (most from one client address; set the trusted proxy settings first when behind a proxy; `0`: no limit) |
 | | | `server.realtime_idle_timeout_seconds` | `0` (closes a connection that got no event for this long; the default of the hook's `idleTimeout`; `0`: never) |
 | | | `server.realtime_max_timeout_seconds` | `0` (closes a connection after this long; the default of `maxTimeout`; `0`: never) |
 | | | `server.request_body_timeout_seconds` | `30` (a request body that stops arriving for this long is refused, and `request_body_min_bytes_per_second` is measured over it; `0`: no limit on reading bodies; see [slow request bodies](#slow-request-bodies)) |
 | | | `server.request_body_min_bytes_per_second` | `1024` (the average rate a request body must keep, over every such window; `0`: no minimum) |
+| | | `server.response_write_timeout_seconds` | `60` (on Linux, a connection whose client takes nothing of what is sent to it for this long is closed: a response, a download or a realtime stream; one that reads slowly is kept, but one that reads very slowly can look the same: in a test with the default, a client reading 1 KB a second was closed, ones reading 5 KB a second or more were not; `0`: no limit) |
 | `--hooks-dir` | `SLONBASE_HOOKS_DIR` | `hooks.dir` | `slonbase_hooks` |
 | `--hooks-pool` | `SLONBASE_HOOKS_POOL` | `hooks.pool_size` | `10` |
 | `--hooks-watch=false` | `SLONBASE_HOOKS_WATCH` | `hooks.watch` | `true` (the flag takes a value: `--hooks-watch=false`) |
@@ -94,6 +96,8 @@ sql_console = false
 # realtime_max_timeout_seconds = 0        # close a stream after this long (0: never)
 # request_body_timeout_seconds = 30       # refuse a body that stops arriving (0: no limit)
 # request_body_min_bytes_per_second = 1024  # and one that trickles in (0: no minimum)
+# response_write_timeout_seconds = 60     # close a connection that takes nothing (0: no limit)
+# oauth2_allow_hosts = ["keycloak.internal"]  # OAuth2 providers on a private address (default: none)
 
 [database]
 url = "postgres://slonbase:secret@127.0.0.1:5432/slonbase"
@@ -632,6 +636,29 @@ AES-256-GCM as before.
 `authAlert` (per auth collection, on by default) emails a record when it signs in from an IP
 address and user agent it hasn't used before. It isn't sent on the first sign-in, nor on the
 first sign-in after a password change. The last 5 devices per record are remembered.
+
+## OAuth2 providers on private networks
+
+A provider's token, user info and key (`jwksURL`) URLs are set in a collection's options, and
+slonbase calls them itself. So that they can't be used to reach what only the server can, a
+host on a private address (`127.0.0.1`, `10.x`, `192.168.x`, a name that resolves to one...) is
+refused unless it is listed in `server.oauth2_allow_hosts` in the configuration file, which
+only whoever runs the server can edit:
+
+```toml
+[server]
+oauth2_allow_hosts = ["keycloak.internal", "10.0.0.5"]
+```
+
+List the host as the URLs write it, without a port. A name under a listed one isn't listed.
+Public providers (Google, GitHub, Microsoft...) need nothing. Metadata-service addresses
+(`169.254.169.254` and the like) are never allowed, and redirects are checked like the URL
+they came from; a listed host may only redirect to listed hosts. A sign-in refused for this is
+logged as `an OAuth2 provider's address was refused`.
+
+Requests to providers that aren't listed don't use the proxy of `HTTP_PROXY` or `HTTPS_PROXY`,
+which would resolve the name itself. When the server only reaches the internet through such a
+proxy, list the provider's hosts: their requests go through it.
 
 ## S3 endpoints on private networks
 

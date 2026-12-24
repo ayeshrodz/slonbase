@@ -561,7 +561,13 @@ pub async fn crons(
             last.remove(&job.id),
         ));
     }
-    for job in &core.settings().cron_jobs {
+    let settings = core.settings();
+    for job in &settings.cron_jobs {
+        if role == crate::roles::Role::Viewer {
+            if let Some(run) = last.get_mut(&job.id) {
+                crate::jobs::hide_job_error(run);
+            }
+        }
         jobs.push(crate::cron_jobs::listed(
             job,
             tz,

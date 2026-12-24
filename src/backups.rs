@@ -2176,9 +2176,9 @@ pub async fn download(
     {
         return Err(denied());
     }
-    // the whole installation: owners and admins (the guard doesn't see file tokens)
+    // the whole installation, signing secrets included: owners (the guard doesn't see file tokens)
     let id = auth.superuser.as_ref().map(|s| s.id()).unwrap_or_default();
-    if crate::roles::role_of(&core, id) < crate::roles::Role::Admin {
+    if crate::roles::role_of(&core, id) < crate::roles::Role::Owner {
         return Err(denied());
     }
     if !valid_name(&key) {

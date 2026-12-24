@@ -2,7 +2,7 @@
 //! roots like the database and SMTP connections, so no OpenSSL or system roots are needed.
 
 use std::path::Path;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -65,6 +65,139 @@ pub fn https_only_redirects() -> &'static reqwest::Client {
             .expect("valid HTTP client configuration")
     });
     &CLIENT
+}
+
+/// Hosts (lowercase) an OAuth2 provider may be on although they are private, from
+/// `server.oauth2_allow_hosts`.
+static PROVIDER_HOSTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Adds hosts an OAuth2 provider may be on although they are private. The list only grows: the
+/// configuration is read once per process (projects share it).
+pub fn allow_provider_hosts(hosts: &[String]) {
+    let mut allowed = PROVIDER_HOSTS.write().expect("allow list lock");
+    for host in hosts {
+        let host = host_key(host);
+        if !host.is_empty() && !allowed.contains(&host) {
+            allowed.push(host);
+        }
+    }
+}
+
+fn host_key(host: &str) -> String {
+    host.trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn provider_host_listed(host: &str) -> bool {
+    let host = host_key(host);
+    PROVIDER_HOSTS
+        .read()
+        .expect("allow list lock")
+        .contains(&host)
+}
+
+const PRIVATE_PROVIDER: &str = "the OAuth2 provider is on a private address: add its host to server.oauth2_allow_hosts in the configuration if that is intended";
+const METADATA_PROVIDER: &str =
+    "an OAuth2 provider can't be on a link-local or metadata-service address";
+
+/// Refuses a URL that isn't http(s), and one whose host is written as an address a provider
+/// can't have. (A name is checked when it is resolved, by [`ProviderResolver`].)
+fn check_provider_url(url: &reqwest::Url) -> Result<(), &'static str> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only http and https URLs are allowed");
+    }
+    let host = url.host_str().ok_or("the URL has no host")?;
+    let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() else {
+        return Ok(());
+    };
+    if crate::ip::is_metadata(ip) {
+        Err(METADATA_PROVIDER)
+    } else if !crate::ip::is_public(ip) && !provider_host_listed(host) {
+        Err(PRIVATE_PROVIDER)
+    } else {
+        Ok(())
+    }
+}
+
+/// Resolves a provider's name without the addresses of instance-metadata services, and, unless
+/// the host is listed, without private ones: the connection goes to the addresses checked.
+struct ProviderResolver {
+    /// For listed hosts only (and the proxy their requests may go through).
+    listed: bool,
+}
+
+impl reqwest::dns::Resolve for ProviderResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let listed = self.listed;
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let listed = listed || provider_host_listed(name.as_str());
+            let addrs: Vec<std::net::SocketAddr> = found
+                .filter(|a| {
+                    !crate::ip::is_metadata(a.ip()) && (listed || crate::ip::is_public(a.ip()))
+                })
+                .collect();
+            if addrs.is_empty() {
+                return Err(PRIVATE_PROVIDER.into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn build_provider_client(listed: bool, https_only: bool) -> reqwest::Client {
+    let limit = if https_only { 5 } else { 10 };
+    let mut builder = builder()
+        .dns_resolver(Arc::new(ProviderResolver { listed }))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            let url = attempt.url();
+            if https_only && url.scheme() != "https" {
+                attempt.error("a redirect to a URL that isn't https")
+            } else if attempt.previous().len() >= limit {
+                attempt.error("too many redirects")
+            } else if let Err(refusal) = check_provider_url(url) {
+                attempt.error(refusal)
+            } else if listed && !url.host_str().is_some_and(provider_host_listed) {
+                attempt.error("a redirect to a host that isn't in server.oauth2_allow_hosts")
+            } else {
+                attempt.follow()
+            }
+        }));
+    // a proxy from the environment resolves names itself, past the check: only the hosts the
+    // operator has listed go through it
+    if !listed {
+        builder = builder.no_proxy();
+    }
+    builder.build().expect("valid HTTP client configuration")
+}
+
+/// The client for a request to an OAuth2 provider's `url`, which a superuser typed in: every
+/// address the host resolves to must be public unless the host is listed in
+/// `server.oauth2_allow_hosts` (metadata services never are), and redirects are checked the
+/// same way. With `https_only`, a redirect off `https://` is refused too.
+pub fn provider_client(
+    url: &str,
+    https_only: bool,
+) -> Result<&'static reqwest::Client, &'static str> {
+    static CLIENTS: [LazyLock<reqwest::Client>; 4] = [
+        LazyLock::new(|| build_provider_client(false, false)),
+        LazyLock::new(|| build_provider_client(false, true)),
+        LazyLock::new(|| build_provider_client(true, false)),
+        LazyLock::new(|| build_provider_client(true, true)),
+    ];
+    let url = reqwest::Url::parse(url).map_err(|_| "not a valid URL")?;
+    check_provider_url(&url)?;
+    let listed = url.host_str().is_some_and(provider_host_listed);
+    Ok(&CLIENTS[2 * usize::from(listed) + usize::from(https_only)])
+}
+
+/// A client of its own, without redirects set, for a download from a provider's listed `url`:
+/// `None` for a metadata-service address.
+pub(crate) fn listed_provider_builder(url: &reqwest::Url) -> Option<reqwest::ClientBuilder> {
+    check_provider_url(url).ok()?;
+    Some(builder().dns_resolver(Arc::new(ProviderResolver { listed: true })))
 }
 
 /// The shared client's configuration, for a client of its own (e.g. pinned addresses).
@@ -566,5 +699,72 @@ mod client_tests {
             .await
             .unwrap();
         assert!(response.status().is_success());
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers every request with a redirect to `location`.
+    async fn redirect_to(location: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{address}/token")
+    }
+
+    async fn refusal(url: &str) -> String {
+        let client = match super::provider_client(url, false) {
+            Ok(client) => client,
+            Err(refusal) => return refusal.to_string(),
+        };
+        let err = client
+            .post(url)
+            .body("client_secret=s")
+            .send()
+            .await
+            .expect_err("refused");
+        format!("{:#}", anyhow::Error::new(err))
+    }
+
+    #[tokio::test]
+    async fn a_provider_address_is_public_unless_listed() {
+        super::allow_provider_hosts(&["127.0.0.1".into()]);
+        for url in [
+            "http://10.0.0.1/token",
+            "http://192.168.1.1/token",
+            "http://[::1]/token",
+            "http://localhost:9/token",
+        ] {
+            let message = refusal(url).await;
+            assert!(message.contains("oauth2_allow_hosts"), "{url}: {message}");
+        }
+        for url in [
+            "http://169.254.169.254/latest",
+            "http://[fd00:ec2::254]/latest",
+        ] {
+            let message = refusal(url).await;
+            assert!(message.contains("metadata-service"), "{url}: {message}");
+        }
+        // a redirect is checked like the URL it came from
+        for target in ["http://localhost:9/token", "http://169.254.169.254/latest"] {
+            let url = redirect_to(target.to_string()).await;
+            let message = refusal(&url).await;
+            assert!(
+                message.contains("oauth2_allow_hosts") || message.contains("metadata-service"),
+                "{target}: {message}"
+            );
+        }
+        assert!(super::provider_client("https://id.example.com/token", true).is_ok());
     }
 }

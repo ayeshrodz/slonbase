@@ -19,6 +19,7 @@ import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { flows } from "./flows.mjs";
 import { edits } from "./edits.mjs";
+import { toCsv } from "../app/lib/export.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const base = (process.argv[2] || "http://127.0.0.1:8090").replace(/\/$/, "");
@@ -159,6 +160,21 @@ async function check(page, name, { screenshot = true } = {}, theme, failures) {
 await seed();
 const browser = await chromium.launch({ args: LAUNCH_ARGS });
 const failures = [];
+
+// what a spreadsheet would run as a formula gets an apostrophe; numbers stay numbers
+for (const [value, exported] of [
+  ["-5", "-5"],
+  ["-.5", "-.5"],
+  ["-1.5e-3", "-1.5e-3"],
+  ["-1+1", "'-1+1"],
+  ["-2*A1", "'-2*A1"],
+  ["-.A1", "'-.A1"],
+  ["-x", "'-x"],
+  ["=1", "'=1"],
+]) {
+  const cell = toCsv([{ name: "v" }], [[value]]).split("\r\n")[1];
+  if (cell !== exported) failures.push(`export: ${value} is written as ${cell}`);
+}
 const errors = [];
 for (const theme of ["light", "dark"]) {
   // (the dashboard's CSP rightly refuses injected scripts; axe is the test's own)

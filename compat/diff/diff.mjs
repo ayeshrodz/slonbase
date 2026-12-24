@@ -411,7 +411,7 @@ async function seedRules(url) {
     if (r.status !== 200) throw new Error(`${url} ${path}: ${JSON.stringify(r.json)}`);
     return r.json;
   };
-  for (const name of ["rvitems", "rvusers", "rvrel"]) {
+  for (const name of ["rvview", "rvitems", "rvusers", "rvnone", "rvblank", "rvnobody", "rvplaces", "rvrel"]) {
     await call(url, token, "DELETE", `/api/collections/${name}`);
   }
   const rel = await must("/api/collections", {
@@ -431,6 +431,17 @@ async function seedRules(url) {
       { name: "d", type: "date" }, { name: "sm", type: "select", values: ["a", "b", "c"], maxSelect: 3 },
       relation("r", 1), relation("rm", 5), { name: "j", type: "json" }],
   });
+  // looked up with @collection: without a record, and with one that has nothing set
+  for (const name of ["rvnone", "rvblank"]) {
+    await must("/api/collections", {
+      name, type: "base",
+      fields: [{ name: "t", type: "text" }, { name: "n", type: "number" }, { name: "b", type: "bool" },
+        { name: "sm", type: "select", values: ["a", "b", "c"], maxSelect: 3 },
+        relation("r", 1), relation("rm", 5)],
+    });
+  }
+  await must("/api/collections", { name: "rvnobody", type: "auth" });
+  await must("/api/collections/rvblank/records", {});
   for (const r of [
     { id: relId(1), name: "a", num: 1, flag: true, dt: "2024-01-01 00:00:00.000Z", tags: ["a"] },
     { id: relId(2), name: "b", num: 2, flag: false, dt: "2025-01-01 00:00:00.000Z", tags: ["a", "b"] },
@@ -450,6 +461,15 @@ async function seedRules(url) {
     ["b", { t: "b", n: 2, b: false, d: "2025-01-01 00:00:00.000Z", sm: ["a", "b"], r: relId(2), rm: [relId(1), relId(2)], j: { k: "b" } }],
     ["c", { r: relId(3), rm: [relId(3)], j: { k: "" } }],
   ]) await must("/api/collections/rvitems/records", { id: "rvitem00000000" + letter, ...values });
+  // a view whose columns find nothing for some records: only `a` has a place
+  await must("/api/collections", {
+    name: "rvplaces", type: "base", fields: [{ name: "name", type: "text" }, { name: "spot", type: "geoPoint" }],
+  });
+  await must("/api/collections/rvplaces/records", { name: "a", spot: { lon: 1, lat: 2 } });
+  await must("/api/collections", {
+    name: "rvview", type: "view", listRule: "",
+    viewQuery: "SELECT i.id, p.name, p.spot FROM rvitems i LEFT JOIN rvplaces p ON p.name = i.t",
+  });
 }
 
 const RULE_FIELDS = ["t", "n", "b", "d", "sm", "r", "rm", "r.name", "r.num", "r.flag", "r.dt", "r.tags", "rm.name", "rm.id", "j.k", "j"];
@@ -483,6 +503,29 @@ function ruleRows() {
     rows.push([filter, records]);
   }
   return rows;
+}
+
+// [filter, records] with `@collection` lookups, the same on both servers: of a collection
+// without a record, whose missing values differ from no empty one, and of one record with
+// nothing set. `@x` is the lookup's column `x`.
+function lookupRows() {
+  const tables = {
+    rvnone: `
+      @t != ""|- ; "" != @t|- ; @t:lower != ""|- ; @t:length != ""|- ; @t:length = 0|- ; @t:length < 1|- ; @n != ""|- ; @n != null|- ; @b != ""|-
+      @b != null|- ; @r != ""|- ; @sm != ""|- ; @sm != null|- ; @rm != ""|- ; @sm:each != ""|-
+      @sm:length != 0|- ; @rm:length != 0|- ; @sm = "a"|- ; @sm:each = "a"|- ; @rm = "a"|- ; @sm:each = "[]"|-
+      @sm != "a"|abce ; @sm = ""|abce
+      t != @t|ab ; @t != t|ab ; t != @t:lower|ab ; @t:lower != t|ab ; t != @n|ab ; t != @sm|ab ; n != @n|abce
+      r != @r|abc ; r != @rm|abc ; r = @rm|e ; t = @sm|ce ; n != @sm:length|ab`,
+    rvblank: `
+      @t != ""|- ; @t:lower != ""|- ; @r != ""|- ; @n != null|abce ; @sm:length != 0|- ; @sm = "a"|-
+      t != @t|ab ; t != @t:lower|ab ; n != @n|ab ; r != @r|abc`,
+  };
+  const rows = Object.entries(tables).flatMap(([name, table]) => table.trim().split(/\n|;/).map((row) => {
+    const [filter, records] = row.trim().split("|");
+    return [filter.replace(/@/g, `@collection.${name}.`), records];
+  }));
+  return [...rows, ["t != @collection.rvnobody.email", "ab"], ['@collection.rvnobody.email != ""', "-"]];
 }
 
 // [filter, PocketBase's records, slonbase's]: differences that are meant, see
@@ -546,12 +589,26 @@ async function checkRules(urls, tokens) {
       console.log("DIFF", name, `got ${got}, expected ${want}`);
     }
   };
-  const rows = [...ruleRows().map(([f, r]) => [f, r, r]), ...RULE_DIFFERENCES];
+  const same = [...ruleRows(), ...lookupRows()].map(([f, r]) => [f, r, r]);
+  const rows = [...same, ...RULE_DIFFERENCES];
   for (const [filter, pb, sb] of rows) {
     const query = "e=&filter=" + encodeURIComponent(filter);
     const [a, b] = await Promise.all([0, 1].map((i) => matched(i, tokens[i], query)));
     check(`pocketbase ${filter}`, a, pb);
     check(`slonbase ${filter}`, b, sb);
+  }
+
+  const viewFilters = ["rvnone", "rvblank"].flatMap((name) => ["name", "spot.lon"].flatMap((column) =>
+    [`${column} != @collection.${name}.t`, `@collection.${name}.t != ${column}`]));
+  for (const filter of viewFilters) {
+    const query = "?filter=" + encodeURIComponent(filter);
+    const [a, b] = await Promise.all(urls.map(async (u, i) => {
+      const r = await call(u, tokens[i], "GET", "/api/collections/rvview/records" + query);
+      if (r.status !== 200) return String(r.status);
+      return r.json.items.map((x) => x.id.slice(-1)).sort().join("") || "-";
+    }));
+    check(`pocketbase view ${filter}`, a, "a");
+    check(`slonbase view ${filter}`, b, "a");
   }
 
   const setRules = (rules) => Promise.all(urls.map(async (u, i) => {

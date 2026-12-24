@@ -9,6 +9,7 @@ import { app, upsertCollection } from "../../lib/state.js";
 import { Icon } from "../../lib/icons.js";
 import { Button, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Empty, toast } from "../../lib/ui.js";
 import { Card } from "./shared.js";
+import { useMyRole, OwnerNote } from "./team.js";
 
 const TEMPLATES = [
   { id: "verification", label: "Verification", path: ["verificationTemplate"], hint: "{TOKEN} goes in the link that verifies the address" },
@@ -203,6 +204,9 @@ function LayoutEditor({ s }) {
 function Designer({ s }) {
   const collections = useStore(app, (st) => st.collections).filter((c) => c.type === "auth");
   const [selected, setSelected] = useState({ kind: "layout" });
+  // only owners change the layout
+  const role = useMyRole();
+  const ownsLayout = role === null || role === "owner";
   const current = selected.kind === "template" && collections.find((c) => c.id === selected.collection);
   // the open template's edits
   const held = useRef(null);
@@ -215,9 +219,10 @@ function Designer({ s }) {
   return html`<${Card} title="Emails" subtitle="The layout around every email, and each auth collection's messages" icon="edit" class="mail-designer-card">
     <div class="mail-designer">
       <nav class="mail-list" aria-label="Emails">
-        <button type="button" class=${cx("mail-item", { on: selected.kind === "layout" })} onClick=${() => pick({ kind: "layout" })}>
+        ${ownsLayout &&
+        html`<button type="button" class=${cx("mail-item", { on: selected.kind === "layout" })} onClick=${() => pick({ kind: "layout" })}>
           <${Icon} name="layers" size=${15} /><span>Layout</span>
-        </button>
+        </button>`}
         ${collections.map(
           (c) => html`<div class="mail-group">
             <div class="mail-group-label">${c.name}</div>
@@ -232,7 +237,7 @@ function Designer({ s }) {
         )}
       </nav>
       <div class="mail-main">
-        ${selected.kind === "layout"
+        ${selected.kind === "layout" && ownsLayout
           ? html`<${LayoutEditor} s=${s} />`
           : current
           ? html`<${TemplateEditor} key=${current.id + selected.template} collection=${current} template=${selected.template} held=${held} />`
@@ -246,12 +251,14 @@ export function Mail({ s }) {
   const d = s.draft;
   return html`<div class="stack loose">
     <${Card} title="Sender" icon="mail">
+      <${OwnerNote} />
       <div class="grid-2">
         <${Field} label="Sender name"><${Input} value=${d.meta.senderName} onInput=${(v) => s.set("meta.senderName", v)} /></${Field}>
         <${Field} label="Sender address" error=${s.errors["meta.senderAddress"]}><${Input} type="email" value=${d.meta.senderAddress} onInput=${(v) => s.set("meta.senderAddress", v)} /></${Field}>
       </div>
     </${Card}>
     <${Card} title="SMTP server" subtitle=${d.smtp.enabled ? "Emails go through your server" : "Off: emails are written to the server log"} icon="server" actions=${html`<${Switch} checked=${d.smtp.enabled} onChange=${(v) => s.set("smtp.enabled", v)} label=${d.smtp.enabled ? "On" : "Off"} />`}>
+      <${OwnerNote} />
       ${d.smtp.enabled &&
       html`<div class="stack enter">
         <div class="grid-3" style="grid-template-columns:2fr 1fr 1fr">

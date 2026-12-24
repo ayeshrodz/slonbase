@@ -1,7 +1,7 @@
 //! Client IP addresses: the connection's address, and the address a trusted proxy reports
 //! in a header (the settings' `trustedProxy`), and IP ranges (`10.0.0.0/8`).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, HeaderMap};
@@ -165,19 +165,35 @@ pub fn in_any(ranges: &[String], ip: IpAddr) -> bool {
 pub fn is_metadata(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+        IpAddr::V6(v6) => match embedded_v4(v6) {
             Some(v4) => is_metadata(IpAddr::V4(v4)),
             None => {
                 let s = v6.segments();
-                // (NAT64, 64:ff9b::/96, embeds an IPv4 address as `is_public` reads it)
-                if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                    let [a, b] = s[6].to_be_bytes();
-                    let [c, d] = s[7].to_be_bytes();
-                    return is_metadata(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
-                }
                 (s[0] & 0xffc0) == 0xfe80 || (s[0] == 0xfd00 && s[1] == 0x0ec2)
             }
         },
+    }
+}
+
+/// The IPv4 address an IPv6 one stands for, where a network may deliver to it: mapped,
+/// compatible and translated addresses, NAT64 (`64:ff9b::/96` and the local `64:ff9b:1::/48`,
+/// taken as holding it in the last 32 bits) and 6to4 (`2002::/16`).
+fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = ip.segments();
+    let v4 = |high: u16, low: u16| {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        Some(Ipv4Addr::new(a, b, c, d))
+    };
+    match s {
+        [0x2002, high, low, ..] => v4(high, low),
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x64, 0xff9b, 1, _, _, _, high, low] => {
+            v4(high, low)
+        }
+        [0, 0, 0, 0, 0, 0xffff, high, low] | [0, 0, 0, 0, 0xffff, 0, high, low] => v4(high, low),
+        // (not `::` and `::1`, which are IPv6's own)
+        [0, 0, 0, 0, 0, 0, high, low] if high != 0 => v4(high, low),
+        _ => None,
     }
 }
 
@@ -187,21 +203,21 @@ pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_public_v4(v4);
-            }
             let s = v6.segments();
-            // NAT64 (64:ff9b::/96) embeds an IPv4 address
-            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                let [a, b] = s[6].to_be_bytes();
-                let [c, d] = s[7].to_be_bytes();
-                return is_public_v4(Ipv4Addr::new(a, b, c, d));
+            // the local NAT64 prefix leads into the network it is used on, whatever it holds
+            if s[..3] == [0x64, 0xff9b, 1] {
+                return false;
+            }
+            if let Some(v4) = embedded_v4(v6) {
+                return is_public_v4(v4);
             }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
-                || (s[0] & 0xffc0) == 0xfe80 // link-local
+                || (s[0] & 0xff80) == 0xfe80 // link-local and site-local
+                || s[..4] == [0x100, 0, 0, 0] // discard
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo
                 || (s[0] == 0x2001 && s[1] == 0x0db8)) // documentation
         }
     }
@@ -238,6 +254,10 @@ mod tests {
             "fd00:ec2::254",
             "::ffff:169.254.169.254",
             "64:ff9b::169.254.169.254",
+            "64:ff9b:1::a9fe:a9fe",
+            "2002:a9fe:a9fe::",
+            "::ffff:0:169.254.169.254",
+            "::169.254.169.254",
         ] {
             assert!(is_metadata(ip.parse().unwrap()), "{ip}");
         }
@@ -288,6 +308,7 @@ mod tests {
             "2606:4700::1111",
             "::ffff:8.8.8.8",
             "64:ff9b::808:808",
+            "2002:808:808::1",
         ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
@@ -311,6 +332,15 @@ mod tests {
             "2001:db8::1",
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",
+            "64:ff9b:1::a00:1",
+            "64:ff9b:1::808:808",
+            "2002:a00:1::",
+            "2002:7f00:1::1",
+            "::ffff:0:10.0.0.1",
+            "::10.0.0.1",
+            "fec0::1",
+            "100::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
             "ff02::1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");

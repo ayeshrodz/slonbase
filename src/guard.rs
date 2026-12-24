@@ -490,7 +490,7 @@ async fn allow(core: &Core, limiter: String, ip: IpAddr, rule: &RateLimitRule) -
 /// a provider assigns to one subscriber, so one client can't take a fresh address for every
 /// request to start over with a new counter. IPv4 is counted per address, also when it comes
 /// as an IPv4-mapped IPv6 one (`::ffff:192.0.2.1`).
-fn limit_key(ip: IpAddr) -> IpAddr {
+pub(crate) fn limit_key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -544,8 +544,11 @@ async fn shared_count(
     let duration = rule.duration as f64;
     let remaining: i32 = client
         .query_one(
-            "INSERT INTO _slonbase.rate_limits AS r (key, started, remaining) VALUES ($1, now(), $2::int4 - 1) \
+            "INSERT INTO _slonbase.rate_limits AS r (key, started, remaining, expires) \
+             VALUES ($1, now(), $2::int4 - 1, now() + make_interval(secs => $3::float8)) \
              ON CONFLICT (key) DO UPDATE SET \
+               expires = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END \
+                         + make_interval(secs => $3::float8), \
                started = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END, \
                remaining = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN $2::int4 - 1 \
                                 ELSE r.remaining - 1 END \
@@ -584,8 +587,11 @@ pub(crate) async fn within_limit(
     );
     let remaining: i32 = client
         .query_one(
-            "INSERT INTO _slonbase.rate_limits AS r (key, started, remaining) VALUES ($1, now(), $2::int4 - $4::int4) \
+            "INSERT INTO _slonbase.rate_limits AS r (key, started, remaining, expires) \
+             VALUES ($1, now(), $2::int4 - $4::int4, now() + make_interval(secs => $3::float8)) \
              ON CONFLICT (key) DO UPDATE SET \
+               expires = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END \
+                         + make_interval(secs => $3::float8), \
                started = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END, \
                remaining = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN $2::int4 - $4::int4 \
                                 ELSE GREATEST(r.remaining, -1000000) - $4::int4 END \

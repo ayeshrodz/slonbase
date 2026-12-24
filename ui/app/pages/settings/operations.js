@@ -6,6 +6,7 @@ import { Button, IconButton, Field, Input, NumberInput, Select, Switch, Skeleton
 import { bytes, formatDate, formatDateIn, relativeTime, timeZones, browserTimeZone } from "../../lib/format.js";
 import { Card } from "./shared.js";
 import { S3Fields, TestS3 } from "./storage.js";
+import { useMyRole, OwnerNote } from "./team.js";
 
 // the text of a file the user picks (at most `max` bytes), or null when none is. The input is
 // kept in the page while the dialog is open: some browsers drop a detached one before it fires.
@@ -139,6 +140,7 @@ export function Backups({ s }) {
   const [canBackup, setCanBackup] = useState(true);
   const [filter, setFilter] = useState("all");
   const [tab, setTab] = useState("files");
+  const role = useMyRole();
   const [refresh, setRefresh] = useState(0);
   const load = () =>
     api
@@ -272,7 +274,7 @@ export function Backups({ s }) {
                   <div class="row tight"><span class="mono small ellipsis">${b.key}</span>${b.auto && html`<span class="chip outline">automatic</span>`}${b.encryption === "recipient" ? html`<span class="chip ok" title="Only its identity file, kept offline, can decrypt it">offline key</span>` : b.encrypted ? html`<span class="chip ok">encrypted</span>` : b.encrypted === false ? html`<span class="chip warn">not encrypted</span>` : null}</div>
                   <div class="tiny muted">${bytes(b.size)} · ${formatDate(b.modified)} · ${relativeTime(b.modified)}</div>
                 </div>
-                <${IconButton} icon="download" label="Download" onClick=${() => download(b.key)} />
+                ${role === "owner" && html`<${IconButton} icon="download" label="Download" onClick=${() => download(b.key)} />`}
                 <${Button} size="sm" icon="undo" loading=${busy === b.key} onClick=${() => restore(b.key)}>Restore</${Button}>
                 <${IconButton} icon="trash" label="Delete" onClick=${() => remove(b.key)} />
               </div>`
@@ -297,6 +299,7 @@ export function Backups({ s }) {
       </div>
     </${Card}>
     <${Card} title="Store backups in S3" icon="cloud" actions=${html`<${Switch} checked=${d.backups.s3.enabled} onChange=${(v) => s.set("backups.s3.enabled", v)} label=${d.backups.s3.enabled ? "On" : "Off"} />`}>
+      <${OwnerNote} />
       ${d.backups.s3.enabled && html`<${S3Fields} s=${s} path="backups.s3" errors=${s.errors} /><div class="row"><span class="spacer"></span><${TestS3} filesystem="backups" disabled=${s.dirty} /></div>`}
     </${Card}>
   </div>`;

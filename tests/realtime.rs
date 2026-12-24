@@ -3632,3 +3632,64 @@ async fn forwarded_subscriptions_keep_credentials_and_are_waited_for() {
     }
     tdb.drop_db().await;
 }
+
+/// A client that doesn't read is dropped once too much waits for it, with what waited, and
+/// counts towards the limits until its connection ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_does_not_read_counts_until_its_stream_ends() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_with_file(&tdb, "[server]\nrealtime_max_connections = 1\n").await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections",
+        &headers,
+        Some(json!({ "name": "posts", "fields": [{ "name": "title", "type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let mut stream = Stream::open(&app).await;
+    let status = subscribe(&app, Some(&token), &stream.client_id, &["posts/*"]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let core = app.core().unwrap();
+    // more events than are kept for one client
+    for i in 0..600 {
+        let (status, res) = request(
+            &app,
+            "POST",
+            "/api/collections/posts/records",
+            &headers,
+            Some(json!({ "title": i.to_string() })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    for _ in 0..100 {
+        if core.realtime.client_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(core.realtime.client_count(), 0);
+
+    let open = async || {
+        server::router(app.clone())
+            .oneshot(Request::get("/api/realtime").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(open().await, StatusCode::TOO_MANY_REQUESTS);
+    // nothing of what waited is kept
+    assert!(stream.next(Duration::from_secs(5)).await.is_none());
+    drop(stream);
+    assert_eq!(open().await, StatusCode::OK);
+    drop(core);
+    drop(app);
+    tdb.drop_db().await;
+}

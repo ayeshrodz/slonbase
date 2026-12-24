@@ -23,6 +23,7 @@ use tower::ServiceExt;
 use crate::app::LoadError;
 use crate::app::{App, Mode};
 use crate::auth::RequestAuth;
+use crate::collections::schema::email_key;
 use crate::config::Loaded;
 use crate::core::Core;
 use crate::error::ApiError;
@@ -1536,7 +1537,11 @@ async fn is_owner_there(
     };
     let id: Option<String> = match client
         .query_opt(
-            "SELECT id FROM slonbase.\"_superusers\" WHERE lower(email) = lower($1)",
+            &format!(
+                "SELECT id FROM slonbase.\"_superusers\" WHERE {} = {}",
+                email_key("email"),
+                email_key("$1::text")
+            ),
             &[&email.trim()],
         )
         .await

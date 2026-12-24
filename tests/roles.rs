@@ -193,7 +193,7 @@ async fn roles() {
     .await;
     dev = login["token"].as_str().unwrap().to_string();
 
-    // admins: the settings and backups, not roles, superusers or restores
+    // admins: the settings and backups, not roles, superusers, downloads or restores
     let (status, _) = as_(
         &app,
         &admin,
@@ -204,6 +204,17 @@ async fn roles() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let t = file_token(&admin).await;
+    let (status, _, _) = raw_request(
+        &app,
+        "GET",
+        &format!("/api/backups/b.zip?token={t}"),
+        &[],
+        vec![],
+    )
+    .await;
+    // a backup holds the signing secrets, so downloading one is for owners
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let t = file_token(&owner).await;
     let (status, _, _) = raw_request(
         &app,
         "GET",
@@ -517,5 +528,100 @@ async fn api_keys() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = as_(&app, &secret, "GET", "/api/settings", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    tdb.drop_db().await;
+}
+
+/// What an admin may not do to reach an owner's account, what a key is refused rather than
+/// made without, and a new superuser that has its role from the start.
+#[tokio::test]
+async fn limits_of_roles_and_keys() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) = ready_app(&tdb).await;
+    let (_, admin) = member(&app, &owner, "lead@example.com", "admin").await;
+
+    // where mail and links go is for owners
+    for body in [
+        json!({ "smtp": { "enabled": true, "host": "mail.example.net", "port": 25 } }),
+        json!({ "mailLayout": { "enabled": true,
+                "html": "{CONTENT}<img src=\"https://elsewhere.example.net/{TOKEN}\">" } }),
+        json!({ "meta": { "appURL": "https://elsewhere.example.net" } }),
+        json!({ "superuserIPs": ["203.0.113.0/24"] }),
+    ] {
+        let (status, res) = as_(&app, &admin, "PATCH", "/api/settings", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}: {res}");
+    }
+    let (status, res) = as_(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "meta": { "appName": "Renamed" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // a limit of a key that can't be read is an error, not a key without it
+    for (field, value) in [
+        ("expiresDays", json!("30")),
+        ("expiresDays", json!(1.5)),
+        ("allowedIPs", json!("203.0.113.7")),
+        ("allowedIPs", json!([7])),
+    ] {
+        let mut body = json!({ "name": "k", "role": "viewer" });
+        body[field] = value.clone();
+        let (status, res) = as_(&app, &owner, "POST", "/api/team/keys", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field} {value}: {res}");
+        assert!(res["data"][field].is_object(), "{res}");
+    }
+
+    // the role is given with the account, or neither is made
+    let account = |email: &str| {
+        json!({ "email": email, "password": "member-password-1",
+                "passwordConfirm": "member-password-1" })
+    };
+    let records = "/api/collections/_superusers/records";
+    let (status, res) = as_(
+        &app,
+        &owner,
+        "POST",
+        &format!("{records}?role=nobody"),
+        Some(account("new@example.com")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, made) = as_(
+        &app,
+        &owner,
+        "POST",
+        &format!("{records}?role=viewer"),
+        Some(account("new@example.com")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let (_, team) = as_(&app, &owner, "GET", "/api/team", None).await;
+    let listed = team["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == made["id"])
+        .unwrap();
+    assert_eq!(listed["role"], "viewer", "{team}");
+
+    // a token for another lasts as long as asked, or isn't made
+    let id = made["id"].as_str().unwrap();
+    let uri = format!("/api/collections/_superusers/impersonate/{id}");
+    for duration in [json!("60"), json!(1.5), json!(true)] {
+        let (status, res) = as_(
+            &app,
+            &owner,
+            "POST",
+            &uri,
+            Some(json!({ "duration": duration })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{duration}: {res}");
+    }
     tdb.drop_db().await;
 }

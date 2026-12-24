@@ -320,8 +320,10 @@ pub(super) async fn run_queued(core: Arc<Core>, job: crate::queue::Job) -> Resul
         Err(fail) if tries > 1 => Err(format!("{} (after {tries} attempts)", fail.message)),
         Err(fail) => Err(fail.message),
     };
-    if let Err(detail) = &result {
-        tracing::error!(job = %def.id, error = %detail, "a cron job failed");
+    if result.is_err() {
+        // (viewers read the logs, and the error can quote the database or the job's settings:
+        // the run history, which hides it from them, has it)
+        tracing::error!(job = %def.id, "a cron job failed");
     }
     let error = result.as_ref().err().cloned().unwrap_or_default();
     // how the run before this one ended, to tell the first failure of a streak from the rest

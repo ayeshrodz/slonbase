@@ -3,9 +3,11 @@
 
 // Spreadsheet apps run a cell starting with = + - @ (or a tab or return) as a formula; such
 // values get a leading apostrophe in CSV and TSV, as OWASP suggests. (.xlsx stores every value
-// as text or a number, never as a formula, so it needs nothing.)
+// as text or a number, never as a formula, so it needs nothing.) A value that begins with a
+// minus sign stays as it is only when the whole of it is a number.
 function guard(text) {
-  return /^[=+@\t\r]/.test(text) || /^-[^\d.]/.test(text) ? "'" + text : text;
+  const formula = /^[=+@\t\r]/.test(text) || (text.startsWith("-") && !/^-(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i.test(text));
+  return formula ? "'" + text : text;
 }
 
 function delimited(columns, rows, sep) {

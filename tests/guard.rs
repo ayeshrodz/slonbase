@@ -711,3 +711,51 @@ async fn account_lockout_counts_failures_from_every_address_when_turned_on() {
     );
     tdb.drop_db().await;
 }
+
+/// The cleanup keeps a counter until its window ends, and a sent email for as long as the
+/// next one is held back.
+#[tokio::test]
+async fn the_cleanup_keeps_what_still_limits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, admin, _dir) = ready_app(&tdb).await;
+    let auth = format!("Bearer {admin}");
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        "/api/settings",
+        &[("authorization", auth.as_str())],
+        Some(json!({ "security": { "authEmailInterval": 7200 } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let core = app.core().unwrap();
+    // two hours ago: a day's window, one of a minute, and an email of each age
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO _slonbase.rate_limits (key, started, remaining, expires) VALUES
+                 ('day', now() - interval '2 hours', 0, now() + interval '22 hours'),
+                 ('minute', now() - interval '2 hours', 0, now() - interval '119 minutes');
+             INSERT INTO _slonbase.mail_sent (account, kind, sent_at, sent) VALUES
+                 ('held', 'otp', now() - interval '90 minutes', ''),
+                 ('over', 'otp', now() - interval '3 hours', '')",
+        )
+        .await
+        .unwrap();
+    slonbase::scheduler::prune_expired(&core).await.unwrap();
+    let left = client
+        .query_one(
+            "SELECT (SELECT string_agg(key, ',') FROM _slonbase.rate_limits
+                     WHERE key IN ('day', 'minute')),
+                    (SELECT string_agg(account, ',') FROM _slonbase.mail_sent)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(left.get::<_, Option<String>>(0).as_deref(), Some("day"));
+    assert_eq!(left.get::<_, Option<String>>(1).as_deref(), Some("held"));
+    drop(client);
+    tdb.drop_db().await;
+}

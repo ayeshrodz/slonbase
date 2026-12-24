@@ -698,3 +698,65 @@ async fn a_history_that_cant_be_read_delays_a_code_job_and_doesnt_drop_it() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// The task that prepares an account email is waited for too: here it is held up at the table it
+/// writes, after its request was answered.
+async fn stop_while_an_email_is_prepared(request_uri: &str, held_table: &str) {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let core = app.core().unwrap();
+    let mailer = Arc::new(slonbase::mail::MemoryMailer::default());
+    core.set_mailer(mailer.clone());
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let people = json!({ "name": "people", "type": "auth", "otp": { "enabled": true } });
+    let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(people)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let user = json!({ "email": "a@example.com", "password": "secret-password",
+        "passwordConfirm": "secret-password" });
+    let uri = "/api/collections/people/records";
+    let (status, res) = request(&app, "POST", uri, &headers, Some(user)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(&format!("BEGIN; LOCK TABLE {held_table} IN EXCLUSIVE MODE"))
+        .await
+        .unwrap();
+    let email = json!({ "email": "a@example.com" });
+    let (status, res) = request(&app, "POST", request_uri, &[], Some(email)).await;
+    assert!(status.is_success(), "{res}");
+
+    let stop = tokio::spawn({
+        let core = core.clone();
+        async move { slonbase::queue::drain(&core, Duration::from_secs(30)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !stop.is_finished(),
+        "the stop didn't wait for the email being prepared"
+    );
+    client.batch_execute("COMMIT").await.unwrap();
+    assert!(stop.await.unwrap());
+    let sent = mailer.sent.lock().unwrap().len();
+    assert_eq!(sent, 1, "the email was sent before the stop ended");
+
+    drop((app, core));
+    tdb.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_waits_for_a_password_reset_email_being_prepared() {
+    stop_while_an_email_is_prepared(
+        "/api/collections/people/request-password-reset",
+        "_slonbase.mail_sent",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_waits_for_a_one_time_password_being_prepared() {
+    stop_while_an_email_is_prepared("/api/collections/people/request-otp", "_slonbase.otps").await;
+}

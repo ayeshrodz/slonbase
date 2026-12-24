@@ -28,6 +28,35 @@ pub(super) async fn lock(tx: &impl GenericClient) -> Result<(), tokio_postgres::
         .map(|_| ())
 }
 
+/// Gives the superuser `id`, made by the transaction `tx`, its role in that transaction, so
+/// that the account is never there without it (without a role it is an owner).
+pub(crate) async fn set_role_in(
+    core: &Core,
+    tx: &impl GenericClient,
+    effects: &mut crate::ledger::Ledger,
+    id: &str,
+    role: crate::roles::Role,
+) -> Result<(), ApiError> {
+    crate::roles::lock_owners_in(tx).await?;
+    lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
+    let current = Settings::load(tx, core.secrets_key())
+        .await
+        .map_err(ApiError::internal)?;
+    let before = Before::of(&current);
+    let mut next = current.clone();
+    next.superuser_roles
+        .insert(id.to_string(), role.as_str().to_string());
+    next.revision = next
+        .save(tx, core.secrets_key(), Some(&current))
+        .await
+        .map_err(ApiError::internal)?;
+    crate::cluster::send(tx, &crate::cluster::Message::Settings)
+        .await
+        .map_err(|e| ApiError::internal(e.into()))?;
+    effects.saved_settings(next, before);
+    Ok(())
+}
+
 /// Converts settings stored as one value (up to 2.6) to a row per section, once. Reading
 /// doesn't need it ([`Settings::load`] reads both) and any save does the same; this only makes
 /// the stored form the same everywhere from the first start on.

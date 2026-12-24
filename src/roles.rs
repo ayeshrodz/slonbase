@@ -4,8 +4,8 @@
 //!
 //! - **Owner**: everything. A superuser without a role is an owner (as every superuser was
 //!   before 2.0, and as in PocketBase).
-//! - **Admin**: everything but managing superusers and their roles, restoring backups and
-//!   deleting projects.
+//! - **Admin**: everything but managing superusers and their roles, downloading and restoring
+//!   backups and deleting projects.
 //! - **Developer**: collections, records, files and running cron jobs; settings, backups and
 //!   branding only to look at. (The SQL console is for owners only.)
 //! - **Viewer**: looks at everything (no backups to download), changes nothing.
@@ -561,20 +561,29 @@ pub async fn create_key(
     if role > my_role {
         errors.invalid("role", "Can't be more than your own role.");
     }
-    let days = body.get("expiresDays").and_then(Value::as_i64).unwrap_or(0);
+    // (a limit that can't be read is refused: left out, the key would be made without it)
+    let days = match body.get("expiresDays") {
+        None | Some(Value::Null) => 0,
+        Some(days) => days.as_i64().unwrap_or(-1),
+    };
     if !(0..=3650).contains(&days) {
         errors.invalid("expiresDays", "Must be between 0 (never) and 3650.");
     }
-    let allowed_ips: Vec<String> = body
-        .get("allowedIPs")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let allowed_ips: Option<Vec<String>> = match body.get("allowedIPs") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|ip| ip.as_str().map(str::to_string))
+            .collect(),
+        Some(_) => None,
+    };
+    if allowed_ips.is_none() {
+        errors.invalid(
+            "allowedIPs",
+            "Must be a list of IP addresses or CIDR ranges.",
+        );
+    }
+    let allowed_ips = allowed_ips.unwrap_or_default();
     for (i, ip) in allowed_ips.iter().enumerate() {
         if crate::ip::Range::parse(ip).is_none() {
             errors.invalid(
@@ -679,17 +688,10 @@ mod tests {
         }
         // what only looks at the settings is not the developer's to change; admins run the
         // installation, owners hold the keys to it
-        for id in [
-            "settings",
-            "backups",
-            "backupFiles",
-            "projects",
-            "keys",
-            "cronJobs",
-        ] {
+        for id in ["settings", "backups", "projects", "keys", "cronJobs"] {
             assert_eq!(by_id(id), from_admin, "{id}");
         }
-        for id in ["restore", "deleteProject", "team", "sql"] {
+        for id in ["backupFiles", "restore", "deleteProject", "team", "sql"] {
             assert_eq!(by_id(id), owner_only, "{id}");
         }
         // 13 capabilities, each only once
@@ -750,10 +752,11 @@ mod tests {
             "/api/collections/users/impersonate/x"
         ));
         assert!(!can(Role::Developer, Method::POST, "/api/branding/assets"));
-        // admins all but superusers, roles, restores and deleting projects
+        // admins all but superusers, roles, backup downloads, restores and deleting projects
         assert!(can(Role::Admin, Method::PATCH, "/api/settings"));
         assert!(can(Role::Admin, Method::POST, "/api/backups"));
-        assert!(can(Role::Admin, Method::GET, "/api/backups/x.zip"));
+        assert!(!can(Role::Admin, Method::GET, "/api/backups/x.zip"));
+        assert!(can(Role::Owner, Method::GET, "/api/backups/x.zip"));
         assert!(can(Role::Admin, Method::POST, "/api/team/keys"));
         // the links to OAuth2 providers are read by all, written by owners
         for role in [Role::Developer, Role::Admin] {
@@ -837,7 +840,7 @@ mod tests {
         ("DELETE", "/api/projects/{name}", Some(Role::Owner)),
         ("DELETE", "/api/team/keys/{id}", Some(Role::Admin)),
         ("GET", "/api/backups", Some(Role::Viewer)),
-        ("GET", "/api/backups/{key}", Some(Role::Admin)),
+        ("GET", "/api/backups/{key}", Some(Role::Owner)),
         ("GET", "/api/branding/assets", Some(Role::Viewer)),
         ("GET", "/api/branding/assets/{id}", Some(Role::Viewer)),
         ("GET", "/api/collections", Some(Role::Viewer)),
@@ -1278,7 +1281,7 @@ mod tests {
         (
             "PATCH",
             "/api/projects/{name}/settings",
-            Key::Checked("refuse_key_settings_change"),
+            Key::Checked("refuse_protected_patch"),
         ),
         ("PATCH", "/api/settings", Key::Checked("key_may_not_change")),
         ("PATCH", "/api/team/members/{id}", Key::Denied),
@@ -1450,12 +1453,12 @@ mod tests {
             ("PATCH", "/api/settings") => Some((
                 "key_may_not_change",
                 include_str!("settings/api.rs"),
-                "key_may_not_change(&old, &new)",
+                "refuse_protected_change(&core, &auth, &old, &new)",
             )),
             ("PATCH", "/api/projects/{name}/settings") => Some((
-                "refuse_key_settings_change",
+                "refuse_protected_patch",
                 include_str!("fleet.rs"),
-                "crate::settings::refuse_key_settings_change(",
+                "crate::settings::refuse_protected_patch(",
             )),
             ("POST", "/api/collections/{collection}/impersonate/{id}") => Some((
                 "api_key",

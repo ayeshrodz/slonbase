@@ -35,7 +35,7 @@ use crate::collections::schema::table_ref;
 use crate::core::Core;
 use crate::db::TextQuery;
 use crate::error::ApiError;
-use crate::filter::{Params, RequestContext, RequestInfo};
+use crate::filter::{Params, RequestContext};
 use crate::hooks::DataEvent;
 use crate::http_policy::WriteGate;
 use crate::storage::Storage;
@@ -1705,10 +1705,16 @@ async fn serve_file(
         {
             auth = RequestAuth::default();
         }
-        let mut request = RequestInfo::new("GET");
+        // the request as the rules of a view see it, with the file token's account
+        let mut request = crate::records::api::request_info(
+            &axum::http::Method::GET,
+            &query,
+            &headers,
+            None,
+            &auth,
+            &core.registry(),
+        );
         request.context = RequestContext::ProtectedFile;
-        request.auth = auth.info();
-        request.registry = Some(core.registry());
         let mut params = Params::default();
         let id_param = params.push(record_id.clone());
         let allowed = match rule_sql(&c, RuleAction::View, &auth, &request, &mut params) {

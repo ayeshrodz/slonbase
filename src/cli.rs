@@ -1474,6 +1474,13 @@ async fn serve(
     let mut now = false;
 
     let terminating = app.clone();
+    // (a client that stops reading is let go of: nothing else can end its connection)
+    let limit = app.config().effective.server.response_write_timeout_seconds;
+    let listener = axum::serve::ListenerExt::tap_io(listener, move |stream| {
+        if limit > 0 {
+            limit_unread(stream, std::time::Duration::from_secs(limit));
+        }
+    });
     let serve = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -1519,6 +1526,20 @@ async fn serve(
     }
     Ok(())
 }
+
+/// Has the kernel close a connection whose peer takes nothing of what was sent for `limit`:
+/// a write waits for good otherwise, and nothing above the socket (a stream's time limits, say)
+/// runs while it waits. A peer that reads slowly makes room in bursts, so one so slow that no
+/// room shows for `limit` (around 1 KB/s at 60 seconds) is closed too. Linux only.
+#[cfg(target_os = "linux")]
+fn limit_unread(stream: &tokio::net::TcpStream, limit: std::time::Duration) {
+    if let Err(err) = socket2::SockRef::from(stream).set_tcp_user_timeout(Some(limit)) {
+        tracing::debug!(%err, "failed to limit a connection's writes");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn limit_unread(_stream: &tokio::net::TcpStream, _limit: std::time::Duration) {}
 
 /// How long a stop or restart waits for the running jobs, and a backup or restore, to finish
 /// (after the requests, which have [`SHUTDOWN_GRACE`]). It is longer than what `docker stop`

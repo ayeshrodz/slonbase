@@ -36,7 +36,10 @@ impl Env {
 
     async fn new_with(ext: slonbase::Extensions) -> Option<Self> {
         let tdb = TestDb::create().await?;
-        let (app, admin, dir) = ready_app_with(&tdb, ext).await;
+        // (the mock provider is on this machine, which a provider's address may not be unless
+        // the configuration lists it)
+        let config = "[server]\noauth2_allow_hosts = [\"127.0.0.1\"]\n";
+        let (app, admin, dir) = ready_app_with_file_and(&tdb, config, ext).await;
         let mailer = Arc::new(MemoryMailer::default());
         app.core().unwrap().set_mailer(mailer.clone());
         Some(Self {
@@ -255,6 +258,26 @@ async fn otp_and_mfa() {
     assert_eq!(res["otpId"].as_str().unwrap().len(), 15);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(env.mail_count(), skip);
+    // only the case of ASCII letters is folded, as for a registered email: else a lookalike
+    // getting the same id would tell that an address is unknown
+    let mut ids = Vec::new();
+    for email in [
+        "kim@example.com",
+        "\u{212A}im@example.com",
+        "KIM@example.com ",
+    ] {
+        let res = env
+            .ok(
+                None,
+                "POST",
+                "/api/collections/users/request-otp",
+                Some(json!({ "email": email })),
+            )
+            .await;
+        ids.push(res["otpId"].clone());
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
     let (status, _) = env
         .call(
             None,
@@ -2759,5 +2782,352 @@ async fn a_provider_sign_in_keeps_who_asked_in_the_history() {
     assert_eq!(actor["type"], "record", "{actor}");
     assert_eq!(actor["id"], id.as_str(), "{actor}");
     drop(client);
+    env.finish().await;
+}
+
+/// Addresses that differ in more than the case of their ASCII letters are different
+/// accounts, also where the database's own `lower()` would fold them into one.
+#[tokio::test]
+async fn a_lookalike_address_is_another_account() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    // (the test means nothing on a database that doesn't fold these letters itself)
+    let folds = env
+        .count(r"SELECT (lower(U&'\212A') = 'k')::int::bigint")
+        .await;
+    assert_eq!(folds, 1, "the test database must not use the C locale");
+    let provider = recoverable_users(&env).await;
+    let password = "password-123";
+
+    for (user, lookalike, plain) in [
+        ("dotted", "s\u{130}mon@x.com", "simon@x.com"),
+        ("kelvin", "\u{212A}elly@x.com", "kelly@x.com"),
+    ] {
+        let first = env.signup(lookalike, password).await;
+        provider.set_user(
+            user,
+            json!({ "sub": user, "email": plain, "email_verified": true }),
+        );
+        let (status, res) = oauth2(&env, None, user, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        assert_ne!(res["record"]["id"], first["id"], "{lookalike}");
+        assert_eq!(res["record"]["email"], plain);
+        let id = first["id"].as_str().unwrap();
+        let links = env
+            .count(&format!(
+                r#"SELECT count(*) FROM slonbase."_externalAuths" WHERE "recordRef" = '{id}'"#
+            ))
+            .await;
+        assert_eq!(links, 0);
+        let (status, _) = env
+            .login(json!({ "identity": plain, "password": password }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{plain}");
+    }
+
+    // the case of ASCII letters still doesn't matter
+    let first = env.signup("Paul@x.com", password).await;
+    let (status, _) = env
+        .login(json!({ "identity": "paul@X.com", "password": password }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    provider.set_user(
+        "paul",
+        json!({ "sub": "paul", "email": "paul@x.com", "email_verified": true }),
+    );
+    let (status, res) = oauth2(&env, None, "paul", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["id"], first["id"]);
+    let (status, _) = env
+        .login(json!({ "identity": "Paul@x.com", "password": password }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    env.finish().await;
+}
+
+/// The indexes of an existing installation are made again, and addresses that would then
+/// be the same are reported instead.
+#[tokio::test]
+async fn email_indexes_are_made_again_for_ascii_folding() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let users = users_collection(&env, json!({})).await;
+    let index = format!("_email_{}", users["id"].as_str().unwrap());
+    let migration = slonbase::migrations::MIGRATIONS
+        .iter()
+        .find(|m| m.name == "email_folding")
+        .expect("the migration")
+        .sql;
+    let client = env.tdb.pool().get().await.unwrap();
+    let definition = || async {
+        let row = client
+            .query_one(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname = 'slonbase' AND indexname = $1",
+                &[&index],
+            )
+            .await
+            .unwrap();
+        row.get::<_, String>(0)
+    };
+    assert!(definition().await.contains(r#"COLLATE "C""#));
+
+    // as before the upgrade
+    client
+        .batch_execute(&format!(
+            r#"DROP INDEX slonbase."{index}";
+               CREATE UNIQUE INDEX "{index}" ON slonbase.users (lower(email)) WHERE email <> ''"#
+        ))
+        .await
+        .unwrap();
+    client.batch_execute(migration).await.unwrap();
+    assert!(definition().await.contains(r#"COLLATE "C""#));
+
+    // a database whose old folding was narrower can hold addresses that are now the same
+    // (an index that lets them both in stands in for that folding)
+    client
+        .batch_execute(&format!(
+            r#"DROP INDEX slonbase."{index}";
+               CREATE INDEX "{index}" ON slonbase.users (email)"#
+        ))
+        .await
+        .unwrap();
+    env.signup("a@x.com", "password-123").await;
+    env.signup("b@x.com", "password-123").await;
+    client
+        .batch_execute("UPDATE slonbase.users SET email = 'A@x.com' WHERE email = 'b@x.com'")
+        .await
+        .unwrap();
+    let err = client.batch_execute(migration).await.unwrap_err();
+    let message = err.as_db_error().unwrap().message();
+    assert!(message.contains("users"), "{message}");
+
+    // a long collection id, whose index name PostgreSQL cuts
+    client
+        .batch_execute("UPDATE slonbase.users SET email = 'b@x.com' WHERE email = 'A@x.com'")
+        .await
+        .unwrap();
+    let long = format!("pbc_{}", "a".repeat(90));
+    env.ok(
+        Some(&env.admin.clone()),
+        "POST",
+        "/api/collections",
+        Some(json!({ "id": long, "name": "members", "type": "auth" })),
+    )
+    .await;
+    let index: String = format!("_email_{long}").chars().take(63).collect();
+    client
+        .batch_execute(&format!(
+            r#"DROP INDEX slonbase."{index}";
+               CREATE UNIQUE INDEX "{index}" ON slonbase.members (lower(email)) WHERE email <> ''"#
+        ))
+        .await
+        .unwrap();
+    client.batch_execute(migration).await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'slonbase' AND indexname = $1",
+            &[&index],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, String>(0).contains(r#"COLLATE "C""#));
+    drop(client);
+    env.finish().await;
+}
+
+/// A provider on a private address is only called when the configuration lists its host, and a
+/// metadata-service address never is.
+#[tokio::test]
+async fn a_provider_on_a_private_address_must_be_listed() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let (provider, url) = Provider::start().await;
+    provider.set_user(
+        "ada",
+        json!({ "sub": "ada", "email": "ada@x.com", "email_verified": true }),
+    );
+    // a name for this machine that isn't the listed one
+    let unlisted = url.replace("127.0.0.1", "localhost");
+    let metadata = "http://169.254.169.254/latest".to_string();
+    let options = |token: &str, user: &str| {
+        json!({ "oauth2": { "enabled": true, "providers": [{
+            "name": "oidc", "clientId": "client-1", "clientSecret": "s3cret",
+            "authURL": format!("{url}/authorize"),
+            "tokenURL": format!("{token}/token"),
+            "userInfoURL": format!("{user}/userinfo"),
+        }] } })
+    };
+    users_collection(&env, options(&unlisted, &url)).await;
+    for (token, user, message) in [
+        (&unlisted, &url, "Failed to fetch OAuth2 token."),
+        (&metadata, &url, "Failed to fetch OAuth2 token."),
+        (&url, &unlisted, "Failed to fetch OAuth2 user."),
+        (&url, &metadata, "Failed to fetch OAuth2 user."),
+    ] {
+        let (status, res) = env
+            .admin(
+                "PATCH",
+                "/api/collections/users",
+                Some(options(token, user)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let (status, res) = oauth2(&env, None, "ada", json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{token} {user}: {res}");
+        assert_eq!(res["message"], message, "{token} {user}");
+    }
+    let (status, res) = env
+        .admin("PATCH", "/api/collections/users", Some(options(&url, &url)))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = oauth2(&env, None, "ada", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    env.finish().await;
+}
+
+/// The emails anyone may ask for are sent after the answer: it takes as long for a known
+/// address as for an unknown one.
+#[tokio::test]
+async fn an_email_request_does_not_wait_for_the_account() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    users_collection(&env, json!({})).await;
+    env.signup("ada@x.com", "password-123").await;
+    let client = env.tdb.pool().get().await.unwrap();
+    // whatever is done for the account would wait for this
+    client
+        .batch_execute("BEGIN; LOCK TABLE _slonbase.mail_sent")
+        .await
+        .unwrap();
+    for kind in ["verification", "password-reset"] {
+        let uri = format!("/api/collections/users/request-{kind}");
+        let body = json!({ "email": "ada@x.com" });
+        let (status, _) = tokio::time::timeout(
+            Duration::from_secs(5),
+            env.call(None, "POST", &uri, Some(body)),
+        )
+        .await
+        .expect("answered without waiting");
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    client.batch_execute("COMMIT").await.unwrap();
+    env.mail_after(0, "ada@x.com").await;
+    drop(client);
+    env.finish().await;
+}
+
+/// Someone who asks for another's code, or learns its id, can't use up the attempts of the
+/// one who asked for it.
+#[tokio::test]
+async fn one_time_password_attempts_are_counted_by_caller() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    users_collection(
+        &env,
+        json!({ "otp": { "enabled": true, "length": 6, "duration": 300 } }),
+    )
+    .await;
+    env.ok(
+        Some(&env.admin.clone()),
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "trustedProxy": { "headers": ["X-Real-IP"] },
+            "rateLimits": { "enabled": false },
+        })),
+    )
+    .await;
+    env.signup("ada@x.com", "password-123").await;
+    let from = async |ip: &str, path: &str, body: Value| {
+        let uri = format!("/api/collections/users/{path}");
+        request(&env.app, "POST", &uri, &[("x-real-ip", ip)], Some(body)).await
+    };
+    let (status, res) = from("192.0.2.1", "request-otp", json!({ "email": "ada@x.com" })).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let id = res["otpId"].as_str().unwrap().to_string();
+    let code = otp_from_mail(&env.mail_after(0, "ada@x.com").await.html);
+
+    let wrong = json!({ "otpId": id, "password": "wrong" });
+    let guesses = format!("SELECT attempts::bigint FROM _slonbase.otps WHERE id = '{id}'");
+    // another address has three: three addresses don't use the code up
+    for i in 10..13 {
+        for _ in 0..5 {
+            let (status, _) = from(&format!("192.0.2.{i}"), "auth-with-otp", wrong.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+    assert_eq!(env.count(&guesses).await, 9, "three from each");
+    // a code of six digits takes 50 from the others, 17 addresses of them
+    for i in 13..28 {
+        for _ in 0..3 {
+            let (status, _) = from(&format!("192.0.2.{i}"), "auth-with-otp", wrong.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+    assert_eq!(
+        env.count(&guesses).await,
+        50,
+        "the others' guesses are bounded together"
+    );
+    let right = json!({ "otpId": id, "password": code });
+    let (status, _) = from("192.0.2.99", "auth-with-otp", right.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "their share is used up");
+    let (status, res) = from("192.0.2.1", "auth-with-otp", right).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    env.finish().await;
+}
+
+/// A code sent before the account's tokens were ended, or its password or address changed,
+/// no longer signs in.
+#[tokio::test]
+async fn a_pending_one_time_password_ends_with_the_token_key() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    users_collection(
+        &env,
+        json!({ "otp": { "enabled": true, "length": 6, "duration": 300 } }),
+    )
+    .await;
+    let id = env.signup("ada@x.com", "password-123").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let admin = env.admin.clone();
+    let record = format!("/api/collections/users/records/{id}");
+    let mut email = "ada@x.com";
+    for change in [
+        None,
+        Some(json!({ "password": "password-456", "passwordConfirm": "password-456" })),
+        Some(json!({ "email": "lovelace@x.com" })),
+    ] {
+        let (otp_id, code) = request_otp(&env, email).await;
+        match change {
+            None => {
+                let uri = format!("{record}/revoke-tokens");
+                env.ok(Some(&admin), "POST", &uri, None).await;
+            }
+            Some(body) => {
+                if body.get("email").is_some() {
+                    email = "lovelace@x.com";
+                }
+                env.ok(Some(&admin), "PATCH", &record, Some(body)).await;
+            }
+        }
+        let (status, res) = env
+            .call(
+                None,
+                "POST",
+                "/api/collections/users/auth-with-otp",
+                Some(json!({ "otpId": otp_id, "password": code })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{email}: {res}");
+    }
     env.finish().await;
 }

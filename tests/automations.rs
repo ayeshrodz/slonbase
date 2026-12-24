@@ -5,6 +5,7 @@ mod common;
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -1012,4 +1013,124 @@ async fn an_automation_changed_while_a_retry_waits_is_not_continued() {
     let sent = mailer.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].subject, "First");
+}
+
+/// The error of a failed SQL job can quote the database: a viewer is told only that it failed.
+#[tokio::test]
+async fn a_viewer_does_not_read_the_error_of_a_sql_job() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, owner, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    // what the server logs is read by viewers too
+    let core = app.core().unwrap();
+    slonbase::logs::capture_app_logs(&core.logs);
+    let _layer = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(slonbase::logs::AppLogsLayer),
+    );
+    let as_owner = format!("Bearer {owner}");
+    let headers = [("authorization", as_owner.as_str())];
+    let (status, job) = request(
+        &app,
+        "POST",
+        "/api/crons",
+        &headers,
+        Some(json!({
+            "name": "broken", "expression": "0 0 1 1 *", "type": "sql",
+            "config": { "statement": "select 'hidden-value'::int" },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let id = job["id"].as_str().unwrap();
+    let (status, res) = request(&app, "POST", &format!("/api/crons/{id}"), &headers, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    let account = json!({ "email": "viewer@example.com", "password": "member-password-1",
+                          "passwordConfirm": "member-password-1" });
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/records?role=viewer",
+        &headers,
+        Some(account),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, login) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/auth-with-password",
+        &[],
+        Some(json!({ "identity": "viewer@example.com", "password": "member-password-1" })),
+    )
+    .await;
+    let as_viewer = format!("Bearer {}", login["token"].as_str().unwrap());
+
+    let mut owners = json!(null);
+    for _ in 0..100 {
+        let (_, runs) = request(&app, "GET", "/api/jobs/runs?kind=cron", &headers, None).await;
+        if runs["items"][0]["status"] == "error" {
+            owners = runs;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(owners.to_string().contains("hidden-value"), "{owners}");
+    let mut logs = json!(null);
+    // (they are written in batches, every few seconds)
+    for _ in 0..300 {
+        let headers = [("authorization", as_viewer.as_str())];
+        (_, logs) = request(&app, "GET", "/api/logs", &headers, None).await;
+        if logs.to_string().contains("a cron job failed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(logs.to_string().contains("a cron job failed"), "{logs}");
+    assert!(!logs.to_string().contains("hidden-value"), "{logs}");
+    // nor while the run waits to be tried again
+    let (status, job) = request(
+        &app,
+        "POST",
+        "/api/crons",
+        &headers,
+        Some(json!({
+            "name": "retried", "expression": "0 0 1 1 *", "type": "sql",
+            "retries": 1, "retryDelaySeconds": 60,
+            "config": { "statement": "select 'hidden-retry'::int" },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let id = job["id"].as_str().unwrap();
+    let (status, res) = request(&app, "POST", &format!("/api/crons/{id}"), &headers, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+    let waiting = format!("/api/jobs/runs?job={id}");
+    let mut note = json!(null);
+    for _ in 0..100 {
+        let (_, runs) = request(&app, "GET", &waiting, &headers, None).await;
+        if runs.to_string().contains("hidden-retry") {
+            note = runs["items"][0].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(note["status"], "running", "{note}");
+    for uri in ["/api/jobs/runs?kind=cron", "/api/crons"] {
+        let (status, res) = request(
+            &app,
+            "GET",
+            uri,
+            &[("authorization", as_viewer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        assert!(!res.to_string().contains("hidden-value"), "{uri}: {res}");
+        assert!(!res.to_string().contains("hidden-retry"), "{uri}: {res}");
+        assert!(res.to_string().contains("The run failed."), "{uri}: {res}");
+    }
+    tdb.drop_db().await;
 }

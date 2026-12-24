@@ -518,7 +518,7 @@ impl Provider {
             form.push(("code_verifier", verifier));
         }
         let mut request = self
-            .client()
+            .client(&self.token_url)?
             .post(&self.token_url)
             .timeout(TIMEOUT)
             .header("accept", "application/json");
@@ -593,17 +593,20 @@ impl Provider {
                 )
             })
             .collect();
+        // (a private one only when the configuration lists it, as for its other requests)
+        let own_hosts: Vec<String> = own_hosts
+            .into_iter()
+            .filter(|h| crate::http::provider_host_listed(h))
+            .collect();
         download(url, &own_hosts).await
     }
 
-    /// The client for the requests that decide who signs in: with `requireSignature` or
-    /// `httpsOnly`, redirects may not leave `https://`.
-    fn client(&self) -> &'static reqwest::Client {
-        if self.requires_signature() || self.https_only() {
-            crate::http::https_only_redirects()
-        } else {
-            client()
-        }
+    /// The client for a request to `url`, one of those that decide who signs in (see
+    /// [`crate::http::provider_client`]): with `requireSignature` or `httpsOnly`, redirects
+    /// may not leave `https://`.
+    fn client(&self, url: &str) -> Result<&'static reqwest::Client> {
+        crate::http::provider_client(url, self.requires_signature() || self.https_only())
+            .map_err(anyhow::Error::msg)
     }
 
     /// The `extra.httpsOnly` option: the provider's requests refuse a redirect off `https://`
@@ -633,7 +636,7 @@ impl Provider {
         } else if self.kind == Kind::Twitch {
             // Twitch's API wants the client id along with the token
             get_json_with_via(
-                self.client(),
+                self.client(&self.user_info_url)?,
                 &self.user_info_url,
                 &token.access_token,
                 &[("client-id", &self.client_id)],
@@ -641,7 +644,7 @@ impl Provider {
             .await?
         } else if self.kind == Kind::Trakt {
             get_json_with_via(
-                self.client(),
+                self.client(&self.user_info_url)?,
                 &self.user_info_url,
                 &token.access_token,
                 &[
@@ -652,7 +655,7 @@ impl Provider {
             .await?
         } else if self.kind == Kind::Notion {
             get_json_with_via(
-                self.client(),
+                self.client(&self.user_info_url)?,
                 &self.user_info_url,
                 &token.access_token,
                 &[("notion-version", "2022-06-28")],
@@ -660,7 +663,7 @@ impl Provider {
             .await?
         } else if self.kind == Kind::Linear {
             post_json(
-                self.client(),
+                self.client(&self.user_info_url)?,
                 &self.user_info_url,
                 &token.access_token,
                 &json!({ "query": "query Me { viewer { id displayName name email avatarUrl active } }" }),
@@ -668,14 +671,19 @@ impl Provider {
             .await?
         } else if self.kind == Kind::Monday {
             post_json(
-                self.client(),
+                self.client(&self.user_info_url)?,
                 &self.user_info_url,
                 &token.access_token,
                 &json!({ "query": "query { me { id enabled name email is_verified photo_small } }" }),
             )
             .await?
         } else {
-            get_json_via(self.client(), &self.user_info_url, &token.access_token).await?
+            get_json_via(
+                self.client(&self.user_info_url)?,
+                &self.user_info_url,
+                &token.access_token,
+            )
+            .await?
         };
         // accounts their provider reports as disabled don't sign in
         let inactive = match self.kind {
@@ -698,7 +706,8 @@ impl Provider {
         if self.kind == Kind::Bitbucket {
             // the emails are separate: use the confirmed primary one (optional)
             let emails_url = format!("{}/emails", self.user_info_url.trim_end_matches('/'));
-            if let Ok(emails) = get_json_via(self.client(), &emails_url, &token.access_token).await
+            if let Ok(emails) =
+                get_json_via(self.client(&emails_url)?, &emails_url, &token.access_token).await
             {
                 user.email = emails["values"]
                     .as_array()
@@ -720,7 +729,7 @@ impl Provider {
                 _ => format!("{}/emails", self.user_info_url.trim_end_matches('/')),
             };
             if let Ok(Value::Array(emails)) =
-                get_json_via(self.client(), &emails_url, &token.access_token).await
+                get_json_via(self.client(&emails_url)?, &emails_url, &token.access_token).await
             {
                 user.email = emails
                     .iter()
@@ -743,7 +752,7 @@ impl Provider {
             // a private email: ask for the verified primary one (optional)
             let emails_url = format!("{}/emails", self.user_info_url.trim_end_matches('/'));
             if let Ok(Value::Array(emails)) =
-                get_json_via(self.client(), &emails_url, &token.access_token).await
+                get_json_via(self.client(&emails_url)?, &emails_url, &token.access_token).await
             {
                 user.email = emails
                     .iter()
@@ -843,7 +852,7 @@ impl Provider {
             if kid.is_empty() {
                 bail!("the token has no kid header");
             }
-            let keys = get_json_via(self.client(), jwks_url, "")
+            let keys = get_json_via(self.client(jwks_url)?, jwks_url, "")
                 .await
                 .context("fetching the JWKS")?;
             let key = keys["keys"]
@@ -1319,10 +1328,6 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
     user
 }
 
-fn client() -> &'static reqwest::Client {
-    crate::http::client()
-}
-
 async fn read_limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
@@ -1401,7 +1406,7 @@ pub async fn download(url: &str, trusted_hosts: &[String]) -> Option<Vec<u8>> {
         }
         let host = url.host_str()?.to_ascii_lowercase();
         let builder = if trusted_hosts.contains(&host) {
-            crate::http::builder()
+            crate::http::listed_provider_builder(&url)?
         } else {
             let port = url.port_or_known_default()?;
             let addrs: Vec<std::net::SocketAddr> =
@@ -1589,8 +1594,11 @@ mod tests {
 
     #[test]
     fn a_provider_that_requires_a_signature_or_https_does_not_follow_redirects_off_https() {
-        let strict = std::ptr::from_ref(crate::http::https_only_redirects());
-        let shared = std::ptr::from_ref(crate::http::client());
+        let token = "https://id.example.com/token";
+        let client = |https_only| {
+            std::ptr::from_ref(crate::http::provider_client(token, https_only).unwrap())
+        };
+        let (strict, shared) = (client(true), client(false));
         for name in ["oidc", "twitch", "linear"] {
             let make = |extra: Value| {
                 Provider::new(&OAuth2Provider {
@@ -1604,24 +1612,28 @@ mod tests {
                 .unwrap()
             };
             assert_eq!(
-                std::ptr::from_ref(make(json!({ "requireSignature": true })).client()),
+                std::ptr::from_ref(
+                    make(json!({ "requireSignature": true }))
+                        .client(token)
+                        .unwrap()
+                ),
                 strict,
                 "{name} with requireSignature"
             );
             assert_eq!(
-                std::ptr::from_ref(make(json!({ "httpsOnly": true })).client()),
+                std::ptr::from_ref(make(json!({ "httpsOnly": true })).client(token).unwrap()),
                 strict,
                 "{name} with httpsOnly"
             );
             assert_eq!(
-                std::ptr::from_ref(make(json!({ "httpsOnly": false })).client()),
+                std::ptr::from_ref(make(json!({ "httpsOnly": false })).client(token).unwrap()),
                 shared,
                 "{name} with httpsOnly off"
             );
             assert_eq!(
-                std::ptr::from_ref(make(json!({})).client()),
+                std::ptr::from_ref(make(json!({})).client(token).unwrap()),
                 shared,
-                "{name} without it keeps the shared client"
+                "{name} without it follows redirects as before"
             );
         }
     }
@@ -1663,6 +1675,7 @@ mod tests {
     #[tokio::test]
     async fn the_user_requests_of_a_provider_that_requires_a_signature_do_not_leave_https() {
         use std::sync::atomic::Ordering;
+        crate::http::allow_provider_hosts(&["127.0.0.1".into()]);
         let (base, hits) = redirecting_server().await;
         let token = Token {
             id_token: String::new(),
@@ -1825,6 +1838,7 @@ mod tests {
             { "kty": "RSA", "kid": "noalg", "n": b64(&components.n), "e": b64(&components.e) },
             { "kty": "OKP", "kid": "e1", "alg": "EdDSA", "crv": "Ed25519", "x": b64(ed.public_key().as_ref()) },
         ] });
+        crate::http::allow_provider_hosts(&["127.0.0.1".into()]);
         let url = serve_json(jwks.to_string()).await;
         let provider = oidc(json!({ "jwksURL": url }));
         let claims = json!({ "sub": "u1", "aud": "client-1", "exp": NOW + 60 });
@@ -1896,6 +1910,7 @@ mod tests {
 
     #[tokio::test]
     async fn avatars_only_from_public_addresses() {
+        crate::http::allow_provider_hosts(&["127.0.0.1".into()]);
         let url = serve("secret").await;
         assert_eq!(download(&url, &[]).await, None, "loopback");
         assert_eq!(
