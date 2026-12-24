@@ -196,18 +196,22 @@ pub fn provider(peer: Peer) -> CryptoProvider {
     provider_with(mode(), Some(slot(peer)))
 }
 
+/// The groups offered, the preferred first. Named here rather than taken from the library's
+/// default list, so that an update of it doesn't change what connections negotiate.
+static KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+    rustls::crypto::aws_lc_rs::kx_group::X25519,
+    rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+    rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+];
+
 /// `slot`: where the group a key exchange used is noted, if anywhere.
 fn provider_with(mode: KeyExchange, slot: Option<Slot>) -> CryptoProvider {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     let groups: Vec<&'static dyn SupportedKxGroup> = match mode {
-        KeyExchange::Hybrid => {
-            let mut groups = rustls::crypto::aws_lc_rs::DEFAULT_KX_GROUPS.to_vec();
-            groups.retain(|g| g.name() != NamedGroup::X25519MLKEM768);
-            groups.insert(0, rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768);
-            groups
-        }
+        KeyExchange::Hybrid => KX_GROUPS.to_vec(),
         KeyExchange::PqRequired => vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
-        KeyExchange::Classical => rustls::crypto::aws_lc_rs::DEFAULT_KX_GROUPS
+        KeyExchange::Classical => KX_GROUPS
             .iter()
             .copied()
             .filter(|g| !is_post_quantum(g.name()))
@@ -366,8 +370,10 @@ mod tests {
     #[test]
     fn groups_follow_the_setting() {
         let hybrid = names(&provider_with(KeyExchange::Hybrid, None));
-        assert_eq!(hybrid[0], "X25519MLKEM768");
-        assert!(hybrid.contains(&"X25519".to_string()));
+        assert_eq!(
+            hybrid,
+            ["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"]
+        );
         assert_eq!(
             names(&provider_with(KeyExchange::PqRequired, None)),
             ["X25519MLKEM768"]
