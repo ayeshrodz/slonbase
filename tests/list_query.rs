@@ -233,6 +233,33 @@ async fn a_list_asked_for_in_a_body_has_the_lists_access_and_limits() {
         statuses.push(status.as_u16());
     }
     assert_eq!(statuses, [200, 200, 429]);
+    // a rule written for the `POST` itself applies too
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "rateLimits": { "rules": [
+            { "label": "POST /api/collections/posts/query", "duration": 60, "maxRequests": 1 },
+        ] } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let other = [("x-forwarded-for", "203.0.113.10")];
+    let (status, _) = request(&app, "POST", uri, &other, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = request(&app, "POST", uri, &other, None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // parameters belong in the body: one in the address would be dropped
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        "/api/collections/posts/query?filter=rank%3E5",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     tdb.drop_db().await;
 }
 
@@ -324,5 +351,61 @@ async fn logs_are_paged_by_cursor() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    tdb.drop_db().await;
+}
+
+/// Only the two list routes are reads: a route of an extension's own with such a path is what
+/// it says, a `POST`.
+#[tokio::test]
+async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks.path().join("main.pb.js"),
+        r#"routerAdd("POST", "/api/collections/reports/query", (e) => e.json(200, { wrote: true }), $apis.requireSuperuserAuth());"#,
+    )
+    .unwrap();
+    let mut extensions = slonbase::Extensions::default();
+    let config = slonbase::config::HooksConfig {
+        dir: hooks.path().to_path_buf(),
+        ..Default::default()
+    };
+    slonbase::js::load(&config, &mut extensions).await.unwrap();
+    let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
+    let (status, key) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "reader", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let uri = "/api/collections/reports/query";
+    let (status, res) = call_as(&app, key["key"].as_str(), "POST", uri, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+
+    // and its rate limit rules are still its own
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "trustedProxy": { "headers": ["X-Forwarded-For"] },
+            "rateLimits": { "enabled": true, "rules": [
+                { "label": "POST /api/collections/reports/query", "duration": 60, "maxRequests": 1 },
+            ] },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let guest = [("x-forwarded-for", "203.0.113.9")];
+    let (status, _) = request(&app, "POST", uri, &guest, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = request(&app, "POST", uri, &guest, None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     tdb.drop_db().await;
 }

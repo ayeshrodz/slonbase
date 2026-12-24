@@ -45,13 +45,25 @@ impl<S: Send + Sync> FromRequest<S> for ListBody {
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let (parts, body) = req.into_parts();
+        if parts.uri.query().is_some_and(|q| !q.is_empty()) {
+            return Err(ApiError::bad_request(
+                "A list asked for in a body takes its parameters there, not in the address.",
+            ));
+        }
         let bytes = axum::body::to_bytes(body, MAX_LIST_BODY)
             .await
-            .map_err(|_| {
-                ApiError::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "The body of a list request is at most 1 MB.",
-                )
+            .map_err(|e| {
+                let longer =
+                    std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
+                        .any(|e| e.is::<http_body_util::LengthLimitError>());
+                if longer {
+                    ApiError::new(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "The body of a list request is at most 1 MB.",
+                    )
+                } else {
+                    crate::records::files::body_error(&e, "Failed to read the request body.")
+                }
             })?;
         let req = Request::from_parts(parts, bytes.into());
         let JsonObject(body) = JsonObject::from_request(req, state).await?;

@@ -166,7 +166,7 @@ curl http://localhost:8090/api/collections/posts/query \
 ```
 
 The parameters and the answer are those of the list above; each is a string, a number or a
-boolean, and `null` leaves it out. The body is at most 1 MB, and the limits on a filter stay as
+boolean, and `null` leaves it out. None go in the address (`400`). The body is at most 1 MB, and the limits on a filter stay as
 they are. It is a read in every way: the list rule, hooks, roles and API keys treat it as the
 `GET`, rules see `@request.method = "GET"` and the body as `@request.query`, and rate limit
 rules count it as `list`. A rule written for `GET /api/collections/posts/records` applies to it.

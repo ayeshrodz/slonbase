@@ -336,7 +336,7 @@ pub async fn aggregate_posted(
     // (`picker::layer` reads `fields` from the address)
     let fields = query.get("fields").cloned();
     let answer = aggregate(state, collection, Query(query), Method::GET, headers, auth).await?;
-    Ok(crate::picker::apply(answer, fields).await)
+    Ok(crate::picker::apply_fields(answer, fields).await)
 }
 
 /// `GET /api/collections/{collection}/aggregate`

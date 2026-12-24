@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -155,11 +155,6 @@ fn limit_labels(
     sent: &str,
     registry: &Registry,
 ) -> Vec<(Vec<Vec<String>>, Option<String>)> {
-    // a list asked for in a body is that list, to the limits too
-    if let Some(path) = crate::policy::posted_list(method, path) {
-        let sent = crate::policy::posted_list(method, sent).unwrap_or_else(|| sent.to_string());
-        return limit_labels(&Method::GET, &path, &sent, registry);
-    }
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     match segments.as_slice() {
         ["api", "collections", c, "records"] if method == Method::PUT => [["create"], ["update"]]
@@ -168,6 +163,31 @@ fn limit_labels(
             .collect(),
         _ => vec![labels(method, path, sent, registry)],
     }
+}
+
+/// [`limit_labels`] of a request that matched `route`: a list asked for in a body counts
+/// against the list's limits, and rules written for the `POST` itself apply to it too.
+fn request_labels(
+    method: &Method,
+    route: &str,
+    path: &str,
+    sent: &str,
+    registry: &Registry,
+) -> Vec<(Vec<Vec<String>>, Option<String>)> {
+    let Some(read) = crate::policy::posted_list(method, route, path) else {
+        return limit_labels(method, path, sent, registry);
+    };
+    let read_sent = crate::policy::posted_list(method, route, sent);
+    let read_sent = read_sent.unwrap_or_else(|| sent.to_string());
+    let mut limits = limit_labels(&Method::GET, &read, &read_sent, registry);
+    for (groups, _) in &mut limits {
+        // (a group of `METHOD path` labels comes before the bare paths')
+        if let Some(with_method) = groups.iter_mut().rev().nth(1) {
+            with_method.push(format!("{method} {path}"));
+            with_method.push(format!("{method} {sent}"));
+        }
+    }
+    limits
 }
 
 fn tagged_labels(
@@ -772,10 +792,19 @@ pub async fn explain(
     let Some(canonical) = crate::roles::canonical_path(&path, &registry) else {
         return Err(ApiError::bad_request("Invalid collection in the path."));
     };
+    // (no request matched a route here: the path is taken for the list's)
+    let route = match canonical.rsplit_once('/') {
+        Some((collection, last @ ("query" | "aggregate")))
+            if collection.starts_with("/api/collections/") =>
+        {
+            format!("/api/collections/{{collection}}/{last}")
+        }
+        _ => String::new(),
+    };
     // (an upsert meets a rule as a create and one as an update: `rules` has both)
     let mut labels: Vec<String> = Vec::new();
     let mut rules: Vec<&RateLimitRule> = Vec::new();
-    for (groups, _) in limit_labels(&method, &canonical, &path, &registry) {
+    for (groups, _) in request_labels(&method, &route, &canonical, &path, &registry) {
         if let Some(rule) = find_rule(&settings.rate_limits, &groups, audiences)
             && !rules.iter().any(|r| std::ptr::eq(*r, rule))
         {
@@ -878,6 +907,11 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
         return next.run(request).await;
     }
     let via_key = token.as_deref().is_some_and(crate::roles::is_api_key);
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|r| r.as_str().to_string())
+        .unwrap_or_default();
     // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and
     // upload caps are written for collection names, and a collection's id or a percent-encoded
     // name means the same thing to the handler
@@ -916,7 +950,11 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
             role,
             via_key,
         };
-        match policy::decide(&Operation::of(request.method(), &path), caller) {
+        let operation = match policy::posted_list(request.method(), &route, &path) {
+            Some(read) => Operation::of(&Method::GET, &read),
+            None => Operation::of(request.method(), &path),
+        };
+        match policy::decide(&operation, caller) {
             Ok(()) => {}
             Err(Refusal::Key(why)) => {
                 return ApiError::forbidden(why.message()).into_response();
@@ -966,7 +1004,8 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
                 &["", "@guest"]
             };
             let mut counted = Vec::new();
-            for (labels, collection_key) in limit_labels(request.method(), &path, &sent, &registry)
+            for (labels, collection_key) in
+                request_labels(request.method(), &route, &path, &sent, &registry)
             {
                 let Some(rule) = find_rule(limits, &labels, audiences) else {
                     continue;

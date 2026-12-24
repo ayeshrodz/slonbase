@@ -680,11 +680,7 @@ pub async fn list(
     let mut tail = None;
     if let Some(keyset) = &keyset {
         columns = format!("{columns}, {}", keyset.select());
-        let tail_params = sort_params.clone();
-        if let Some(after) = keyset.after(&mut sort_params) {
-            wanted = format!("{condition} AND {}", after.condition);
-            tail = after.nulls.map(|nulls| (nulls, tail_params));
-        }
+        (wanted, tail) = keyset.page(&condition, &mut sort_params);
     }
     let entries = |wanted: &str, limit: i64, offset: i64| {
         format!(
@@ -707,7 +703,7 @@ pub async fn list(
     if let Some((nulls, tail_params)) = tail {
         let missing = limit - rows.len() as i64;
         if missing > 0 {
-            let sql = entries(&format!("{condition} AND {nulls}"), missing, 0);
+            let sql = entries(&nulls, missing, 0);
             rows.extend(client.query_typed(&sql, &tail_params.typed()).await?);
         }
     }

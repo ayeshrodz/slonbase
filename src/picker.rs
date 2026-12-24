@@ -454,7 +454,7 @@ pub async fn layer(request: Request, next: Next) -> Response {
 
 /// [`layer`]'s work on an answer, for a request whose `fields` isn't in its address.
 /// (An answer its handler has picked already stays as it is.)
-pub(crate) async fn apply(response: Response, raw: Option<String>) -> Response {
+pub(crate) async fn apply_fields(response: Response, raw: Option<String>) -> Response {
     match raw.filter(|raw| !raw.is_empty()) {
         Some(raw) => select(response, Fields::parse(&raw)).await,
         None => response,

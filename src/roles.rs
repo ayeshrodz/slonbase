@@ -1118,10 +1118,20 @@ mod tests {
             .replace("{filename}", "x")
     }
 
+    /// What the guard decides for a request of `path` that matched `route`: a list asked for in
+    /// a body is its `GET`.
+    fn asked(method: &Method, route: &str, path: String) -> (Method, String) {
+        match crate::policy::posted_list(method, route, &path) {
+            Some(read) => (Method::GET, read),
+            None => (method.clone(), path),
+        }
+    }
+
     fn lowest(method: &Method, path: &str) -> Option<Role> {
+        let (method, asked_path) = asked(method, path, sample(path));
         [Role::Viewer, Role::Developer, Role::Admin, Role::Owner]
             .into_iter()
-            .find(|role| allowed(*role, method, &sample(path)))
+            .find(|role| allowed(*role, &method, &asked_path))
     }
 
     #[test]
@@ -1503,7 +1513,7 @@ mod tests {
             | ("POST", "/api/collections/{collection}/import") => Some((
                 "key_may_not",
                 include_str!("guard.rs"),
-                "policy::decide(&Operation::of(request.method(), &path), caller)",
+                "policy::decide(&operation, caller)",
             )),
             ("POST", "/api/collections") => Some((
                 "require_sql",
@@ -1543,7 +1553,9 @@ mod tests {
     /// What a key may do on `method` and `path`, for a collection of this name (an ordinary one:
     /// `posts`; the others the rules know by name: `_superusers`, `_externalAuths`).
     fn key_decision(method: &str, path: &str, collection: &str) -> Key {
-        if key_may_not(&method.parse().unwrap(), &sample_for(path, collection)) {
+        let sample = sample_for(path, collection);
+        let (asked_method, asked_path) = asked(&method.parse().unwrap(), path, sample);
+        if key_may_not(&asked_method, &asked_path) {
             return Key::Denied;
         }
         match checked(method, path) {
