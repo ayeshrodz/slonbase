@@ -27,6 +27,9 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
+  sign-ins and templates sent over their limit. Pages of another origin can read the header, of
+  the maintenance answer too (#561).
 - **A web app guide**, a complete task app with sign-in, API rules, protected files and live
   updates.
 - **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.
@@ -58,6 +61,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A new API key with a misspelled limit is refused** (#560). `POST /api/team/keys` ignored a
+  field it didn't know, such as `expires` for `expiresDays`, and made the key without the limit.
+  It now answers `400` for any other field and for a role that doesn't exist. Check keys you made
+  with your own requests: the dashboard shows each key's expiry and addresses.
 - **Record ids PocketBase refuses are refused** (#552). With an id pattern of its own, a
   collection took ids with characters such as `/`, which put one record's files inside another's
   folder: deleting record `a` also deleted the files of record `a/b`. As in PocketBase, those

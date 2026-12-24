@@ -237,6 +237,10 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
             let mut response = ApiError::unavailable(message).into_response();
             let h = response.headers_mut();
             h.insert(header::RETRY_AFTER, HeaderValue::from_static("120"));
+            h.insert(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                HeaderValue::from_static("Retry-After"),
+            );
             if let Some(origin) = allowed {
                 h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
             }
@@ -253,10 +257,11 @@ pub async fn middleware(State(app): State<Arc<App>>, request: Request, next: Nex
         }
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
         // what a script of another origin may read of a file's answer (the others are readable as
-        // they are): why a thumbnail wasn't made, and what a range request answers with
+        // they are): why a thumbnail wasn't made, what a range request answers with, and when a
+        // refused request may be tried again
         h.entry(header::ACCESS_CONTROL_EXPOSE_HEADERS)
             .or_insert(HeaderValue::from_static(
-                "X-Thumb-Error, Content-Range, Accept-Ranges, Content-Disposition",
+                "X-Thumb-Error, Content-Range, Accept-Ranges, Content-Disposition, Retry-After",
             ));
     }
     if hsts {

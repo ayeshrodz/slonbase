@@ -466,7 +466,7 @@ pub async fn send_api(
         .as_ref()
         .map(|s| s.str("id"))
         .unwrap_or_default();
-    let allowed = crate::guard::within_limit(
+    let counted = crate::guard::within_limit(
         &core,
         &format!("template-send|{caller}"),
         to.len() as u32,
@@ -475,10 +475,10 @@ pub async fn send_api(
     )
     .await
     .map_err(ApiError::internal)?;
-    if !allowed {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
+    if let Err(wait) = counted {
+        return Err(ApiError::too_many_requests(
             format!("At most {SENDS_PER_MINUTE} emails a minute can be sent this way."),
+            Some(wait),
         ));
     }
     // the send's id: what the key comes to for this caller and template, or a new one (a key

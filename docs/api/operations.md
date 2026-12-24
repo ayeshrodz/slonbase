@@ -133,7 +133,7 @@ Changes a superuser's role. Body: `role`, one of `owner`, `admin`, `developer`, 
 
 ### POST /api/team/keys
 
-Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). The key is in this answer only. Admins and owners, signed in: an API key can't make or revoke keys.
+Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). Any other field, or a role that doesn't exist, is refused (`400`), so that a misspelled limit can't be left out. The key is in this answer only. Admins and owners, signed in: an API key can't make or revoke keys.
 
 ### DELETE /api/team/keys/{id}
 

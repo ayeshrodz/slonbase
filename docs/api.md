@@ -59,6 +59,10 @@ field:
 | `404` | No such thing, or a rule hides it |
 | `429` | Too many requests: wait, then try again |
 
+A `429` says in `Retry-After` how many seconds to wait, when the server knows: a rate limit rule,
+a locked-out sign-in (the whole length of the lockout) and templates sent over their limit. The
+maintenance answer (`503`) has the header too. Pages of another origin can read it.
+
 ## PocketBase compatibility
 
 Paths, bodies and answers are PocketBase's wherever PocketBase has the endpoint, so its SDKs
