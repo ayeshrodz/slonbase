@@ -8,6 +8,23 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Security
+
+- **A backslash in a quoted filter text is an escape, as in PocketBase.** Before, only a
+  backslash before the closing quote was one, so a value ending in a backslash, quoted by an SDK's
+  `filter()`, didn't end where the SDK closed it, and could change the rest of the filter. API
+  rules still applied. Upgrade if your code puts people's input into filters.
+  - If you quote values yourself, or with a client that escapes only quotes, escape backslashes
+    as well.
+  - slonbase's own SDKs (JavaScript 0.3.0, Python 0.1.0 and later) stay safe, but write other
+    backslashes as they are: until they are updated, a value such as `C:\new` or `a\\b` no
+    longer finds itself.
+  - Stored filters that hold `\\`, `\n`, `\t`, `\r`, or a backslash before the other kind of quote
+    now read as they do in PocketBase: check saved rules, view filters, check constraints, job
+    and automation filters and realtime topic rules.
+- **A `~` pattern with `%` that ends in a backslash** no longer answers 500: the backslash is
+  matched as it is.
+
 ### Added
 
 - **A web app guide**, a complete task app with sign-in, API rules, protected files and live

@@ -46,6 +46,10 @@ console.log(result.totalItems); // 0: the text is only searched for
 
 <!-- /tabs -->
 
+If you write a value into a filter yourself, escape its backslashes as well as its quotes. In a
+text, `\\`, `\'` and `\"` stand for the second character, `\n`, `\t` and `\r` for a line break, a
+tab and a carriage return, and a backslash before anything else is kept.
+
 ## Operators
 
 | Operator | Meaning | Example |

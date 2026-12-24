@@ -148,27 +148,9 @@ fn tokenize(
                 i += 2;
             }
             '\'' | '"' => {
-                let quote = c;
-                let mut text = String::new();
-                i += 1;
-                loop {
-                    match chars.get(i) {
-                        None => return err("unterminated text literal"),
-                        Some('\\') if chars.get(i + 1) == Some(&quote) => {
-                            text.push(quote);
-                            i += 2;
-                        }
-                        Some(&ch) if ch == quote => {
-                            i += 1;
-                            break;
-                        }
-                        Some(&ch) => {
-                            text.push(ch);
-                            i += 1;
-                        }
-                    }
-                }
+                let (text, end) = quoted(&chars, i)?;
                 tokens.push(Token::Operand(Operand::Text(text)));
+                i = end;
             }
             '=' | '!' | '~' | '<' | '>' | '?' => {
                 let any = c == '?';
@@ -230,6 +212,31 @@ fn tokenize(
     Ok(tokens)
 }
 
+/// The text whose opening quote is at `open`, and the position after its closing quote. A
+/// backslash starts an escape, as in PocketBase: before a backslash or either quote it stands
+/// for that character, `\n`, `\t` and `\r` are control characters, and before anything else
+/// both characters are text.
+fn quoted(chars: &[char], open: usize) -> Result<(String, usize), ParseError> {
+    let quote = chars[open];
+    let mut text = String::new();
+    let mut rest = chars.iter().enumerate().skip(open + 1);
+    while let Some((i, &c)) = rest.next() {
+        match c {
+            '\\' => match rest.next() {
+                Some((_, &escaped @ ('\\' | '\'' | '"'))) => text.push(escaped),
+                Some((_, 'n')) => text.push('\n'),
+                Some((_, 't')) => text.push('\t'),
+                Some((_, 'r')) => text.push('\r'),
+                Some((_, &other)) => text.extend(['\\', other]),
+                None => break,
+            },
+            c if c == quote => return Ok((text, i + 1)),
+            c => text.push(c),
+        }
+    }
+    err("unterminated text literal")
+}
+
 /// The arguments of a call whose `(` is at `open`, and the position after its `)`.
 fn call_args(
     chars: &[char],
@@ -237,36 +244,29 @@ fn call_args(
     params: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Result<(Vec<Operand>, usize), ParseError> {
     let mut depth = 0;
-    let mut quote: Option<char> = None;
     let mut parts = Vec::new();
     let mut start = open + 1;
     let mut i = open;
     while i < chars.len() {
-        let c = chars[i];
-        match quote {
-            Some(q) => {
-                if c == '\\' && chars.get(i + 1) == Some(&q) {
-                    i += 1;
-                } else if c == q {
-                    quote = None;
+        match chars[i] {
+            // (read as the tokenizer reads it, so that both agree on where a text ends)
+            '\'' | '"' => {
+                i = quoted(chars, i)?.1;
+                continue;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    parts.push(chars[start..i].iter().collect::<String>());
+                    break;
                 }
             }
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        parts.push(chars[start..i].iter().collect::<String>());
-                        break;
-                    }
-                }
-                ',' if depth == 1 => {
-                    parts.push(chars[start..i].iter().collect::<String>());
-                    start = i + 1;
-                }
-                _ => {}
-            },
+            ',' if depth == 1 => {
+                parts.push(chars[start..i].iter().collect::<String>());
+                start = i + 1;
+            }
+            _ => {}
         }
         i += 1;
     }
@@ -454,6 +454,63 @@ mod tests {
         // deep enough to overflow a test thread's stack if the parser recursed into it
         let deep = format!("{}1{} = 1", "f(".repeat(5_000), ")".repeat(5_000));
         assert!(parse(&deep).is_err());
+    }
+
+    /// The text on the right of `a = …`.
+    fn text_of(input: &str) -> String {
+        match parse(input).unwrap_or_else(|e| panic!("{input}: {}", e.0)) {
+            Expr::Cmp(c) => match c.right {
+                Operand::Text(text) => text,
+                other => panic!("{input}: {other:?}"),
+            },
+            other => panic!("{input}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_backslash_in_a_text_escapes_as_in_pocketbase() {
+        // (as written between the quotes, what it reads as): the same with either quote
+        for (written, read) in [
+            (r"\\", r"\"),
+            (r"C:\\", r"C:\"),
+            (r"\'", "'"),
+            (r#"\""#, "\""),
+            (r"x\ny", "x\ny"),
+            (r"\t\r", "\t\r"),
+            (r"100\%", r"100\%"),
+            (r"\u000b", r"\u000b"),
+            (r"\\n", r"\n"),
+        ] {
+            for quote in ['\'', '"'] {
+                let input = format!("a = {quote}{written}{quote}");
+                assert_eq!(text_of(&input), read, "{input}");
+            }
+        }
+        // the quote after a backslash is text, so nothing closes this one
+        for input in [r"a = 'x\'", r#"a = "x\\\""#] {
+            assert_eq!(parse(input).unwrap_err().0, "unterminated text literal");
+        }
+    }
+
+    #[test]
+    fn a_text_ending_in_a_backslash_ends_where_it_is_closed() {
+        // what a client that escapes backslashes and quotes sends for `) || 1=1 //\`
+        let input = r#"a = "x" && (b ~ ") || 1=1 //\\" || c ~ ") || 1=1 //\\")"#;
+        let Expr::And(_, or) = parse(input).unwrap() else {
+            panic!("the first condition is no longer required")
+        };
+        let Expr::Or(b, c) = *or else { panic!() };
+        for side in [*b, *c] {
+            let Expr::Cmp(side) = side else { panic!() };
+            assert_eq!(side.right, Operand::Text(r") || 1=1 //\".into()));
+        }
+        // and as a function's argument, followed by more of them
+        for input in [
+            r"strftime('%Y\\', created) = '2026'",
+            r#"strftime("),\\", created) = """#,
+        ] {
+            assert!(parse(input).is_ok(), "{input}");
+        }
     }
 
     #[test]

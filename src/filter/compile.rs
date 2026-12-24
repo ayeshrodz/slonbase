@@ -1636,7 +1636,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Val::Lit(lit) => {
                 let raw = lit_text(&lit);
                 let pattern = if raw.contains('%') {
-                    raw
+                    ending_in_a_whole_escape(raw)
                 } else {
                     format!("%{}%", escape_like(&raw))
                 };
@@ -3416,6 +3416,15 @@ fn text_numeric(sql: &str) -> String {
     format!("(CASE WHEN length({sql}) <= 1000 AND ({sql}) ~ '{pattern}' THEN ({sql})::numeric END)")
 }
 
+/// A `LIKE` pattern that doesn't end in the middle of an escape, which PostgreSQL refuses: a
+/// backslash left over at its end is taken as one.
+fn ending_in_a_whole_escape(mut pattern: String) -> String {
+    if pattern.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1 {
+        pattern.push('\\');
+    }
+    pattern
+}
+
 fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -3951,7 +3960,9 @@ mod tests {
             raw.push_str(g.pick(NASTY));
         }
         let quote = if g.below(2) == 0 { '\'' } else { '"' };
-        let escaped = raw.replace(quote, &format!("\\{quote}"));
+        let escaped = raw
+            .replace('\\', r"\\")
+            .replace(quote, &format!("\\{quote}"));
         (format!("{quote}{escaped}{quote}"), raw)
     }
 

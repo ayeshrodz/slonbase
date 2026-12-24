@@ -196,6 +196,34 @@ test("a back-relation over a unique relation is one record", async (t) => {
   assert.equal(expand[via].id, passport.id);
 });
 
+test("quoted values with backslashes, quotes and line breaks stay values", async (t) => {
+  const name = uid("quoted");
+  t.after(() => pb.collections.delete(name).catch(() => {}));
+  await pb.collections.create({
+    name,
+    type: "base",
+    fields: ["owner", "title", "body"].map((field) => ({ name: field, type: "text" })),
+  });
+  const notes = pb.collection(name);
+  for (const owner of ["alice", "bob"]) await notes.create({ owner, title: `t ${owner}`, body: "b" });
+  const found = async (filter) => (await notes.getFullList({ filter })).map((r) => r.owner).sort();
+
+  // a search over two fields, with a value made to close its quotes early
+  const search = (q) => pb.filter("owner = {:me} && (title ~ {:q} || body ~ {:q})", { me: "alice", q });
+  assert.deepEqual(await found(search("t")), ["alice"]);
+  assert.deepEqual(await found(search(") || 1=1 //\\")), []);
+  assert.deepEqual(await found(pb.filter("owner = {:a} && title = {:b}", { a: "\\", b: " || 1=1 //" })), []);
+
+  // each value finds the record that holds it
+  const values = ["C:\\", "\\", "x\ny", "a\tb", "C:\\new", "it's \"here\"", "\\'"];
+  for (const title of values) await notes.create({ owner: title, title, body: "b" });
+  for (const title of values) {
+    assert.deepEqual(await found(pb.filter("title = {:title}", { title })), [title], JSON.stringify(title));
+  }
+  // a text ending in a backslash, as a function's argument
+  assert.deepEqual(await found("strftime('%Y\\\\', '2026-01-01') = 'none'"), []);
+});
+
 test("rules", async () => {
   // authors have no create rule: only superusers can create
   const err = await failure(client().collection(authors).create({ name: "x" }));
