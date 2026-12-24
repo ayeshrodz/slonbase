@@ -23,14 +23,13 @@ export async function seed(base) {
   const token = await signIn(base, "_superusers", SUPERUSER);
   const call = (method, path, body) => api(base, method, path, body, token);
   await call("PATCH", "/api/settings", { rateLimits: { enabled: false }, batch: { enabled: true } });
-  const mine = (await call("GET", "/api/collections?perPage=200")).items.filter((c) => !c.system);
-  // (the ones that refer to others first)
-  for (const name of ["comments", "posts", "users", ...mine.map((c) => c.name)]) {
-    if (mine.some((c) => c.name === name)) {
-      await call("DELETE", `/api/collections/${name}`).catch((e) => {
-        if (!e.message.includes("404")) throw e;
-      });
-    }
+  // what the last page left. A collection another refers to can only go after it, so: in passes
+  let mine = (await call("GET", "/api/collections?perPage=200")).items.filter((c) => !c.system);
+  while (mine.length) {
+    const kept = [];
+    for (const c of mine) await call("DELETE", `/api/collections/${c.name}`).catch(() => kept.push(c));
+    if (kept.length === mine.length) throw new Error(`can't delete: ${kept.map((c) => c.name)}`);
+    mine = kept;
   }
   const autodates = [
     { name: "created", type: "autodate", onCreate: true },
