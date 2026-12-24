@@ -2,7 +2,8 @@
 
 slonbase serves a REST API for your collections, auth and files, and a realtime stream of their
 changes. The dashboard's API preview shows the endpoints of each of your collections, with
-examples. Use any HTTP client, or [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`).
+examples. Use any HTTP client, or [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`)
+or its [Python SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`).
 PocketBase's [JavaScript SDK](https://ganigeorgiev.com/pocketbase/js-sdk) works too: a [test suite](../compat/) runs it against
 slonbase and PocketBase 0.43 in CI. For Dart, use PocketBase's [Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
 expected to work but isn't tested.
@@ -294,8 +295,8 @@ itself doesn't ship TimescaleDB, and its own license is unchanged.
 ## Custom realtime topics
 
 Besides record changes, clients can receive messages on topics of your own: subscribe to
-`custom/<name>` (with the SDKs, `sb.realtime.subscribe("custom/room-1", onMessage)`), and publish
-from SQL or a hook:
+`custom/<name>` (with slonbase's JavaScript SDK, `sb.topic("room-1").subscribe(onMessage)`; with
+PocketBase's, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish from SQL or a hook:
 
 ```sql
 SELECT _slonbase.publish('room-1', '{"typing": "ann"}');

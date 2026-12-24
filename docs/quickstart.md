@@ -90,6 +90,18 @@ await sb.collection("posts").create({ title: "Live", published: true });
 const page = await sb.collection("posts").getList(1, 20, { filter: "published = true" });
 ```
 
+With TypeScript, the npm package can write the types of your collections. Make an API key under
+Settings → Team (the role "viewer" is enough), then:
+
+```sh
+export SLONBASE_API_KEY=sb_...   # your key
+npx slonbase types --url http://127.0.0.1:8090 --out slonbase-types.ts
+```
+
+`new Slonbase<Schema>(url)`, with `Schema` imported from that file, then knows every collection's
+fields. This is the npm package's command, for apps: the server's own `slonbase types` writes the
+types for [hook files](extending.md#types-for-your-editor).
+
 Because every collection is a table, the same data is one SQL query away:
 
 ```sh

@@ -16,7 +16,10 @@ changes, listed in its **Upgrading** section.
 - **slonbase's own JavaScript SDK is the one shown first**, in the guides, the website and the
   dashboard's examples ([slonbase/js-sdk](https://github.com/slonbase/js-sdk), `npm install
   slonbase`). PocketBase's SDKs work as before, and the migration guide shows moving on from them.
-  CI also runs the compatibility suite with slonbase's SDK.
+  The JavaScript SDK can write TypeScript types from your collections (`npx slonbase types`, not
+  the server's `slonbase types` for hook files), and there is a
+  [Python SDK](https://github.com/slonbase/python-sdk). CI also runs the compatibility suite with
+  the JavaScript SDK.
 
 ### Fixed
 
