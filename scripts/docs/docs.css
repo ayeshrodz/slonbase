@@ -903,7 +903,7 @@ summary.nav-title:hover {
 .copy:active {
 }
 .copy.done {
-  color: var(--accent);
+  color: var(--syn-string);
 }
 .code pre {
   margin: 0;
@@ -1543,6 +1543,16 @@ footer {
 /* (after the touch sizes, which would show it again) */
 @media (max-width: 480px) {
   .install {
+    display: none;
+  }
+}
+
+/* the narrowest phones: the bar's buttons and the name must fit (GitHub is in the footer too) */
+@media (max-width: 380px) {
+  .top .wrap {
+    gap: 4px;
+  }
+  .top a.icon-btn {
     display: none;
   }
 }
