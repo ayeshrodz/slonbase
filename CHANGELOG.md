@@ -338,14 +338,16 @@ Read these before upgrading: several change what a request, a rule or a role may
 ### Upgrading
 
 - Stop every instance before you start this version, not one by one: migrations run, and the
-  indexes on email and date fields are made again at the first start, locking their tables. Give
-  health checks and start timeouts room on large tables (#479).
+  indexes on email and date fields (#479) are made again at the first start, locking their tables.
+  Give health checks and start timeouts room on large tables.
 - The server doesn't start if two email addresses of a collection now count as one; the message
   names the records (see Security).
 - Check rules, filters and hooks that compare dates (an empty date now matches `<` and `<=`, #479)
   or read `@collection` lookups (see Security).
 - Admins can no longer change where mail and links go or download backups. A provider on a private
   network, or one reached through a proxy, has to be listed in `server.oauth2_allow_hosts`.
+- Behind a reverse proxy, set the trusted proxy headers: wrong one-time code attempts are counted
+  by client address (see Security).
 - Record hooks, hook APIs and migrations behave as in PocketBase: check yours (#513, #514, #515).
 - A cron expression with both day fields set runs on fewer days (#496), a `SLONBASE_*` switch set
   to `false` now overrides the configuration file (#499), and a JSON field sent as a string of JSON
