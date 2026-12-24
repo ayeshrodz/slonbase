@@ -59,6 +59,13 @@ async fn an_api_key_with_an_unknown_field_or_role_is_refused() {
         assert!(res["data"]["role"].is_object(), "{res}");
     }
 
+    // a limit that can't be read is refused too (an emptied field of a form, say)
+    for days in [json!(""), json!("30"), json!(1.5)] {
+        let (status, res) = make(json!({ "name": "ci", "expiresDays": days })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{days}: {res}");
+        assert!(res["data"]["expiresDays"].is_object(), "{res}");
+    }
+
     // nothing was made
     let (_, team) = request(&app, "GET", "/api/team", &headers, None).await;
     assert_eq!(team["apiKeys"], json!([]), "{team}");

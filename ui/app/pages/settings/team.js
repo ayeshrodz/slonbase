@@ -176,7 +176,8 @@ function NewKey({ myRole, onClose, onDone }) {
       const res = await api.post("/api/team/keys", {
         name,
         role,
-        expiresDays: Number(days) || 0,
+        // (an empty field is refused, not taken for "never")
+        expiresDays: days === "" ? "" : Number(days),
         allowedIPs: ips.split(",").map((x) => x.trim()).filter(Boolean),
       });
       setMade(res);
