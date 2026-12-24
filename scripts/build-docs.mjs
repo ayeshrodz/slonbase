@@ -17,7 +17,8 @@ import { Marked } from "./vendor/marked.esm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = "https://github.com/ayeshrodz/slonbase";
-const out = path.resolve(process.argv[2] === "--test" ? "site-out/docs" : process.argv[2] || "site-out/docs");
+const testing = process.argv[2] === "--test";
+const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 
 // the guides, in reading order. A page's name is its path under docs/ without ".md" (so it may
 // be in a folder, as "api/records"), and its address under /docs/.
@@ -245,6 +246,7 @@ const LABELS = { js: "JavaScript", ts: "TypeScript", sh: "curl", json: "JSON", s
 
 function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8")) {
   let open = 0;
+  let labels = []; // of the code blocks of the group that is open
   const slug_ = slugger();
   const toc = [];
   const sections = []; // for search: [heading, id, text]
@@ -268,7 +270,7 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
         // an endpoint (`### GET /api/health`): its method stands out
         const endpoint = /^(GET|POST|PATCH|PUT|DELETE) (\/\S*)$/.exec(text);
         const shown = endpoint
-          ? `<span class="method ${endpoint[1].toLowerCase()}">${endpoint[1]}</span> <code>${endpoint[2].replace(/([/{])/g, "<wbr>$1")}</code>`
+          ? `<span class="method ${endpoint[1].toLowerCase()}">${endpoint[1]}</span> <code>${escape(endpoint[2]).replace(/(?<!&lt;)([/{])/g, "<wbr>$1")}</code>`
           : html;
         return `<h${depth} id="${id}"><a class="anchor" href="#${id}" aria-label="Link to this section">#</a>${shown}</h${depth}>\n`;
       },
@@ -277,10 +279,13 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
         const marker = text.trim();
         if (marker === "<!-- tabs -->") {
           open++;
+          labels = [];
           return '<div class="tabs">\n';
         }
         if (marker === "<!-- /tabs -->") {
           open--;
+          const repeated = labels.find((l, i) => labels.indexOf(l) !== i);
+          if (repeated) throw new Error(`${slug}: two tabs are labelled "${repeated}"`);
           return "</div>\n";
         }
         return text;
@@ -299,7 +304,8 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
       },
       code({ text, lang }) {
         const [l, ...rest] = (lang || "").split(/\s+/);
-        const label = rest.join(" ") || LABELS[ALIASES[l] || l] || l || "Text";
+        const label = rest.join(" ") || LABELS[l] || LABELS[ALIASES[l]] || l || "Text";
+        if (open) labels.push(label);
         return `<div class="code" data-label="${escape(label)}"><div class="code-bar"><span>${escape(l || "text")}</span><button class="copy" type="button" aria-label="Copy">Copy</button></div><pre><code class="lang-${escape(l)}">${highlight(text, l)}</code></pre></div>\n`;
       },
       table(token) {
@@ -422,7 +428,7 @@ ${slug ? `<link rel="alternate" type="text/markdown" href="${SITE}/docs/${slug}.
 // ------------------------------------------------------------------ self-test
 
 // node scripts/build-docs.mjs --test: what the pages don't all use yet
-if (process.argv[2] === "--test") {
+if (testing) {
   const { default: assert } = await import("node:assert/strict");
   assert.equal(up(""), "");
   assert.equal(up("quickstart"), "../");
@@ -441,6 +447,10 @@ if (process.argv[2] === "--test") {
   assert.throws(() => render("api/records", "<!-- tabs -->\n\ntext\n"), /pair up/);
   assert.doesNotMatch(render("api/records", "```html\n<!-- tabs -->\n```\n").body, /class="tabs"/);
 
+  assert.match(render("api/records", "```ts\n1\n```\n").body, /data-label="TypeScript"/);
+  assert.throws(() => render("api/records", "<!-- tabs -->\n\n```sh\n1\n```\n\n```bash\n2\n```\n\n<!-- /tabs -->\n"), /two tabs are labelled "curl"/);
+  const placeholder = render("api/records", "### GET `/api/files/<id>`\n").body;
+  assert.match(placeholder, /&lt;id&gt;<\/code>/);
   const endpoint = render("api/records", "### GET /api/collections/{collection}/records\n");
   assert.match(endpoint.body, /<h3 id="get-apicollectionscollectionrecords">.*<span class="method get">GET<\/span> <code>/);
   assert.equal(endpoint.toc[0].text, "GET /api/collections/{collection}/records");

@@ -54,13 +54,18 @@ curl -s -X POST http://127.0.0.1:8090/api/collections/posts/records \
 const base = "http://127.0.0.1:8090";
 const post = (path, body, headers = {}) =>
   fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
-    .then((response) => response.json());
+    .then(async (response) => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(`${response.status} ${data.message}`);
+      return data;
+    });
 
 const { token } = await post("/api/collections/_superusers/auth-with-password", {
   identity: "you@example.com",
   password: "your password",
 });
-await post("/api/collections/posts/records", { title: "Hello, slonbase", published: true }, { authorization: token });
+const record = await post("/api/collections/posts/records", { title: "Hello, slonbase", published: true }, { authorization: token });
+console.log(record);
 ```
 
 <!-- /tabs -->
