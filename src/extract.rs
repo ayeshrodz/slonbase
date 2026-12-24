@@ -37,8 +37,8 @@ pub(crate) fn first_values(query: &str) -> HashMap<String, String> {
 const MAX_LIST_BODY: usize = 1 << 20;
 
 /// The most bytes of a parameter in it, as much as an address could hold. The work some do
-/// (`fields`, for every record) grows with them. `filter` and `sort`, which the body is for, are
-/// bounded by the body alone.
+/// (`fields`, for every record) grows with them. `filter` and `sort`, which the body is for, and
+/// a `cursor`, which holds the values sorted by, are bounded by the body alone.
 const MAX_ADDRESS_PARAM: usize = 64 << 10;
 
 /// A list's query parameters, sent as a JSON object: each a text, a number or a boolean, as it
@@ -84,7 +84,9 @@ impl<S: Send + Sync> FromRequest<S> for ListBody {
                     )));
                 }
             };
-            if value.len() > MAX_ADDRESS_PARAM && !matches!(name.as_str(), "filter" | "sort") {
+            if value.len() > MAX_ADDRESS_PARAM
+                && !matches!(name.as_str(), "filter" | "sort" | "cursor")
+            {
                 return Err(ApiError::bad_request(format!("{name:?} is at most 64 KB.")));
             }
             query.insert(name, value);

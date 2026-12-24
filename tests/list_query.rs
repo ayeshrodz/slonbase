@@ -481,6 +481,39 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     tdb.drop_db().await;
 }
 
+/// A cursor holds the values the list is sorted by, so it can be longer than an address.
+#[tokio::test]
+async fn a_long_cursor_comes_back_in_the_body() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let collection = json!({
+        "name": "pages",
+        "fields": [{ "name": "body", "type": "editor" }],
+    });
+    let uri = "/api/collections";
+    let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(collection)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    for letter in ["a", "b"] {
+        let body = json!({ "body": letter.repeat(60_000) });
+        let uri = "/api/collections/pages/records";
+        let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    let uri = "/api/collections/pages/query";
+    let body = json!({ "sort": "body", "perPage": 1, "cursor": "" });
+    let (status, first) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let cursor = first["cursor"].as_str().unwrap();
+    assert!(cursor.len() > 64 << 10);
+    let body = json!({ "sort": "body", "perPage": 1, "cursor": cursor });
+    let (status, second) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{}", second["message"]);
+    assert_ne!(second["items"][0]["id"], first["items"][0]["id"]);
+    tdb.drop_db().await;
+}
+
 #[cfg(feature = "js")]
 #[tokio::test]
 async fn fields_cut_a_hooks_own_answer_to_a_posted_list() {
