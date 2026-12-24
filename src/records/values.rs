@@ -552,8 +552,57 @@ pub fn validate(
             .unwrap_or_else(|| default_value(field));
         if let Err((code, message)) = validate_value(field, &value) {
             errors.add(&field.name, code, message);
+        } else if is_create
+            && field.is_primary_key()
+            && let Err((code, message)) = validate_new_id(field, &value)
+        {
+            errors.add(&field.name, code, message);
         }
     }
+}
+
+/// The record id pattern of a new collection.
+const DEFAULT_ID_PATTERN: &str = "^[a-z0-9]+$";
+
+/// Characters a new record id may not have, whatever its pattern, as in PocketBase: the id names
+/// the folder of the record's files (with a `/`, a folder inside another record's).
+const FORBIDDEN_ID_CHARS: [char; 18] = [
+    '.', '/', '\\', '|', '"', '\'', '`', '<', '>', ':', '?', '*', '%', '$', '\t', '\n', '\r', ' ',
+];
+
+/// Names Windows keeps for its devices, in any case.
+const RESERVED_IDS: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// What a new record's id must satisfy besides its field's rules. An id already stored is left
+/// as it is.
+fn validate_new_id(field: &Field, value: &Value) -> Result<(), Failure> {
+    let FieldKind::Text(o) = &field.kind else {
+        return Ok(());
+    };
+    // (the default pattern allows none of the characters, and PocketBase leaves it at that)
+    if o.pattern == DEFAULT_ID_PATTERN {
+        return Ok(());
+    }
+    let id = value.as_str().unwrap_or_default();
+    if let Some(c) = FORBIDDEN_ID_CHARS.into_iter().find(|c| id.contains(*c)) {
+        return Err(fail(
+            "validation_forbidden_pk_character",
+            format!("'{c}' is not a valid primary key character."),
+        ));
+    }
+    if let Some(name) = RESERVED_IDS
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(id))
+    {
+        return Err(fail(
+            "validation_reserved_pk",
+            format!("The primary key '{name}' is reserved and cannot be used."),
+        ));
+    }
+    Ok(())
 }
 
 type Failure = (&'static str, String);

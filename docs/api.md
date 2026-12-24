@@ -498,6 +498,10 @@ and `tags-` removes from it; `views+` / `views-` add to / subtract from a number
 empty, and `code:autogenerate` (text fields only) sets it to the given value followed by a generated
 one.
 
+A new record's `id` names the folder of its files, so as in PocketBase it can't have any of
+``. / \ | " ' ` < > : ? * % $``, a space, a tab or a line break, or be a device name of Windows
+(`CON`, `NUL`, `COM1`, ...), whatever pattern of its own the `id` field has.
+
 With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead,
 and `code:autogenerate` appends one: ids then sort by creation and keep the index compact. On
 the `id` field, PocketBase's default length (15) and pattern (`^[a-z0-9]+$`) are widened to
