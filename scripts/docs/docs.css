@@ -402,7 +402,29 @@ kbd {
   padding: 28px 16px 40px 20px;
 }
 .nav-group + .nav-group {
-  margin-top: 22px;
+  margin-top: 16px;
+}
+summary.nav-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 4px 0;
+  border-radius: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+summary.nav-title::-webkit-details-marker {
+  display: none;
+}
+summary.nav-title::after {
+  content: "+";
+  font-size: 14px;
+}
+details[open] > summary.nav-title::after {
+  content: "\2212";
+}
+summary.nav-title:hover {
+  color: var(--ink);
 }
 .nav-title {
   font-size: 11px;
@@ -633,6 +655,54 @@ kbd {
   border: 1px solid var(--code-line);
   box-shadow: var(--shadow);
   overflow: hidden;
+}
+/* code blocks as tabs: the tabs stand on the block they show */
+.tabbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.tabbar button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: 500 13px var(--font);
+  padding: 4px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.tabbar button:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.tabbar button[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--surface);
+  border-color: var(--accent);
+}
+.tabs > .code[hidden] {
+  display: none;
+}
+/* an endpoint's method, before its path */
+.method {
+  display: inline-block;
+  vertical-align: 2px;
+  font-family: var(--mono);
+  font-size: 0.62em;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+.method.post {
+  border-color: var(--accent);
+}
+.method.delete {
+  border-style: dashed;
 }
 .code-bar {
   display: flex;
@@ -1007,6 +1077,14 @@ kbd {
   background: var(--hover);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+.result-group {
+  padding: 10px 14px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
 .result .where {
   font-size: 12px;
   color: var(--faint);
@@ -1190,6 +1268,11 @@ kbd {
   }
   .code-bar {
     height: 52px;
+  }
+  summary.nav-title,
+  .tabbar button {
+    min-height: 44px;
+    min-width: 44px;
   }
   .copy {
     min-height: 44px;
