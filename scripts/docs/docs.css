@@ -685,24 +685,47 @@ summary.nav-title:hover {
 .tabs > .code[hidden] {
   display: none;
 }
-/* an endpoint's method, before its path */
+/* an endpoint (`### GET /api/...`): a bar with its method and path */
+.doc h3:has(.method) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 28px 0 18px;
+  padding: 14px 16px;
+  font-size: 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.doc h3:has(.method) code {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 15px;
+}
 .method {
   display: inline-block;
-  vertical-align: 2px;
+  min-width: 68px;
+  text-align: center;
   font-family: var(--mono);
-  font-size: 0.62em;
+  font-size: 12px;
   font-weight: 600;
-  padding: 3px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
+  letter-spacing: 0.04em;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: var(--syn-string);
 }
 .method.post {
-  border-color: var(--accent);
+  color: var(--syn-function);
+}
+.method.patch,
+.method.put {
+  color: var(--syn-number);
 }
 .method.delete {
-  border-style: dashed;
+  color: var(--syn-keyword);
 }
 .code-bar {
   display: flex;

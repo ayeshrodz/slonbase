@@ -24,7 +24,7 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 // be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
-  { title: "API reference", pages: ["api"] },
+  { title: "API reference", pages: ["api", "api/records"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
   { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
@@ -46,7 +46,8 @@ const SHORT = {
   scaling: "Scaling",
   platforms: "Hosting platforms",
   cli: "Command line",
-  api: "API",
+  api: "Overview",
+  "api/records": "Records",
   extending: "JavaScript hooks",
   rust: "Rust library",
   automations: "Automations",
@@ -77,6 +78,7 @@ const BLURB = {
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy, step by step, with a PostgreSQL database for each.",
   cli: "Every command and option of the slonbase binary, with what to pass on a package install.",
   api: "The slonbase REST and realtime API: collections, records, sign-in, filters and rules, files, batch requests and realtime subscriptions.",
+  "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript and curl.",
   extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, and a query builder, with no build step.",
   rust: "Embed slonbase in your own Rust program: native hooks, routes and cron jobs, and the records API of the library.",
   automations: "Automations of up to 20 steps that run on a schedule or when a record changes: find records, conditions, email templates, signed webhooks and your own hook functions.",
@@ -264,11 +266,11 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
           return "";
         }
         const id = slug_(text);
-        // the changelog's outline is its releases; elsewhere, sections and subsections
-        if (depth === 2 || (depth === 3 && slug !== "changelog")) toc.push({ depth, id, text });
-        sections.push({ heading: text, id, text: "" });
         // an endpoint (`### GET /api/health`): its method stands out
         const endpoint = /^(GET|POST|PATCH|PUT|DELETE) (\/\S*)$/.exec(text);
+        // the changelog's outline is its releases; elsewhere, sections and subsections
+        if (depth === 2 || (depth === 3 && slug !== "changelog" && !endpoint)) toc.push({ depth, id, text });
+        sections.push({ heading: text, id, text: "" });
         const shown = endpoint
           ? `<span class="method ${endpoint[1].toLowerCase()}">${endpoint[1]}</span> <code>${escape(endpoint[2]).replace(/(?<!&lt;)([/{])/g, "<wbr>$1")}</code>`
           : html;
@@ -453,7 +455,7 @@ if (testing) {
   assert.match(placeholder, /&lt;id&gt;<\/code>/);
   const endpoint = render("api/records", "### GET /api/collections/{collection}/records\n");
   assert.match(endpoint.body, /<h3 id="get-apicollectionscollectionrecords">.*<span class="method get">GET<\/span> <code>/);
-  assert.equal(endpoint.toc[0].text, "GET /api/collections/{collection}/records");
+  assert.deepEqual(endpoint.toc, []); // (the outline lists operations, not their paths)
   assert.doesNotMatch(render("api/records", "### Get the records\n").body, /class="method/);
   console.log("build-docs: ok");
   process.exit(0);

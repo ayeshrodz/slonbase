@@ -1,0 +1,9 @@
+{
+  "name": "slonbase-docs-examples",
+  "private": true,
+  "description": "Runs the examples of the API reference against a server.",
+  "type": "module",
+  "dependencies": {
+    "slonbase": "0.1.0"
+  }
+}
