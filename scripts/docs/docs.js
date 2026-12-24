@@ -29,7 +29,7 @@ const moved = {
   "settings": "operations/#settings"
 };
 if (/\/docs\/api\/?(index\.html)?$/.test(location.pathname) && Object.hasOwn(moved, location.hash.slice(1))) {
-  location.replace(new URL(moved[location.hash.slice(1)], location.href.replace(/(index\.html)?(#.*)?$/, "").replace(/\/?$/, "/")));
+  location.replace(new URL(moved[location.hash.slice(1)], new URL(location.pathname.replace(/(index\.html)?$/, "").replace(/\/?$/, "/"), location.origin)));
 }
 
 // The documentation site: theme, copy buttons, the menu on small screens, the outline that

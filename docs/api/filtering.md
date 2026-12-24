@@ -205,13 +205,16 @@ Common rules:
 
 ```text
 @request.auth.id != ""                                  // any signed-in user
-author = @request.auth.id                               // the owner
-status = "live" || author = @request.auth.id            // public when live, else the owner's
+@request.auth.id != "" && author = @request.auth.id     // the owner
+status = "live" || (@request.auth.id != "" && author = @request.auth.id)   // public when live, else the owner's
 @request.auth.role = "editor"                           // by a field of the user
-@request.body.author = @request.auth.id                 // may only create as themselves
+@request.auth.id != "" && @request.body.author = @request.auth.id   // may only create as themselves
 @request.body.status:isset = false                      // may not set this field
-@collection.members.user ?= @request.auth.id && @collection.members.team ?= team
+@request.auth.id != "" && @collection.members.user ?= @request.auth.id && @collection.members.team ?= team
 ```
+
+**Start an owner rule with `@request.auth.id != ""`.** A guest's `@request.auth.id` is empty, so
+`author = @request.auth.id` on its own also matches every record that has no author.
 
 Superusers skip all rules, so never put a superuser's token in an app you ship.
 

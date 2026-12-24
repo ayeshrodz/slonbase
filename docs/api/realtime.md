@@ -62,21 +62,31 @@ see, so sign in before subscribing.
 
 ## Keeping a list up to date
 
-Load once, then apply the events:
+Subscribe first and then load, so that nothing changes unseen between the two. Load again on
+every event:
 
 <!-- tabs -->
 
 ```js
-let posts = await sb.collection("posts").getFullList({ sort: "-created" });
+let posts = [];
+async function load() {
+  try {
+    posts = await sb.collection("posts").getFullList({ sort: "-created" });
+  } catch (err) {
+    if (!err.isAbort) throw err; // a newer load has replaced this one
+  }
+}
 
-await sb.collection("posts").subscribe("*", ({ action, record }) => {
-  if (action === "create") posts = [record, ...posts];
-  if (action === "update") posts = posts.map((p) => (p.id === record.id ? record : p));
-  if (action === "delete") posts = posts.filter((p) => p.id !== record.id);
-});
+await sb.collection("posts").subscribe("*", load);
+await load();
 ```
 
 <!-- /tabs -->
+
+Reloading is simple and stays right. Applying events to the list yourself has a catch: **a
+record that stops matching the rule, or your subscription's `filter`, sends no event**, so it
+would stay on screen. For the same reason, load again after your own change to a record that
+may no longer be visible to you.
 
 ## Lost connections
 

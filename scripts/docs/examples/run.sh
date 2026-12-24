@@ -15,7 +15,10 @@ server=
 trap '[ -n "$server" ] && kill "$server" 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
 args=(--config "$work/slonbase.toml" --storage-path "$work/storage" --backups-path "$work/backups" --hooks-dir "$work/hooks" --projects-path "$work/projects" --migrations-dir "$work/migrations")
 "$bin" "${args[@]}" setup --database-url "$DATABASE_URL" --email admin@example.com --password admin-password-1 > "$work/setup.log" 2>&1
+# the examples delete data: never another server that already answers there
+if curl -s -o /dev/null "$base"; then echo "something already listens on port $port: set DOCS_PORT" >&2; exit 1; fi
 "$bin" "${args[@]}" --bind "127.0.0.1:$port" serve > "$work/server.log" 2>&1 &
 server=$!
 for _ in $(seq 1 150); do curl -sf "$base/api/health" > /dev/null && break; sleep 0.2; done
+if ! kill -0 "$server" 2>/dev/null || ! curl -sf "$base/api/health" > /dev/null; then echo "the server did not start" >&2; tail -20 "$work/server.log" >&2; exit 1; fi
 node "$here/run.mjs" "$base" "$@" || { tail -20 "$work/server.log"; exit 1; }

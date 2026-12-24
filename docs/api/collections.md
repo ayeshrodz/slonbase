@@ -48,11 +48,11 @@ Takes `page`, `perPage`, `sort`, `filter` and `fields`, as a [record list](recor
 await sb.collections.create({
   name: "tasks",
   type: "base",
-  listRule: 'owner = @request.auth.id',
-  viewRule: 'owner = @request.auth.id',
-  createRule: 'owner = @request.auth.id',
-  updateRule: 'owner = @request.auth.id',
-  deleteRule: 'owner = @request.auth.id',
+  listRule: '@request.auth.id != "" && owner = @request.auth.id',
+  viewRule: '@request.auth.id != "" && owner = @request.auth.id',
+  createRule: '@request.auth.id != "" && owner = @request.auth.id',
+  updateRule: '@request.auth.id != "" && owner = @request.auth.id',
+  deleteRule: '@request.auth.id != "" && owner = @request.auth.id',
   fields: [
     { name: "title", type: "text", required: true },
     { name: "done", type: "bool" },

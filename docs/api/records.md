@@ -590,7 +590,7 @@ Turn it on in the collection's definition. `rule` says who besides superusers ma
 and system collections have none.
 
 ```json
-{ "history": { "rule": "owner = @request.auth.id", "retentionDays": 90 } }
+{ "history": { "rule": "@request.auth.id != \"\" && owner = @request.auth.id", "retentionDays": 90 } }
 ```
 
 - Every write is recorded, however it is made (the API, hooks, a bulk import, another program on

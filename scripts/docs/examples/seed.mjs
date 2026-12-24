@@ -3,7 +3,7 @@
 export const SUPERUSER = { email: "admin@example.com", password: "admin-password-1" };
 export const USER = { id: "ann000000000001", email: "ann@example.com", password: "secret123" };
 const OTHER = { id: "bob000000000001", email: "bob@example.com", password: "secret123" };
-const OWN = "author = @request.auth.id";
+const OWN = "@request.auth.id != '' && author = @request.auth.id";
 
 export async function api(base, method, path, body, token) {
   const headers = { "content-type": "application/json" };
@@ -51,7 +51,7 @@ export async function seed(base) {
     type: "base",
     listRule: "",
     viewRule: "",
-    createRule: "@request.auth.id != '' && author = @request.auth.id",
+    createRule: OWN,
     updateRule: OWN,
     deleteRule: OWN,
     history: { rule: OWN, retentionDays: 0 },
