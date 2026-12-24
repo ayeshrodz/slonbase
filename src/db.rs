@@ -943,7 +943,8 @@ mod tests {
         assert_eq!(pg.get_keepalives_interval(), Some(DEAD_AFTER / 2));
         let own = "postgres://u:p@db.example/app?keepalives_idle=60&keepalives_interval=20&tcp_user_timeout=30";
         let pg = parse_url(own, &cfg).unwrap();
-        assert!(pg.get_tcp_user_timeout().is_some_and(|t| *t != DEAD_AFTER));
+        // in milliseconds, as libpq reads it
+        assert_eq!(pg.get_tcp_user_timeout(), Some(&Duration::from_millis(30)));
         assert_eq!(pg.get_keepalives_idle(), Duration::from_secs(60));
         assert_eq!(pg.get_keepalives_interval(), Some(Duration::from_secs(20)));
         // a parameter's name may be percent-encoded, and the text may appear elsewhere
