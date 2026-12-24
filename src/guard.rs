@@ -245,6 +245,9 @@ struct Window {
     duration: u64,
 }
 
+/// What a count came to: `Err` once over a limit, with the seconds until its window ends.
+type Counted = Result<(), u32>;
+
 /// Fixed-window counters, per limiter and client.
 #[derive(Default)]
 pub struct RateLimiter {
@@ -265,7 +268,7 @@ pub const DEGRADED_REPORT_SECONDS: u64 = 15 * 60;
 
 impl RateLimiter {
     /// Counts one; `Err` once over, with the seconds until the window ends.
-    fn allow(&self, limiter: String, client: IpAddr, rule: &RateLimitRule) -> Result<(), u32> {
+    fn allow(&self, limiter: String, client: IpAddr, rule: &RateLimitRule) -> Counted {
         let now = Instant::now();
         let mut windows = self.windows.lock().expect("rate limiter lock");
         // many distinct clients can't grow the map without bound between prunes: past the cap,
@@ -302,7 +305,7 @@ impl RateLimiter {
         if window.remaining == 0 {
             // (whole seconds, rounded up: the elapsed ones are rounded down)
             let elapsed = now.duration_since(window.started).as_secs();
-            return Err(seconds(window.duration.saturating_sub(elapsed)));
+            return Err(retry_seconds(window.duration.saturating_sub(elapsed)));
         }
         window.remaining -= 1;
         Ok(())
@@ -464,7 +467,7 @@ async fn shared_claim_mail(
 /// counters fail, each instance counts in memory against its share of the limit (the limit
 /// divided by the live instances, rounded up), so the instances together still allow about
 /// the configured number, and the failure is logged and shown in Health.
-async fn allow(core: &Core, limiter: String, ip: IpAddr, rule: &RateLimitRule) -> Result<(), u32> {
+async fn allow(core: &Core, limiter: String, ip: IpAddr, rule: &RateLimitRule) -> Counted {
     let ip = limit_key(ip);
     let others = core.realtime.other_instances();
     if others > 0 {
@@ -528,7 +531,7 @@ async fn shared_allow(
     limiter: &str,
     ip: IpAddr,
     rule: &RateLimitRule,
-) -> anyhow::Result<Result<(), u32>> {
+) -> anyhow::Result<Counted> {
     let client = core
         .db()
         .get()
@@ -543,7 +546,7 @@ async fn shared_count(
     client: &deadpool_postgres::Object,
     key: &str,
     rule: &RateLimitRule,
-) -> anyhow::Result<Result<(), u32>> {
+) -> anyhow::Result<Counted> {
     let max = i32::try_from(rule.max_requests).unwrap_or(i32::MAX);
     let duration = rule.duration as f64;
     let row = client
@@ -556,7 +559,7 @@ async fn shared_count(
                started = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END, \
                remaining = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN $2::int4 - 1 \
                                 ELSE r.remaining - 1 END \
-             RETURNING remaining, ceil(extract(epoch FROM expires - now()))::int8",
+             RETURNING remaining, LEAST(ceil(extract(epoch FROM expires - now())), $3::float8)::int8",
             &[
                 &key as &(dyn tokio_postgres::types::ToSql + Sync),
                 &max,
@@ -568,28 +571,28 @@ async fn shared_count(
 }
 
 /// A wait for `Retry-After`: at least a second.
-fn seconds(wait: u64) -> u32 {
+fn retry_seconds(wait: u64) -> u32 {
     u32::try_from(wait.max(1)).unwrap_or(u32::MAX)
 }
 
 /// What a count in the database came to, from its `remaining` and the seconds left.
-fn counted(row: &tokio_postgres::Row) -> Result<(), u32> {
+fn counted(row: &tokio_postgres::Row) -> Counted {
     if row.get::<_, i32>(0) >= 0 {
         return Ok(());
     }
-    Err(seconds(row.get::<_, i64>(1).max(0) as u64))
+    Err(retry_seconds(row.get::<_, i64>(1).max(0) as u64))
 }
 
 /// Counts `n` under `key` against `max` per `seconds` (shared by the instances): `Err` once
-/// over, with the seconds until the window ends. For limits a feature sets on what it does (emails sent through the API), next to the
-/// rate limits of the settings.
+/// over, with the seconds until the window ends. For limits a feature sets on what it does
+/// (emails sent through the API), next to the rate limits of the settings.
 pub(crate) async fn within_limit(
     core: &Core,
     key: &str,
     n: u32,
     max: u32,
     seconds: u64,
-) -> anyhow::Result<Result<(), u32>> {
+) -> anyhow::Result<Counted> {
     let client = core.db().get().await.map_err(|e| match e {
         // kept as it is, so a wait for a free connection answers 503 where it is reported
         deadpool_postgres::PoolError::Timeout(t) => {
@@ -611,7 +614,7 @@ pub(crate) async fn within_limit(
                started = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END, \
                remaining = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN $2::int4 - $4::int4 \
                                 ELSE GREATEST(r.remaining, -1000000) - $4::int4 END \
-             RETURNING remaining, ceil(extract(epoch FROM expires - now()))::int8",
+             RETURNING remaining, LEAST(ceil(extract(epoch FROM expires - now())), $3::float8)::int8",
             &[
                 &key as &(dyn tokio_postgres::types::ToSql + Sync),
                 &max,

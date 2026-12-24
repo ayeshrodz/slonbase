@@ -18,24 +18,14 @@ async fn send(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, HeaderMap) {
-    use axum::body::Body;
-    use axum::http::Request;
-    use tower::ServiceExt;
-
-    let mut request = Request::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let body = match body {
-        Some(body) => {
-            request = request.header("content-type", "application/json");
-            Body::from(body.to_string())
-        }
-        None => Body::empty(),
-    };
-    let router = slonbase::server::router(app.clone());
-    let response = router.oneshot(request.body(body).unwrap()).await.unwrap();
-    (response.status(), response.headers().clone())
+    let mut headers = headers.to_vec();
+    let body = body.map(|body| {
+        headers.push(("content-type", "application/json"));
+        body.to_string().into_bytes()
+    });
+    let (status, headers, _) =
+        raw_request(app, method, uri, &headers, body.unwrap_or_default()).await;
+    (status, headers)
 }
 
 fn retry_after(headers: &HeaderMap) -> Option<u64> {
