@@ -72,23 +72,35 @@ console.log(record);
 
 ## 4. Use an SDK and realtime
 
-The PocketBase JavaScript SDK works against slonbase's API.
+Install [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) with `npm install slonbase`. It works in browsers,
+Node 22.12 and later, Bun and Deno. PocketBase's JavaScript SDK works against slonbase too.
 
-Run this in a browser, or in Node 22 with `node --experimental-eventsource` (Node needs it for
-the realtime stream). Creating a record needs the token of step 3's superuser, so sign in first:
+Creating a record needs the token of step 3's superuser, so sign in first:
 
 ```js
-import PocketBase from "pocketbase";
+import Slonbase from "slonbase";
 
-const pb = new PocketBase("http://127.0.0.1:8090");
-await pb.collection("_superusers").authWithPassword("you@example.com", "your password");
+const sb = new Slonbase("http://127.0.0.1:8090");
+await sb.collection("_superusers").authWithPassword("you@example.com", "your password");
 
 // realtime: this runs for every change to posts, from anywhere
-pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));
+await sb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));
 
-await pb.collection("posts").create({ title: "Live", published: true });
-const page = await pb.collection("posts").getList(1, 20, { filter: "published = true" });
+await sb.collection("posts").create({ title: "Live", published: true });
+const page = await sb.collection("posts").getList(1, 20, { filter: "published = true" });
 ```
+
+With TypeScript, the npm package can write the types of your collections. Make an API key under
+Settings → Team (the role "viewer" is enough), then:
+
+```sh
+export SLONBASE_API_KEY=sb_...   # your key
+npx slonbase types --url http://127.0.0.1:8090 --out slonbase-types.ts
+```
+
+`new Slonbase<Schema>(url)`, with `Schema` imported from that file, then knows every collection's
+fields. This is the npm package's command, for apps: the server's own `slonbase types` writes the
+types for [hook files](extending.md#types-for-your-editor).
 
 Because every collection is a table, the same data is one SQL query away:
 

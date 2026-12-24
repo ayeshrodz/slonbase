@@ -427,6 +427,50 @@ jobs:
         run: echo "POCKETBASE_BIN=$HOME/pocketbase/pocketbase" >> "$GITHUB_ENV"
       - run: compat/run.sh ${{ matrix.target }}
 
+  # the same suite with slonbase's JavaScript SDK in place of PocketBase's, at a pinned commit of
+  # its repository: the release the guides use (update the commit to move it on). compat's own
+  # dependency is not installed, so a run can't fall back to PocketBase's SDK
+  compat-sdk:
+    name: compatibility (slonbase SDK)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: slonbase/js-sdk
+          ref: b2c05b6b95ffceea22d4e7f55a0072300b91498e
+          path: js-sdk
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+        working-directory: js-sdk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slonbase-debug
+          path: ${{ runner.temp }}/slonbase
+      - name: Run the suite with the SDK
+        run: |
+          chmod +x "$RUNNER_TEMP/slonbase/slonbase"
+          SLONBASE_REPO="$GITHUB_WORKSPACE" SLONBASE_BIN="$RUNNER_TEMP/slonbase/slonbase" js-sdk/scripts/test-compat.sh
+
   # PocketBase and slonbase side by side: the same requests, their answers compared as JSON,
   # with fuzzed HTML for the `:excerpt` modifier (compat/diff)
   differential:
@@ -714,7 +758,7 @@ jobs:
   passed:
     name: CI passed
     if: ${{ always() }}
-    needs: [plan, lint, msrv, audit, semver, build, test, installer, compat, differential, site, dashboard, import, fleet, upgrade]
+    needs: [plan, lint, msrv, audit, semver, build, test, installer, compat, compat-sdk, differential, site, dashboard, import, fleet, upgrade]
     runs-on: ubuntu-24.04
     steps:
       - env:

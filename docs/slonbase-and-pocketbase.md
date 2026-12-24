@@ -16,7 +16,7 @@ what differs, and which to pick.
 - **A migration path:** `slonbase import-pocketbase` brings over collections, records, files,
   settings and password hashes. See [migrating](migrating-from-pocketbase.md).
 
-A test suite written with the official JavaScript SDK runs against both servers in CI (PocketBase
+A test suite written with PocketBase's JavaScript SDK runs against both servers in CI (PocketBase
 0.43), and a differential runner sends both the same requests and compares the answers. The runner
 doesn't yet cover file uploads or realtime events; the SDK suite does. Data from PocketBase 0.23
 and later is expected to import, but only 0.43 is tested. The exact differences, and what the

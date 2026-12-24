@@ -2,25 +2,26 @@
 
 slonbase serves a REST API for your collections, auth and files, and a realtime stream of their
 changes. The dashboard's API preview shows the endpoints of each of your collections, with
-examples. Use any HTTP client, or the PocketBase [JavaScript SDK](https://ganigeorgiev.com/pocketbase/js-sdk),
-which works with slonbase's API: a [test suite](../compat/) runs it against slonbase and
-PocketBase 0.43 in CI. The [Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk) is expected to
-work too, but isn't tested in CI.
+examples. Use any HTTP client, or [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`)
+or its [Python SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`).
+PocketBase's [JavaScript SDK](https://ganigeorgiev.com/pocketbase/js-sdk) works too: a [test suite](../compat/) runs it against
+slonbase and PocketBase 0.43 in CI. For Dart, use PocketBase's [Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
+expected to work but isn't tested.
 
 ```js
-import PocketBase from "pocketbase";
+import Slonbase from "slonbase";
 
-const pb = new PocketBase("https://app.example.com");
-await pb.collection("users").authWithPassword("ann@example.com", "secret");
-const posts = await pb.collection("posts").getList(1, 20, { filter: 'status = "live"', expand: "author" });
-pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record));
+const sb = new Slonbase("https://app.example.com");
+await sb.collection("users").authWithPassword("ann@example.com", "secret");
+const posts = await sb.collection("posts").getList(1, 20, { filter: 'status = "live"', expand: "author" });
+sb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record));
 ```
 
 ## Endpoints
 
 The first column says where an endpoint comes from. **PB** is PocketBase's own API: the same
-path, body and answer, which the PocketBase SDKs call. **SB** is slonbase's own, with no
-counterpart in PocketBase (so the SDKs have no method for it). **PB+** is a PocketBase endpoint
+path, body and answer, which slonbase's SDK and PocketBase's call. **SB** is slonbase's own, with no
+counterpart in PocketBase (so PocketBase's SDKs have no method for it). **PB+** is a PocketBase endpoint
 that slonbase extends, with extra sections, fields or actions that PocketBase doesn't have; the
 description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md).
 
@@ -171,7 +172,7 @@ geometry collections aren't accepted.
 - `CREATE INDEX i ON zones USING gist (area)` serves all four.
 
 The GeoJSON is a string in the filter; with the SDKs,
-`pb.filter('geoIntersects(area, {:g}) = true', { g: JSON.stringify(geometry) })`. Edges follow
+`sb.filter('geoIntersects(area, {:g}) = true', { g: JSON.stringify(geometry) })`. Edges follow
 the shortest way over the globe, so a long edge of an area doesn't follow a parallel.
 
 ## Vector fields
@@ -190,7 +191,7 @@ and return a list of numbers, or `null`.
 
 - `vectorDistance(embedding, "[0.1,0.2,…]")` in filters and rules is the distance from a vector:
   `filter=vectorDistance(embedding, "[…]") < 0.4`. With the SDKs,
-  `pb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
+  `sb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
 - `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first (`-@nearest(…)`, the
   farthest), records without a vector last. Records at the same distance are in no particular
   order. A long vector makes a long URL: check your proxy's limit.
@@ -294,8 +295,8 @@ itself doesn't ship TimescaleDB, and its own license is unchanged.
 ## Custom realtime topics
 
 Besides record changes, clients can receive messages on topics of your own: subscribe to
-`custom/<name>` (with the SDKs, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish
-from SQL or a hook:
+`custom/<name>` (with slonbase's JavaScript SDK, `sb.topic("room-1").subscribe(onMessage)`; with
+PocketBase's, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish from SQL or a hook:
 
 ```sql
 SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
@@ -1029,7 +1030,7 @@ JPEG, GIF or WebP image. For a client app:
 ## Realtime
 
 Realtime is a Server-Sent Events stream (`GET /api/realtime`) whose subscriptions a client sets
-with `POST /api/realtime`; with the SDK, `pb.collection("posts").subscribe("*", ...)`.
+with `POST /api/realtime`; with the SDK, `sb.collection("posts").subscribe("*", ...)`.
 Topics are `posts/*` and `posts/{id}`, optionally with `filter`, `expand` and `fields` options.
 A client may hold at most 1000 subscriptions, each topic at most 2500 characters and without
 line breaks. Each
