@@ -16,7 +16,11 @@ pub async fn query(
     auth: RequestAuth,
     ListBody(query): ListBody,
 ) -> Result<Response, ApiError> {
-    list(state, collection, Query(query), Method::GET, headers, auth).await
+    // (an answer of a hook's own isn't picked by `list`, and there's no `fields` in the address
+    // for `picker::layer` to see)
+    let fields = query.get("fields").cloned();
+    let answer = list(state, collection, Query(query), Method::GET, headers, auth).await?;
+    Ok(crate::picker::apply_fields(answer, fields).await)
 }
 
 /// `GET /api/collections/{collection}/records`

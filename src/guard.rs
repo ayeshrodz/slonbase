@@ -165,29 +165,55 @@ fn limit_labels(
     }
 }
 
-/// [`limit_labels`] of a request that matched `route`: a list asked for in a body counts
-/// against the list's limits, and rules written for the `POST` itself apply to it too.
-fn request_labels(
+/// The rules a request that matched `route` counts against, each with its limiter key prefix,
+/// and the labels they were looked up by. A list asked for in a body counts against the list's
+/// limits, and a rule written for the `POST` itself is a further limit: asking with a body is
+/// never a way round a limit on the list.
+fn met_rules<'a>(
+    rules: &'a RateLimits,
     method: &Method,
     route: &str,
     path: &str,
     sent: &str,
     registry: &Registry,
-) -> Vec<(Vec<Vec<String>>, Option<String>)> {
-    let Some(read) = crate::policy::posted_list(method, route, path) else {
-        return limit_labels(method, path, sent, registry);
-    };
-    let read_sent = crate::policy::posted_list(method, route, sent);
-    let read_sent = read_sent.unwrap_or_else(|| sent.to_string());
-    let mut limits = limit_labels(&Method::GET, &read, &read_sent, registry);
-    for (groups, _) in &mut limits {
-        // (a group of `METHOD path` labels comes before the bare paths')
-        if let Some(with_method) = groups.iter_mut().rev().nth(1) {
-            with_method.push(format!("{method} {path}"));
-            with_method.push(format!("{method} {sent}"));
+    audiences: &[&str],
+) -> (Vec<(&'a RateLimitRule, Option<String>)>, Vec<String>) {
+    let read = crate::policy::posted_list(method, route, path);
+    let limits = match &read {
+        Some(read) => {
+            let read_sent = crate::policy::posted_list(method, route, sent);
+            let read_sent = read_sent.unwrap_or_else(|| sent.to_string());
+            limit_labels(&Method::GET, read, &read_sent, registry)
         }
+        None => limit_labels(method, path, sent, registry),
+    };
+    let mut met = Vec::new();
+    let mut labels = Vec::new();
+    for (groups, key) in &limits {
+        labels.extend(groups.concat());
+        met.extend(find_rule(rules, groups, audiences).map(|rule| (rule, key.clone())));
     }
-    limits
+    if read.is_some() {
+        let mut own = vec![
+            vec![format!("{method} {path}"), format!("{method} {sent}")],
+            vec![path.to_string(), sent.to_string()],
+        ];
+        own.iter_mut().for_each(Vec::dedup);
+        // (a rule the list's labels name too, such as `/api/`, was weighed with them)
+        let of_the_list = |rule: &RateLimitRule| labels.iter().any(|label| names(rule, label));
+        met.extend(
+            find_rule_where(rules, &own, audiences, |rule| !of_the_list(rule))
+                .map(|rule| (rule, None)),
+        );
+        labels.extend(own.concat());
+    }
+    (met, labels)
+}
+
+/// Whether `rule` is one for `label`: by name, or as a prefix of it (a label ending in `/`).
+fn names(rule: &RateLimitRule, label: &str) -> bool {
+    rule.label == label
+        || (rule.label.ends_with('/') && format!("{label}/").starts_with(&rule.label))
 }
 
 fn tagged_labels(
@@ -238,7 +264,18 @@ fn find_rule<'a>(
     labels: &[Vec<String>],
     audiences: &[&str],
 ) -> Option<&'a RateLimitRule> {
-    let allowed = |rule: &RateLimitRule| audiences.contains(&rule.audience.as_str());
+    find_rule_where(rules, labels, audiences, |_| true)
+}
+
+/// [`find_rule`] among the rules `wanted` takes.
+fn find_rule_where<'a>(
+    rules: &'a RateLimits,
+    labels: &[Vec<String>],
+    audiences: &[&str],
+    wanted: impl Fn(&RateLimitRule) -> bool,
+) -> Option<&'a RateLimitRule> {
+    let allowed =
+        |rule: &RateLimitRule| audiences.contains(&rule.audience.as_str()) && wanted(rule);
     for group in labels {
         if let Some(rule) = rules
             .rules
@@ -797,25 +834,32 @@ pub async fn explain(
         Some((collection, last @ ("query" | "aggregate")))
             if collection
                 .strip_prefix("/api/collections/")
-                .is_some_and(|name| !name.is_empty() && !name.contains('/')) =>
+                .is_some_and(|name| registry.get(name).is_some()) =>
         {
             format!("/api/collections/{{collection}}/{last}")
         }
         _ => String::new(),
     };
     // (an upsert meets a rule as a create and one as an update: `rules` has both)
+    let (met, looked_up) = met_rules(
+        &settings.rate_limits,
+        &method,
+        &route,
+        &canonical,
+        &path,
+        &registry,
+        audiences,
+    );
     let mut labels: Vec<String> = Vec::new();
-    let mut rules: Vec<&RateLimitRule> = Vec::new();
-    for (groups, _) in request_labels(&method, &route, &canonical, &path, &registry) {
-        if let Some(rule) = find_rule(&settings.rate_limits, &groups, audiences)
-            && !rules.iter().any(|r| std::ptr::eq(*r, rule))
-        {
-            rules.push(rule);
+    for label in looked_up {
+        if !labels.contains(&label) {
+            labels.push(label);
         }
-        for label in groups.concat() {
-            if !labels.contains(&label) {
-                labels.push(label);
-            }
+    }
+    let mut rules: Vec<&RateLimitRule> = Vec::new();
+    for (rule, _) in met {
+        if !rules.iter().any(|r| std::ptr::eq(*r, rule)) {
+            rules.push(rule);
         }
     }
     let rule = rules.first().copied();
@@ -1006,12 +1050,16 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
                 &["", "@guest"]
             };
             let mut counted = Vec::new();
-            for (labels, collection_key) in
-                request_labels(request.method(), &route, &path, &sent, &registry)
-            {
-                let Some(rule) = find_rule(limits, &labels, audiences) else {
-                    continue;
-                };
+            let (met, _) = met_rules(
+                limits,
+                request.method(),
+                &route,
+                &path,
+                &sent,
+                &registry,
+                audiences,
+            );
+            for (rule, collection_key) in met {
                 let limiter = match collection_key {
                     Some(key) if rule.label.contains(':') => format!("{key}{}", rule.audience),
                     _ => format!("{}{}", rule.label, rule.audience),

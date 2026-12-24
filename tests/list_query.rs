@@ -252,6 +252,68 @@ async fn a_list_asked_for_in_a_body_has_the_lists_access_and_limits() {
     let (status, _) = request(&app, "POST", uri, &other, None).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // parameters belong in the body: one in the address would be dropped
+    // a rule for the bare path too, and one for every `POST` whichever rule comes first: it is
+    // a further limit, so asking with a body is never a way round the list's
+    let cases = [
+        (
+            json!([{ "label": "/api/collections/posts/query", "duration": 60, "maxRequests": 1 }]),
+            [200, 429],
+        ),
+        (
+            json!([
+                { "label": "GET /api/", "duration": 60, "maxRequests": 100 },
+                { "label": "POST /api/", "duration": 60, "maxRequests": 1 },
+            ]),
+            [200, 429],
+        ),
+        (
+            json!([
+                { "label": "POST /api/", "duration": 60, "maxRequests": 100 },
+                { "label": "GET /api/", "duration": 60, "maxRequests": 1 },
+            ]),
+            [200, 429],
+        ),
+        // a rule for everything counts the request once
+        (
+            json!([{ "label": "/api/", "duration": 60, "maxRequests": 2 }]),
+            [200, 200],
+        ),
+    ];
+    for (i, (rules, expected)) in cases.into_iter().enumerate() {
+        let (status, res) = call_as(
+            &app,
+            Some(&token),
+            "PATCH",
+            "/api/settings",
+            Some(json!({ "rateLimits": { "rules": rules } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let ip = format!("203.0.113.{}", 20 + i);
+        let client = [("x-forwarded-for", ip.as_str())];
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            let (status, _) = request(&app, "POST", uri, &client, None).await;
+            statuses.push(status.as_u16());
+        }
+        assert_eq!(statuses, expected, "case {i}");
+    }
+    // only `filter` and `sort` are longer than an address could hold
+    let long = "x".repeat(70_000);
+    for name in ["fields", "expand", "groupBy", "perPage"] {
+        let body = json!({ name: long });
+        let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {res}");
+        assert!(res["message"].as_str().unwrap().contains(name), "{res}");
+    }
+    let filter = format!("title != \"{long}\"");
+    let body = json!({ "filter": filter });
+    let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+    assert_ne!(
+        res["message"],
+        json!("\"filter\" is at most 64 KB."),
+        "{status}"
+    );
     let (status, res) = call_as(
         &app,
         Some(&token),
@@ -389,6 +451,13 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     let (status, res) = call_as(&app, key["key"].as_str(), "POST", uri, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
 
+    // which the dashboard's explanation says too: no list of `reports` there
+    let ask = json!({ "method": "POST", "path": uri });
+    let explain = "/api/settings/rate-limits/explain";
+    let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let labels = res["labels"].to_string();
+    assert!(!labels.contains("records"), "{labels}");
     // and its rate limit rules are still its own
     let (status, res) = call_as(
         &app,
@@ -409,5 +478,38 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = request(&app, "POST", uri, &guest, None).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    tdb.drop_db().await;
+}
+
+#[cfg(feature = "js")]
+#[tokio::test]
+async fn fields_cut_a_hooks_own_answer_to_a_posted_list() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks.path().join("main.pb.js"),
+        r#"onRecordsListRequest((e) => {
+            e.json(200, { items: [{ id: "x", title: "t", extra: "y" }] });
+        }, "posts");"#,
+    )
+    .unwrap();
+    let mut extensions = slonbase::Extensions::default();
+    let config = slonbase::config::HooksConfig {
+        dir: hooks.path().to_path_buf(),
+        ..Default::default()
+    };
+    slonbase::js::load(&config, &mut extensions).await.unwrap();
+    let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
+    posts(&app, &token, json!("")).await;
+    let uri = "/api/collections/posts/query";
+    let body = json!({ "fields": "items.id" });
+    let (status, res) = call_as(&app, None, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res, json!({ "items": [{ "id": "x" }] }));
+    let body = json!({ "fields": "x(" });
+    let (status, res) = call_as(&app, None, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     tdb.drop_db().await;
 }
