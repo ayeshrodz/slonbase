@@ -126,7 +126,7 @@ async fn a_list_asked_for_in_a_body_is_the_list() {
         &app,
         Some(&token),
         "GET",
-        "/api/collections/posts/aggregate?total=sum(rank)",
+        "/api/collections/posts/aggregate?aggregate=sum(rank)%20as%20total&filter=rank%3E0",
         None,
     )
     .await;
@@ -135,17 +135,18 @@ async fn a_list_asked_for_in_a_body_is_the_list() {
         Some(&token),
         "POST",
         "/api/collections/posts/aggregate",
-        Some(json!({ "total": "sum(rank)" })),
+        Some(json!({ "aggregate": "sum(rank) as total", "filter": "rank>0" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{queried}");
     assert_eq!(queried, listed);
+    assert_eq!(queried["items"], json!([{ "total": 3 }]), "{queried}");
     let (_, picked) = call_as(
         &app,
         Some(&token),
         "POST",
         "/api/collections/posts/aggregate",
-        Some(json!({ "total": "sum(rank)", "fields": "items" })),
+        Some(json!({ "aggregate": "sum(rank) as total", "fields": "items" })),
     )
     .await;
     assert_eq!(picked.as_object().unwrap().len(), 1, "{picked}");
@@ -192,7 +193,7 @@ async fn a_list_asked_for_in_a_body_has_the_lists_access_and_limits() {
     assert_eq!(status, StatusCode::OK, "{key}");
     let key = key["key"].as_str().unwrap();
     for uri in [uri, aggregate] {
-        let body = json!({ "total": "count()" });
+        let body = json!({ "aggregate": "count()" });
         let (status, res) = call_as(&app, Some(key), "POST", uri, Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {res}");
     }
