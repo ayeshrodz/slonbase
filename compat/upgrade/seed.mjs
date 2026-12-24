@@ -3,11 +3,10 @@
 // the upgrade. Only uses what every release has.
 import { writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import PocketBase from "pocketbase";
+import { newClient } from "../client.mjs";
 
 const url = process.env.COMPAT_URL;
-const pb = new PocketBase(url);
-pb.autoCancellation(false);
+const pb = newClient(url);
 await pb.collection("_superusers").authWithPassword(process.env.COMPAT_EMAIL, process.env.COMPAT_PASSWORD);
 
 const users = await pb.collections.create({
@@ -131,7 +130,7 @@ for (const c of collections.filter((c) => c.name.startsWith("up_"))) {
     }
   }
 }
-const signedIn = await new PocketBase(url).collection("up_users").authWithPassword("ann@example.com", password);
+const signedIn = await newClient(url).collection("up_users").authWithPassword("ann@example.com", password);
 // a project, if this release has them (the oldest don't): its own superuser, collection and record
 let project = null;
 try {
@@ -139,8 +138,7 @@ try {
     method: "POST",
     body: { name: "upproj", superuserEmail: "proj@example.com", superuserPassword: "project-password-1" },
   });
-  const ppb = new PocketBase(`${url}/p/upproj`);
-  ppb.autoCancellation(false);
+  const ppb = newClient(`${url}/p/upproj`);
   await ppb.collection("_superusers").authWithPassword("proj@example.com", "project-password-1");
   await ppb.collections.create({ name: "proj_notes", listRule: "", viewRule: "", fields: [{ name: "text", type: "text" }] });
   const note = await ppb.collection("proj_notes").create({ text: "kept across the upgrade" });

@@ -7,6 +7,6 @@
     "test": "node --experimental-eventsource --test --test-concurrency=1 \"tests/*.test.mjs\""
   },
   "dependencies": {
-    "pocketbase": "0.28.1"
+    "pocketbase": "0.29.0"
   }
 }

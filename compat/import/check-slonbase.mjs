@@ -3,15 +3,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import PocketBase from "pocketbase";
+import { newClient } from "../client.mjs";
 
 const snapshot = JSON.parse(readFileSync(process.argv[2] ?? process.env.SNAPSHOT, "utf8"));
 const url = process.env.COMPAT_URL;
-const client = () => {
-  const pb = new PocketBase(url);
-  pb.autoCancellation(false);
-  return pb;
-};
+const client = () => newClient(url);
 const admin = async (email = process.env.COMPAT_EMAIL, password = process.env.COMPAT_PASSWORD) => {
   const pb = client();
   await pb.collection("_superusers").authWithPassword(email, password);

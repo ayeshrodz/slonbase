@@ -17,6 +17,11 @@ updates:
     groups:
       crates:
         update-types: [minor, patch]
+  # the PocketBase JavaScript SDK of the compatibility suite
+  - package-ecosystem: npm
+    directory: /compat
+    schedule:
+      interval: monthly
   # the base image of the source Dockerfile
   - package-ecosystem: docker
     directory: /
