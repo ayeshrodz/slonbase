@@ -234,6 +234,7 @@ The guides are also on the documentation site, with search:
 order. This is a selection of them.
 
 - [Quick start](docs/quickstart.md): from nothing to a running backend and a first request
+- [MCP server](mcp/README.md) for connecting an AI client over stdio or local Streamable HTTP
 - [Features](docs/features.md): everything slonbase does, in one page
 - [Installation](docs/installation.md): Docker, packages, binaries, first-run setup, upgrades
 - [Configuration](docs/configuration.md): server options and application settings

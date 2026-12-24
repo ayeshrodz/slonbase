@@ -1,0 +1,2 @@
+[storage]
+s3_allow_hosts = ["s3mock"]
