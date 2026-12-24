@@ -24,7 +24,7 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 // be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
-  { title: "API reference", pages: ["api", "api/records"] },
+  { title: "API reference", pages: ["api", "api/records", "api/filtering"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
   { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
@@ -48,6 +48,7 @@ const SHORT = {
   cli: "Command line",
   api: "Overview",
   "api/records": "Records",
+  "api/filtering": "Filters and rules",
   extending: "JavaScript hooks",
   rust: "Rust library",
   automations: "Automations",
@@ -79,6 +80,7 @@ const BLURB = {
   cli: "Every command and option of the slonbase binary, with what to pass on a package install.",
   api: "The slonbase REST and realtime API: collections, records, sign-in, filters and rules, files, batch requests and realtime subscriptions.",
   "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript and curl.",
+  "api/filtering": "The filter and API rule language: operators, fields, dates, functions, sorting, expanding relations and choosing fields.",
   extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, and a query builder, with no build step.",
   rust: "Embed slonbase in your own Rust program: native hooks, routes and cron jobs, and the records API of the library.",
   automations: "Automations of up to 20 steps that run on a schedule or when a record changes: find records, conditions, email templates, signed webhooks and your own hook functions.",
