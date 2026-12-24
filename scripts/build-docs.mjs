@@ -24,7 +24,7 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 // be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
-  { title: "API reference", pages: ["api"] },
+  { title: "API reference", pages: ["api", "api/records", "api/filtering", "api/auth", "api/files", "api/realtime", "api/collections", "api/fields", "api/data", "api/operations"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
   { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
@@ -46,7 +46,16 @@ const SHORT = {
   scaling: "Scaling",
   platforms: "Hosting platforms",
   cli: "Command line",
-  api: "API",
+  api: "Overview",
+  "api/records": "Records",
+  "api/filtering": "Filters and rules",
+  "api/auth": "Sign-in",
+  "api/files": "Files",
+  "api/realtime": "Realtime",
+  "api/collections": "Collections",
+  "api/fields": "Fields and indexes",
+  "api/data": "Places, vectors, time",
+  "api/operations": "Operations API",
   extending: "JavaScript hooks",
   rust: "Rust library",
   automations: "Automations",
@@ -77,6 +86,15 @@ const BLURB = {
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy, step by step, with a PostgreSQL database for each.",
   cli: "Every command and option of the slonbase binary, with what to pass on a package install.",
   api: "The slonbase REST and realtime API: collections, records, sign-in, filters and rules, files, batch requests and realtime subscriptions.",
+  "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript and curl.",
+  "api/filtering": "The filter and API rule language: operators, fields, dates, functions, sorting, expanding relations and choosing fields.",
+  "api/auth": "Register and sign in users with a password, OAuth2 or a one-time password, keep them signed in, verify emails, reset passwords and revoke sessions.",
+  "api/files": "Upload files with records, show them with URLs and thumbnails, and protect them with file tokens.",
+  "api/realtime": "Subscribe to records as they are created, updated and deleted, send your own messages, and keep a list up to date.",
+  "api/collections": "Create, change, import and delete collections through the API, with the field types and API rules.",
+  "api/fields": "How each field type is stored, auth and view collections, generated fields, constraints, indexes and full-text search.",
+  "api/data": "Places and shapes, vector search, time series with TimescaleDB, materialized views and bulk import.",
+  "api/operations": "Settings, roles and API keys, scheduled jobs, automations, email templates, the SQL console, health and projects through the API.",
   extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, and a query builder, with no build step.",
   rust: "Embed slonbase in your own Rust program: native hooks, routes and cron jobs, and the records API of the library.",
   automations: "Automations of up to 20 steps that run on a schedule or when a record changes: find records, conditions, email templates, signed webhooks and your own hook functions.",
@@ -264,11 +282,11 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
           return "";
         }
         const id = slug_(text);
-        // the changelog's outline is its releases; elsewhere, sections and subsections
-        if (depth === 2 || (depth === 3 && slug !== "changelog")) toc.push({ depth, id, text });
-        sections.push({ heading: text, id, text: "" });
         // an endpoint (`### GET /api/health`): its method stands out
         const endpoint = /^(GET|POST|PATCH|PUT|DELETE) (\/\S*)$/.exec(text);
+        // the changelog's outline is its releases; elsewhere, sections and subsections
+        if (depth === 2 || (depth === 3 && slug !== "changelog" && !endpoint)) toc.push({ depth, id, text });
+        sections.push({ heading: text, id, text: "" });
         const shown = endpoint
           ? `<span class="method ${endpoint[1].toLowerCase()}">${endpoint[1]}</span> <code>${escape(endpoint[2]).replace(/(?<!&lt;)([/{])/g, "<wbr>$1")}</code>`
           : html;
@@ -453,8 +471,30 @@ if (testing) {
   assert.match(placeholder, /&lt;id&gt;<\/code>/);
   const endpoint = render("api/records", "### GET /api/collections/{collection}/records\n");
   assert.match(endpoint.body, /<h3 id="get-apicollectionscollectionrecords">.*<span class="method get">GET<\/span> <code>/);
-  assert.equal(endpoint.toc[0].text, "GET /api/collections/{collection}/records");
+  assert.deepEqual(endpoint.toc, []); // (the outline lists operations, not their paths)
   assert.doesNotMatch(render("api/records", "### Get the records\n").body, /class="method/);
+
+  // every route of the server, with each of its methods, has an endpoint heading in the reference
+  const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const code = ["src/server.rs", "src/metrics.rs"].map((f) => read(f).split("#[cfg(test)]")[0]).join("");
+  const norm = (s) => s.replace(/\{[^}]*\}/g, "{}");
+  const reference = fs.readdirSync(new URL("../docs/api/", import.meta.url)).map((f) => read(`docs/api/${f}`)).join("");
+  const documented = new Set([...reference.matchAll(/^### (GET|POST|PATCH|PUT|DELETE) (\/\S+)/gm)].map((m) => `${m[1]} ${norm(m[2])}`));
+  const missing = [];
+  // (from each `.route(` to the next one: its path, then the methods its handlers are given to)
+  for (const chunk of code.split(/\.route\(\s*(?=")/).slice(1)) {
+    const route = /^"([^"]+)"/.exec(chunk)[1];
+    if (/^\/(_|p)\//.test(route)) continue; // the dashboard, and projects under a path
+    const methods = new Set([...chunk.split(/\n\s*\.(?:merge|fallback|layer\(axum)/)[0].matchAll(/(?<![\w.]|::)(get|post|put|patch|delete)\(|\.(get|post|put|patch|delete)\(|routing::(get|post|put|patch|delete)\(/g)].map((m) => (m[1] || m[2] || m[3]).toUpperCase()));
+    // (a fixed path that is also a record of the collection or project of that name keeps the
+    // other methods of `.../{name}` there; "/" only redirects to the dashboard)
+    if (route === "/") continue;
+    const named = { "/api/collections/import": ["PUT"], "/api/projects/overview": ["GET"] }[route];
+    for (const method of named || methods) if (!documented.has(`${method} ${norm(route)}`)) missing.push(`${method} ${route}`);
+    if (!methods.size) missing.push(`(no method found) ${route}`);
+  }
+  assert.ok(documented.size > 100 && code.split(".route(").length > 80, "the route check found too few routes or endpoints");
+  assert.deepEqual(missing, [], "routes the API reference has no endpoint for");
   console.log("build-docs: ok");
   process.exit(0);
 }

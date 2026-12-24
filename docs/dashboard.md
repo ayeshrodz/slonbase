@@ -80,11 +80,11 @@ auth or view. Open a collection to get its tabs:
 
 | Tab | What it does | See |
 |---|---|---|
-| Records | A grid with a filter, sort, columns, paging and live updates. Select records to delete them. A record opens in a drawer; its menu can copy it as JSON, duplicate it and, for an auth collection, impersonate the record (copying a token). | [Filters and API rules](api.md#filters-and-api-rules) |
-| Schema | Fields, with their types and options; drag to reorder; system fields are locked. | [Collections](api.md#collections) |
-| API rules | One rule for each of list, view, create, update and delete: superusers only, anyone, or a filter expression. | [Filters and API rules](api.md#filters-and-api-rules) |
-| Sign-in | Auth collections only: password, one-time passwords, OAuth2 providers, MFA and token lifetimes. | [Sign-in](api.md#sign-in) |
-| Indexes | The indexes of the collection (not for views). | [Collections](api.md#collections) |
+| Records | A grid with a filter, sort, columns, paging and live updates. Select records to delete them. A record opens in a drawer; its menu can copy it as JSON, duplicate it and, for an auth collection, impersonate the record (copying a token). | [Filters and API rules](api/filtering.md) |
+| Schema | Fields, with their types and options; drag to reorder; system fields are locked. | [Collections](api/fields.md) |
+| API rules | One rule for each of list, view, create, update and delete: superusers only, anyone, or a filter expression. | [Filters and API rules](api/filtering.md) |
+| Sign-in | Auth collections only: password, one-time passwords, OAuth2 providers, MFA and token lifetimes. | [Sign-in](api/auth.md) |
+| Indexes | The indexes of the collection (not for views). | [Collections](api/fields.md) |
 | API | The endpoints of the collection, with examples to copy. | [API](api.md) |
 | Settings | The collection's name and other settings; delete it. | |
 
@@ -166,7 +166,7 @@ something is unsaved, to save or discard it, and the menu marks the pages with u
 | Branding | Images (logos, icons, backgrounds), and which one is the logo, the logo on dark backgrounds and the browser icon | [below](#branding-and-the-sign-in-page) |
 | Login screen | The layout and wording of the sign-in page | [below](#branding-and-the-sign-in-page) |
 | Team | Superusers with their roles, and API keys | [below](#team-roles-and-api-keys) |
-| App users | The auth collections your application signs its users in with, and the OAuth2 redirect URL to register with providers | [Sign-in](api.md#sign-in) |
+| App users | The auth collections your application signs its users in with, and the OAuth2 redirect URL to register with providers | [Sign-in](api/auth.md) |
 | Mail | The sender, the SMTP server, and the email designer | [below](#the-email-designer) |
 | File storage | The disk or S3 bucket for files, upload limits, thumbnails and token lifetimes | [configuration](configuration.md#file-storage-in-s3) |
 | Backups | Create, upload, download, restore and delete backups; the schedule, what to keep, encryption, S3; the history of backup runs; the time zone for schedules | [configuration](configuration.md#backups) |
@@ -212,7 +212,7 @@ without a role is an owner. A table shows what each role can do, as the server e
 | Developer | Build: collections, records and files, and run automations; the rest only to look at |
 | Viewer | Look at everything, change nothing |
 
-The exact rules are in [Roles](api.md#roles).
+The exact rules are in [Roles](api/operations.md#roles).
 
 **API keys** are for scripts, CI and servers. A key has a name, a role (up to your own), an expiry
 in days (0 for none) and, if you like, a list of IP addresses or ranges it may be used from. The
