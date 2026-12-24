@@ -69,12 +69,11 @@ every event:
 
 ```js
 let posts = [];
+let loads = 0;
 async function load() {
-  try {
-    posts = await sb.collection("posts").getFullList({ sort: "-created" });
-  } catch (err) {
-    if (!err.isAbort) throw err; // a newer load has replaced this one
-  }
+  const mine = ++loads;
+  const list = await sb.collection("posts").getFullList({ sort: "-created", requestKey: null });
+  if (mine === loads) posts = list; // a load that started later has newer data
 }
 
 await sb.collection("posts").subscribe("*", load);
@@ -83,10 +82,10 @@ await load();
 
 <!-- /tabs -->
 
-Reloading is simple and stays right. Applying events to the list yourself has a catch: **a
-record that stops matching the rule, or your subscription's `filter`, sends no event**, so it
-would stay on screen. For the same reason, load again after your own change to a record that
-may no longer be visible to you.
+**A record that stops matching the rule, or your subscription's `filter`, sends no event.** It
+stays on screen until something else makes the list load again. So load again after your own
+change to a record that may no longer be visible to you; where others' changes can hide records,
+also reload now and then.
 
 ## Lost connections
 

@@ -12,7 +12,7 @@ port="${DOCS_PORT:-8095}"
 base="http://127.0.0.1:$port"
 work="$(mktemp -d)"
 server=
-trap '[ -n "$server" ] && kill "$server" 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill $server 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
 args=(--config "$work/slonbase.toml" --storage-path "$work/storage" --backups-path "$work/backups" --hooks-dir "$work/hooks" --projects-path "$work/projects" --migrations-dir "$work/migrations")
 "$bin" "${args[@]}" setup --database-url "$DATABASE_URL" --email admin@example.com --password admin-password-1 > "$work/setup.log" 2>&1
 # the examples delete data: never another server that already answers there

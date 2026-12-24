@@ -10,13 +10,14 @@ don't load it:
 ```js
 import { admin } from "slonbase/admin";
 
-const ops = admin(sb); // sb signed in as a superuser, or with an API key
-const { key } = await ops.team.createKey({ name: "CI", role: "developer", expiresDays: 90 });
+const ops = admin(sb); // sb signed in as a superuser, or with an API key, within its role
 const status = await ops.system.getStatus();
+const { items } = await ops.jobs.getRuns({ limit: 10 });
 ```
 
 It has `ops.team`, `ops.automations`, `ops.jobs`, `ops.templates`, `ops.branding`,
-`ops.extensions`, `ops.system` and `ops.projects`.
+`ops.extensions`, `ops.system` and `ops.projects`. Making and deleting API keys (`ops.team`) takes a
+signed-in superuser: an API key can't do it.
 
 ## Roles
 
