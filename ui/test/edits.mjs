@@ -322,14 +322,23 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await button(page, "Save changes").waitFor({ state: "detached", timeout: 2000 }).catch(() => failures.push("removed field: restoring leaves the draft changed"));
   });
 
+  // (an auth collection has every endpoint the tab can show; only one is open at a time)
+  await call("POST", "/api/collections", { name: "accounts", type: "auth" });
   await open("the API tab shows slonbase's SDK", async (page) => {
-    await visit(page, "/data/kept/schema");
+    await visit(page, "/data/accounts/schema");
     await page.getByRole("tab", { name: "API", exact: true }).click();
     // (the tab loads on first use)
     await page.getByText("Call these endpoints").waitFor();
-    const text = await page.locator("body").innerText();
-    expect(text.includes("new Slonbase(") && text.includes('sb.collection("kept")'), "API tab: its examples aren't for slonbase's SDK");
-    expect(!text.includes("new PocketBase(") && !/\bpb\./.test(text), "API tab: it still shows PocketBase's SDK in an example");
+    expect((await page.locator("body").innerText()).includes("new Slonbase("), "API tab: no slonbase client");
+    const rows = page.locator(".endpoint:has(.method)");
+    const count = await rows.count();
+    expect(count >= 10, `API tab: ${count} endpoints of an auth collection`);
+    for (let i = 0; i < count; i++) {
+      const code = page.locator("pre.code");
+      if (i > 0) await rows.nth(i).click();
+      const example = await code.innerText();
+      expect(/\bsb\.(collection|realtime)\b/.test(example) && !/PocketBase|\bpb\./.test(example), `API tab: the example of endpoint ${i + 1} isn't for slonbase's SDK: ${example.slice(0, 60)}`);
+    }
   });
 
   await open("leaving: discarding the settings keeps an email template's edits", async (page) => {
