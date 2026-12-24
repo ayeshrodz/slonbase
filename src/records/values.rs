@@ -578,7 +578,7 @@ const RESERVED_IDS: [&str; 22] = [
 
 /// What a new record's id must satisfy besides its field's rules. An id already stored is left
 /// as it is.
-fn validate_new_id(field: &Field, value: &Value) -> Result<(), Failure> {
+pub(crate) fn validate_new_id(field: &Field, value: &Value) -> Result<(), Failure> {
     let FieldKind::Text(o) = &field.kind else {
         return Ok(());
     };

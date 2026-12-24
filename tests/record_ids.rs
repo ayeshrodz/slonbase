@@ -39,6 +39,18 @@ async fn ids_that_cannot_name_a_folder_are_refused() {
         assert_eq!(status, StatusCode::OK, "{res}");
     }
 
+    // a pattern that would generate such ids is refused with the collection
+    let mut dotted = id_collection("dotted_id", "");
+    dotted["fields"][0]["autogeneratePattern"] = json!("x\\.[0-9]{5}");
+    let headers = [("authorization", auth.as_str())];
+    let (status, res) = request(&app, "POST", "/api/collections", &headers, Some(dotted)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        res["data"]["fields"]["0"]["autogeneratePattern"]["code"],
+        "validation_invalid_autogenerate_pattern_value",
+        "{res}"
+    );
+
     for ch in [
         ".", "/", "\\", "|", "\"", "'", "`", "<", ">", ":", "?", "*", "%", "$", "\t", "\n", "\r",
         " ",
