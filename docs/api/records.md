@@ -146,8 +146,10 @@ curl "http://localhost:8090/api/collections/posts/records?sort=-created&perPage=
 
 <!-- /tabs -->
 
-Keep the same `sort` and `filter` for every page. A cursor works only for the caller and
-collection it was made for.
+Keep the same `sort` and `filter` for every page. A cursor works only for the caller, collection
+and `sort` it was made for, and stops working if the installation's token secret changes. With
+`cursor`, `page` is ignored, and `@random` and `@nearest()` orders are refused. Records added or
+removed meanwhile neither repeat nor hide any.
 
 ## View a record
 

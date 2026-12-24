@@ -84,11 +84,6 @@ The SDK reconnects by itself, but **events sent while you were away are not sent
 your data again after a reconnect. The server also ends a stream when it can't be sure the
 client has received everything.
 
-## Custom topics
-
-You can also send your own messages, such as "Ann is typing": see
-[custom realtime topics](#custom-realtime-topics).
-
 ## Without the SDK
 
 Realtime uses Server-Sent Events. Open the stream, then tell the server what the connection

@@ -493,6 +493,7 @@ if (testing) {
     for (const method of named || methods) if (!documented.has(`${method} ${norm(route)}`)) missing.push(`${method} ${route}`);
     if (!methods.size) missing.push(`(no method found) ${route}`);
   }
+  assert.ok(documented.size > 100 && code.split(".route(").length > 80, "the route check found too few routes or endpoints");
   assert.deepEqual(missing, [], "routes the API reference has no endpoint for");
   console.log("build-docs: ok");
   process.exit(0);

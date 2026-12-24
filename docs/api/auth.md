@@ -293,12 +293,10 @@ owner another superuser's.
 
 ## Verify an email, reset a password, change an email
 
-These emails, and those with a one-time password or about a new device, go through the SMTP
-server in the settings.
-
 Each is a pair: one call sends an email with a token, a second one, made by your app's page
-that the link opens, confirms with it. Set up [mail](../configuration.md#application-settings)
-first; without it the emails are written to the server's log.
+that the link opens, confirms with it. These emails, and those with a one-time password or about
+a new device, go through the SMTP server: set up [mail](../configuration.md#application-settings)
+first. Without it they are written to the server's log.
 
 <!-- tabs -->
 

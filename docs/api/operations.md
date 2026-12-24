@@ -90,11 +90,11 @@ Where the files are, the free space and what uploads take. slonbase only.
 
 ### POST /api/settings/storage/clear-thumbs
 
-Deletes the generated thumbnails; they are made again as they are asked for. slonbase only.
+Deletes the generated thumbnails of files on disk (`400` with S3); they are made again as they are asked for. slonbase only.
 
 ### POST /api/settings/rate-limits/explain
 
-Which rate limit rule a request meets. Body: `method`, `path`, `audience`. The answer's `rules` lists every rule it counts against, such as both of an upsert's. slonbase only.
+Which rate limit rule a request meets. Body: `method`, `path` and `audience` (`@auth` for a signed-in caller, anything else for a guest). The answer's `rules` lists every rule it counts against, such as both of an upsert's. slonbase only.
 
 ### POST /api/settings/mail/preview
 
@@ -118,11 +118,11 @@ Changes a superuser's role. Body: `role`, one of `owner`, `admin`, `developer`, 
 
 ### POST /api/team/keys
 
-Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). The key is in this answer only. Admins and owners.
+Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). The key is in this answer only. Admins and owners, signed in: an API key can't make or revoke keys.
 
 ### DELETE /api/team/keys/{id}
 
-Revokes a key. Admins and owners.
+Revokes a key: admins their own, owners any. Signed in, not with an API key.
 
 ## Scheduled jobs and automations
 
@@ -155,11 +155,11 @@ Checks a job without saving it: its schedule in words, the next runs and, for a 
 
 ### GET /api/automations
 
-The [automations](../automations.md): jobs of type `steps`. slonbase only.
+The same answer as `GET /api/crons`: every job. The [automations](../automations.md) are those whose `type` is `steps`. slonbase only.
 
 ### POST /api/automations
 
-Makes an automation, with the fields of a job. Admins and owners. slonbase only.
+Body as for `POST /api/crons`, with `type` `steps`. Admins and owners. slonbase only.
 
 ### PATCH /api/automations/{id}
 
@@ -263,7 +263,7 @@ The image itself, for anyone: sign-in pages and emails show them.
 
 ### GET /api/health
 
-Whether the server is up: `200` with `{code, message, data}`. `sb.health.check()`.
+Whether the server is up: `200` with `{code, message, data}`, and `503` while it is starting or can't reach the database. `sb.health.check()`.
 
 ### GET /api/system/status
 
@@ -297,7 +297,7 @@ Sets its `hosts`.
 
 ### DELETE /api/projects/{name}
 
-Removes it. Query: `confirm` (the project's name) and `backup` (`true` by default).
+Removes it. Query: `confirm` (the project's name) and `backup` (`true` by default). Owners only.
 
 ### GET /api/projects/overview
 

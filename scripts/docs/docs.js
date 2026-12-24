@@ -13,7 +13,6 @@ const moved = {
   "how-delivery-works": "realtime/#how-delivery-works",
   "realtime": "realtime/#how-delivery-works",
   "custom-realtime-topics": "realtime/#custom-realtime-topics",
-  "collections-in-detail": "fields/#collections-in-detail",
   "generated-fields": "fields/#generated-fields",
   "exact-numbers": "fields/#exact-numbers",
   "case-insensitive-text": "fields/#case-insensitive-text",

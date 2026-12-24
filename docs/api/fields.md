@@ -85,7 +85,7 @@ the reason.
 
 ### POST /api/collections/meta/dry-run-view
 
-Body: `query`. Answers with the view's `fields` and a `sample` of its rows, without saving it.
+Body: `query`. Answers with the view's `fields` and a `sample` of its rows, without saving it. Owners signed in as themselves (not an API key), with the SQL console on.
 
 **System collections:** superusers are records of the `_superusers` auth collection, and linked
 OAuth2 accounts are records of `_externalAuths`, so both are managed with the
