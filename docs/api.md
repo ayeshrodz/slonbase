@@ -500,7 +500,8 @@ one.
 
 A new record's `id` names the folder of its files, so as in PocketBase it can't have any of
 ``. / \ | " ' ` < > : ? * % $``, a space, a tab or a line break, or be a device name of Windows
-(`CON`, `NUL`, `COM1`, ...), whatever pattern of its own the `id` field has.
+(`CON`, `NUL`, `COM1`, ...), when the `id` field has a pattern other than the default
+`^[a-z0-9]+$`.
 
 With `"autogenerate": "uuidv7"` a value left empty is a time-ordered UUID (version 7) instead,
 and `code:autogenerate` appends one: ids then sort by creation and keep the index compact. On

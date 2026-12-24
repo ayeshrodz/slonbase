@@ -202,4 +202,5 @@ test("record ids that cannot name a folder are refused", async () => {
     generated.response.data.fields["0"].autogeneratePattern.code,
     "validation_invalid_autogenerate_pattern_value",
   );
+  await pb.collections.delete(name);
 });
