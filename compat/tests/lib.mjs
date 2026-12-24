@@ -10,6 +10,8 @@ export const PASSWORD = process.env.COMPAT_PASSWORD || "admin-password-1";
 export function client() {
   const pb = new PocketBase(URL);
   pb.autoCancellation(false);
+  // (from 0.30 the SDK renews a token on a timer, which keeps a test run from ending)
+  pb.autoAuthRefresh?.(false);
   return pb;
 }
 

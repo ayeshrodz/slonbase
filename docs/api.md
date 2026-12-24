@@ -2,9 +2,9 @@
 
 slonbase serves a REST API for your collections, auth and files, and a realtime stream of their
 changes. The dashboard's API preview shows the endpoints of each of your collections, with
-examples. Use any HTTP client, or the PocketBase [JavaScript SDK](https://github.com/pocketbase/js-sdk),
+examples. Use any HTTP client, or the PocketBase [JavaScript SDK](https://ganigeorgiev.com/pocketbase/js-sdk),
 which works with slonbase's API: a [test suite](../compat/) runs it against slonbase and
-PocketBase 0.43 in CI. The [Dart SDK](https://github.com/pocketbase/dart-sdk) is expected to
+PocketBase 0.43 in CI. The [Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk) is expected to
 work too, but isn't tested in CI.
 
 ```js

@@ -1,6 +1,6 @@
 # Compatibility suite
 
-Tests that drive the official [PocketBase JavaScript SDK](https://github.com/pocketbase/js-sdk)
+Tests that drive the official [PocketBase JavaScript SDK](https://ganigeorgiev.com/pocketbase/js-sdk)
 against a running server, to check that slonbase behaves like PocketBase. CI runs them against
 both slonbase and the PocketBase release, so every expectation here is PocketBase's actual
 behavior.

@@ -195,7 +195,7 @@ export function ApiDocs({ collection: c }) {
   return html`<div class="stack page-narrow">
     <div class="row">
       <${Callout}>
-        Call these endpoints with any HTTP client, or with the PocketBase <a href="https://github.com/pocketbase/js-sdk" target="_blank" rel="noopener">JavaScript</a>
+        Call these endpoints with any HTTP client, or with the PocketBase <a href="https://ganigeorgiev.com/pocketbase/js-sdk" target="_blank" rel="noopener">JavaScript</a>
         and Dart SDKs, which work with slonbase's API: <code>new PocketBase("${location.origin + BASE}")</code>.
       </${Callout}>
     </div>
