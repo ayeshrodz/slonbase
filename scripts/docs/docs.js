@@ -1,3 +1,37 @@
+// sections that were on the API page before it was split: their old links still arrive
+const moved = {
+  "upsert": "records/#create-or-update-upsert",
+  "batch-requests": "records/#batch-several-writes-at-once",
+  "aggregates": "records/#group-and-total-records",
+  "record-history": "records/#record-history",
+  "sign-in": "auth/",
+  "files": "files/#thumbnails",
+  "thumbnails": "files/#thumbnails",
+  "exact-behaviour": "filtering/",
+  "filters-and-api-rules": "filtering/",
+  "how-delivery-works": "realtime/#how-delivery-works",
+  "realtime": "realtime/#how-delivery-works",
+  "custom-realtime-topics": "realtime/#custom-realtime-topics",
+  "collections-in-detail": "fields/#collections-in-detail",
+  "generated-fields": "fields/#generated-fields",
+  "exact-numbers": "fields/#exact-numbers",
+  "case-insensitive-text": "fields/#case-insensitive-text",
+  "constraints": "fields/#constraints",
+  "indexes": "fields/#indexes",
+  "full-text-search": "fields/#full-text-search",
+  "places": "data/#places",
+  "vector-fields": "data/#vector-fields",
+  "time-series": "data/#time-series",
+  "with-timescaledb": "data/#with-timescaledb",
+  "materialized-views": "data/#materialized-views",
+  "bulk-import": "data/#bulk-import",
+  "roles": "operations/#roles",
+  "settings": "operations/#settings"
+};
+if (/\/docs\/api\/?(index\.html)?$/.test(location.pathname) && Object.hasOwn(moved, location.hash.slice(1))) {
+  location.replace(new URL(moved[location.hash.slice(1)], location.href.replace(/(index\.html)?(#.*)?$/, "").replace(/\/?$/, "/")));
+}
+
 // The documentation site: theme, copy buttons, the menu on small screens, the outline that
 // follows the reading position, and search over every section (search.json).
 (function () {

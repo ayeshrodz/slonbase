@@ -50,6 +50,8 @@ The field's options limit what is accepted: `maxSize` (5 MiB by default), `maxSe
 `mimeTypes`. The type is read from the file's content, not its name. A refused file answers
 `400` with the reason under the field's name.
 
+A list of names keeps those files in the order sent, and an empty value removes all. A name that isn't one of the record's files is refused with `validation_invalid_file`, and nothing changes. Other fields are sent as form values, or as JSON in `@jsonPayload`.
+
 ## Show and download
 
 <!-- tabs -->
@@ -106,7 +108,43 @@ request and kept.
 
 Only `100x100` and the sizes listed in the field's `thumbs` option are made. **Any other size
 returns the original file**, with the reason in the `X-Thumb-Error` header, so declare the
-sizes your app uses. More in [thumbnails](../api.md#thumbnails).
+sizes your app uses. More in [thumbnails](#thumbnails).
+
+What a client app should know:
+
+- **Declare the sizes you use.** A size is served only when it is `100x100` or one of the file
+  field's `thumbs` (Data → the collection → Schema), so that nobody can make a thumbnail of every
+  size. For any other size the answer is `200` with the **original** file, as PocketBase's is, and
+  the header `X-Thumb-Error` says why (for example `the size "64x64" is not one of this field's
+  thumbs (100x100, 300x200)`). Check for the header when a thumbnail looks too large; scripts of another origin may read it.
+  With `s3.presignedDownloads` on, the answer is a redirect to the bucket and the header is on
+  that redirect only: a browser follows the redirect without showing its headers to a script
+  (`fetch` with `redirect: "manual"` gives an opaque response). Read it with a client that
+  doesn't follow redirects (`curl -i`), or leave the setting off when a page's script needs it.
+- **Sizes:** `WxH` fills the box and crops the middle, with `t` (top), `b` (bottom) or `f` (fits
+  inside, no crop) after it; `0xH` and `Wx0` keep the proportions. At most 4000 pixels a side, and
+  an image of more than 100 MiB is served as it is (`X-Thumb-Error` says it is too large to be resized).
+- **What comes out:** a JPEG stays a JPEG, a GIF a (still) GIF, a PNG a PNG, and a WebP a JPEG,
+  or a PNG when it has transparency. A photograph is turned as its metadata says, so a picture
+  taken with a phone held upright is upright. A file that isn't one of those types (an HEIC photo
+  from an iPhone, an SVG, a PDF) is served as it is, with `X-Thumb-Error` saying so; resize it
+  before the upload, or store a JPEG next to it.
+- **The first request makes the thumbnail**, in a few tens of milliseconds for a photo of a few
+  megapixels and about half a second for one of 48; later requests read it from storage. Requests
+  for the same new thumbnail wait for one to be made. A few thumbnails are made at the same time
+  (by the number of CPUs), so a page that asks for hundreds new ones at once is answered as they
+  are made.
+- **Protected files** are served when the view rule of the record holds for the download: for
+  the account of the file token (`?token=`), and the request's `@request.query.*` and
+  `@request.headers.*`.
+- **Caching:** public files and their thumbnails are served with `Cache-Control: max-age=2592000,
+  stale-while-revalidate=86400` (protected ones with `private, no-store`), `Access-Control-Allow-Origin`
+  and `Cross-Origin-Resource-Policy: cross-origin`, so an app on another origin can show them, also
+  from a page that isolates itself. A file's name changes with its content, so a cached copy
+  of the file is never stale. A thumbnail keeps its URL when *Clear thumbnails* makes it again,
+  so a cached one can show the previous image for up to 30 days.
+- A thumbnail is deleted with its file. To make them again (after changing how they are made), use
+  Settings → Storage → *Clear thumbnails*; they are generated again as they are asked for.
 
 ## Protected files
 
@@ -168,3 +206,4 @@ curl -X PATCH http://localhost:8090/api/collections/posts/records/post0000000000
 
 On the server's disk, or in an S3-compatible bucket: see
 [file storage](../configuration.md#file-storage-in-s3).
+

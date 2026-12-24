@@ -107,8 +107,8 @@ An empty date counts as earlier than every date, hence the `due != ""`.
 | `title:lower = "hello"` | compare in lower case |
 | `tags:each ~ "a"` | every item of a list |
 | `@request.body.role:isset = false` | the request doesn't send `role` (in rules) |
-| `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` | [distance](../api.md#places) in kilometers |
-| `fts('title,body', 'quick fox') = true` | [full-text search](../api.md#full-text-search) |
+| `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` | [distance](data.md#places) in kilometers |
+| `fts('title,body', 'quick fox') = true` | [full-text search](fields.md#full-text-search) |
 | `jsonContains(meta, '{"tags":["new"]}') = true` | a JSON value holds another |
 | `jsonType(meta.tags) = 'array'` | the kind of a JSON value |
 | `strftime('%Y-%m', created) = '2026-01'` | a formatted date |
@@ -215,5 +215,157 @@ Superusers skip all rules, so never put a superuser's token in an app you ship.
 When a rule refuses, the answer doesn't say why: listing returns fewer records, reading,
 updating and deleting answer `404`, creating answers `400`, and a `null` rule answers `403`.
 
-The exact handling of missing and empty values, of lists and of lookups is described under
-[filters and API rules](../api.md#filters-and-api-rules).
+
+## Exact behaviour
+
+What the sections above leave out.
+
+Functions and lookups:
+
+- JSON paths (`meta.key`), and the `:length`, `:lower`, `:each` and `:isset` modifiers (on
+  request data, `:isset` and `:length` work on `@request.body.*` only);
+- `@collection.name[:alias].field` to look at other collections, e.g.
+  `@collection.members.post = id && @collection.members.user = @request.auth.id` (true when some
+  row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
+  up to 2 in a filter a client sends);
+- `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
+  `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](data.md#places)). It is null when a
+  coordinate is (the point of an empty relation, or of a row a view's outer join didn't find),
+  so `<`, `<=`, `>` and `>=` don't match it;
+- `fts(fields, words)`: full-text search, e.g. `fts('title,body', 'quick fox') = true`
+  (see [Full-text search](fields.md#full-text-search));
+- `jsonContains(field, json)`: the value holds the JSON, as PostgreSQL's `@>` does, e.g.
+  `jsonContains(meta, '{"tags":["new"]}') = true` or `jsonContains(tags, '["a","b"]') = true`.
+  The `json*()` functions take a JSON or multi-valued field of the record itself, or a path in
+  a JSON field (`meta.tags`), not a relation path such as `author.meta`;
+- `jsonPath(field, path)`: the [SQL/JSON path](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-SQLJSON-PATH)
+  finds something, e.g. `jsonPath(meta, '$.sizes[*] ? (@ > 40)') = true` (`like_regex` only in
+  rules and for superusers);
+- `jsonType(field)`: `object`, `array`, `string`, `number`, `boolean` or `null`, or empty when
+  there is nothing at the path, e.g. `jsonType(meta.tags) = 'array'`;
+- `strftime(format, [time, modifiers...])`, which formats a date as
+  [SQLite's strftime](https://sqlite.org/lang_datefunc.html) does, with its format codes and
+  modifiers, e.g. `strftime('%Y-%m', created) = '2026-01'` or
+  `strftime('%w', due, '+1 day') = '0'`. The time is a date, a field or a number (a Julian day,
+  or Unix time with `'unixepoch'`), and the current time if left out. It returns `''` when the
+  time or a modifier isn't valid.
+
+A function's arguments are fields and values: a function can't be an argument of another
+function.
+
+A rule of `null` allows superusers only, and `""` allows anyone. Filters are compiled to
+parameterized SQL, so PostgreSQL's planner and your indexes do the work.
+
+**A refused create** answers 400 without field errors: whether an address or another unique
+value is taken, or a related record exists, is only told to a caller for whom the create rule
+holds on the submitted values.
+
+**Values that aren't there.** An operand is *missing* when the request doesn't give it: `null`,
+any `@request.auth.*` of a guest, an auth field the caller's collection doesn't have, a
+`@request.query.*`, `@request.headers.*` or `@request.body.*` value that wasn't sent, or a JSON
+`null` in the body. Every comparison with a missing operand is false except `=` and `!=`, which
+take it as empty: `title = @request.query.q` matches an empty title when `q` isn't sent, so
+`@request.auth.id != "" && members ?= @request.auth.id` is how to say "signed in and a member".
+
+**Empty values.** `""` and `null` match an empty text, an empty date, and a field of a related
+record that isn't there (`author.name = ""`), and two empty values are equal. A key of a JSON
+field is different: `meta.k = ""` matches the key that holds `""`, not a missing key. `~` and
+`!~` never match a missing related record or JSON key, and read an empty date as `""`. In
+filters and rules an empty date is below every date, as in PocketBase: `due < @now` includes a
+record without a `due`, so write `due != "" && due < @now` to leave it out. An index can't
+read such a comparison as a range: paging back with `due < …` and `sort=-due` reads every newer
+entry first. With `due != "" &&` beside it, on a field of the record itself, it can. An
+`autodate` set on create, such as `created`, is compared as it is: a record from before the
+field was added (or imported without a value) has none and isn't before any date, unlike in
+PocketBase, and so is the time field of a time-series collection. The case of the empty date
+doesn't apply to the date of a related record that isn't there, to an empty value the request gives
+(`due <= @request.query.until` matches no empty `due` when `until` is empty), or to the filters
+of [cleanup jobs and automations](../automations.md), where a record without a date is before none: a cleanup of
+`expiresAt < @now` keeps the records that never expire. A number or bool ordered against a text
+that isn't a number is the lower one (`price < ""` matches, `price > ""` doesn't); an
+[exact number](fields.md#exact-numbers) matches neither. That holds for any such text except one: an empty
+value the request gives (`@request.auth.*`, `.query.*`, `.headers.*`, `.body.*`) orders nothing
+against a number or bool, a `:length` or a `geoDistance()`, so `amount <= @request.auth.limit`
+matches nothing for a caller whose `limit` is `""`. PocketBase matches there.
+
+**A lookup without a row.** When an `@collection` lookup finds no record, its text, number and bool
+columns have no value: `= ""`, `= null`, `!= ""` and `!= null` don't match them (PocketBase matches
+the first two). A date column is still empty to `=`, and so are a JSON field and a `geoPoint` to `=
+null`. `!=` doesn't hold between such a column and another empty value. Its lists hold nothing, so
+`=` with a value, `!= ""`, `:length != 0` and ordering comparisons on them don't match. Nor is the
+`:length` of its text a number: `:length = 0` doesn't match. Through a relation, a lookup without a
+row (or a single relation that leads to no record) reads as a missing related record: `= null`
+matches it, and so does `= ""`, except on a `geoPoint` or a JSON value. `!= ""` on a `geoPoint` and
+`:length = 0` still don't match.
+
+**Lists.** `~` on a multiple field (`tags ~ "a"`) holds when any item contains the text, `!~` and
+`?!~` when none does, and `"[]"` is the empty list. The other operators ask for every item, and
+with `?` for any. With `:each`, and for paths through a multiple relation (`rel.name` where `rel`
+takes several), every operator without `?` asks for every item.
+
+A list of the request (`@request.auth.teams`, `@request.body.tags`, `@request.auth.teams.name`)
+can be compared with another list. Two lists on their own are compared with `=` and `!=` as a
+whole, in order, and with `?=` for an item in common; other operators are refused, and a path
+that leads to nothing is not the same list as an empty one. Two lists of items (paths, or with
+`:each`) are compared in pairs (numbers and texts have no order between them there): every pair,
+or with `?` any. A list without items, the caller's or a related record's, has nothing to be
+equal to or contained in: `=`, `~` and their `?` forms don't match it, though another such list
+is just as empty (PocketBase takes the two as equal). `!=` still holds where the other side has
+a value, so `projects.id != @request.auth.teams.id` matches every record with projects for a
+guest. A guest's value is missing altogether, not an empty list, so `=` and `?=` take it as
+empty and match records without related items: add `@request.auth.id != ""` to a rule that
+compares with the caller's values where guests mustn't match. A list on its own compared with a
+list of items (`projects ?= @request.auth.teams.id`) matches nothing: write both sides the same
+way.
+
+**Submitted relations.** `@request.body.<relation>.<field>` reads the records the request names,
+e.g. `@request.body.project.locked != true`. It is missing when the relation isn't sent, so add
+`@request.body.project:isset = true` where the request has to send it. Modifiers (`:isset`,
+`:length`, `:lower`, `:each`) can't follow a submitted relation: a rule with one is refused.
+
+**Sort** takes fields, `@rowid` and `@random`, with `-` for descending, e.g. `sort=-created,title`.
+Records without a date come before every date (and last with `-`). Text is sorted with the
+database's collation, but `<` and `>` in filters compare it byte by byte (`COLLATE "C"`), so
+don't page by a filter on the last text seen: use cursors (below), or create the database
+with the `C.UTF-8` collation to have both agree.
+`@rank` orders by [full-text](fields.md#full-text-search) relevance. It also takes a path in a JSON field (`meta.price`, ordered as JSON: numbers as numbers) and a
+relation path to one value (`author.name`, seen through the related collection's list rule as in
+a filter). Records with nothing at the path come first ascending.
+
+**Expand** loads related records into each record's `expand` key. It follows relation fields
+(`expand=author.org,editors`) and back-relations (`expand=comments_via_post`), up to 6 levels,
+and checks each record against its collection's rules: the view rule for records a relation field
+names, the list rule for those of a back-relation. A request names at most 24
+relations (the rest are left out) and loads at most 5000 records per path, and is refused when
+the answer would hold more than 50,000 records, counting each copy of a record that many others refer to.
+
+**Cursors.** `page` skips rows, so deep pages get slower, and rows move between pages as records
+are added or removed. A list asked with `cursor` pages by position instead: ask for the first page
+with an empty `cursor`, and pass each answer's `cursor` to get the next, until it is `""`.
+
+```text
+GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=
+GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=nXb3...
+```
+
+Every page costs what the first does when the first sort field is indexed, and records added or
+removed elsewhere neither repeat nor hide any. A cursor belongs to the caller who made it: it
+works only for the same signed-in record (or guest), collection and `sort`, and is meant for the
+same request otherwise (send the same `filter`, and what rules read from headers, query or body).
+It can't be read or altered, and stops working if the installation's token secret changes.
+`page` is ignored, and `@random` and `@nearest()` can't be paged.
+
+**Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
+is kept for up to 5 seconds, until any collection's data changes (from any instance or program),
+whichever comes first. Counts over view collections, and filters that depend on the time (`@now`,
+`strftime()`), are never kept. `skipTotal=1` skips the count.
+
+**Fields** picks what a JSON answer holds, as in PocketBase: any successful one (records,
+auth, settings, collections, batch, routes), and realtime records.
+
+- `fields=id,title` keeps those keys; in lists, of each item (the page envelope stays).
+- Paths go into objects and lists of objects: `expand.author.name`, `meta.tags.label`.
+- `*` keeps every key at its level: `*,expand.author.id`.
+- `:excerpt(max, withEllipsis?)` turns HTML into a plain-text excerpt of about `max`
+  characters, e.g. `fields=id,title,body:excerpt(200,true)`; other values are left as they are.
+- A `fields` that can't be parsed (`body:excerpt(0)`, unbalanced parentheses) gets a 400.

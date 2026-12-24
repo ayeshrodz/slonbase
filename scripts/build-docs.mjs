@@ -24,7 +24,7 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 // be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
-  { title: "API reference", pages: ["api", "api/records", "api/filtering", "api/auth", "api/files", "api/realtime", "api/collections"] },
+  { title: "API reference", pages: ["api", "api/records", "api/filtering", "api/auth", "api/files", "api/realtime", "api/collections", "api/fields", "api/data", "api/operations"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
   { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
@@ -53,6 +53,9 @@ const SHORT = {
   "api/files": "Files",
   "api/realtime": "Realtime",
   "api/collections": "Collections",
+  "api/fields": "Fields and indexes",
+  "api/data": "Places, vectors, time",
+  "api/operations": "Operations API",
   extending: "JavaScript hooks",
   rust: "Rust library",
   automations: "Automations",
@@ -89,6 +92,9 @@ const BLURB = {
   "api/files": "Upload files with records, show them with URLs and thumbnails, and protect them with file tokens.",
   "api/realtime": "Subscribe to records as they are created, updated and deleted, send your own messages, and keep a list up to date.",
   "api/collections": "Create, change, import and delete collections through the API, with the field types and API rules.",
+  "api/fields": "How each field type is stored, auth and view collections, generated fields, constraints, indexes and full-text search.",
+  "api/data": "Places and shapes, vector search, time series with TimescaleDB, materialized views and bulk import.",
+  "api/operations": "Settings, roles and API keys, scheduled jobs, automations, email templates, the SQL console, health and projects through the API.",
   extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, and a query builder, with no build step.",
   rust: "Embed slonbase in your own Rust program: native hooks, routes and cron jobs, and the records API of the library.",
   automations: "Automations of up to 20 steps that run on a schedule or when a record changes: find records, conditions, email templates, signed webhooks and your own hook functions.",
@@ -467,6 +473,14 @@ if (testing) {
   assert.match(endpoint.body, /<h3 id="get-apicollectionscollectionrecords">.*<span class="method get">GET<\/span> <code>/);
   assert.deepEqual(endpoint.toc, []); // (the outline lists operations, not their paths)
   assert.doesNotMatch(render("api/records", "### Get the records\n").body, /class="method/);
+
+  // every route of the server is in the API reference (the dashboard's own pages aren't API)
+  const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const code = ["src/server.rs", "src/metrics.rs"].map((f) => read(f).split("#[cfg(test)]")[0]).join("");
+  const norm = (s) => s.replace(/\{[^}]*\}/g, "{}");
+  const reference = norm(["docs/api.md", ...fs.readdirSync(new URL("../docs/api/", import.meta.url)).map((f) => `docs/api/${f}`)].map(read).join(""));
+  const missing = [...code.matchAll(/\.route\(\s*"([^"]+)"/g)].map((m) => m[1]).filter((r) => !/^\/(_|p)\//.test(r) && !reference.includes(norm(r)));
+  assert.deepEqual(missing, [], "routes the API reference doesn't mention");
   console.log("build-docs: ok");
   process.exit(0);
 }

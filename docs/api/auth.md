@@ -131,7 +131,7 @@ without one.
 ## Sign in with OAuth2
 
 A superuser turns providers on in the collection's settings (Google, Apple, GitHub, Microsoft
-and [many more](../api.md#sign-in)). In the provider's console, set the redirect URL to
+and [many more](#sign-in-with-oauth2)). In the provider's console, set the redirect URL to
 `https://your-server/api/oauth2-redirect`.
 
 <!-- no-run: needs a provider's account -->
@@ -165,6 +165,19 @@ await sb.collection("users").authWithOAuth2Code("google", code, codeVerifier, re
 | `codeVerifier` | string | The PKCE verifier that goes with the code. |
 | `redirectURL` | string | The redirect URL the code was asked with. |
 | `createData` | object | Optional fields for the account, if this sign-in creates it. |
+
+### Providers
+
+Google, Apple, GitHub, GitLab, Discord, Microsoft, Facebook, Bitbucket, Twitch,
+Spotify, Patreon, Kakao, X (`twitter`), Box, Gitea/Forgejo (`gitea`), Gitee, Instagram
+(`instagram2`), Lark, Linear, LiveChat, mailcow (with your URLs), monday.com (`monday`),
+Notion, Planning Center (`planningcenter`), Strava, Trakt, WakaTime, Yandex, and any OpenID
+Connect provider (`oidc`, `oidc2`, `oidc3` with your URLs), with PKCE (except Linear). An OpenID Connect provider
+without a user info URL is read from its validated `id_token`; set `extra.jwksURL` to verify
+its signature, `extra.requireSignature` (`true`) to refuse the provider without it, and
+`extra.issuers` to accept only some issuers. Any provider can set `extra.httpsOnly` (`true`) to
+refuse redirects from `https://` to `http://` on its requests. Only emails the provider has
+verified are used to find existing records. Client secrets are never returned by the API.
 
 ## Sign in with a one-time password
 
@@ -216,6 +229,20 @@ curl http://localhost:8090/api/collections/users/auth-with-otp \
 | `otpId` | string | From `request-otp`. |
 | `password` | string | The code from the email. |
 
+### How codes are protected
+
+a numeric code sent with the `otp.emailTemplate` (`{OTP}`, `{OTP_ID}`). It's
+single-use and it expires. Wrong attempts are counted by client address (an IPv6 one by its
+/64). The address that asked for the password has 5. Every other address has 3, and together
+they have one for each 20,000 codes there are, at least 15 and at most 95 (by `otp.length`:
+15 up to 5 digits, 50 for 6, 95 from 7), so a code takes at most 100 wrong guesses, and using
+one up takes 5 addresses or more (32 with the default 8 digits). Keep the default length
+where codes matter. Someone who asks for another's code first is the one with 5, and the
+owner then has 3, out of what others have left. Behind a reverse proxy, set the
+[trusted proxy headers](../configuration.md#application-settings): without them every client has
+the proxy's address, and five wrong guesses end a code for everyone. A pending password stops
+working when the account's tokens are revoked or its password or address changes.
+
 ## Multi-factor sign-in
 
 With MFA on, the first sign-in answers `401` with an `mfaId`. Sign in again with a different
@@ -236,6 +263,26 @@ try {
 ```
 
 <!-- /tabs -->
+
+with `mfa.enabled`, the first sign-in answers `401 {"mfaId"}`, and a sign-in with
+another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records. It
+is read against the record signing in (also as `@request.auth`), and it holds, asking for the
+second method, when it holds either without the sign-in request's query, headers and body or
+with them. So a request value can add the requirement and never waive it:
+`@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for the second
+method even when the header is sent.
+
+### Linked accounts
+
+The accounts a user has linked are records of the `_externalAuths` collection. PocketBase's older
+endpoints for them still work.
+
+### GET /api/collections/{collection}/records/{id}/external-auths
+
+### DELETE /api/collections/{collection}/records/{id}/external-auths/{provider}
+
+The record itself or a superuser. A superuser of any role unlinks their own account, only an
+owner another superuser's.
 
 ## Verify an email, reset a password, change an email
 
@@ -275,17 +322,27 @@ await sb.collection("users").confirmEmailChange(token, "secret123");
 
 ### POST /api/collections/{collection}/request-verification
 
-Body: `email`. Answers `204`, whether or not the account exists. `confirm-verification` takes
-`token`.
+Body: `email`. Answers `204`, whether or not the account exists.
+
+### POST /api/collections/{collection}/confirm-verification
+
+Body: `token`, from the email.
 
 ### POST /api/collections/{collection}/request-password-reset
 
-Body: `email`. Answers `204`. `confirm-password-reset` takes `token`, `password` and
-`passwordConfirm`; it signs the account out everywhere.
+Body: `email`. Answers `204`.
+
+### POST /api/collections/{collection}/confirm-password-reset
+
+Body: `token`, `password` and `passwordConfirm`. It signs the account out everywhere.
 
 ### POST /api/collections/{collection}/request-email-change
 
-Body: `newEmail`; needs a signed-in user. `confirm-email-change` takes `token` and `password`.
+Body: `newEmail`; needs a signed-in user.
+
+### POST /api/collections/{collection}/confirm-email-change
+
+Body: `token` and the account's `password`.
 
 <!-- tabs -->
 
@@ -300,6 +357,9 @@ Body: `newEmail`; needs a signed-in user. `confirm-email-change` takes `token` a
 ```
 
 <!-- /tabs -->
+
+Emails (verification, password reset, email change, OTP, new-device alerts) are sent through the
+SMTP server in the settings. While SMTP is disabled, they're written to the log.
 
 ## Which sign-in methods are on
 
@@ -380,3 +440,4 @@ await asAnn.collection("posts").getFullList();
 | Body parameter | Type | Description |
 |---|---|---|
 | `duration` | number | Seconds the token lasts, up to a year. |
+

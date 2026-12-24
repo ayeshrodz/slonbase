@@ -79,7 +79,7 @@ curl http://localhost:8090/api/collections \
 | `type` | string | `base`, `auth` (has accounts) or `view` (a read-only SQL query). |
 | `fields` | array | The [fields](#field-types). `id` is added for you. |
 | `listRule`, `viewRule`, `createRule`, `updateRule`, `deleteRule` | string or null | The [API rules](filtering.md#api-rules). Left out: superusers only. |
-| `indexes` | array | `CREATE INDEX` statements. See [indexes](../api.md#indexes). |
+| `indexes` | array | `CREATE INDEX` statements. See [indexes](fields.md#indexes). |
 
 <!-- tabs -->
 
@@ -115,6 +115,14 @@ curl http://localhost:8090/api/collections \
 
 <!-- /tabs -->
 
+### GET /api/collections/meta/scaffolds
+
+The defaults of each collection type, to start a definition from (`sb.collections.getScaffolds()`).
+
+### GET /api/collections/meta/oauth2-providers
+
+The OAuth2 providers you can turn on. slonbase only.
+
 ## Field types
 
 | Type | Holds | Main options |
@@ -131,7 +139,7 @@ curl http://localhost:8090/api/collections \
 | `file` | uploaded files | `maxSelect`, `maxSize`, `mimeTypes`, `thumbs`, `protected` |
 | `json` | any JSON | `maxSize` |
 | `geoPoint` | `{"lon", "lat"}` | |
-| `geography`, `vector` | shapes and embeddings | [places](../api.md#places), [vectors](../api.md#vector-fields) |
+| `geography`, `vector` | shapes and embeddings | [places](data.md#places), [vectors](data.md#vector-fields) |
 
 Every field also takes `required`, `hidden` (superusers only) and `presentable`.
 

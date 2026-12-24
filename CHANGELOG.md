@@ -10,6 +10,11 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **A full API reference** replaces the one long API page and its table of endpoints: a page each
+  for records, filters and rules, sign-in, files, realtime, collections, fields, places and
+  time series, and operations, with examples in JavaScript and curl and each endpoint's
+  parameters and answers. CI runs the examples against the server. Old links into the API page
+  still arrive on the website.
 - **The documentation site's sidebar is arranged by task**: get started, the API reference,
   extending the server, operating it, and the rest under About. Search results are grouped the
   same way. The quickstart shows its first write with curl and with JavaScript.
@@ -1638,7 +1643,7 @@ GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read them before upgr
   carry `Cross-Origin-Resource-Policy: cross-origin`, so a page that isolates itself (COEP) can
   show them, and CORS exposes `X-Thumb-Error`, `Content-Range`, `Accept-Ranges` and
   `Content-Disposition` to scripts of other origins. See
-  [thumbnails](docs/api.md#thumbnails).
+  [thumbnails](docs/api/files.md#thumbnails).
 - **Health says when the request figures are partial.** *Not every request is counted* when
   `logs.minLevel` is above 0 or `logs.excludePaths` is set, and *Some log entries were dropped*
   when the logs' queue overflowed (the database took them too slowly), with the number. The

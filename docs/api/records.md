@@ -14,7 +14,7 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
 
 In the `curl` examples `$TOKEN` is the `token` that
-[signing in](../api.md#sign-in) returns. Leave the `Authorization` header out to call an
+[signing in](auth.md#sign-in-with-oauth2) returns. Leave the `Authorization` header out to call an
 endpoint as a guest.
 
 **Who may do what** is decided by the collection's API rules, one for each action: `listRule`,
@@ -379,6 +379,25 @@ curl -X PUT http://localhost:8090/api/collections/posts/records \
 The request is then an update or a create, with that rule, those hooks and those realtime
 events. It answers as they do.
 
+With `onConflict`:
+
+- The fields must be exactly those of a unique index (`onConflict=shop,code`), of text or number
+  type and not [generated](fields.md#generated-fields); a `COLLATE NOCASE` index, or one on a
+  [case-insensitive](fields.md#case-insensitive-text) field, matches in any case. A partial index counts only if its condition is `field != ''` on
+  one of them. Hidden fields are for superusers only. An index covers each field once: one on
+  `(a, lower(a))` isn't a key of `a,b`.
+- On an auth collection, `onConflict=email` matches the email in any case. A record whose email
+  the caller may not see (not theirs, not `emailVisibility`, not one they manage) counts as
+  absent, as it does in a filter.
+- The body must give each of them a value that isn't empty. An `id` in it is ignored when a
+  record is found: the update's rules and hooks don't see it as `@request.body.id`.
+- The request then is an update or a create: that rule, those hooks and events. A record the
+  caller may not update counts as absent, so the create fails on the taken value.
+- Two upserts of one key at the same time make one record.
+- It counts against the rate limits of a create and of an update (`products:create` and
+  `products:update`, sharing their counters), and once against a rule both meet (`/api/`).
+- It waits its turn among the heavy writes, as a batch does.
+
 ## Batch: several writes at once
 
 Runs creates, updates, upserts and deletes in one transaction: all of them apply, or none. A
@@ -440,6 +459,21 @@ Every request runs with the batch's sign-in and its own rule. To send files, use
 A request that fails undoes the whole batch; the error names it under `data.requests.{index}`.
 The limits (`maxRequests` 50, `timeout` 3 seconds, `maxBodySize`) are settings.
 
+In detail:
+
+- `PUT` on the records URL is an [upsert](#create-or-update-upsert). A request may also carry `headers`, and a
+  `?fields=` in its URL. Its own `Authorization` header is ignored: every request runs with
+  the batch's auth and its rules, and with the request hooks. Headers a reverse proxy sets (the
+  forwarding ones, `Host`) can't be overridden.
+- With `multipart/form-data`, the JSON goes in `@jsonPayload` and the files of a request are
+  named `requests.{index}.{field}`.
+- The answer is a list with a `{"status", "body"}` for each request, in order. If one fails,
+  nothing is committed and the error names it under `data.requests.{index}`. If the batch takes
+  longer than the `timeout`, nothing is committed either, and the answer is `400` ("Batch
+  transaction failed: the batch took too long.").
+- Limits (settings `batch`): `maxRequests` (50), `timeout` in seconds (3) and `maxBodySize`
+  (0: 128 MiB, which is also the most it can be set to).
+
 ## Group and total records
 
 Counts, sums, averages and extremes over the records the caller may list, without fetching
@@ -497,6 +531,18 @@ curl -G http://localhost:8090/api/collections/posts/aggregate \
 The list rule applies as it does to a list, so people only total what they can read. Where a
 hook can change what a list shows, only superusers can aggregate.
 
+The columns of the answer:
+
+- A column is named after its field (`created`) or function and field (`sum_amount`), or `as` a
+  name; a group of a field called `count` needs `as` unless `aggregate` is given. Times are UTC.
+- Text is ordered byte by byte, as filters compare it, by `sort` and `min`/`max`. A total too
+  large for its type answers 400.
+- Sums, least and greatest of a `decimal` field are strings; `avg` is a double. Over no records,
+  `count` and `count_distinct` are 0 and the others `null`.
+- Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
+  the `email` of auth collections are the superusers'.
+- Where a list or enrich hook can change what a list shows, only superusers can aggregate.
+
 ## Record history
 
 A collection with history turned on keeps what each record held before and after every change,
@@ -544,3 +590,31 @@ says who besides superusers may read it.
 ```
 
 <!-- /tabs -->
+
+Turn it on in the collection's definition. `rule` says who besides superusers may read (`null`: nobody, `""`: anyone), `retentionDays` how long changes are kept (`0`: for good):
+
+```json
+{ "history": { "rule": "owner = @request.auth.id", "retentionDays": 90 } }
+```
+
+- Every write is recorded, however it is made (the API, hooks, a bulk import, another program on
+  the database), except what a change of the collection itself does and a restore. A change of
+  secrets only (a password reset) and a write that changes nothing are not.
+- `actor` is who the request was signed in as (`record`, `superuser` or `apiKey`), and `null`
+  when nobody was: an anonymous request, a confirmation link, a cron job, another program.
+- After a record is deleted, only superusers can read its history; if its id is used again,
+  others see only what came after the latest delete. Since a delete while `history` is off
+  leaves no entry, they also see only what came after `history` was last turned on, and since a
+  removal in SQL that runs no row trigger (a `TRUNCATE`) leaves none either, only what came
+  after the record's latest create. Others see only the fields a read would show them now (an
+  account's email included, by its current `emailVisibility`), and not which superuser or key
+  made a change. They can't read it where a record view or enrich hook could change what a read
+  shows.
+- An insert in SQL that runs no history trigger (with `slonbase.history` set to `off`, or the
+  trigger disabled) leaves no create either. When a record is removed and its id inserted again
+  so that neither leaves an entry, nothing tells the two records apart, and others also see the
+  earlier record's history. Only someone with direct access to the database can do that: keep
+  the history trigger on when you write records in SQL.
+- Renaming a field renames it in the history too, and removing one removes what it held.
+  Deleting the collection deletes its history. Backups include it.
+

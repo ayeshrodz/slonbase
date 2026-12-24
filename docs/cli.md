@@ -187,7 +187,7 @@ collections. See [migrating from PocketBase](migrating-from-pocketbase.md#import
 slonbase import-records [--format csv|ndjson] [--atomic] [--realtime] <collection> <file>
 ```
 
-Loads the records of a file into a collection, as the [bulk import API](api.md#bulk-import)
+Loads the records of a file into a collection, as the [bulk import API](api/data.md#bulk-import)
 does, printing each row that fails. It exits with an error when one did. The server may be
 running.
 

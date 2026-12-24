@@ -108,7 +108,7 @@ $app.realtime().publish("room-1", { typing: "ann" });
 SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
 ```
 
-See [custom realtime topics](../api.md#custom-realtime-topics) for the rules and limits.
+See [custom realtime topics](#custom-realtime-topics) for the rules and limits.
 
 ## Without the SDK
 
@@ -138,3 +138,80 @@ data: {"action":"update","record":{"id":"post00000000001","title":"Hello, slonba
 | `subscriptions` | array | The topics, such as `posts/*` or `posts/{id}`. It replaces the earlier list. |
 
 Send the `Authorization` header here: it decides what the stream receives. Answers `204`.
+
+## How delivery works
+
+Realtime is a Server-Sent Events stream (`GET /api/realtime`) whose subscriptions a client sets
+with `POST /api/realtime`; with the SDK, `sb.collection("posts").subscribe("*", ...)`.
+Topics are `posts/*` and `posts/{id}`, optionally with `filter`, `expand` and `fields` options.
+A client may hold at most 1000 subscriptions, each topic at most 2500 characters and without
+line breaks. Each
+subscriber only receives events its list or view rule allows. Changes are announced through
+PostgreSQL `LISTEN/NOTIFY`, so they reach the subscribers of every instance sharing the database
+(see [several instances](../deployment.md#several-instances)). A server can also cap open streams
+(`realtime_max_connections`, `realtime_max_connections_per_ip`) and close idle or old ones
+(`realtime_idle_timeout_seconds`, `realtime_max_timeout_seconds`); see
+[the server configuration](../configuration.md#server-configuration). A client that doesn't keep up
+(512 events or 32 MiB waiting for it) is disconnected, and counts towards the caps until its
+connection has ended; on Linux, a connection that takes nothing for
+`response_write_timeout_seconds` (60) is closed, which a client reading very slowly (around 1 KB/s)
+can be too.
+
+Every change of a collection table is announced, whatever makes it: the records API, auth flows
+(verifying an email, resetting a password), hooks and migrations writing SQL, the SQL console,
+or other programs writing to the tables. A trigger on each table writes the event in the
+change's transaction, so rolled-back changes are never announced. A session can skip events for
+a bulk load with `SET slonbase.realtime = off`.
+
+While a stream stays open, its client has not missed an event it subscribed to. When the database
+can't be reached, delivery waits and tries again, for up to 30 seconds at each step. After that, or
+when events are known to be lost (events are kept for five minutes), the server ends the streams
+concerned. A client that reconnects should load its data again, as after any lost connection:
+events are not sent again.
+
+A subscription whose own access check runs past `database.statement_timeout`, or waits that long
+for a lock (a costly filter), has its client's stream ended too. It delays delivery meanwhile:
+events are sent in order, so the ones behind it wait while the checks run, usually for about two
+statement timeouts, since a client's own checks are made one at a time and none after the one that
+ends its stream. Several such clients, or one that keeps reconnecting, add to the delay. Events are
+kept for five minutes: should delivery fall further behind than that, every stream that may have
+missed one is ended.
+
+The checks made for one client alone also have 30 seconds for an event, all together, so that many
+subscriptions that each stay under the statement timeout can't hold delivery for minutes. A client
+whose checks take longer has its stream ended.
+
+## Custom realtime topics
+
+Besides record changes, clients can receive messages on topics of your own: subscribe to
+`custom/<name>` (with the SDKs, `sb.realtime.subscribe("custom/room-1", onMessage)`), and publish
+from SQL or a hook:
+
+```sql
+SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
+```
+
+```js
+$app.realtime().publish("room-1", { typing: "ann" }) // or $app.publish(...)
+```
+
+A message is sent when the transaction that published it commits, to the subscribers on every
+instance, and not at all if it is rolled back. A name is up to 100 letters, digits, `_`, `.`,
+`:` or `-`, and a message at most 64 KiB of JSON. Messages are not kept for clients that are not
+connected. While there is a collection called `custom`, its record topics keep `custom/<id>` and
+nothing published is sent.
+
+Who receives a topic is set in **Settings → Security → Realtime topics**, or by the settings API:
+
+```json
+{ "realtime": { "topics": [
+  { "name": "news", "rule": "" },
+  { "name": "user-*", "rule": "@request.auth.id = @request.query.match" }
+] } }
+```
+
+A rule works as an API rule, checked for each message: `""` lets anyone in, `null` nobody but
+superusers, and so does leaving a topic unlisted. It can read `@request.auth.*`,
+`@collection.*`, `@request.query.topic` (the name) and `@request.query.match` (what a final `*`
+stood for); the closest entry applies. Clients publish through a route of your own in a hook,
+which decides who may send what.

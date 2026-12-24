@@ -411,7 +411,7 @@ These are the sections of `GET/PATCH /api/settings`, and of the dashboard's Sett
 | `superuserIPs` | Addresses or ranges superusers may use |
 | `security` | slonbase's: `allowedOrigins` (CORS; `["*"]` by default), `maxUploadMb` (128), `hsts` (off; when on, and with an `https://` `meta.appURL`: the answers of the API, the dashboard and its files carry `Strict-Transport-Security: max-age=31536000; includeSubDomains`, so browsers use HTTPS for the host and **all its subdomains** for a year; off for an `http://` URL; a project served under a path of the main host, `/p/<name>/`, doesn't send it, one on a host name of its own does), `maintenance`, `maintenanceMessage`, `authEmailInterval` (seconds between auth emails to an account, 60), `loginLockout` (`attempts` 10, `minutes` 15; `attempts: 0` turns it off; `accountAttempts` 0, off, also counts an account's failures from every address, see below) |
 | `files` | slonbase's: `defaultMaxSize` (bytes, for file fields without a size of their own; 0 is 5 MiB), `thumbs` (off: the original file is served instead of a thumbnail) |
-| `realtime` | slonbase's: `topics`, who receives each [custom realtime topic](api.md#custom-realtime-topics) (`name`, which may end in `*`, and `rule`) |
+| `realtime` | slonbase's: `topics`, who receives each [custom realtime topic](api/realtime.md#custom-realtime-topics) (`name`, which may end in `*`, and `rule`) |
 | `login` | slonbase's: the sign-in page's `layout` (`split`, `centered`, `minimal`), `background` (`none`, `grid`, `asset`) and `backgroundAsset`, `title`, `subtitle`, `logo`, `notice`, `footerLinks` (up to 3, `https:` or `mailto:`), `showPoweredBy` |
 | `mailLayout` | slonbase's: `enabled`, `html` (a document with `{CONTENT}` where each email's body goes) |
 | `schedule` | slonbase's: `timezone`: `UTC` (default, as in PocketBase) or an IANA name (`Pacific/Auckland`) that cron expressions are read in, for the automatic backups, the cron jobs of hooks and scheduled [automations](automations.md); `pauseJobs` (default `false`): `true` stops the cron jobs made in the dashboard from running on their schedule ("Run now" still works; hook jobs and the backup are not affected) |
@@ -574,7 +574,7 @@ sign-in and the `_superusers` endpoints only work from those addresses.
 deletes in one transaction: all of them apply, or none, and the response carries the failing
 request's error. It is off by default: enable it with `batch.enabled`, or `/api/batch` answers
 `403`. Each request uses the batch's auth and rules and runs the request hooks. The request and
-answer formats are in [batch requests](api.md#batch-requests).
+answer formats are in [batch requests](api/records.md#batch-several-writes-at-once).
 
 ### Backups
 

@@ -22,6 +22,8 @@ set -euo pipefail
 light() {
   case "$1" in
     site/install.sh) return 1 ;;   # the installer's own tests run on it
+    # (the API reference's examples run against the server)
+    docs/api/* | scripts/docs/examples/*) return 1 ;;
     docs/* | site/* | bench/* | scripts/docs/* | scripts/demo/*) return 0 ;;
     scripts/build-docs.mjs | scripts/build-site.mjs | scripts/build-tokens.mjs | scripts/bench-figures.mjs | scripts/social-preview.html) return 0 ;;
     LICENSE | NOTICE | .gitignore) return 0 ;;
@@ -94,6 +96,7 @@ if [ "${1:-}" = --test ]; then
   }
   two='["15","18"]'; all='["15","16","17","18"]'
   check "a documentation page" pull_request 0 "false false true $two" docs/api.md
+  check "a page of the API reference" pull_request 0 "false true true $two" docs/api/records.md
   check "the page and its tests" pull_request 0 "false false true $two" site/index.html site/test/check.mjs
   check "a benchmark result" pull_request 0 "false false false $two" bench/published/2.7.1/slonbase.json README.md
   check "screenshots and the media workflow" pull_request 0 "false false true $two" docs/assets/screenshots/a.png .github/workflows/media.yml scripts/demo/tour.mjs
