@@ -346,7 +346,9 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
         const label = rest.join(" ") || LABELS[l] || LABELS[ALIASES[l]] || l || "Text";
         if (open) labels.push(label);
         const status = /^[1-5]\d\d$/.test(label) ? label : "";
-        const name = status ? `Response ${status} ${STATUS[status] || ""}`.trim() : label;
+        // ("curl" is the name of a tab; a block that runs something else is a shell command)
+        const other = !rest.length && label === "curl" && !/^\s*curl\b/m.test(text);
+        const name = status ? `Response ${status} ${STATUS[status] || ""}`.trim() : other ? "Shell" : label;
         const kind = `data-lang="${escape(ALIASES[l] || l || "text")}"${status ? ` data-status="${status[0]}"` : ""}`;
         return `<div class="code" ${kind} data-label="${escape(label)}"><div class="code-bar"><span class="lang">${escape(name)}</span><button class="copy" type="button" aria-label="Copy">Copy</button></div><pre><code class="lang-${escape(l)}">${highlight(text, l)}</code></pre></div>\n`;
       },
@@ -527,6 +529,8 @@ if (testing) {
   assert.doesNotMatch(fromSite(SITE_FOOTER, ""), /data-analytics-settings/);
   // a code bar names its language, or a response and its status
   const answer = render("api/records", "```json 400\n{\"id\": \"a\", \"ok\": true}\n```\n").body;
+  assert.match(render("api/records", "```sh\nsudo ls\n```\n").body, /<span class="lang">Shell<\/span>/);
+  assert.match(render("api/records", "```sh\ncurl x\n```\n").body, /<span class="lang">curl<\/span>/);
   assert.match(answer, /data-status="4"[\s\S]*<span class="lang">Response 400 Bad Request<\/span>/);
   assert.match(answer, /<span class="p">&quot;id&quot;<\/span>: <span class="s">&quot;a&quot;<\/span>[\s\S]*<span class="k">true<\/span>/);
   assert.equal(highlight("{ sort: a ? b : c }", "js"), '{ <span class="p">sort</span>: a ? b : c }');

@@ -208,8 +208,6 @@
   --shadow-lg: 0 28px 70px -24px rgba(31, 35, 40, 0.35), 0 2px 8px rgba(31, 35, 40, 0.08);
   --top: 60px;
 }
-:root {
-}
 :root[data-theme="dark"] {
   --accent-text: color-mix(in srgb, var(--accent), white 8%);
   --inline-code: color-mix(in srgb, var(--accent) 11%, var(--surface));
@@ -350,7 +348,7 @@ kbd {
   text-decoration: none;
 }
 .install:hover {
-  background: color-mix(in srgb, var(--primary), white 9%);
+  background: color-mix(in srgb, var(--primary), black 10%);
 }
 .docs-head {
   display: flex;
@@ -1245,6 +1243,14 @@ footer {
   display: flex;
   color: var(--ink);
 }
+.foot .brand img {
+  width: 26px;
+  height: 26px;
+}
+.foot .brand .word span {
+  font-weight: 400;
+  color: var(--muted);
+}
 .fineprint {
   margin: 36px 0 0;
   padding-top: 20px;
@@ -1535,7 +1541,7 @@ footer {
 }
 
 /* (after the touch sizes, which would show it again) */
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   .install {
     display: none;
   }
