@@ -569,7 +569,7 @@ pub struct Hub {
     /// [`POSITION_EVERY`], in milliseconds (shortened by tests).
     position_ms: std::sync::atomic::AtomicU64,
     /// Turns at replaying missed events (see [`REPLAYS`]).
-    replays: tokio::sync::Semaphore,
+    replays: Arc<tokio::sync::Semaphore>,
     /// Held to keep the missed events from being sent once they are ready (tests, see
     /// [`Hub::hold_replaying`]).
     replay_gate: tokio::sync::Mutex<()>,
@@ -628,7 +628,7 @@ impl Default for Hub {
             check_limit_ms: std::sync::atomic::AtomicU64::new(CLIENT_CHECK_LIMIT.as_millis() as u64),
             subscribe_gate: Default::default(),
             position_ms: std::sync::atomic::AtomicU64::new(POSITION_EVERY.as_millis() as u64),
-            replays: tokio::sync::Semaphore::new(REPLAYS),
+            replays: Arc::new(tokio::sync::Semaphore::new(REPLAYS)),
             replay_gate: Default::default(),
             server: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
@@ -1773,10 +1773,21 @@ async fn send_missed(
     last: &str,
     first: &FirstSubscription,
 ) -> Result<Option<usize>, ApiError> {
-    let ready = missed_messages(core, client_id, auth, last, &first.now);
-    let Ok(ready) = tokio::time::timeout(REPLAY_FOR, ready).await else {
+    // (in a task of its own, which is waited for no longer than this: a statement that is
+    // dropped runs on, holding the connection the pool hands out next and the replay's turn)
+    let deadline = tokio::time::Instant::now() + REPLAY_FOR;
+    let ready = tokio::spawn(missed_messages(
+        core.clone(),
+        client_id.to_string(),
+        auth.clone(),
+        last.to_string(),
+        first.now.clone(),
+        deadline,
+    ));
+    let Ok(ready) = tokio::time::timeout_at(deadline, ready).await else {
         return Ok(None);
     };
+    let ready = ready.map_err(|err| ApiError::internal(err.into()))?;
     let Some(missed) = ready? else {
         return Ok(None);
     };
@@ -1797,18 +1808,26 @@ async fn send_missed(
     Ok(Some(sent))
 }
 
-/// The messages of what a client missed, when they are all of it and not too much.
+/// The messages of what a client missed, when they are all of it, not too much, and made by
+/// `deadline`.
 async fn missed_messages(
-    core: &Arc<Core>,
-    client_id: &str,
-    auth: &RequestAuth,
-    last: &str,
-    now: &str,
+    core: Arc<Core>,
+    client_id: String,
+    auth: RequestAuth,
+    last: String,
+    now: String,
+    deadline: tokio::time::Instant,
 ) -> Result<Option<Vec<(Target, Message)>>, ApiError> {
-    let Some(since) = resume::open(core, auth, last).await else {
+    let core = &core;
+    // (held by this task, so for as long as it asks the database anything)
+    let turn = core.realtime.replays.clone().acquire_owned();
+    let Ok(Ok(_turn)) = tokio::time::timeout_at(deadline, turn).await else {
         return Ok(None);
     };
-    let Some(client) = core.realtime.get(client_id) else {
+    let Some(since) = resume::open(core, &auth, &last).await else {
+        return Ok(None);
+    };
+    let Some(client) = core.realtime.get(&client_id) else {
         return Ok(None);
     };
     let registry = core.registry();
@@ -1824,10 +1843,7 @@ async fn missed_messages(
                 .then(|| crate::topics::EVENTS_COLLECTION.to_string()),
         })
         .collect();
-    let Ok(_turn) = core.realtime.replays.acquire().await else {
-        return Ok(None);
-    };
-    let Some(rows) = resume::missed(core, &since, now, &collections)
+    let Some(rows) = resume::missed(core, &since, &now, &collections)
         .await
         .map_err(ApiError::internal)?
     else {
@@ -1835,13 +1851,16 @@ async fn missed_messages(
     };
     let (mut missed, mut bytes) = (Vec::new(), 0);
     for row in rows {
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
         let change = Change::from(&row);
         let position = Position {
             from: since.from.clone(),
-            to: now.to_string(),
+            to: now.clone(),
             event: change.id,
         };
-        let mut messages = change.prepare(core, Some(client_id)).await;
+        let mut messages = change.prepare(core, Some(&client_id)).await;
         bytes += messages.iter().map(|(_, m)| outbox::size(m)).sum::<usize>();
         if missed.len() + messages.len() > resume::MAX_MESSAGES || bytes > resume::MAX_BYTES {
             return Ok(None);

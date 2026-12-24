@@ -4173,3 +4173,35 @@ async fn position_marks_pass_hooks_by_and_keep_no_stream_open() {
 }
 
 const IDLE_TWO_SECONDS: &str = "[server]\nrealtime_idle_timeout_seconds = 2\n";
+
+/// A replay that takes too long is given up on without leaving its statement in the way of
+/// whoever next gets the connection.
+#[tokio::test]
+async fn a_slow_replay_leaves_the_server_answering() {
+    let Some((tdb, app, admin, stream, locks, _dir)) = delivery_setup_with(15).await else {
+        return;
+    };
+    drop(stream);
+    let (mut first, _) = reopened(&app, None, &["posts/*"], "").await;
+    post_named(&app, &admin, "seen").await;
+    first.expect().await;
+    let position = first.id.clone().expect("an event id");
+    drop(first);
+    post_named(&app, &admin, "missed").await;
+
+    // the rule reads `members`, so the check of what was missed waits for this
+    locks
+        .batch_execute("BEGIN; LOCK TABLE slonbase.members IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    let started = tokio::time::Instant::now();
+    for _ in 0..8 {
+        as_admin(&app, &admin, "GET", "/api/collections", None).await;
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    locks.batch_execute("ROLLBACK").await.unwrap();
+    tdb.drop_db().await;
+}
