@@ -62,7 +62,7 @@ const sb = new Slonbase("http://127.0.0.1:8090");
 await sb.collection("_superusers").authWithPassword("you@example.com", "your password");
 
 // realtime: this runs for every change to posts, from anywhere
-sb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));
+await sb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));
 
 await sb.collection("posts").create({ title: "Live", published: true });
 const page = await sb.collection("posts").getList(1, 20, { filter: "published = true" });

@@ -78,7 +78,7 @@ First, keep PocketBase's SDK and change only the URL:
 const pb = new PocketBase("https://new.example.com");   // the only change for most apps
 ```
 
-The official JavaScript SDK is tested against slonbase in CI; the Dart SDK uses the same API but
+PocketBase's JavaScript SDK is tested against slonbase in CI; the Dart SDK uses the same API but
 isn't tested. Tokens issued by PocketBase aren't valid on slonbase, so users sign in again.
 Their passwords keep working.
 

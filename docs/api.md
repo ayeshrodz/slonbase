@@ -20,7 +20,7 @@ sb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record));
 
 The first column says where an endpoint comes from. **PB** is PocketBase's own API: the same
 path, body and answer, which slonbase's SDK and PocketBase's call. **SB** is slonbase's own, with no
-counterpart in PocketBase (so the SDKs have no method for it). **PB+** is a PocketBase endpoint
+counterpart in PocketBase (so PocketBase's SDKs have no method for it). **PB+** is a PocketBase endpoint
 that slonbase extends, with extra sections, fields or actions that PocketBase doesn't have; the
 description says which. See [slonbase and PocketBase](slonbase-and-pocketbase.md).
 

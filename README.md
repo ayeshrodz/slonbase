@@ -197,7 +197,7 @@ that inspired it, so you can bring an existing app along. See also
 - `slonbase import-pocketbase` brings over collections, records, files and settings, with users'
   password hashes, so nobody has to reset a password.
 
-A test suite written with the official SDK runs against both servers in CI to keep it that way,
+A test suite written with PocketBase's official SDK runs against both servers in CI to keep it that way,
 and a differential runner sends both the same requests and compares the answers
 ([compat/](compat/)). The [migration guide](docs/migrating-from-pocketbase.md) lists the
 differences.
