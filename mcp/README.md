@@ -34,16 +34,16 @@ try “Show the five newest post titles.”
   Supply a raw slonbase token or a least-privilege API key through the client's
   secret store or process environment. A record token follows collection rules.
   A superuser API key acts with its assigned role. See [roles and API keys](../docs/api/operations.md).
-- **SLONBASE_MODE** controls tool availability. Restart the process to change it.
+- **SLONBASE_MODE** controls operation availability. Restart the process to change it.
 
-| Mode | Tools | What it permits |
+| Mode | Operations | What it permits |
 | --- | ---: | --- |
 | `read` (default) | 37 | Health, schema inspection, record queries, aggregation, history, files, realtime, project and operational information |
 | `write` | 45 | Adds record creation, updates, upserts, deletion, batches and account email requests |
 | `admin` | 90 | Adds schema changes, bulk imports, SQL, jobs, templates, settings, roles, projects, backup and restore |
 
 Slonbase checks permissions on every request. Some operations require an owner
-session or enabled server features. See [the catalog](catalog.js) for every tool,
+session or enabled server features. See [the catalog](catalog.js) for every operation,
 route and access level. Cron jobs share the automations endpoints.
 Login, OAuth redirects, setup secrets, key issuance, impersonation and account
 confirmation flows stay outside the model. File tokens are obtained internally.
@@ -58,10 +58,22 @@ this loopback listener private. It does not implement an OAuth authorization ser
 
 ## Calling tools
 
-For example, call `list_records` with these arguments.
+The client sees just two tools in read mode and three in write or admin mode.
+Operation schemas load on demand. Switching modes never sends the full catalog
+to the model.
+
+1. Call `slonbase_find` with `{"query":"records"}` for up to eight matching
+   operation names and their tools. Pass the returned `nextOffset` as `offset`
+   for the next page. An empty query browses all operations in the active mode.
+2. Call `slonbase_find` with `{"query":"list_records"}` to get that operation's
+   argument schema. If you know the operation and arguments, skip discovery.
+3. Pass the operation and its arguments to `slonbase_read` or, after approval,
+   `slonbase_write`. Both check the operation, mode and arguments on every call.
+
+For example, call `slonbase_read` to list the five newest posts.
 
 ```json
-{"collection":"posts","fields":"id,title","sort":"-created","perPage":5}
+{"operation":"list_records","args":{"collection":"posts","fields":"id,title","sort":"-created","perPage":5}}
 ```
 
 Use `data` for record fields, `body` for endpoint-specific JSON and `query` for
@@ -72,11 +84,11 @@ with `field`, `filename`, `base64` and optional MIME `type`. Use `protected: tru
 to fetch a protected file. Downloads return base64. `watch_records` waits for
 one event for a collection or record, then disconnects.
 
-All mutations require `confirm: true`. For example, after reviewing a proposed edit,
-call `update_record` with these arguments.
+All mutations require `confirm: true` alongside `operation`, outside `args`.
+For example, after reviewing an edit, call `slonbase_write` with these arguments.
 
 ```json
-{"collection":"posts","id":"post00000000001","data":{"title":"New title"},"confirm":true}
+{"operation":"update_record","args":{"collection":"posts","id":"post00000000001","data":{"title":"New title"}},"confirm":true}
 ```
 
 **Keep client approval prompts enabled.** The flag alone cannot prove a human
@@ -98,7 +110,7 @@ tests. No database is required. One test compares routes with `../src/server.rs`
 
 For live tests, install Docker Compose v2, Bash and OpenSSL. Each command creates
 a disposable installation on a dynamically allocated loopback port, signs in,
-calls every tool and tears down its own containers and volumes. The fixtures use
+calls every operation and tears down its own containers and volumes. The fixtures use
 slonbase 2.8.3, PostgreSQL 17, Mailpit, Adobe S3Mock and a synthetic OAuth link.
 They include destructive tests such as a backup round trip and project deletion.
 No existing slonbase URL or token is used.

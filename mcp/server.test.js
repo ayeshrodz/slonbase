@@ -12,7 +12,15 @@ import { httpApp } from './http.js';
 
 const root = apiRoot('https://example.org/p/blog/');
 const client = () => new Client({ name: 'test', version: '1' });
-const call = (c, name, args = {}) => c.callTool({ name, arguments: args });
+const invoke = (c, name, args) => c.callTool({ name, arguments: args });
+const call = (c, operation, { confirm, ...args } = {}) => {
+  const read = catalog.find((t) => t.name === operation).method === 'GET';
+  return invoke(c, read ? 'slonbase_read' : 'slonbase_write', {
+    operation,
+    args,
+    ...(confirm === undefined ? {} : { confirm }),
+  });
+};
 const value = (result) => {
   assert.ok(!result.isError, result.content[0].text);
   return JSON.parse(result.content[0].text);
@@ -42,7 +50,10 @@ test('stdio starts read-only', async (t) => {
   t.after(() => c.close());
   await c.connect(new StdioClientTransport({ command: process.execPath, args: ['index.js'], env: {} }));
   const { tools } = await c.listTools();
-  assert.equal(tools.length, catalog.filter((t) => t.access === 'read').length);
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    ['slonbase_find', 'slonbase_read'],
+  );
   assert.ok(tools.every((t) => t.annotations.readOnlyHint));
 });
 
@@ -54,7 +65,7 @@ test('unsafe endpoint, path, missing confirmation and out-of-mode tool never rea
     assert.ok((await call(c, 'list_records', { collection })).isError);
   }
   assert.ok((await call(c, 'delete_record', { collection: 'posts', id: 'one' })).isError);
-  assert.ok(!(await c.listTools()).tools.some((t) => t.name === 'execute_sql'));
+  assert.ok((await call(c, 'execute_sql', { queryText: 'SELECT 1', confirm: true })).isError);
   assert.equal(fetch.mock.callCount(), 0);
 });
 
@@ -73,7 +84,7 @@ test('project URL, pagination, filter encoding and redaction', async (t) => {
 test('admin tools, multipart files, import and empty delete response', async (t) => {
   const c = await connect(t, 'admin', () => new Response(null, { status: 204 }));
   const { tools } = await c.listTools();
-  assert.equal(tools.length, catalog.length);
+  assert.equal(tools.length, 3);
   const common = { collection: 'posts', confirm: true };
   value(
     await call(c, 'create_record', {
@@ -148,7 +159,7 @@ test('HTTP isolates simultaneous callers and rejects missing bearer', async (t) 
   );
 });
 
-test('all tools enforce their declared access and transport contract', async (t) => {
+test('all operations enforce their declared access and transport contract', async (t) => {
   const c = await connect(t, 'admin', (url, opts) => {
     if (url.endsWith('files/token')) return Response.json({ token: 'grant' });
     if (url.endsWith('realtime')) return new Response('event: posts/*\ndata: {"action":"update"}\n\n');
@@ -170,7 +181,10 @@ test('all tools enforce their declared access and transport contract', async (t)
   for (const tool of catalog) {
     const args = { ...fields[tool.codec] };
     const expected = tool.path.replace(/\{(\w+)\}/g, (_, key) => (args[key] = 'sample'));
-    const advertised = listed.find((t) => t.name === tool.name);
+    const details = value(await invoke(c, 'slonbase_find', { query: tool.name }));
+    assert.equal(details.operation, tool.name);
+    assert.equal(details.argsSchema.type, 'object');
+    const advertised = listed.find((t) => t.name === details.tool);
     assert.equal(advertised.annotations.readOnlyHint, tool.method === 'GET', tool.name);
     const start = fetch.mock.callCount();
     if (tool.method !== 'GET') {
@@ -211,4 +225,49 @@ test('invalid mode fails closed and only loopback may use plain HTTP', () => {
   assert.throws(() => createServer({ root, mode: 'everything' }));
   assert.equal(apiRoot(), 'http://127.0.0.1:8090/api/');
   assert.throws(() => apiRoot('http://localhost.example.org/'));
+});
+
+test('discovery is bounded, mode scoped and only returns a schema on exact lookup', async (t) => {
+  for (const mode of ['read', 'write', 'admin']) {
+    const c = await connect(t, mode);
+    const { tools } = await c.listTools();
+    assert.equal(tools.length, mode === 'read' ? 2 : 3);
+    assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 2048);
+    let offset = 0;
+    const found = [];
+    do {
+      const page = value(await invoke(c, 'slonbase_find', { offset }));
+      assert.ok(page.items.length <= 8);
+      for (const item of page.items) {
+        assert.deepEqual(Object.keys(item), ['operation', 'tool']);
+        found.push(item.operation);
+      }
+      offset = page.nextOffset;
+    } while (offset !== undefined);
+    const allowed = catalog.filter((t) => mode === 'admin' || t.access === 'read' || mode === t.access);
+    assert.deepEqual(
+      found,
+      allowed.map((t) => t.name),
+    );
+    const records = value(await invoke(c, 'slonbase_find', { query: 'list records' }));
+    assert.ok(records.items.some((i) => i.operation === 'list_records'));
+    const details = value(await invoke(c, 'slonbase_find', { query: 'list_records' }));
+    assert.deepEqual(details.argsSchema.required, ['collection']);
+  }
+});
+
+test('read cannot dispatch mutations, and nested confirmation cannot authorize a write', async (t) => {
+  const c = await connect(t, 'admin', () => assert.fail());
+  const operation = 'delete_record';
+  const args = { collection: 'posts', id: 'abc' };
+  for (const [tool, input] of [
+    ['slonbase_read', { operation, args }],
+    ['slonbase_write', { operation: 'health', confirm: true }],
+    ['slonbase_write', { operation, args: { ...args, confirm: true } }],
+    ['slonbase_write', { operation, args, confirm: false }],
+    ['slonbase_read', { operation: 'constructor' }],
+    ['slonbase_read', { operation: '/api/settings' }],
+  ])
+    assert.ok((await invoke(c, tool, input)).isError);
+  assert.equal(fetch.mock.callCount(), 0);
 });

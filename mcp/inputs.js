@@ -77,8 +77,6 @@ export function schema(tool) {
       .optional()
       .describe('Additional Slonbase query parameters, e.g. onConflict, cursor or thumb.');
   }
-  if (tool.method !== 'GET')
-    shape.confirm = z.literal(true).describe('Only after explicit user confirmation.');
   return z.object(shape).strict();
 }
 

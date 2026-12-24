@@ -1,5 +1,5 @@
-// Slonbase src/server.rs at bcef5c3. Each row defines one named MCP tool.
-// Access, method, tool name, route, payload codec, optional usage hint.
+// Slonbase src/server.rs at bcef5c3. Each row defines one named operation.
+// Access, method, operation name, route, payload codec, optional usage hint.
 const definitions = `
 read GET health health none Check data.setupRequired before using the installation.
 read GET list_collections collections list

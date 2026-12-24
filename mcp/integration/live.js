@@ -49,10 +49,18 @@ if (process.argv.includes('--http')) {
   );
 }
 const done = new Set();
-async function run(name, args = {}) {
-  const tool = catalog.find((t) => t.name === name);
-  if (tool.method !== 'GET') args = { ...args, confirm: true };
-  const res = await c.callTool({ name, arguments: args });
+async function run(name, args = {}, options) {
+  const discovery = await c.callTool({ name: 'slonbase_find', arguments: { query: name } });
+  const { tool, operation } = JSON.parse(discovery.content[0].text);
+  assert.equal(operation, name);
+  const res = await c.callTool(
+    {
+      name: tool,
+      arguments: { operation, args, ...(tool === 'slonbase_write' ? { confirm: true } : {}) },
+    },
+    undefined,
+    options,
+  );
   assert.ok(!res.isError, name + ' ' + res.content[0].text.slice(0, 120));
   done.add(name);
   console.log('OK', name);
@@ -103,8 +111,18 @@ try {
     file.base64,
   );
   assert.equal((await run('get_record', { collection, id })).title, 'Hello');
-  const watch = run('watch_records', { collection, id });
-  await delay(800);
+  // The first progress event follows Slonbase accepting the subscription.
+  const ready = Promise.withResolvers();
+  const watch = run(
+    'watch_records',
+    { collection, id },
+    {
+      onprogress: ({ message }) => {
+        if (message === 'Subscribed') ready.resolve();
+      },
+    },
+  );
+  await Promise.race([ready.promise, watch.then(() => assert.fail('Unexpected early event'))]);
   await run('update_record', { collection, id, data: { title: 'Second' } });
   const event = await watch;
   assert.equal(event.data.record.title, 'Second');
@@ -242,7 +260,7 @@ try {
     catalog.filter((t) => !done.has(t.name)),
     [],
   );
-  console.log(done.size, 'tools passed');
+  console.log(done.size, 'operations passed');
 } finally {
   app?.close();
   await c.close();
