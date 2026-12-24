@@ -1,3 +1,37 @@
+// sections that were on the API page before it was split: their old links still arrive
+const moved = {
+  "collections": "fields/",
+  "upsert": "records/#create-or-update-upsert",
+  "batch-requests": "records/#batch-several-writes-at-once",
+  "aggregates": "records/#group-and-total-records",
+  "record-history": "records/#record-history",
+  "sign-in": "auth/",
+  "files": "files/",
+  "thumbnails": "files/#thumbnails",
+  "exact-behaviour": "filtering/",
+  "filters-and-api-rules": "filtering/",
+  "how-delivery-works": "realtime/#how-delivery-works",
+  "realtime": "realtime/#how-delivery-works",
+  "custom-realtime-topics": "realtime/#custom-realtime-topics",
+  "generated-fields": "fields/#generated-fields",
+  "exact-numbers": "fields/#exact-numbers",
+  "case-insensitive-text": "fields/#case-insensitive-text",
+  "constraints": "fields/#constraints",
+  "indexes": "fields/#indexes",
+  "full-text-search": "fields/#full-text-search",
+  "places": "data/#places",
+  "vector-fields": "data/#vector-fields",
+  "time-series": "data/#time-series",
+  "with-timescaledb": "data/#with-timescaledb",
+  "materialized-views": "data/#materialized-views",
+  "bulk-import": "data/#bulk-import",
+  "roles": "operations/#roles",
+  "settings": "operations/#settings"
+};
+if (/\/docs\/api\/?(index\.html)?$/.test(location.pathname) && Object.hasOwn(moved, location.hash.slice(1))) {
+  location.replace(new URL(moved[location.hash.slice(1)], new URL(location.pathname.replace(/(index\.html)?$/, "").replace(/\/?$/, "/"), location.origin)));
+}
+
 // The documentation site: theme, copy buttons, the menu on small screens, the outline that
 // follows the reading position, and search over every section (search.json).
 (function () {
@@ -27,6 +61,72 @@
     themeChanged();
   });
   themeChanged();
+
+  // code blocks shown as tabs; the choice is kept, and followed by every group that has it.
+  // (without scripts, the blocks are shown one after another)
+  var groups = Array.prototype.slice.call(document.querySelectorAll(".tabs")).map(function (box, n) {
+    var blocks = Array.prototype.slice.call(box.querySelectorAll(":scope > .code"));
+    var bar = document.createElement("div");
+    bar.className = "tabbar";
+    bar.setAttribute("role", "tablist");
+    var buttons = blocks.map(function (block, i) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.id = "tab-" + n + "-" + i;
+      button.textContent = block.dataset.label;
+      if (block.dataset.status) button.dataset.status = block.dataset.status;
+      button.setAttribute("role", "tab");
+      block.id = "panel-" + n + "-" + i;
+      block.setAttribute("role", "tabpanel");
+      block.setAttribute("aria-labelledby", button.id);
+      button.setAttribute("aria-controls", block.id);
+      bar.appendChild(button);
+      return button;
+    });
+    box.insertBefore(bar, box.firstChild);
+    function show(i) {
+      blocks.forEach(function (block, j) {
+        block.hidden = j !== i;
+        buttons[j].setAttribute("aria-selected", j === i ? "true" : "false");
+        buttons[j].tabIndex = j === i ? 0 : -1;
+      });
+    }
+    function find(label) {
+      return blocks.findIndex(function (b) {
+        return b.dataset.label === label;
+      });
+    }
+    buttons.forEach(function (button, i) {
+      button.addEventListener("click", function () {
+        choose(button.textContent);
+      });
+      button.addEventListener("keydown", function (e) {
+        var by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!by) return;
+        e.preventDefault();
+        var next = buttons[(i + by + buttons.length) % buttons.length];
+        next.focus();
+        choose(next.textContent);
+      });
+    });
+    show(0);
+    return { show: show, find: find };
+  });
+  function follow(label) {
+    groups.forEach(function (g) {
+      var i = g.find(label);
+      if (i >= 0) g.show(i);
+    });
+  }
+  function choose(label) {
+    follow(label);
+    try {
+      localStorage.setItem("docs-tab", label);
+    } catch (e) {}
+  }
+  try {
+    follow(localStorage.getItem("docs-tab"));
+  } catch (e) {}
 
   // copy buttons on code blocks
   document.querySelectorAll(".code .copy").forEach(function (button) {
@@ -215,9 +315,22 @@
       list.innerHTML = '<div class="no-results">Nothing found for “' + esc(q) + "”.</div>";
       return;
     }
+    // under their sections, in the order of each section's best match
+    var sections = [];
+    results.forEach(function (d) {
+      if (sections.indexOf(d.g) < 0) sections.push(d.g);
+    });
+    var grouped = [];
+    sections.forEach(function (g) {
+      results.forEach(function (d) {
+        if (d.g === g) grouped.push(d);
+      });
+    });
+    results = grouped;
     list.innerHTML = results
       .map(function (d, i) {
         return (
+          (i === 0 || results[i - 1].g !== d.g ? '<div class="result-group">' + esc(d.g) + "</div>" : "") +
           '<a class="result' + (i === 0 ? " on" : "") + '" href="' + prefix + d.u + '" style="animation-delay:' + i * 18 + 'ms">' +
           '<div class="where">' + esc(d.s) + "</div>" +
           '<div class="what">' + highlight(d.h || d.t, words) + "</div>" +

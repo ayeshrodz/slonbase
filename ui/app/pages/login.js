@@ -9,21 +9,21 @@ import { Button, Field, Input, Callout, toast, useAutofocus } from "../lib/ui.js
 
 const SU = "/api/collections/_superusers";
 
-// the sign-in page's code panel: the PocketBase SDK, unchanged, against slonbase (one entry a line,
+// the sign-in page's code panel: slonbase's JavaScript SDK (one entry a line,
 // since templates fold newlines in markup)
 const kw = (t) => html`<span class="c-kw">${t}</span>`;
 const str = (t) => html`<span class="c-str">${t}</span>`;
 const fn = (t) => html`<span class="c-fn">${t}</span>`;
 const CODE = [
-  html`<span class="c-cm">// the PocketBase SDK, unchanged</span>`,
-  html`${kw("import")} PocketBase ${kw("from")} ${str('"pocketbase"')};`,
+  html`<span class="c-cm">// npm install slonbase</span>`,
+  html`${kw("import")} Slonbase ${kw("from")} ${str('"slonbase"')};`,
   "",
-  html`${kw("const")} pb = ${kw("new")} ${fn("PocketBase")}(${str('"https://api.example.com"')});`,
+  html`${kw("const")} sb = ${kw("new")} ${fn("Slonbase")}(${str('"https://api.example.com"')});`,
   "",
-  html`${kw("const")} tasks = ${kw("await")} pb.${fn("collection")}(${str('"tasks"')})`,
+  html`${kw("const")} tasks = ${kw("await")} sb.${fn("collection")}(${str('"tasks"')})`,
   html`  .${fn("getList")}(1, 30, { filter: ${str('"done = false"')} });`,
   "",
-  html`pb.${fn("collection")}(${str('"tasks"')}).${fn("subscribe")}(${str('"*"')}, (e) => {`,
+  html`sb.${fn("collection")}(${str('"tasks"')}).${fn("subscribe")}(${str('"*"')}, (e) => {`,
   html`  console.${fn("log")}(e.action, e.record.id);`,
   "});",
 ];

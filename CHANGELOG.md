@@ -8,6 +8,45 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Added
+
+- **A web app guide**, a complete task app with sign-in, API rules, protected files and live
+  updates.
+- **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.
+
+### Changed
+
+- **The documentation looks like the rest of the website**: the same navigation, width, headings
+  and footer. Code sits on a soft slate with pale syntax colours, each request method has its own
+  colour, and responses show their status.
+- **A full API reference** replaces the one long API page and its table of endpoints: a page each
+  for records, filters and rules, sign-in, files, realtime, collections, fields, places and
+  time series, and operations. Records, filters, sign-in, files, realtime and collections have
+  examples in JavaScript and curl. CI runs the examples against the server. Old links into the API page
+  still arrive on the website.
+- **The documentation site's sidebar is arranged by task**: get started, the API reference,
+  extending the server, operating it, and the rest under About. Search results are grouped the
+  same way. The quickstart shows its first write with curl and with JavaScript.
+- **slonbase's own JavaScript SDK is the one shown first**, in the guides, the website and the
+  dashboard's examples ([slonbase/js-sdk](https://github.com/slonbase/js-sdk), `npm install
+  slonbase`). PocketBase's SDKs work as before, and the migration guide shows moving on from them.
+  The JavaScript SDK can write TypeScript types from your collections (`npx slonbase types`, not
+  the server's `slonbase types` for hook files), and there is a
+  [Python SDK](https://github.com/slonbase/python-sdk). CI also runs the compatibility suite with
+  the JavaScript SDK.
+
+### Fixed
+
+- **Record ids PocketBase refuses are refused** (#552). With an id pattern of its own, a
+  collection took ids with characters such as `/`, which put one record's files inside another's
+  folder: deleting record `a` also deleted the files of record `a/b`. As in PocketBase, those
+  characters and Windows' device names are now refused when a record is created, from any source,
+  and so is an `autogeneratePattern` that would make them. A collection already saved with such a
+  pattern can't create records without an `id`, or be changed, until the pattern is fixed: check
+  custom `id` patterns before upgrading. Ids already stored stay as they are: if files were
+  uploaded to records with `/` in their ids, don't delete the record named by the part before the
+  `/` without copying them first.
+
 ## [2.8.3] - 2026-12-24
 
 **Security fixes, and fixes across the server and dashboard.** Fixes in sign-in, roles, access
@@ -1628,7 +1667,7 @@ GHSA-r642-rwxx-37wj. Several of the fixes change behavior: read them before upgr
   carry `Cross-Origin-Resource-Policy: cross-origin`, so a page that isolates itself (COEP) can
   show them, and CORS exposes `X-Thumb-Error`, `Content-Range`, `Accept-Ranges` and
   `Content-Disposition` to scripts of other origins. See
-  [thumbnails](docs/api.md#thumbnails).
+  [thumbnails](docs/api/files.md#thumbnails).
 - **Health says when the request figures are partial.** *Not every request is counted* when
   `logs.minLevel` is above 0 or `logs.excludePaths` is set, and *Some log entries were dropped*
   when the logs' queue overflowed (the database took them too slowly), with the number. The

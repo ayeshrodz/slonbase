@@ -54,6 +54,35 @@ const EXTRA_DARK = {
   "--code-bar": "#0d1117",
 };
 
+// the documentation reads code all day, so there it sits on a soft slate with pale colours, not
+// on the project page's terminal black
+const ONLY = {
+  "scripts/docs/docs.css": {
+    light: {
+      "--code-bg": "#2b3442",
+      "--code-bar": "#333d4d",
+      "--code-line": "#434f62",
+      "--code-ink": "#e8edf4",
+      "--code-dim": "#b4bfce",
+      "--syn-keyword": "#f4b2c3",
+      "--syn-string": "#bfe3ae",
+      "--syn-function": "#afd2fa",
+      "--syn-number": "#f3d095",
+      "--syn-comment": "#a3afc0",
+      "--syn-property": "#a5ded6",
+      "--syn-option": "#d3c0f5",
+      // one hue for each request method, shown pale
+      "--get": "#2f80d1",
+      "--post": "#2e9e63",
+      "--patch": "#cf8a12",
+      "--put": "#8a63d2",
+      "--delete": "#de4c4a",
+    },
+    // lifted above the page, which is nearly black
+    dark: { "--code-bg": "#19212d", "--code-bar": "#212b3a", "--code-line": "#334053", "--get": "#5aa7f0", "--post": "#4cc388", "--patch": "#e6a93c", "--put": "#ab8cf0", "--delete": "#f4706c" },
+  },
+};
+
 /** The declarations of the first rule whose selector is exactly `selector`. */
 function block(css, selector) {
   const at = css.indexOf(`\n${selector} {`);
@@ -74,7 +103,7 @@ function block(css, selector) {
   return decls;
 }
 
-function render() {
+function render(rel) {
   const css = fs.readFileSync(SOURCE, "utf8");
   const light = block(css, ":root");
   const dark = block(css, ':root[data-theme="dark"]');
@@ -84,8 +113,8 @@ function render() {
   const scheme = (decls) => [...decls.filter((d) => !d.startsWith("color-scheme")), ...decls.filter((d) => d.startsWith("color-scheme"))];
   return [
     "/* @tokens:start: the dashboard's tokens (ui/app/app.css), written by scripts/build-tokens.mjs. Don't edit by hand. */",
-    `:root {\n${lines(scheme([...light, ...extra(EXTRA_LIGHT)]))}\n}`,
-    `:root[data-theme="dark"] {\n${lines(scheme([...dark, ...extra(EXTRA_DARK)]))}\n}`,
+    `:root {\n${lines(scheme([...light, ...extra({ ...EXTRA_LIGHT, ...ONLY[rel]?.light })]))}\n}`,
+    `:root[data-theme="dark"] {\n${lines(scheme([...dark, ...extra({ ...EXTRA_DARK, ...ONLY[rel]?.dark })]))}\n}`,
     "/* @tokens:end */",
   ].join("\n");
 }
@@ -94,7 +123,6 @@ const START = /\/\* @tokens:start[^*]*\*\//;
 const END = "/* @tokens:end */";
 
 const check = process.argv.includes("--check");
-const tokens = render();
 let stale = [];
 for (const rel of TARGETS) {
   const file = path.join(ROOT, rel);
@@ -105,7 +133,7 @@ for (const rel of TARGETS) {
     console.error(`${rel}: no @tokens:start ... @tokens:end block`);
     process.exit(1);
   }
-  const next = text.slice(0, start) + tokens + text.slice(end + END.length);
+  const next = text.slice(0, start) + render(rel) + text.slice(end + END.length);
   if (next === text) continue;
   if (check) stale.push(rel);
   else fs.writeFileSync(file, next);

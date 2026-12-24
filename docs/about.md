@@ -3,7 +3,7 @@
 slonbase is an open-source backend platform on PostgreSQL. One Rust binary gives you a REST and
 realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard
 that manages many projects, with every collection kept as a real PostgreSQL table. It is
-self-hosted, runs as several instances behind a load balancer (see [scaling](scaling.md)), and works with the PocketBase SDKs.
+self-hosted, runs as several instances behind a load balancer (see [scaling](scaling.md)), and has its own [JavaScript SDK](https://github.com/slonbase/js-sdk).
 
 ## What it is for
 
@@ -17,7 +17,7 @@ It suits teams and developers who:
 - want a backend they host themselves, on their own PostgreSQL (or a managed one);
 - build several apps or client projects and want one place to run and manage them;
 - want one small program to deploy instead of a set of services;
-- already use, or want to use, PocketBase's client SDKs and hooks.
+- already use PocketBase's client SDKs and hooks, and want to keep them.
 
 ## What it is not
 

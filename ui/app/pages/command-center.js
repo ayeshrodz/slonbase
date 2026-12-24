@@ -497,7 +497,7 @@ function Drawer({ item, onClose, onHosts, onDelete, onChanged }) {
             ${item.hosts && item.hosts.length > 0 && html`<dt>Hosts</dt><dd class="mono">${item.hosts.join(", ")}</dd>`}
           </dl>
           <div class="field"><span class="label">API</span><div class="endpoint"><span class="endpoint-method">REST</span><span class="endpoint-url">${url}/api/</span><${CopyButton} text=${url + "/api/"} label="Copy the API URL" /></div></div>
-          <div class="field"><span class="label">SDK</span><div class="endpoint"><span class="endpoint-url">new PocketBase("${url}")</span><${CopyButton} text=${`new PocketBase("${url}")`} label="Copy" /></div></div>
+          <div class="field"><span class="label">SDK</span><div class="endpoint"><span class="endpoint-url">new Slonbase("${url}")</span><${CopyButton} text=${`new Slonbase("${url}")`} label="Copy" /></div></div>
           ${item.external &&
           html`<${Callout}>This project's database was connected by URL, not created by slonbase. Deleting the project leaves it as it is. The URL (with its password) is stored encrypted when the settings encryption key is set.</${Callout}>`}
         </div>`}
