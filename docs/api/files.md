@@ -11,6 +11,8 @@ const sb = new Slonbase("http://localhost:8090");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
 
+![A file is uploaded with its record and served by address; a protected file needs a short-lived file token](../assets/diagrams/files-light.svg)
+
 ## Upload
 
 Send the record as `multipart/form-data` when you [create](records.md#create-a-record) or

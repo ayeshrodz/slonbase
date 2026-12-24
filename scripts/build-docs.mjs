@@ -10,6 +10,7 @@
 // page. Links between guides become links between pages; links to other files in the
 // repository go to GitHub.
 import fs from "node:fs";
+import { files as diagrams } from "./docs/diagrams.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -24,6 +25,7 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 // be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
+  { title: "Build your app", pages: ["web-app"] },
   { title: "API reference", pages: ["api", "api/records", "api/filtering", "api/auth", "api/files", "api/realtime", "api/collections", "api/fields", "api/data", "api/operations"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
@@ -36,6 +38,7 @@ const SHORT = {
   licensing: "License",
   privacy: "Privacy",
   quickstart: "Quickstart",
+  "web-app": "Web app guide",
   "slonbase-and-pocketbase": "slonbase and PocketBase",
   "slonbase-vs-postgrest": "vs PostgREST",
   benchmarks: "Benchmarks",
@@ -74,6 +77,7 @@ const BLURB = {
   privacy: "What slonbase collects (nothing) and how this website counts visits, with consent.",
   features: "Everything it does: data and API, auth, realtime, files, dashboard, projects, scale and operations.",
   demo: "Try the slonbase dashboard in your browser, with the demo sign-in, what you can do there and what the demo switches off.",
+  "web-app": "Build a task app with slonbase's JavaScript SDK: sign-up, API rules, protected files and live updates, in three files.",
   quickstart: "From a bare Linux server to a working backend with an API, sign-in and realtime in five minutes.",
   "slonbase-and-pocketbase": "What slonbase and PocketBase share, how they differ, and which to choose.",
   "slonbase-vs-postgrest": "A whole backend platform against a lean REST layer, with measured differences.",
@@ -277,6 +281,34 @@ function highlight(code, lang) {
 
 // ------------------------------------------------------------------ rendering
 
+// a picture's size, so that the page keeps its place while it loads ("" when it isn't known)
+function sizeOf(file) {
+  if (!fs.existsSync(file)) return "";
+  if (file.endsWith(".png")) {
+    const head = fs.readFileSync(file).subarray(0, 24);
+    return ` width="${head.readUInt32BE(16)}" height="${head.readUInt32BE(20)}"`;
+  }
+  const svg = file.endsWith(".svg") && /<svg[^>]*?\swidth="(\d+)" height="(\d+)"/.exec(fs.readFileSync(file, "utf8"));
+  return svg ? ` width="${svg[1]}" height="${svg[2]}"` : "";
+}
+
+// A picture named `…-light.ext` with a `…-dark.ext` beside it is shown in the theme's own version
+// (a WebP copy is served where there is one); it opens full size, as diagrams are small on a phone.
+function themedImage(href, slug, alt, title) {
+  const attrs = `alt="${escape(alt)}"${title ? ` title="${escape(title)}"` : ""} loading="lazy"`;
+  const found = /^(.*)-light\.(svg|png)$/.exec(href);
+  const file = (url) => path.join(ROOT, path.dirname(source(slug)), url);
+  if (!found || !fs.existsSync(file(`${found[1]}-dark.${found[2]}`))) return `<img src="${escape(rewriteLink(href, slug))}" ${attrs}${sizeOf(file(href))}>`;
+  return ["light", "dark"]
+    .map((theme) => {
+      const full = `${found[1]}-${theme}.${found[2]}`;
+      const webp = `${found[1]}-${theme}.webp`;
+      const shown = found[2] === "png" && fs.existsSync(file(webp)) ? webp : full;
+      return `<a class="figure only-${theme}" href="${escape(rewriteLink(full, slug))}"><img src="${escape(rewriteLink(shown, slug))}" ${attrs}${sizeOf(file(full))}></a>`;
+    })
+    .join("");
+}
+
 // the code bar's name for a block: a response by its status, else its label
 const STATUS = { 200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests" };
 
@@ -335,7 +367,7 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
         return `<a href="${escape(url)}"${t ? ` title="${escape(t)}"` : ""}${ext}>${this.parser.parseInline(tokens)}</a>`;
       },
       image({ href, title: t, text }) {
-        return `<img src="${escape(rewriteLink(href, slug))}" alt="${escape(text)}"${t ? ` title="${escape(t)}"` : ""} loading="lazy">`;
+        return themedImage(href, slug, text, t);
       },
       codespan({ text }) {
         // long identifiers wrap at their punctuation, not mid-word
@@ -522,6 +554,12 @@ if (testing) {
   assert.doesNotMatch(render("api/records", "```html\n<!-- tabs -->\n```\n").body, /class="tabs"/);
 
   assert.match(render("api/records", "```ts\n1\n```\n").body, /data-label="TypeScript"/);
+  // the committed diagrams are what their script draws
+  for (const [file, svg] of diagrams()) assert.equal(fs.readFileSync(file, "utf8"), svg, `${file}: run node scripts/docs/diagrams.mjs`);
+  // a picture with a dark version is shown in the theme's own
+  const figure = render("quickstart", "![The records](assets/screenshots/records-light.png)\n").body;
+  assert.match(figure, /class="figure only-light" href="\.\.\/\.\.\/assets\/screenshots\/records-light\.png"><img src="[^"]*records-light\.webp"/);
+  assert.match(figure, /class="figure only-dark"[^>]*><img src="[^"]*records-dark\.webp"[^>]* width="\d+" height="\d+">/);
   // the website's bar and footer, with links that work from a page of the documentation
   const chrome = fromSite('<a href="#faq">FAQ</a><a href="docs/">Docs</a><a id="x" href="docs/api/">API</a><img src="assets/logo.svg"><a href="https://ayesh.dev/">A</a>', "../");
   assert.equal(chrome, '<a href="../../#faq">FAQ</a><a href="../" aria-current="true">Docs</a><a href="../api/">API</a><img src="../../assets/logo.svg"><a href="https://ayesh.dev/">A</a>');

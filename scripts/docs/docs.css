@@ -719,6 +719,18 @@ summary.nav-title:hover {
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
+/* pictures in the theme's own version */
+.doc a.figure {
+  display: block;
+  text-decoration: none;
+}
+.doc a.only-dark,
+:root[data-theme="dark"] .doc a.only-light {
+  display: none;
+}
+:root[data-theme="dark"] .doc a.only-dark {
+  display: block;
+}
 .doc a code {
   color: inherit;
 }

@@ -22,6 +22,8 @@ endpoint as a guest.
 only, `""` allows anyone, and an expression allows those it holds for. See
 [filters and rules](filtering.md).
 
+![The records of a collection in the dashboard](../assets/screenshots/records-light.png)
+
 ## List and search records
 
 Returns one page of the records the caller may see, filtered and sorted.

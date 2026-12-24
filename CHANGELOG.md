@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Added
+
+- **A web app guide**, a complete task app with sign-in, API rules, protected files and live
+  updates.
+- **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.
+
 ### Changed
 
 - **The documentation looks like the rest of the website**: the same navigation, width, headings
