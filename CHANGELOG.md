@@ -34,6 +34,8 @@ changes, listed in its **Upgrading** section.
   the server's `slonbase types` for hook files), and there is a
   [Python SDK](https://github.com/slonbase/python-sdk). CI also runs the compatibility suite with
   the JavaScript SDK.
+- **Expanding a back-relation over a unique relation field gives one record**, not a list, as in
+  PocketBase (#556). Code that reads a list there needs to read the record.
 
 ### Fixed
 

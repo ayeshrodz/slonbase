@@ -156,7 +156,9 @@ curl "http://localhost:8090/api/collections/posts/records/post00000000001?expand
 - Follow further relations with dots, up to 6 levels: `expand=author.team.owner`.
 - Separate several with commas: `expand=author,editors`.
 - Go backwards with `_via_`: on a post, `comments_via_post` is every comment whose `post`
-  field points at it.
+  field points at it. It is a list, except when that field is a single relation with a `UNIQUE`
+  index on it alone: then it is the one record. A conditional index counts only when its
+  condition is `field != ''`.
 - Related records the caller's rules don't allow are left out.
 
 ## Choosing fields

@@ -4,7 +4,8 @@
 //! - `field` expands a relation field: an object for single relations, a list for multiple
 //!   ones (in the stored order, missing or forbidden records left out).
 //! - `{collection}_via_{field}` expands back-relations: the records of `collection` whose
-//!   relation `field` points to the record, as a list.
+//!   relation `field` points to the record: a list, or the one record when a unique index on a
+//!   single relation `field` allows only one.
 //!
 //! Related records are checked against their collection's `viewRule` (`listRule` for
 //! back-relations) for the caller, and returned with the same field visibility as a
@@ -21,6 +22,7 @@ use super::access::{email_visible_sql, output_record, output_select, rule_sql};
 use super::store::{ALIAS, visible_fields};
 use super::values;
 use crate::auth::RequestAuth;
+use crate::collections::indexes::Index;
 use crate::collections::model::{Collection, Field, FieldKind, RuleAction};
 use crate::collections::schema::table_ref;
 use crate::core::Core;
@@ -326,6 +328,7 @@ pub fn apply<'a>(
                 .collect();
             let column = format!("{ALIAS}.{}", quote_ident(&field.name));
             let multi = field.is_multi();
+            let single = !multi && holds_one_per_target(&source, &field.name);
             let mut related = fetch(ctx, &source, RuleAction::List, |params| {
                 back_relation_condition(&column, multi, &ids, params)
             })
@@ -360,13 +363,29 @@ pub fn apply<'a>(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                if let Some(list) = grouped.remove(&id) {
-                    expand_map(record).insert(key.clone(), Value::Array(list));
+                if let Some(mut list) = grouped.remove(&id) {
+                    // (a list still, should the index have been dropped since the registry was
+                    // read and more records came: none is left out)
+                    let value = if single && list.len() == 1 {
+                        list.swap_remove(0)
+                    } else {
+                        Value::Array(list)
+                    };
+                    expand_map(record).insert(key.clone(), value);
                 }
             }
         }
         Ok(())
     })
+}
+
+/// Whether a unique index lets only one record of `c` refer to a given record with `field`.
+/// An index that leaves some of the references out doesn't.
+fn holds_one_per_target(c: &Collection, field: &str) -> bool {
+    c.indexes
+        .iter()
+        .filter_map(|raw| Index::parse(raw).ok())
+        .any(|i| i.unique_on(field).is_some() && i.covers_non_empty(field))
 }
 
 /// A relation field the caller may see.
