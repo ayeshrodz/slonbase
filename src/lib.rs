@@ -137,6 +137,7 @@ pub mod roles;
 pub mod s3;
 #[doc(hidden)]
 pub mod scheduler;
+mod sealed;
 #[doc(hidden)]
 pub mod secrets;
 #[doc(hidden)]

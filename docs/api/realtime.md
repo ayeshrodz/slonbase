@@ -91,9 +91,10 @@ also reload now and then.
 
 ## Lost connections
 
-The SDK reconnects by itself, but **events sent while you were away are not sent again**. Load
-your data again after a reconnect. The server also ends a stream when it can't be sure the
-client has received everything.
+The SDK reconnects by itself, but **it doesn't ask for the events sent while you were away**.
+Load your data again after a reconnect. The server also ends a stream when it can't be sure the
+client has received everything. A client that talks to the API itself can
+[resume its stream](#resuming-a-stream) instead.
 
 ## Without the SDK
 
@@ -121,8 +122,48 @@ data: {"action":"update","record":{"id":"post00000000001","title":"Hello, slonba
 |---|---|---|
 | `clientId` | string | From the `PB_CONNECT` event. |
 | `subscriptions` | array | The topics, such as `posts/*` or `posts/{id}`. It replaces the earlier list. |
+| `lastEventId` | string | Optional: [resume](#resuming-a-stream) from there, or `""` to start. |
 
-Send the `Authorization` header here: it decides what the stream receives. Answers `204`.
+Send the `Authorization` header here: it decides what the stream receives. Answers `204`, or with
+`lastEventId`, `200` and what became of it.
+
+### Resuming a stream
+
+A client can pick up where it left off. Send `lastEventId` with the first subscription of every
+connection, `""` the first time:
+
+```json
+{ "clientId": "f10xbspq8bd3...", "subscriptions": ["posts/*"], "lastEventId": "" }
+```
+
+The `id` of every later event of a record or a custom topic is then the stream's position: an
+opaque text. Keep the last one you got. About every 30 seconds an event named `PB_POSITION` (its
+data is `{}`) brings a new one, so listen for it too. (`PB_CONNECT` still carries the client id.)
+
+After reconnecting, subscribe with that position as `lastEventId`:
+
+```json
+{ "resumed": true }
+```
+
+| Answer | Meaning |
+|---|---|
+| `"resumed": true` | The events you missed follow on the stream, oldest first, then the new ones. Your data is complete once they are applied. |
+| `"resumed": false` | They can't all be sent again: load your data again. |
+| `"lastEventId"` | Present when no event is about to be sent: the position to keep from now. |
+
+Only events that the subscriptions and your access rules allow are sent, checked as they are
+now. An event can arrive a second time, so apply events by record id. A stream can't be resumed
+when:
+
+- events have been removed since the position (they are kept for five minutes);
+- more than 200 events of the subscribed collections are missed, or they make more than 256
+  messages;
+- the position was given to another account, or to a guest and you are now signed in, or the
+  database has been restored since;
+- the subscription isn't the first one of its connection.
+
+Messages a hook sends to a client, including `@oauth2`, carry no `id` and are not sent again.
 
 ## How delivery works
 
@@ -149,8 +190,8 @@ a bulk load with `SET slonbase.realtime = off`.
 While a stream stays open, its client has not missed an event it subscribed to. When the database
 can't be reached, delivery waits and tries again, for up to 30 seconds at each step. After that, or
 when events are known to be lost (events are kept for five minutes), the server ends the streams
-concerned. A client that reconnects should load its data again, as after any lost connection:
-events are not sent again.
+concerned. A client that reconnects should load its data again, as after any lost connection,
+unless it [resumes its stream](#resuming-a-stream).
 
 A subscription whose own access check runs past `database.statement_timeout`, or waits that long
 for a lock (a costly filter), has its client's stream ended too. It delays delivery meanwhile:

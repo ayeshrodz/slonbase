@@ -236,15 +236,19 @@ pub(crate) async fn sync_watch(core: &Core) -> anyhow::Result<()> {
 }
 
 /// The statement that prunes the outbox: events older than `seconds`, except those the
-/// dispatcher has yet to read (not visible in its snapshot), which stay up to a day.
+/// dispatcher has yet to read (not visible in its snapshot), which stay up to a day. It moves
+/// the horizon a realtime stream can be resumed from along with them.
 pub(crate) fn prune_sql(seconds: i64) -> String {
     format!(
-        "DELETE FROM _slonbase.events e
+        "WITH gone AS (DELETE FROM _slonbase.events e
          WHERE e.created < now() - interval '{seconds} seconds'
            AND (e.created < now() - interval '{KEEP_HOURS} hours' OR NOT EXISTS (
                SELECT 1 FROM _slonbase.event_cursor c
                WHERE e.xid >= pg_snapshot_xmax(c.snapshot::pg_snapshot)
-                  OR e.xid = ANY(ARRAY(SELECT pg_snapshot_xip(c.snapshot::pg_snapshot)))));"
+                  OR e.xid = ANY(ARRAY(SELECT pg_snapshot_xip(c.snapshot::pg_snapshot)))))
+         RETURNING e.xid)
+         UPDATE _slonbase.event_horizon h SET pruned = g.xid
+         FROM (SELECT xid FROM gone ORDER BY xid DESC LIMIT 1) g WHERE g.xid > h.pruned;"
     )
 }
 

@@ -10,17 +10,13 @@
 //! rules on `@request.auth`, emails shown to their owner).
 
 use anyhow::{Context, Result};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
-use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
 use tokio_postgres::Row;
 
 use crate::auth::RequestAuth;
 use crate::collections::model::Collection;
 use crate::error::ApiError;
 use crate::filter::{Params, SortKey};
+use crate::sealed::Sealer;
 
 /// A sort key's value in a record: its SQL type and its text, `None` for `NULL`.
 type Position = Vec<(String, Option<String>)>;
@@ -38,7 +34,7 @@ pub struct After {
 
 /// The keyset side of one list request.
 pub struct Keyset {
-    key: LessSafeKey,
+    sealer: Sealer,
     /// What a cursor is for: the collection, the caller and the sort.
     context: Vec<u8>,
     keys: Vec<SortKey>,
@@ -70,16 +66,11 @@ impl Keyset {
                 "A cursor can't page a @nearest() order: use page.",
             ));
         }
-        let derived = hmac::sign(
-            &hmac::Key::new(hmac::HMAC_SHA256, secret),
-            b"slonbase list cursor v1",
-        );
-        let key = UnboundKey::new(&AES_256_GCM, derived.as_ref())
-            .map_err(|_| ApiError::internal(anyhow::anyhow!("no cursor key")))?;
+        let sealer = Sealer::new(secret, "slonbase list cursor v1").map_err(ApiError::internal)?;
         // (empty for a guest)
         let caller = auth.any_record();
         let mut keyset = Self {
-            key: LessSafeKey::new(key),
+            sealer,
             context: format!(
                 "{}\0{}\0{}\0{}\0{sort}",
                 c.id,
@@ -98,36 +89,12 @@ impl Keyset {
     }
 
     fn open(&self, raw: &str) -> Option<Position> {
-        let mut sealed = B64.decode(raw).ok()?;
-        if sealed.len() <= NONCE_LEN {
-            return None;
-        }
-        let mut body = sealed.split_off(NONCE_LEN);
-        let nonce = Nonce::try_assume_unique_for_key(&sealed).ok()?;
-        let plain = self
-            .key
-            .open_in_place(nonce, Aad::from(&self.context), &mut body)
-            .ok()?;
-        let position: Position = serde_json::from_slice(plain).ok()?;
+        let position: Position = self.sealer.open(raw, &self.context)?;
         (position.len() == self.keys.len()).then_some(position)
     }
 
     fn seal(&self, position: &Position) -> Result<String> {
-        let mut nonce = [0u8; NONCE_LEN];
-        SystemRandom::new()
-            .fill(&mut nonce)
-            .map_err(|_| anyhow::anyhow!("no random bytes"))?;
-        let mut body = serde_json::to_vec(position)?;
-        self.key
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(nonce),
-                Aad::from(&self.context),
-                &mut body,
-            )
-            .map_err(|_| anyhow::anyhow!("a cursor couldn't be sealed"))?;
-        let mut sealed = nonce.to_vec();
-        sealed.append(&mut body);
-        Ok(B64.encode(sealed))
+        self.sealer.seal(position, &self.context)
     }
 
     /// The columns to select besides the record's, from which [`Keyset::next`] reads.

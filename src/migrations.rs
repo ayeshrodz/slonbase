@@ -230,6 +230,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "window_ends",
         sql: include_str!("../migrations/0038_window_ends.sql"),
     },
+    Migration {
+        version: 39,
+        name: "event_horizon",
+        sql: include_str!("../migrations/0039_event_horizon.sql"),
+    },
 ];
 
 /// Applies all pending migrations and returns the versions that were applied.

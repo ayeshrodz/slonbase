@@ -27,6 +27,10 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **A realtime stream can be resumed** (#563): subscribe with `lastEventId` and each event's `id`
+  is a position, which a new connection hands back to get the events it missed, from the last five
+  minutes. Without it nothing changes. See
+  [resuming a stream](docs/api/realtime.md#resuming-a-stream).
 - **A web app guide**, a complete task app with sign-in, API rules, protected files and live
   updates.
 - **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.

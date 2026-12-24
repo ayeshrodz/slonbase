@@ -1171,7 +1171,8 @@ async fn restore_database(
     }
     tx.batch_execute(
         "DELETE FROM _slonbase.collections; DELETE FROM _slonbase.params;
-         TRUNCATE _slonbase.events, _slonbase.event_cursor, _slonbase.event_watchers, _slonbase.otps, _slonbase.mfas, _slonbase.history;",
+         TRUNCATE _slonbase.events, _slonbase.event_cursor, _slonbase.event_watchers, _slonbase.otps, _slonbase.mfas, _slonbase.history;
+         UPDATE _slonbase.event_horizon SET pruned = pg_current_xact_id();",
     )
     .await?;
     if manifest
