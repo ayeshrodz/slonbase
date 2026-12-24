@@ -159,6 +159,17 @@ impl Keyset {
         self.seal(&position)
     }
 
+    /// Cuts rows read one beyond a page to the page, and returns the cursor of what comes after
+    /// it: empty after the last page.
+    pub fn cut(&self, rows: &mut Vec<Row>, per_page: i64) -> Result<String> {
+        let more = rows.len() as i64 > per_page;
+        rows.truncate(per_page as usize);
+        match rows.last() {
+            Some(last) if more => self.next(last),
+            _ => Ok(String::new()),
+        }
+    }
+
     /// The conditions for the records after the cursor's position, `None` on the first page.
     pub fn after(&self, params: &mut Params) -> Option<After> {
         // (the types come from `pg_typeof`, in a cursor only this server can write)

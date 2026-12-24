@@ -191,6 +191,20 @@ fn account_route(rest: &str) -> bool {
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// A list asked for in a body (`POST .../query`, `POST .../aggregate`) is a read: the path of
+/// the `GET` it stands for, which roles, API keys and rate limits go by.
+pub(crate) fn posted_list(method: &Method, path: &str) -> Option<String> {
+    if *method != Method::POST {
+        return None;
+    }
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match segments.as_slice() {
+        ["api", "collections", c, "query"] => Some(format!("/api/collections/{c}/records")),
+        ["api", "collections", c, "aggregate"] => Some(format!("/api/collections/{c}/aggregate")),
+        _ => None,
+    }
+}
+
 impl Operation {
     /// The operation of a request: `path` is the path as the handlers read it (see
     /// [`crate::roles::canonical_path`]).
@@ -199,6 +213,9 @@ impl Operation {
     /// superuser account action from being taken for a write to the superusers, and key
     /// management from being taken for a data write.
     pub fn of(method: &Method, path: &str) -> Self {
+        if let Some(read) = posted_list(method, path) {
+            return Self::of(&Method::GET, &read);
+        }
         if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             let backup_file = path.starts_with("/api/backups/")
                 && !path.ends_with("/restore")

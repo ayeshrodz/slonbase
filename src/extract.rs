@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::http::header;
 use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
 use serde_json::{Map, Value};
 
 use crate::error::ApiError;
@@ -31,6 +31,46 @@ pub(crate) fn first_values(query: &str) -> HashMap<String, String> {
             .or_insert_with(|| value.into_owned());
     }
     values
+}
+
+/// The most bytes of a body that asks for a list.
+const MAX_LIST_BODY: usize = 1 << 20;
+
+/// A list's query parameters, sent as a JSON object: each a text, a number or a boolean, as it
+/// would be in the address; `null` leaves it out.
+pub struct ListBody(pub HashMap<String, String>);
+
+impl<S: Send + Sync> FromRequest<S> for ListBody {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = req.into_parts();
+        let bytes = axum::body::to_bytes(body, MAX_LIST_BODY)
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "The body of a list request is at most 1 MB.",
+                )
+            })?;
+        let req = Request::from_parts(parts, bytes.into());
+        let JsonObject(body) = JsonObject::from_request(req, state).await?;
+        let mut query = HashMap::new();
+        for (name, value) in body {
+            let value = match value {
+                Value::Null => continue,
+                Value::String(text) => text,
+                Value::Number(_) | Value::Bool(_) => value.to_string(),
+                _ => {
+                    return Err(ApiError::bad_request(format!(
+                        "{name:?} must be a text, a number or a boolean."
+                    )));
+                }
+            };
+            query.insert(name, value);
+        }
+        Ok(Self(query))
+    }
 }
 
 /// A JSON object request body. An empty body is treated as `{}`.

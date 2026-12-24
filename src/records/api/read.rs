@@ -2,8 +2,22 @@
 //! `GET /api/collections/{collection}/records/{id}`.
 
 use super::*;
+use crate::extract::ListBody;
 use crate::filter::{SortKey, sort_keys};
 use crate::records::cursor::Keyset;
+
+/// `POST /api/collections/{collection}/query`: [`list`], with its parameters in the body, for
+/// those too long for an address or not meant for a proxy's log. It's a read in every way: the
+/// rules and hooks see a `GET` with these parameters.
+pub async fn query(
+    state: State<Arc<App>>,
+    collection: Path<String>,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    ListBody(query): ListBody,
+) -> Result<Response, ApiError> {
+    list(state, collection, Query(query), Method::GET, headers, auth).await
+}
 
 /// `GET /api/collections/{collection}/records`
 pub async fn list(
@@ -154,14 +168,11 @@ pub async fn list(
     }
     drop(client);
     let next_cursor = match &keyset {
-        Some(keyset) => {
-            let more = rows.len() as i64 > per_page;
-            rows.truncate(per_page as usize);
-            Some(match rows.last() {
-                Some(last) if more => keyset.next(last).map_err(ApiError::internal)?,
-                _ => String::new(),
-            })
-        }
+        Some(keyset) => Some(
+            keyset
+                .cut(&mut rows, per_page)
+                .map_err(ApiError::internal)?,
+        ),
         None => None,
     };
     let total_pages = if total < 0 {

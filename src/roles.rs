@@ -873,6 +873,16 @@ mod tests {
             Some(Role::Viewer),
         ),
         (
+            "POST",
+            "/api/collections/{collection}/aggregate",
+            Some(Role::Viewer),
+        ),
+        (
+            "POST",
+            "/api/collections/{collection}/query",
+            Some(Role::Viewer),
+        ),
+        (
             "GET",
             "/api/collections/{collection}/records/{id}/history",
             Some(Role::Viewer),
@@ -1216,6 +1226,12 @@ mod tests {
             "/api/collections/{collection}/aggregate",
             Key::Allowed,
         ),
+        (
+            "POST",
+            "/api/collections/{collection}/aggregate",
+            Key::Allowed,
+        ),
+        ("POST", "/api/collections/{collection}/query", Key::Allowed),
         (
             "GET",
             "/api/collections/{collection}/records/{id}/history",

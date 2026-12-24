@@ -367,7 +367,10 @@ The request log, for superusers: `sb.logs` in the SDK.
 
 ### GET /api/logs
 
-A list, with `page`, `perPage`, `filter` and `sort`.
+A list, with `page`, `perPage`, `filter`, `sort` and `skipTotal`. New entries arrive all the
+time and push older ones to later pages, so a program that reads the whole log should page by
+`cursor`, as with [record lists](records.md#cursor-pages): an empty one for the first page, then
+each answer's `cursor` until it is `""`. A cursor is slonbase only.
 
 ### GET /api/logs/{id}
 

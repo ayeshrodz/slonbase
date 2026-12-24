@@ -27,6 +27,12 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
+  and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
+  filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
+  rate limits treat it as the `GET`.
+- **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
+  gets each entry once (#564).
 - **A web app guide**, a complete task app with sign-in, API rules, protected files and live
   updates.
 - **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.

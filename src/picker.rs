@@ -449,6 +449,20 @@ pub async fn layer(request: Request, next: Next) -> Response {
         return invalid_fields();
     }
     let response = next.run(request).await;
+    select(response, fields).await
+}
+
+/// [`layer`]'s work on an answer, for a request whose `fields` isn't in its address.
+/// (An answer its handler has picked already stays as it is.)
+pub(crate) async fn apply(response: Response, raw: Option<String>) -> Response {
+    match raw.filter(|raw| !raw.is_empty()) {
+        Some(raw) => select(response, Fields::parse(&raw)).await,
+        None => response,
+    }
+}
+
+/// Cuts a successful JSON answer down to `fields`; a `400` in its place when they can't be read.
+async fn select<E>(response: Response, fields: Result<Fields, E>) -> Response {
     let json = response
         .headers()
         .get(header::CONTENT_TYPE)

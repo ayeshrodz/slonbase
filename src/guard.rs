@@ -155,6 +155,11 @@ fn limit_labels(
     sent: &str,
     registry: &Registry,
 ) -> Vec<(Vec<Vec<String>>, Option<String>)> {
+    // a list asked for in a body is that list, to the limits too
+    if let Some(path) = crate::policy::posted_list(method, path) {
+        let sent = crate::policy::posted_list(method, sent).unwrap_or_else(|| sent.to_string());
+        return limit_labels(&Method::GET, &path, &sent, registry);
+    }
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     match segments.as_slice() {
         ["api", "collections", c, "records"] if method == Method::PUT => [["create"], ["update"]]

@@ -1,0 +1,328 @@
+//! Lists asked for in a request body (`POST .../query`, `POST .../aggregate`), and the logs
+//! paged by cursor. See `setup_flow.rs` for how to point the tests at a database.
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use common::*;
+use slonbase::app::App;
+
+async fn call_as(
+    app: &Arc<App>,
+    token: Option<&str>,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+    request(app, method, uri, &headers, body).await
+}
+
+async fn posts(app: &Arc<App>, token: &str, list_rule: Value) {
+    let (status, res) = call_as(
+        app,
+        Some(token),
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts",
+            "fields": [{ "name": "title", "type": "text" }, { "name": "rank", "type": "number" }],
+            "listRule": list_rule,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    for (i, title) in ["a", "b", "c"].iter().enumerate() {
+        let (status, res) = call_as(
+            app,
+            Some(token),
+            "POST",
+            "/api/collections/posts/records",
+            Some(json!({ "title": title, "rank": i })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+}
+
+#[tokio::test]
+async fn a_list_asked_for_in_a_body_is_the_list() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    // the rule sees the request as the `GET` it stands for, with the body as its query
+    posts(
+        &app,
+        &token,
+        json!(r#"@request.method = "GET" && @request.query.key = "k""#),
+    )
+    .await;
+    let uri = "/api/collections/posts/query";
+
+    let (status, listed) = call_as(
+        &app,
+        None,
+        "GET",
+        "/api/collections/posts/records?key=k&filter=rank%3E0&sort=-rank&perPage=1&fields=title",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let body = json!({
+        "key": "k", "filter": "rank>0", "sort": "-rank", "perPage": 1, "page": null,
+        "fields": "title",
+    });
+    let (status, queried) = call_as(&app, None, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{queried}");
+    assert_eq!(queried, listed);
+    assert_eq!(queried["items"], json!([{ "title": "c" }]), "{queried}");
+    assert_eq!(queried["totalItems"], 2);
+
+    // cursors go from one form to the other
+    let (_, first) = call_as(
+        &app,
+        None,
+        "POST",
+        uri,
+        Some(json!({ "key": "k", "sort": "rank", "perPage": 2, "cursor": "", "skipTotal": true })),
+    )
+    .await;
+    assert_eq!(first["totalItems"], -1, "{first}");
+    let cursor = first["cursor"].as_str().unwrap();
+    let (_, second) = call_as(
+        &app,
+        None,
+        "GET",
+        &format!("/api/collections/posts/records?key=k&sort=rank&perPage=2&cursor={cursor}"),
+        None,
+    )
+    .await;
+    assert_eq!(second["items"][0]["title"], "c", "{second}");
+
+    // a filter too long for an address
+    let names: Vec<String> = (0..100)
+        .map(|i| format!("title=\"{}{i}\"", "x".repeat(700)))
+        .collect();
+    let filter = format!("{} || rank=1", names.join(" || "));
+    assert!(filter.len() > 64 * 1024);
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        uri,
+        Some(json!({ "filter": filter })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // the totals of a list
+    let (_, listed) = call_as(
+        &app,
+        Some(&token),
+        "GET",
+        "/api/collections/posts/aggregate?total=sum(rank)",
+        None,
+    )
+    .await;
+    let (status, queried) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        "/api/collections/posts/aggregate",
+        Some(json!({ "total": "sum(rank)" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{queried}");
+    assert_eq!(queried, listed);
+    let (_, picked) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        "/api/collections/posts/aggregate",
+        Some(json!({ "total": "sum(rank)", "fields": "items" })),
+    )
+    .await;
+    assert_eq!(picked.as_object().unwrap().len(), 1, "{picked}");
+
+    // what a body can't be
+    for body in [json!({ "filter": ["rank>0"] }), json!({ "sort": {} })] {
+        let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    }
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        uri,
+        Some(json!({ "filter": "x".repeat(1 << 20) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_list_asked_for_in_a_body_has_the_lists_access_and_limits() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    posts(&app, &token, Value::Null).await;
+    let uri = "/api/collections/posts/query";
+    let aggregate = "/api/collections/posts/aggregate";
+
+    // a `null` rule: superusers only
+    let (status, res) = call_as(&app, None, "POST", uri, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    // a viewer reads with it, by key too
+    let (status, key) = call_as(
+        &app,
+        Some(&token),
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "reader", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let key = key["key"].as_str().unwrap();
+    for uri in [uri, aggregate] {
+        let body = json!({ "total": "count()" });
+        let (status, res) = call_as(&app, Some(key), "POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {res}");
+    }
+
+    // it counts against the list's limit, not against creating
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "PATCH",
+        "/api/collections/posts",
+        Some(json!({ "listRule": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = call_as(
+        &app,
+        Some(&token),
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "trustedProxy": { "headers": ["X-Forwarded-For"] },
+            "rateLimits": { "enabled": true, "rules": [
+                { "label": "posts:create", "duration": 60, "maxRequests": 1 },
+                { "label": "posts:list", "duration": 60, "maxRequests": 2 },
+            ] },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let guest = [("x-forwarded-for", "203.0.113.9")];
+    let mut statuses = Vec::new();
+    for (method, uri) in [
+        ("POST", uri),
+        ("GET", "/api/collections/posts/records"),
+        ("POST", uri),
+    ] {
+        let (status, _) = request(&app, method, uri, &guest, None).await;
+        statuses.push(status.as_u16());
+    }
+    assert_eq!(statuses, [200, 200, 429]);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn logs_are_paged_by_cursor() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let pool = tdb.pool();
+    let add = async |id: &str, level: i32, data: Value| {
+        pool.get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO _slonbase.logs (id, level, message, data) VALUES ($1, $2, 'entry', $3)",
+                &[&id, &level, &data],
+            )
+            .await
+            .unwrap();
+    };
+    for i in 0..5 {
+        // one without the value sorted by: NULLs come in a query of their own
+        let data = if i == 2 { json!({}) } else { json!({ "n": i }) };
+        add(&format!("entry{i}"), i, data).await;
+    }
+    let page = |query: String| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let uri = format!("/api/logs?filter=message='entry'&perPage=2&{query}");
+            let (status, res) = call_as(&app, Some(&token), "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{res}");
+            res
+        }
+    };
+    let ids = |res: &Value| -> Vec<String> {
+        res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // newest first, and entries that arrive while reading don't shift the pages
+    let first = page("cursor=".into()).await;
+    assert_eq!(ids(&first), ["entry4", "entry3"]);
+    assert_eq!(first["totalItems"], 5);
+    add("later", 9, json!({})).await;
+    let second = page(format!("cursor={}", first["cursor"].as_str().unwrap())).await;
+    assert_eq!(ids(&second), ["entry2", "entry1"]);
+    let third = page(format!("cursor={}", second["cursor"].as_str().unwrap())).await;
+    assert_eq!(ids(&third), ["entry0"]);
+    assert_eq!(third["cursor"], "");
+
+    for sort in [
+        "level",
+        "-level",
+        "data.n",
+        "-data.n",
+        "created,-level",
+        "@rowid",
+    ] {
+        let uri = format!("/api/logs?filter=message='entry'&perPage=100&sort={sort}");
+        let (_, whole) = call_as(&app, Some(&token), "GET", &uri, None).await;
+        let mut read = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let res = page(format!("sort={sort}&cursor={cursor}")).await;
+            read.extend(ids(&res));
+            cursor = res["cursor"].as_str().unwrap().to_string();
+            if cursor.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(read, ids(&whole), "{sort}");
+    }
+
+    // without it, the answer is as it was
+    assert!(page("page=1".into()).await.get("cursor").is_none());
+    let (status, res) = call_as(&app, Some(&token), "GET", "/api/logs?cursor=nonsense", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, _) = call_as(
+        &app,
+        Some(&token),
+        "GET",
+        "/api/logs?cursor=&sort=@random",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    tdb.drop_db().await;
+}

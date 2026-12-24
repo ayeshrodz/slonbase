@@ -8,6 +8,7 @@
 use super::*;
 use crate::collections::model::{Field, Storage};
 use crate::datetime;
+use crate::extract::ListBody;
 use tokio_postgres::error::SqlState;
 
 /// The most fields or spans a request may group by.
@@ -321,6 +322,21 @@ fn answer_columns(
         return Err(format!("Two columns are called {:?}.", column.name));
     }
     Ok((columns, groups.len()))
+}
+
+/// `POST /api/collections/{collection}/aggregate`: [`aggregate`], with its parameters in the
+/// body (see `query`).
+pub async fn aggregate_posted(
+    state: State<Arc<App>>,
+    collection: Path<String>,
+    headers: HeaderMap,
+    auth: RequestAuth,
+    ListBody(query): ListBody,
+) -> Result<Response, ApiError> {
+    // (`picker::layer` reads `fields` from the address)
+    let fields = query.get("fields").cloned();
+    let answer = aggregate(state, collection, Query(query), Method::GET, headers, auth).await?;
+    Ok(crate::picker::apply(answer, fields).await)
 }
 
 /// `GET /api/collections/{collection}/aggregate`

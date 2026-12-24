@@ -153,6 +153,27 @@ and `sort` it was made for, and stops working if the installation's token secret
 `cursor`, `page` is ignored, and `@random` and `@nearest()` orders are refused. Records added or
 removed meanwhile neither repeat nor hide any.
 
+### POST /api/collections/{collection}/query
+
+slonbase only. The same list, with its parameters in a JSON body instead of the address. Use it
+for a long filter or a vector (an address over 64 KB is refused, and a proxy may refuse one over
+8 KB), or for values that shouldn't end up in a proxy's access log.
+
+```sh
+curl http://localhost:8090/api/collections/posts/query \
+  -H "Authorization: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"filter": "title != \"\"", "sort": "-created", "perPage": 10, "expand": "author"}'
+```
+
+The parameters and the answer are those of the list above; each is a string, a number or a
+boolean, and `null` leaves it out. The body is at most 1 MB, and the limits on a filter stay as
+they are. It is a read in every way: the list rule, hooks, roles and API keys treat it as the
+`GET`, rules see `@request.method = "GET"` and the body as `@request.query`, and rate limit
+rules count it as `list`. A rule written for `GET /api/collections/posts/records` applies to it.
+
+[Aggregates](#group-and-total-records) take their parameters the same way, as a `POST` to their
+own address.
+
 ## View a record
 
 <!-- tabs -->
@@ -534,6 +555,8 @@ The columns of the answer:
 - Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
   the `email` of auth collections are the superusers'.
 - Where a list or enrich hook can change what a list shows, only superusers can aggregate.
+- Long parameters can go in the body of a `POST` to the same address, as with
+  [lists](#post-apicollectionscollectionquery).
 
 ## Record history
 

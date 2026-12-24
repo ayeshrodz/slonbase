@@ -355,7 +355,11 @@ fn app_router(app: Arc<App>) -> Router {
         )
         .route(
             "/api/collections/{collection}/aggregate",
-            get(records::api::aggregate),
+            get(records::api::aggregate).post(records::api::aggregate_posted),
+        )
+        .route(
+            "/api/collections/{collection}/query",
+            post(records::api::query),
         )
         .route(
             "/api/collections/{collection}/records/{id}",
