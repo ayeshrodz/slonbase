@@ -38,6 +38,8 @@ curl -s http://127.0.0.1:8090/api/collections/posts/records
 
 Creating records needs a token. Sign in as the superuser and send it:
 
+<!-- tabs -->
+
 ```sh
 TOKEN=$(curl -s -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
   -H 'content-type: application/json' \
@@ -47,6 +49,21 @@ curl -s -X POST http://127.0.0.1:8090/api/collections/posts/records \
   -H "authorization: $TOKEN" -H 'content-type: application/json' \
   -d '{"title":"Hello, slonbase","published":true}'
 ```
+
+```js
+const base = "http://127.0.0.1:8090";
+const post = (path, body, headers = {}) =>
+  fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+    .then((response) => response.json());
+
+const { token } = await post("/api/collections/_superusers/auth-with-password", {
+  identity: "you@example.com",
+  password: "your password",
+});
+await post("/api/collections/posts/records", { title: "Hello, slonbase", published: true }, { authorization: token });
+```
+
+<!-- /tabs -->
 
 ## 4. Use an SDK and realtime
 

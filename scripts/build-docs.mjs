@@ -4,6 +4,7 @@
 // Node (the Markdown parser is vendored in scripts/vendor).
 //
 //   node scripts/build-docs.mjs <output directory>     # e.g. site-out/docs
+//   node scripts/build-docs.mjs --test                 # checks of the builder itself
 //
 // The Pages workflow (.github/workflows/repo.yml) publishes it at /docs/ next to the project's
 // page. Links between guides become links between pages; links to other files in the
@@ -16,18 +17,16 @@ import { Marked } from "./vendor/marked.esm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = "https://github.com/ayeshrodz/slonbase";
-const out = path.resolve(process.argv[2] || "site-out/docs");
+const out = path.resolve(process.argv[2] === "--test" ? "site-out/docs" : process.argv[2] || "site-out/docs");
 
-// the guides, in reading order
+// the guides, in reading order. A page's name is its path under docs/ without ".md" (so it may
+// be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
-  { title: "About slonbase", pages: ["about", "features", "demo", "licensing", "privacy"] },
-  { title: "Get started", pages: ["quickstart", "installation", "configuration", "dashboard"] },
-  { title: "Build", pages: ["api", "extending", "rust", "automations", "migrations", "projects"] },
-  { title: "Operate", pages: ["deployment", "scaling", "platforms", "cli"] },
-  { title: "Coming from PocketBase", pages: ["slonbase-and-pocketbase", "migrating-from-pocketbase"] },
-  { title: "Compare", pages: ["slonbase-vs-postgrest", "benchmarks"] },
-  { title: "Under the hood", pages: ["design", "security", "security-review"] },
-  { title: "Releases", pages: ["stability", "changelog"] },
+  { title: "Get started", pages: ["quickstart", "installation"] },
+  { title: "API reference", pages: ["api"] },
+  { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
+  { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
+  { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
 ];
 const SHORT = {
   about: "About",
@@ -136,7 +135,7 @@ const order = SECTIONS.flatMap((s) => s.pages);
   // every guide in docs/ is listed above, with a short title and a description: a page missing
   // here would silently not be published (its links would leave the site for GitHub)
   const listed = new Set(order);
-  const missing = fs.readdirSync(path.join(ROOT, "docs")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).filter((slug) => !listed.has(slug));
+  const missing = fs.readdirSync(path.join(ROOT, "docs"), { recursive: true }).map((f) => f.split(path.sep).join("/")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).filter((slug) => !listed.has(slug));
   const undescribed = order.filter((slug) => !SHORT[slug] || !BLURB[slug]);
   if (missing.length || undescribed.length) {
     if (missing.length) console.error(`docs/ pages not listed in SECTIONS: ${missing.join(", ")}`);
@@ -167,19 +166,30 @@ function slugger() {
   };
 }
 
-// a link in a guide, as it should be on the site (pages live at /docs/<slug>/)
+// from a page back to /docs/: one step up for each part of its name
+const up = (slug) => (slug ? "../".repeat(slug.split("/").length) : "");
+
+// where a relative link of a guide leads: a page, an anchor, an asset or a file of the repository
+function resolveLink(href, fromSlug) {
+  const [file, hash] = href.split("#");
+  const base = fromSlug === "changelog" ? ROOT : path.dirname(path.join(ROOT, source(fromSlug)));
+  const target = path.relative(ROOT, path.resolve(base, file)).split(path.sep).join("/");
+  const anchor = hash ? "#" + hash : "";
+  if (target === "CHANGELOG.md") return { page: "changelog", anchor };
+  const m = /^docs\/([\w\/-]+)\.md$/.exec(target);
+  if (m && order.includes(m[1])) return { page: m[1], anchor };
+  if (target.startsWith("docs/assets/")) return { asset: target.slice("docs/assets/".length) };
+  const kind = fs.existsSync(path.join(ROOT, target)) && fs.statSync(path.join(ROOT, target)).isDirectory() ? "tree" : "blob";
+  return { url: `${REPO}/${kind}/main/${target}${anchor}` };
+}
+
+// a link in a guide, as it should be on the site (pages live at /docs/<name>/)
 function rewriteLink(href, fromSlug) {
   if (/^([a-z]+:|#|\/\/)/i.test(href)) return href;
-  const [file, hash] = href.split("#");
-  const base = fromSlug === "changelog" ? ROOT : path.join(ROOT, "docs");
-  const target = path.relative(ROOT, path.resolve(base, file));
-  const anchor = hash ? "#" + hash : "";
-  if (target === "CHANGELOG.md") return "../changelog/" + anchor;
-  const m = /^docs\/([\w-]+)\.md$/.exec(target);
-  if (m && order.includes(m[1])) return `../${m[1]}/${anchor}`;
-  if (target.startsWith("docs/assets/")) return "../../assets/" + target.slice("docs/assets/".length);
-  const kind = fs.existsSync(path.join(ROOT, target)) && fs.statSync(path.join(ROOT, target)).isDirectory() ? "tree" : "blob";
-  return `${REPO}/${kind}/main/${target}${anchor}`;
+  const to = resolveLink(href, fromSlug);
+  if (to.page) return `${up(fromSlug)}${to.page}/${to.anchor}`;
+  if (to.asset) return `${up(fromSlug)}../assets/${to.asset}`;
+  return to.url;
 }
 
 // ------------------------------------------------------------------ code
@@ -230,8 +240,11 @@ function highlight(code, lang) {
 
 // ------------------------------------------------------------------ rendering
 
-function render(slug) {
-  let md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8");
+// the tab of a code block among `<!-- tabs -->`: what follows the language, else its name
+const LABELS = { js: "JavaScript", ts: "TypeScript", sh: "curl", json: "JSON", sql: "SQL", rust: "Rust", dart: "Dart" };
+
+function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8")) {
+  let open = 0;
   const slug_ = slugger();
   const toc = [];
   const sections = []; // for search: [heading, id, text]
@@ -252,7 +265,25 @@ function render(slug) {
         // the changelog's outline is its releases; elsewhere, sections and subsections
         if (depth === 2 || (depth === 3 && slug !== "changelog")) toc.push({ depth, id, text });
         sections.push({ heading: text, id, text: "" });
-        return `<h${depth} id="${id}"><a class="anchor" href="#${id}" aria-label="Link to this section">#</a>${html}</h${depth}>\n`;
+        // an endpoint (`### GET /api/health`): its method stands out
+        const endpoint = /^(GET|POST|PATCH|PUT|DELETE) (\/\S*)$/.exec(text);
+        const shown = endpoint
+          ? `<span class="method ${endpoint[1].toLowerCase()}">${endpoint[1]}</span> <code>${endpoint[2].replace(/([/{])/g, "<wbr>$1")}</code>`
+          : html;
+        return `<h${depth} id="${id}"><a class="anchor" href="#${id}" aria-label="Link to this section">#</a>${shown}</h${depth}>\n`;
+      },
+      // the code blocks between these comments are shown as tabs (GitHub shows one after another)
+      html({ text }) {
+        const marker = text.trim();
+        if (marker === "<!-- tabs -->") {
+          open++;
+          return '<div class="tabs">\n';
+        }
+        if (marker === "<!-- /tabs -->") {
+          open--;
+          return "</div>\n";
+        }
+        return text;
       },
       link({ href, title: t, tokens }) {
         const url = rewriteLink(href, slug);
@@ -267,8 +298,9 @@ function render(slug) {
         return `<code>${escape(text).replace(/([,/{(.](?!$))/g, "$1<wbr>")}</code>`;
       },
       code({ text, lang }) {
-        const l = (lang || "").split(/\s/)[0];
-        return `<div class="code"><div class="code-bar"><span>${escape(l || "text")}</span><button class="copy" type="button" aria-label="Copy">Copy</button></div><pre><code class="lang-${escape(l)}">${highlight(text, l)}</code></pre></div>\n`;
+        const [l, ...rest] = (lang || "").split(/\s+/);
+        const label = rest.join(" ") || LABELS[ALIASES[l] || l] || l || "Text";
+        return `<div class="code" data-label="${escape(label)}"><div class="code-bar"><span>${escape(l || "text")}</span><button class="copy" type="button" aria-label="Copy">Copy</button></div><pre><code class="lang-${escape(l)}">${highlight(text, l)}</code></pre></div>\n`;
       },
       table(token) {
         // the default rendering, wrapped so wide tables scroll on their own
@@ -285,6 +317,7 @@ function render(slug) {
     md = md.replace(/^\[[^\]]+\]: http.*$/gm, "").replace(/^## \[([^\]]+)\]/gm, "## $1");
   }
   let body = marked.parse(md);
+  if (open) throw new Error(`${slug}: <!-- tabs --> and <!-- /tabs --> don't pair up`);
   // search text: what follows each heading, up to the next
   const parts = body.split(/<h[1-6] id="/);
   const intro = strip(parts[0]).replace(/\s+/g, " ").trim();
@@ -321,9 +354,9 @@ function page({ slug, title, description, content, prefix, toc, seoTitle }) {
       mainEntityOfPage: url }] : []),
   ];
   const nav = SECTIONS.map(
-    (s) => `<div class="nav-group"><div class="nav-title">${escape(s.title)}</div>${s.pages
+    (s) => `<details class="nav-group"${!s.folded || s.pages.includes(slug) ? " open" : ""}><summary class="nav-title">${escape(s.title)}</summary>${s.pages
       .map((p) => `<a href="${prefix}${p}/"${p === slug ? ' class="on" aria-current="page"' : ""}>${escape(SHORT[p])}</a>`)
-      .join("")}</div>`
+      .join("")}</details>`
   ).join("");
   const outline = toc && toc.length
     ? `<aside class="outline" aria-label="On this page"><div class="nav-title">On this page</div>${toc
@@ -386,6 +419,36 @@ ${slug ? `<link rel="alternate" type="text/markdown" href="${SITE}/docs/${slug}.
 `;
 }
 
+// ------------------------------------------------------------------ self-test
+
+// node scripts/build-docs.mjs --test: what the pages don't all use yet
+if (process.argv[2] === "--test") {
+  const { default: assert } = await import("node:assert/strict");
+  assert.equal(up(""), "");
+  assert.equal(up("quickstart"), "../");
+  assert.equal(up("api/records"), "../../");
+  assert.equal(rewriteLink("api.md#files", "quickstart"), "../api/#files");
+  assert.equal(rewriteLink("assets/logo.svg", "quickstart"), "../../assets/logo.svg");
+  order.push("api/records"); // a page in a folder
+  assert.equal(rewriteLink("api/records.md", "quickstart"), "../api/records/");
+  assert.equal(rewriteLink("../quickstart.md", "api/records"), "../../quickstart/");
+  assert.equal(rewriteLink("../../README.md", "api/records"), `${REPO}/blob/main/README.md`);
+  assert.equal(absoluteLink("records.md#list", "api/records"), `${SITE}/docs/api/records.md#list`);
+  SHORT["api/records"] = "Records";
+
+  const tabs = render("api/records", "<!-- tabs -->\n\n```js\n1\n```\n\n```sh\n2\n```\n\n```json 200\n{}\n```\n\n<!-- /tabs -->\n").body;
+  assert.match(tabs, /^<div class="tabs">[\s\S]*data-label="JavaScript"[\s\S]*data-label="curl"[\s\S]*data-label="200"[\s\S]*<\/div>\n$/);
+  assert.throws(() => render("api/records", "<!-- tabs -->\n\ntext\n"), /pair up/);
+  assert.doesNotMatch(render("api/records", "```html\n<!-- tabs -->\n```\n").body, /class="tabs"/);
+
+  const endpoint = render("api/records", "### GET /api/collections/{collection}/records\n");
+  assert.match(endpoint.body, /<h3 id="get-apicollectionscollectionrecords">.*<span class="method get">GET<\/span> <code>/);
+  assert.equal(endpoint.toc[0].text, "GET /api/collections/{collection}/records");
+  assert.doesNotMatch(render("api/records", "### Get the records\n").body, /class="method/);
+  console.log("build-docs: ok");
+  process.exit(0);
+}
+
 // ------------------------------------------------------------------ build
 
 fs.rmSync(out, { recursive: true, force: true });
@@ -397,8 +460,8 @@ order.forEach((slug, i) => {
   const r = rendered[slug];
   const prev = order[i - 1];
   const next = order[i + 1];
-  const pager = `<nav class="pager">${prev ? `<a class="prev" href="../${prev}/"><span>${ICON.back} Previous</span><b>${escape(SHORT[prev])}</b></a>` : "<span></span>"}${
-    next ? `<a class="next" href="../${next}/"><span>Next ${ICON.arrow}</span><b>${escape(SHORT[next])}</b></a>` : ""
+  const pager = `<nav class="pager">${prev ? `<a class="prev" href="${up(slug)}${prev}/"><span>${ICON.back} Previous</span><b>${escape(SHORT[prev])}</b></a>` : "<span></span>"}${
+    next ? `<a class="next" href="${up(slug)}${next}/"><span>Next ${ICON.arrow}</span><b>${escape(SHORT[next])}</b></a>` : ""
   }</nav>`;
   const content = `<article class="doc">
   <div class="eyebrow">${escape(sectionOf[slug])}</div>
@@ -409,9 +472,10 @@ order.forEach((slug, i) => {
 </article>`;
   const dir = path.join(out, slug);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "index.html"), page({ slug, title: r.title, description: BLURB[slug], content, prefix: "../", toc: r.toc, seoTitle: SEO_TITLE[slug] }));
-  index.push({ t: r.title, u: `${slug}/`, h: "", x: r.intro.slice(0, 400), s: SHORT[slug] });
-  for (const s of r.sections) index.push({ t: r.title, u: `${slug}/#${s.id}`, h: s.heading, x: s.text, s: SHORT[slug] });
+  fs.writeFileSync(path.join(dir, "index.html"), page({ slug, title: r.title, description: BLURB[slug], content, prefix: up(slug), toc: r.toc, seoTitle: SEO_TITLE[slug] }));
+  const g = sectionOf[slug];
+  index.push({ g, t: r.title, u: `${slug}/`, h: "", x: r.intro.slice(0, 400), s: SHORT[slug] });
+  for (const s of r.sections) index.push({ g, t: r.title, u: `${slug}/#${s.id}`, h: s.heading, x: s.text, s: SHORT[slug] });
 });
 
 // the start page: every guide, by section
@@ -460,21 +524,16 @@ fs.writeFileSync(path.join(out, "index.html"), page({ slug: "", title: "Document
 // read Markdown far better than styled HTML
 function absoluteLink(href, fromSlug) {
   if (/^([a-z]+:|#|\/\/)/i.test(href)) return href;
-  const [file, hash] = href.split("#");
-  const base = fromSlug === "changelog" ? ROOT : path.join(ROOT, "docs");
-  const target = path.relative(ROOT, path.resolve(base, file));
-  const anchor = hash ? "#" + hash : "";
-  if (target === "CHANGELOG.md") return `${SITE}/docs/changelog.md${anchor}`;
-  const m = /^docs\/([\w-]+)\.md$/.exec(target);
-  if (m && order.includes(m[1])) return `${SITE}/docs/${m[1]}.md${anchor}`;
-  if (target.startsWith("docs/assets/")) return `${SITE}/assets/${target.slice("docs/assets/".length)}`;
-  const kind = fs.existsSync(path.join(ROOT, target)) && fs.statSync(path.join(ROOT, target)).isDirectory() ? "tree" : "blob";
-  return `${REPO}/${kind}/main/${target}${anchor}`;
+  const to = resolveLink(href, fromSlug);
+  if (to.page) return `${SITE}/docs/${to.page}.md${to.anchor}`;
+  if (to.asset) return `${SITE}/assets/${to.asset}`;
+  return to.url;
 }
 const markdown = {};
 for (const slug of order) {
   const md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8").replace(/(\]\()([^)\s]+)(\))/g, (_, a, href, c) => a + absoluteLink(href, slug) + c);
   markdown[slug] = md;
+  fs.mkdirSync(path.dirname(path.join(out, `${slug}.md`)), { recursive: true });
   fs.writeFileSync(path.join(out, `${slug}.md`), md);
 }
 

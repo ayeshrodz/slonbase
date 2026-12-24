@@ -100,6 +100,7 @@ jobs:
         if: needs.plan.outputs.code == 'true'
       # the documentation site builds, and its links between pages and headings all resolve
       - run: node scripts/build-docs.mjs "$RUNNER_TEMP/docs"
+      - run: node scripts/build-docs.mjs --test
       # the site, the docs and the 404 page carry the dashboard's current tokens, and no loose colours
       - run: node scripts/build-tokens.mjs --check
       # the benchmark tables in the README and the docs match the newest published comparison
