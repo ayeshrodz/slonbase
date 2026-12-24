@@ -11,6 +11,8 @@ const sb = new Slonbase("http://localhost:8090");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
 
+![A change, however it is made, is written to PostgreSQL, which tells every slonbase instance, and each sends it to the subscribers whose rules allow it](../assets/diagrams/realtime-light.svg)
+
 ## Subscribe to records
 
 <!-- tabs -->

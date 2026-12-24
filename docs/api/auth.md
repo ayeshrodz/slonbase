@@ -10,6 +10,8 @@ import Slonbase from "slonbase";
 const sb = new Slonbase("http://localhost:8090");
 ```
 
+![Signing in returns a token; the app sends it with each request, and the rules see who is asking](../assets/diagrams/sign-in-light.svg)
+
 ## Register
 
 Registering is creating a record in the auth collection, so its `createRule` must allow it.

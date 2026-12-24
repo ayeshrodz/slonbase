@@ -14,6 +14,8 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 const posts = await sb.collection("posts").getList(1, 20, { filter: 'status = "live"' });
 ```
 
+![Your app calls slonbase over HTTP; slonbase checks the API rules and keeps the data in PostgreSQL and the files on disk or S3](assets/diagrams/how-it-works-light.svg)
+
 ## Reference
 
 - [Records](api/records.md): list, search, view, create, update, delete, upsert, batch, group and history

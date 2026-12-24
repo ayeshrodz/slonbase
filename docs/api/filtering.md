@@ -187,6 +187,8 @@ curl "http://localhost:8090/api/collections/posts/records?expand=author&fields=i
 A rule is a filter the server applies to every request, so your app needs no backend of its
 own to protect data. Each collection has five.
 
+![A request passes the collection's API rule before it reaches any record](../assets/diagrams/rules-light.svg)
+
 | Rule | A request it applies to |
 |---|---|
 | `listRule` | listing, and realtime events of a whole collection |

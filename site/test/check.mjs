@@ -58,6 +58,7 @@ const PAGES = [
   { name: "docs-installation", path: "/docs/installation/" },
   { name: "docs-api", path: "/docs/api/" },
   { name: "docs-quickstart", path: "/docs/quickstart/" },
+  { name: "docs-web-app", path: "/docs/web-app/" },
   { name: "not-found", path: "/404.html" },
 ];
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".webm": "video/webm", ".mp4": "video/mp4", ".woff2": "font/woff2", ".txt": "text/plain", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json" };

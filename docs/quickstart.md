@@ -6,6 +6,8 @@ arm64) and `sudo`. For Docker, see [installation](installation.md#docker-compose
 Windows machine, the experimental [macOS](installation.md#macos) and
 [Windows](installation.md#windows) archives.
 
+![Your app calls slonbase over HTTP; slonbase checks the API rules and keeps the data in PostgreSQL and the files on disk or S3](assets/diagrams/how-it-works-light.svg)
+
 ## 1. Install
 
 ```sh
@@ -28,6 +30,10 @@ ssh -L 8090:127.0.0.1:8090 you@your-server
 Sign in to the dashboard, choose **New collection**, name it `posts` and add the fields `title`
 (text) and `published` (bool). Under **API rules**, make the list and view rules public (empty) for
 this tryout.
+
+![A collection's fields in the dashboard](assets/screenshots/schema-light.png)
+
+![A collection's API rules in the dashboard](assets/screenshots/rules-light.png)
 
 ## 3. Call the API
 
@@ -110,6 +116,7 @@ sudo -u postgres psql slonbase -c 'select id, title from slonbase.posts'
 
 ## Next
 
+- Build a complete app: the [web app guide](web-app.md).
 - Put a reverse proxy with HTTPS in front: [deployment](deployment.md#reverse-proxy).
 - Add users with an auth collection, and rules to match: the [API guide](api.md).
 - Run more than one app from the same server: [projects](projects.md).
