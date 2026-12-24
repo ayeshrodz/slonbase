@@ -54,8 +54,11 @@ console.log(result.totalItems); // 0: the text is only searched for
 | `!=` | not equal | `status != "draft"` |
 | `>` `>=` | greater | `views >= 100` |
 | `<` `<=` | less | `created < "2026-01-01"` |
-| `~` | contains, ignoring case; `%` is a wildcard | `title ~ "real%time"` |
+| `~` | contains, ignoring case | `title ~ "hello"` |
 | `!~` | doesn't contain | `title !~ "draft"` |
+
+With a `%` in the value, `~` matches the value as a pattern for the whole text instead:
+`title ~ "Real%"` is "starts with", `title ~ "%minutes"` is "ends with".
 
 A field that holds several values (a multiple relation, select or file) compares **every**
 item. Put `?` in front of an operator to ask for **any** item:
