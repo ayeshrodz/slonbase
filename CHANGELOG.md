@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **The documentation looks like the rest of the website**: the same navigation, width, headings
+  and footer. Code sits on a soft slate with pale syntax colours, each request method has its own
+  colour, and responses show their status.
 - **A full API reference** replaces the one long API page and its table of endpoints: a page each
   for records, filters and rules, sign-in, files, realtime, collections, fields, places and
   time series, and operations. Records, filters, sign-in, files, realtime and collections have
