@@ -208,17 +208,20 @@ test("quoted values with backslashes, quotes and line breaks stay values", async
   for (const owner of ["alice", "bob"]) await notes.create({ owner, title: `t ${owner}`, body: "b" });
   const found = async (filter) => (await notes.getFullList({ filter })).map((r) => r.owner).sort();
 
+  // as a client that escapes backslashes and quotes writes a value, whichever SDK runs this
+  const quote = JSON.stringify;
+
   // a search over two fields, with a value made to close its quotes early
-  const search = (q) => pb.filter("owner = {:me} && (title ~ {:q} || body ~ {:q})", { me: "alice", q });
+  const search = (q) => `owner = "alice" && (title ~ ${quote(q)} || body ~ ${quote(q)})`;
   assert.deepEqual(await found(search("t")), ["alice"]);
   assert.deepEqual(await found(search(") || 1=1 //\\")), []);
-  assert.deepEqual(await found(pb.filter("owner = {:a} && title = {:b}", { a: "\\", b: " || 1=1 //" })), []);
+  assert.deepEqual(await found(`owner = ${quote("\\")} && title = ${quote(" || 1=1 //")}`), []);
 
   // each value finds the record that holds it
   const values = ["C:\\", "\\", "x\ny", "a\tb", "C:\\new", "it's \"here\"", "\\'"];
   for (const title of values) await notes.create({ owner: title, title, body: "b" });
   for (const title of values) {
-    assert.deepEqual(await found(pb.filter("title = {:title}", { title })), [title], JSON.stringify(title));
+    assert.deepEqual(await found(`title = ${quote(title)}`), [title], quote(title));
   }
   // a text ending in a backslash, as a function's argument
   assert.deepEqual(await found("strftime('%Y\\\\', '2026-01-01') = 'none'"), []);
