@@ -855,6 +855,8 @@ impl Hub {
     #[doc(hidden)]
     pub fn set_position_interval(&self, every: Duration) {
         self.position_ms.store(every.as_millis() as u64, SeqCst);
+        // (the poller may be asleep for longer than the new interval)
+        self.poll.notify_one();
     }
 
     /// Keeps missed events from being sent until dropped, so a test can have things happen
