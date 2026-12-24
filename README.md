@@ -128,27 +128,6 @@ can query, replicate, back up and scale with the tools you already trust.
 > your data, hooks or migrations (see [stability](docs/stability.md)). Back up before upgrading anyway, and
 > bug reports are very welcome.
 
-## Already using PocketBase?
-
-slonbase is its own platform (an independent codebase, written from scratch in Rust for
-PostgreSQL), and its API stays compatible with [PocketBase](https://pocketbase.io)'s, the project
-that inspired it, so you can bring an existing app along. See also
-[how the two differ](https://slonbase.com/docs/slonbase-and-pocketbase/):
-
-- the PocketBase JavaScript SDK works against slonbase as it is (tested against PocketBase 0.43 in
-  CI; the Dart SDK uses the same API and is expected to work, but isn't tested);
-- most `pb_hooks` and `pb_migrations` files run unchanged;
-- `slonbase import-pocketbase` brings over collections, records, files and settings, with users'
-  password hashes, so nobody has to reset a password.
-
-A test suite written with the official SDK runs against both servers in CI to keep it that way,
-and a differential runner sends both the same requests and compares the answers
-([compat/](compat/)). The [migration guide](docs/migrating-from-pocketbase.md) lists the
-differences.
-
-PocketBase is the better choice when you want zero moving parts (one file, SQLite inside), when
-one small app on one small machine is the whole plan, or when you extend it in Go.
-
 ## Quick start
 
 **On a Linux server** (Debian, Ubuntu, Fedora, RHEL, Rocky, Alma): one command installs
@@ -190,16 +169,41 @@ not signed, with a checksum and a build attestation for each.
 PostgreSQL isn't bundled: slonbase connects to any 15+ server, on the same machine, elsewhere,
 or a managed service.
 
-Then connect from your app with any HTTP client, or with the PocketBase JavaScript SDK, which works with
-slonbase's API:
+Then connect from your app with any HTTP client, or with [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk)
+(`npm install slonbase`):
 
 ```js
-import PocketBase from "pocketbase";
+import Slonbase from "slonbase";
 
-const pb = new PocketBase("http://localhost:8090");
-await pb.collection("users").authWithPassword("ann@example.com", "secret");
-const posts = await pb.collection("posts").getList(1, 20, { filter: 'published = true', expand: "author" });
+const sb = new Slonbase("http://localhost:8090");
+await sb.collection("users").authWithPassword("ann@example.com", "secret");
+const posts = await sb.collection("posts").getList(1, 20, { filter: 'published = true', expand: "author" });
 ```
+
+The PocketBase JavaScript SDK works too. For Dart, use [PocketBase's Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
+expected to work but isn't tested.
+
+## Already using PocketBase?
+
+slonbase is its own platform (an independent codebase, written from scratch in Rust for
+PostgreSQL), and its API stays compatible with [PocketBase](https://pocketbase.io)'s, the project
+that inspired it, so you can bring an existing app along. See also
+[how the two differ](https://slonbase.com/docs/slonbase-and-pocketbase/):
+
+- the PocketBase JavaScript SDK works against slonbase as it is (tested against PocketBase 0.43 in
+  CI; the Dart SDK uses the same API and is expected to work, but isn't tested), and moving on to
+  slonbase's own SDK takes few changes;
+- most `pb_hooks` and `pb_migrations` files run unchanged;
+- `slonbase import-pocketbase` brings over collections, records, files and settings, with users'
+  password hashes, so nobody has to reset a password.
+
+A test suite written with PocketBase's official SDK runs against both servers in CI to keep it that way,
+and a differential runner sends both the same requests and compares the answers
+([compat/](compat/)). The [migration guide](docs/migrating-from-pocketbase.md) lists the
+differences.
+
+PocketBase is the better choice when you want zero moving parts (one file, SQLite inside), when
+one small app on one small machine is the whole plan, or when you extend it in Go.
 
 ## A look around
 

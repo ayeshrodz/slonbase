@@ -1611,9 +1611,11 @@ fn check_autogenerate(field: &Field, path: &dyn Fn(&str) -> String, errors: &mut
         if value.is_empty() {
             continue;
         }
-        if crate::records::values::validate_value(field, &serde_json::Value::String(value.clone()))
-            .is_err()
-        {
+        let sample = serde_json::Value::String(value.clone());
+        let refused = crate::records::values::validate_value(field, &sample).is_err()
+            || (field.is_primary_key()
+                && crate::records::values::validate_new_id(field, &sample).is_err());
+        if refused {
             errors.add(
                 path("autogeneratePattern"),
                 "validation_invalid_autogenerate_pattern_value",

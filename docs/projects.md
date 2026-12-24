@@ -22,7 +22,7 @@ them all.
   dashboard at `/p/blog/_/`. Point the SDK at the project's URL:
 
   ```js
-  const pb = new PocketBase("https://example.com/p/blog");
+  const sb = new Slonbase("https://example.com/p/blog");
   ```
 
   A project can also have [host names](#host-names) of its own.

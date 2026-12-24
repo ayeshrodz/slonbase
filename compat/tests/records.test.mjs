@@ -181,3 +181,26 @@ test("rules", async () => {
   const upd = await failure(client().collection(authors).update(ann.id, { name: "y" }));
   assert.equal(upd.status, 403);
 });
+
+test("record ids that cannot name a folder are refused", async () => {
+  const name = uid("ids");
+  const id = { name: "id", type: "text", system: true, primaryKey: true, required: true, pattern: "^.+$", max: 100 };
+  await pb.collections.create({ name, type: "base", fields: [id] });
+  for (const [value, code] of [
+    ["a/b", "validation_forbidden_pk_character"],
+    ["a.b", "validation_forbidden_pk_character"],
+    ["con", "validation_reserved_pk"],
+  ]) {
+    const err = await failure(pb.collection(name).create({ id: value }));
+    assert.equal(err.response.data.id.code, code, value);
+  }
+  assert.equal((await pb.collection(name).create({ id: "a-b" })).id, "a-b");
+  const generated = await failure(
+    pb.collections.create({ name: uid("ids"), type: "base", fields: [{ ...id, autogeneratePattern: "x\\.[0-9]{5}" }] }),
+  );
+  assert.equal(
+    generated.response.data.fields["0"].autogeneratePattern.code,
+    "validation_invalid_autogenerate_pattern_value",
+  );
+  await pb.collections.delete(name);
+});

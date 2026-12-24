@@ -6,6 +6,8 @@ arm64) and `sudo`. For Docker, see [installation](installation.md#docker-compose
 Windows machine, the experimental [macOS](installation.md#macos) and
 [Windows](installation.md#windows) archives.
 
+![Your app calls slonbase over HTTP; slonbase checks the API rules and keeps the data in PostgreSQL and the files on disk or S3](assets/diagrams/how-it-works-light.svg)
+
 ## 1. Install
 
 ```sh
@@ -29,6 +31,10 @@ Sign in to the dashboard, choose **New collection**, name it `posts` and add the
 (text) and `published` (bool). Under **API rules**, make the list and view rules public (empty) for
 this tryout.
 
+![A collection's fields in the dashboard](assets/screenshots/schema-light.png)
+
+![A collection's API rules in the dashboard](assets/screenshots/rules-light.png)
+
 ## 3. Call the API
 
 ```sh
@@ -37,6 +43,8 @@ curl -s http://127.0.0.1:8090/api/collections/posts/records
 ```
 
 Creating records needs a token. Sign in as the superuser and send it:
+
+<!-- tabs -->
 
 ```sh
 TOKEN=$(curl -s -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
@@ -48,25 +56,57 @@ curl -s -X POST http://127.0.0.1:8090/api/collections/posts/records \
   -d '{"title":"Hello, slonbase","published":true}'
 ```
 
+```js
+const base = "http://127.0.0.1:8090";
+const post = (path, body, headers = {}) =>
+  fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+    .then(async (response) => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(`${response.status} ${data.message}`);
+      return data;
+    });
+
+const { token } = await post("/api/collections/_superusers/auth-with-password", {
+  identity: "you@example.com",
+  password: "your password",
+});
+const record = await post("/api/collections/posts/records", { title: "Hello, slonbase", published: true }, { authorization: token });
+console.log(record);
+```
+
+<!-- /tabs -->
+
 ## 4. Use an SDK and realtime
 
-The PocketBase JavaScript SDK works against slonbase's API.
+Install [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) with `npm install slonbase`. It works in browsers,
+Node 22.12 and later, Bun and Deno. PocketBase's JavaScript SDK works against slonbase too.
 
-Run this in a browser, or in Node 22 with `node --experimental-eventsource` (Node needs it for
-the realtime stream). Creating a record needs the token of step 3's superuser, so sign in first:
+Creating a record needs the token of step 3's superuser, so sign in first:
 
 ```js
-import PocketBase from "pocketbase";
+import Slonbase from "slonbase";
 
-const pb = new PocketBase("http://127.0.0.1:8090");
-await pb.collection("_superusers").authWithPassword("you@example.com", "your password");
+const sb = new Slonbase("http://127.0.0.1:8090");
+await sb.collection("_superusers").authWithPassword("you@example.com", "your password");
 
 // realtime: this runs for every change to posts, from anywhere
-pb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));
+await sb.collection("posts").subscribe("*", (e) => console.log(e.action, e.record.title));
 
-await pb.collection("posts").create({ title: "Live", published: true });
-const page = await pb.collection("posts").getList(1, 20, { filter: "published = true" });
+await sb.collection("posts").create({ title: "Live", published: true });
+const page = await sb.collection("posts").getList(1, 20, { filter: "published = true" });
 ```
+
+With TypeScript, the npm package can write the types of your collections. Make an API key under
+Settings → Team (the role "viewer" is enough), then:
+
+```sh
+export SLONBASE_API_KEY=sb_...   # your key
+npx slonbase types --url http://127.0.0.1:8090 --out slonbase-types.ts
+```
+
+`new Slonbase<Schema>(url)`, with `Schema` imported from that file, then knows every collection's
+fields. This is the npm package's command, for apps: the server's own `slonbase types` writes the
+types for [hook files](extending.md#types-for-your-editor).
 
 Because every collection is a table, the same data is one SQL query away:
 
@@ -76,6 +116,7 @@ sudo -u postgres psql slonbase -c 'select id, title from slonbase.posts'
 
 ## Next
 
+- Build a complete app: the [web app guide](web-app.md).
 - Put a reverse proxy with HTTPS in front: [deployment](deployment.md#reverse-proxy).
 - Add users with an auth collection, and rules to match: the [API guide](api.md).
 - Run more than one app from the same server: [projects](projects.md).

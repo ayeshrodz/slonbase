@@ -139,7 +139,7 @@ default sorting and pagination:
 **Schema changes** run the DDL and the metadata update in one transaction under the schema
 advisory lock. Fields are matched by id, so renames keep the data (a submitted field with no
 id the collection has takes that of the field of the same name; see the
-[API guide](api.md#collections)). Renames go through temporary
+[API guide](api/fields.md)). Renames go through temporary
 names, so two fields can swap names. Switching a select or relation between single and multiple
 values converts the column in place. Changing a field's type is rejected, as in PocketBase.
 Before validating a change, the registry is reloaded from the database, so changes made by
@@ -148,7 +148,7 @@ other instances are seen.
 **Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset
 (plain column lists). The SQL that runs is regenerated with quoted identifiers, never passed
 through. Expressions and `COLLATE` are rejected for now; partial indexes (`WHERE`) are accepted
-(see the [API guide](api.md#collections)).
+(see the [API guide](api/fields.md)).
 
 **Filters and rules** are parsed once into an AST and compiled per request into parameterized
 SQL. All values are bound as `text` parameters with explicit casts, never inlined. SQLite (and so
