@@ -219,11 +219,13 @@ const KEYWORDS = {
   sql: "select from where insert into values update set delete create table index unique on and or not null primary key references default alter drop as join left order by limit returning begin commit",
   sh: "sudo cd export echo if then fi for do done in",
   toml: "true false",
+  json: "true false null",
   nginx: "server listen location proxy_pass proxy_set_header proxy_http_version proxy_buffering proxy_read_timeout return",
 };
 const ALIASES = { javascript: "js", ts: "js", bash: "sh", shell: "sh", console: "sh", zsh: "sh" };
 
-// a small tokenizer: comments, strings, numbers and keywords, enough to make examples readable
+// a small tokenizer: comments, strings, numbers, keywords, keys and curl's words, enough to make
+// examples readable
 function highlight(code, lang) {
   lang = ALIASES[lang] || lang;
   const words = new Set((KEYWORDS[lang] || "").split(" ").filter(Boolean));
@@ -239,15 +241,31 @@ function highlight(code, lang) {
     const m = re.exec(code);
     return m && m.index === i ? m[0] : null;
   };
+  // what follows a key, and what a shell command line adds
+  const colon = /\s*:(?![:/])/y;
+  const url = /https?:\/\/[^\s'"\\]+/y;
+  const option = /--?[A-Za-z][\w-]*/y;
+  const variable = /\$\{?[A-Za-z_]\w*\}?/y;
+  const verb = /(?:GET|POST|PATCH|PUT|DELETE)\b/y;
+  const isKey = (end) => {
+    colon.lastIndex = end;
+    // `a ? b : c` has a space before the colon; a key doesn't
+    return (lang === "js" || lang === "json") && code[end] === ":" && colon.test(code);
+  };
+  const starts = () => i === 0 || /\s/.test(code[i - 1]);
   while (i < code.length) {
     let t;
     if (comment && (lang !== "sh" || i === 0 || /\s/.test(code[i - 1])) && (t = at(comment))) html += `<span class="c">${escape(t)}</span>`;
-    else if ((t = at(string))) html += `<span class="s">${escape(t)}</span>`;
+    else if ((t = at(string))) html += `<span class="${isKey(i + t.length) ? "p" : "s"}">${escape(t)}</span>`;
+    else if (lang === "sh" && (t = at(url))) html += `<span class="u">${escape(t)}</span>`;
+    else if (lang === "sh" && (t = at(variable))) html += `<span class="v">${escape(t)}</span>`;
+    else if (lang === "sh" && starts() && (t = at(option))) html += `<span class="o">${escape(t)}</span>`;
+    else if (lang === "sh" && /-X\s+$/.test(code.slice(0, i)) && (t = at(verb))) html += `<span class="m ${t.toLowerCase()}">${t}</span>`;
     else if ((t = at(number))) html += `<span class="n">${t}</span>`;
     else if ((t = at(word))) {
       const kw = words.has(lang === "sql" ? t.toLowerCase() : t);
       const call = !kw && code[i + t.length] === "(";
-      html += kw ? `<span class="k">${t}</span>` : call ? `<span class="f">${t}</span>` : t;
+      html += kw ? `<span class="k">${t}</span>` : call ? `<span class="f">${t}</span>` : isKey(i + t.length) ? `<span class="p">${t}</span>` : t;
     } else {
       t = code[i];
       html += escape(t);
@@ -258,6 +276,9 @@ function highlight(code, lang) {
 }
 
 // ------------------------------------------------------------------ rendering
+
+// the code bar's name for a block: a response by its status, else its label
+const STATUS = { 200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests" };
 
 // the tab of a code block among `<!-- tabs -->`: what follows the language, else its name
 const LABELS = { js: "JavaScript", ts: "TypeScript", sh: "curl", json: "JSON", sql: "SQL", rust: "Rust", dart: "Dart" };
@@ -324,7 +345,10 @@ function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8"
         const [l, ...rest] = (lang || "").split(/\s+/);
         const label = rest.join(" ") || LABELS[l] || LABELS[ALIASES[l]] || l || "Text";
         if (open) labels.push(label);
-        return `<div class="code" data-label="${escape(label)}"><div class="code-bar"><span>${escape(l || "text")}</span><button class="copy" type="button" aria-label="Copy">Copy</button></div><pre><code class="lang-${escape(l)}">${highlight(text, l)}</code></pre></div>\n`;
+        const status = /^[1-5]\d\d$/.test(label) ? label : "";
+        const name = status ? `Response ${status} ${STATUS[status] || ""}`.trim() : label;
+        const kind = `data-lang="${escape(ALIASES[l] || l || "text")}"${status ? ` data-status="${status[0]}"` : ""}`;
+        return `<div class="code" ${kind} data-label="${escape(label)}"><div class="code-bar"><span class="lang">${escape(name)}</span><button class="copy" type="button" aria-label="Copy">Copy</button></div><pre><code class="lang-${escape(l)}">${highlight(text, l)}</code></pre></div>\n`;
       },
       table(token) {
         // the default rendering, wrapped so wide tables scroll on their own
@@ -361,6 +385,29 @@ const ICON = {
   arrow: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15M14 6.5l5.5 5.5-5.5 5.5"/></svg>',
   back: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12h-15M10 6.5 4.5 12l5.5 5.5"/></svg>',
 };
+
+// The website's navigation and footer, taken from the project page itself, so that the
+// documentation is one more page of the same site. Its links are rewritten to work from `prefix`
+// (the path to the documentation's root).
+const LANDING = fs.readFileSync(path.join(ROOT, "site/index.html"), "utf8");
+const landing = (re) => {
+  const found = re.exec(LANDING);
+  if (!found) throw new Error(`site/index.html has no ${re}`);
+  return found[1];
+};
+const SITE_LINKS = landing(/<nav aria-label="Main" class="links" id="links">([\s\S]*?)<i class="ink"/);
+const SITE_FOOTER = landing(/<footer>([\s\S]*?)<\/footer>/);
+
+function fromSite(html, prefix) {
+  return html
+    .replace(/\n\s*<a [^>]*data-analytics-settings[^>]*>[^<]*<\/a>/, "") // the project page's own control
+    .replace(/ id="[^"]*"/g, "")
+    .replace(/(href|src)="(?![a-z]+:)([^"]*)"/gi, (_, attr, url) => {
+      const docs = /^docs\/(.*)$/.exec(url);
+      const to = docs ? `${prefix}${docs[1]}` || "./" : `${prefix}../${url.replace(/^#$/, "")}`;
+      return `${attr}="${to}"${docs && !docs[1] ? ' aria-current="true"' : ""}`;
+    });
+}
 
 function page({ slug, title, description, content, prefix, toc, seoTitle }) {
   const url = `${SITE}/docs/${slug ? slug + "/" : ""}`;
@@ -416,20 +463,27 @@ ${slug ? `<link rel="alternate" type="text/markdown" href="${SITE}/docs/${slug}.
 <body data-prefix="${prefix}">
 <a class="skip" href="#content">Skip to the guide</a>
 <header class="top">
-  <button class="icon-btn menu-btn" aria-label="Menu">${ICON.menu}</button>
-  <a class="brand" href="${prefix}../"><img src="${prefix}../assets/logo.svg" alt="" width="26" height="26"><span>slon<b>base</b></span></a>
-  <a class="crumb" href="${prefix}">Docs</a>
-  <span class="version">v${escape(version)}</span>
-  <button class="search-btn" aria-label="Search the docs">${ICON.search}<span>Search the docs</span><kbd>/</kbd></button>
-  <span class="spacer"></span>
-  <a class="icon-btn" href="${REPO}" aria-label="slonbase on GitHub">${ICON.github}</a>
-  <button class="icon-btn" id="theme" aria-label="Dark theme" aria-pressed="false">${ICON.theme}</button>
+  <div class="wrap">
+    <button class="icon-btn menu-btn" aria-label="Menu">${ICON.menu}</button>
+    <a class="brand" href="${prefix}../"><img src="${prefix}../assets/logo.svg" alt="" width="26" height="26"><span>slon<b>base</b></span></a>
+    <nav class="links" aria-label="Website">${fromSite(SITE_LINKS, prefix)}</nav>
+    <span class="spacer"></span>
+    <button class="search-btn" aria-label="Search the docs">${ICON.search}<span>Search docs</span><kbd>/</kbd></button>
+    <button class="icon-btn" id="theme" aria-label="Dark theme" aria-pressed="false">${ICON.theme}</button>
+    <a class="icon-btn" href="${REPO}" aria-label="slonbase on GitHub">${ICON.github}</a>
+    <a class="install" href="${prefix}../#install">Install</a>
+  </div>
 </header>
 <div class="layout">
-  <nav class="sidebar" id="sidebar" aria-label="Guides">${nav}</nav>
+  <nav class="sidebar" id="sidebar" aria-label="Guides">
+    <div class="docs-head"><a href="${prefix || "./"}">Documentation</a><a class="version" href="${prefix}changelog/">v${escape(version)}</a></div>
+    <div class="site-links">${fromSite(SITE_LINKS, prefix)}</div>
+    ${nav}
+  </nav>
   <main class="content" id="content">${content}</main>
   ${outline}
 </div>
+<footer>${fromSite(SITE_FOOTER, prefix)}</footer>
 <div class="search" hidden>
   <div class="search-box" role="dialog" aria-label="Search the docs">
     <div class="search-input">${ICON.search}<input placeholder="Search the docs" aria-label="Search the docs" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div>
@@ -466,6 +520,20 @@ if (testing) {
   assert.doesNotMatch(render("api/records", "```html\n<!-- tabs -->\n```\n").body, /class="tabs"/);
 
   assert.match(render("api/records", "```ts\n1\n```\n").body, /data-label="TypeScript"/);
+  // the website's bar and footer, with links that work from a page of the documentation
+  const chrome = fromSite('<a href="#faq">FAQ</a><a href="docs/">Docs</a><a id="x" href="docs/api/">API</a><img src="assets/logo.svg"><a href="https://ayesh.dev/">A</a>', "../");
+  assert.equal(chrome, '<a href="../../#faq">FAQ</a><a href="../" aria-current="true">Docs</a><a href="../api/">API</a><img src="../../assets/logo.svg"><a href="https://ayesh.dev/">A</a>');
+  assert.match(fromSite(SITE_FOOTER, ""), /class="foot"/);
+  assert.doesNotMatch(fromSite(SITE_FOOTER, ""), /data-analytics-settings/);
+  // a code bar names its language, or a response and its status
+  const answer = render("api/records", "```json 400\n{\"id\": \"a\", \"ok\": true}\n```\n").body;
+  assert.match(answer, /data-status="4"[\s\S]*<span class="lang">Response 400 Bad Request<\/span>/);
+  assert.match(answer, /<span class="p">&quot;id&quot;<\/span>: <span class="s">&quot;a&quot;<\/span>[\s\S]*<span class="k">true<\/span>/);
+  assert.equal(highlight("{ sort: a ? b : c }", "js"), '{ <span class="p">sort</span>: a ? b : c }');
+  assert.equal(
+    highlight("curl -X DELETE http://x/api?a=1 -H $TOKEN", "sh"),
+    'curl <span class="o">-X</span> <span class="m delete">DELETE</span> <span class="u">http://x/api?a=1</span> <span class="o">-H</span> <span class="v">$TOKEN</span>',
+  );
   assert.throws(() => render("api/records", "<!-- tabs -->\n\n```sh\n1\n```\n\n```bash\n2\n```\n\n<!-- /tabs -->\n"), /two tabs are labelled "curl"/);
   const placeholder = render("api/records", "### GET `/api/files/<id>`\n").body;
   assert.match(placeholder, /&lt;id&gt;<\/code>/);

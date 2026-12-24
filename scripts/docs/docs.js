@@ -74,6 +74,7 @@ if (/\/docs\/api\/?(index\.html)?$/.test(location.pathname) && Object.hasOwn(mov
       button.type = "button";
       button.id = "tab-" + n + "-" + i;
       button.textContent = block.dataset.label;
+      if (block.dataset.status) button.dataset.status = block.dataset.status;
       button.setAttribute("role", "tab");
       block.id = "panel-" + n + "-" + i;
       block.setAttribute("role", "tabpanel");
