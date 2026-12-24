@@ -44,6 +44,7 @@ export async function seed(base) {
     createRule: "",
     updateRule: "id = @request.auth.id",
     deleteRule: "id = @request.auth.id",
+    otp: { enabled: true, duration: 180, length: 8 },
     fields: [{ name: "name", type: "text" }, ...autodates],
   });
   await call("POST", "/api/collections", {
