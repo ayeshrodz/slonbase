@@ -10,15 +10,18 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.3] - 2026-12-24
 
-**Security fixes, and fixes for the dashboard, backups, jobs, hooks and PocketBase imports.** Fixes in sign-in, roles, access rules, OAuth2 and realtime connections, and for many defects that could lose edits, files or work. Read the Security and Changed sections before upgrading: several fixes change behaviour, and the server doesn't start if two email addresses of a collection now count as one.
+**Security fixes, and fixes across the server and dashboard.** Fixes in sign-in, roles, access
+rules, OAuth2 and realtime connections, and for many defects that could lose edits, files or
+work. Read the Upgrading, Security and Changed sections first: stop every instance before you
+start this version, and several fixes change behaviour.
 
 <!-- site-highlights
 Sign-in: One-time codes are harder for others to use up, and account recovery can't be skipped with a lookalike email address.
-Roles: Only owners change where mail and links go, and only owners download backups.
-Access rules: An @collection lookup that finds no record no longer passes for a value. Check your rules before upgrading, as some now match fewer records.
-Network and limits: OAuth2 providers are reached on public addresses unless listed, and realtime clients that stop reading stay within the limits.
+Roles and network: Only owners change where mail and links go and download backups, and OAuth2 providers are reached on public addresses unless listed.
+Access rules: An @collection lookup that finds no record no longer passes for a value, so some rules match fewer records.
+Dates: An empty date now counts as earlier than any date, so some rules and hooks match more records.
 Dashboard: Unsaved edits are no longer lost without a question, and saving settings no longer undoes changes made elsewhere.
-Jobs and restores: Stops wait for emails and hooks, slow jobs no longer hold up the others, and a restore keeps its files when the database doesn't answer.
+Before upgrading: Stop every instance first, and check your rules, hooks and cron schedules.
 -->
 
 ### Security
@@ -331,6 +334,22 @@ Read these before upgrading: several change what a request, a rule or a role may
   run either way, such as an audit log or a count of refused sign-ins, in `try`/`finally`.
 - Hooks have `e.set`/`e.get`, `e.bindBody`, `$app.store()` and `record.original()`, and the
   migration guide lists what PocketBase's hook API has that slonbase's hasn't (#516).
+
+### Upgrading
+
+- Stop every instance before you start this version, not one by one: migrations run, and the
+  indexes on email and date fields are made again at the first start, locking their tables. Give
+  health checks and start timeouts room on large tables (#479).
+- The server doesn't start if two email addresses of a collection now count as one; the message
+  names the records (see Security).
+- Check rules, filters and hooks that compare dates (an empty date now matches `<` and `<=`, #479)
+  or read `@collection` lookups (see Security).
+- Admins can no longer change where mail and links go or download backups. A provider on a private
+  network, or one reached through a proxy, has to be listed in `server.oauth2_allow_hosts`.
+- Record hooks, hook APIs and migrations behave as in PocketBase: check yours (#513, #514, #515).
+- A cron expression with both day fields set runs on fewer days (#496), a `SLONBASE_*` switch set
+  to `false` now overrides the configuration file (#499), and a JSON field sent as a string of JSON
+  is decoded (#478).
 
 ## [2.8.2] - 2026-12-23
 
