@@ -477,7 +477,7 @@ pub(crate) mod tls {
             SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
         };
         let cert = x509_cert::Certificate::from_der(cert).ok()?;
-        match cert.signature_algorithm.oid {
+        match cert.signature_algorithm().oid {
             ID_SHA_1
             | ID_SHA_256
             | MD_5_WITH_RSA_ENCRYPTION
@@ -515,6 +515,21 @@ pub(crate) mod tls {
 
         fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_end_point_hash_follows_the_certificates_signature() {
+            use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+            let pem = include_bytes!("../tests/fixtures/tls/server.pem");
+            let cert = CertificateDer::from_pem_slice(pem).expect("a certificate");
+            assert!(matches!(end_point_digest(&cert), Some(Hash::Sha256)));
+            assert!(end_point_digest(b"not a certificate").is_none());
         }
     }
 }
