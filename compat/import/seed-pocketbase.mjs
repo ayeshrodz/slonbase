@@ -1,11 +1,10 @@
 // Creates varied data on a running PocketBase (COMPAT_URL) for the import test and writes a
 // snapshot of it (as PocketBase's API returns it) to the file given as the first argument.
 import { writeFileSync } from "node:fs";
-import PocketBase from "pocketbase";
+import { newClient } from "../client.mjs";
 
 async function main() {
-  const pb = new PocketBase(process.env.COMPAT_URL);
-  pb.autoCancellation(false);
+  const pb = newClient(process.env.COMPAT_URL);
   await pb.collection("_superusers").authWithPassword(process.env.COMPAT_EMAIL, process.env.COMPAT_PASSWORD);
   await pb.settings.update({ meta: { appName: "Imported App", appURL: "https://imported.example.com" } });
 

@@ -2,11 +2,10 @@
 // REPLAY_PROJECT), give the same collections as the import of PocketBase's data (COMPAT_URL).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import PocketBase from "pocketbase";
+import { newClient } from "../client.mjs";
 
 const admin = async (url, email, password) => {
-  const pb = new PocketBase(url);
-  pb.autoCancellation(false);
+  const pb = newClient(url);
   await pb.collection("_superusers").authWithPassword(email, password);
   return pb;
 };

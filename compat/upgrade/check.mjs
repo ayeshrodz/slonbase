@@ -4,15 +4,11 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import PocketBase from "pocketbase";
+import { newClient } from "../client.mjs";
 
 const snapshot = JSON.parse(readFileSync(process.env.SNAPSHOT, "utf8"));
 const url = process.env.COMPAT_URL;
-const client = () => {
-  const pb = new PocketBase(url);
-  pb.autoCancellation(false);
-  return pb;
-};
+const client = () => newClient(url);
 let pb;
 
 before(async () => {
