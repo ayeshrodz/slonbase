@@ -6,6 +6,9 @@
 //! what is visible in `to` up to the event's id (events are read a snapshot at a time, and sent
 //! in the order of their ids). Snapshots say which transactions had committed, so nothing is
 //! skipped however transactions overlap; an event may be sent a second time.
+//!
+//! Snapshots only mean something on the server and timeline they were taken on, so a position
+//! says which, and is not taken for longer than events are kept.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,25 +17,78 @@ use crate::core::Core;
 use crate::sealed::Sealer;
 
 /// Events of the subscribed collections that are sent again, at most.
-pub(super) const MAX_EVENTS: i64 = 200;
+const MAX_EVENTS: i64 = 200;
 /// And messages (a subscription each) made of them: well within what waits for a client.
 pub(super) const MAX_MESSAGES: usize = super::CLIENT_BUFFER / 2;
+/// And their size: well within it too.
+pub(super) const MAX_BYTES: usize = super::CLIENT_BUFFER_BYTES / 4;
 
 const PURPOSE: &str = "slonbase realtime position v1";
 
-/// `from`, `to` and the event (see the module).
+/// See the module.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Position(pub(super) String, pub(super) String, pub(super) i64);
+pub(super) struct Position {
+    pub(super) from: String,
+    pub(super) to: String,
+    pub(super) event: i64,
+}
 
 impl Position {
     /// Having had everything committed by `snapshot`.
     pub(super) fn at(snapshot: &str) -> Self {
-        Self(snapshot.into(), snapshot.into(), 0)
+        Self {
+            from: snapshot.into(),
+            to: snapshot.into(),
+            event: 0,
+        }
     }
 }
 
+/// What a position's `id` seals.
+#[derive(Serialize, Deserialize)]
+struct Sealed {
+    at: Position,
+    /// The server and timeline (see [`server`]).
+    server: String,
+    /// When, in seconds since 1970.
+    issued: i64,
+}
+
+impl Sealed {
+    /// The position, if it was made on this server not too long ago.
+    fn usable(self, server: &str, now: i64) -> Option<Position> {
+        let age = now.saturating_sub(self.issued);
+        (self.server == server && age <= crate::scheduler::EVENT_RETENTION_SECS).then_some(self.at)
+    }
+}
+
+/// Which server and timeline the database is on: after a recovery to an earlier time, or a
+/// failover, transaction ids are used again, on a new timeline. Empty where the database doesn't
+/// say (age then limits what an old position can do).
+pub(super) async fn server(core: &Core) -> String {
+    let read = async {
+        let client = core
+            .db()
+            .get()
+            .await
+            .map_err(crate::db::describe_pool_error)?;
+        let row = client
+            .query_one(
+                "SELECT (SELECT system_identifier FROM pg_control_system())::text
+                        || '/' || left(pg_walfile_name(pg_current_wal_lsn()), 8)",
+                &[],
+            )
+            .await?;
+        anyhow::Ok(row.get::<_, String>(0))
+    };
+    read.await.unwrap_or_else(|err| {
+        tracing::debug!(error = %format!("{err:#}"), "the database's timeline can't be read");
+        String::new()
+    })
+}
+
 /// Whom a position is for: it is only taken from the account (or guest) it was given to.
-fn context(auth: &RequestAuth) -> Vec<u8> {
+pub(super) fn context(auth: &RequestAuth) -> Vec<u8> {
     let account = auth.any_record();
     format!(
         "{}\0{}\0{}",
@@ -45,16 +101,22 @@ fn context(auth: &RequestAuth) -> Vec<u8> {
 
 /// The `id` that stands for a position.
 pub(super) fn seal(core: &Core, auth: &RequestAuth, position: &Position) -> Option<String> {
+    let sealed = Sealed {
+        at: position.clone(),
+        server: core.realtime.server.read().expect("server lock").clone(),
+        issued: chrono::Utc::now().timestamp(),
+    };
     Sealer::new(&core.auth_secret(), PURPOSE)
-        .and_then(|sealer| sealer.seal(position, &context(auth)))
+        .and_then(|sealer| sealer.seal(&sealed, &context(auth)))
         .inspect_err(|err| tracing::error!(error = %format!("{err:#}"), "no realtime position"))
         .ok()
 }
 
-pub(super) fn open(core: &Core, auth: &RequestAuth, raw: &str) -> Option<Position> {
-    Sealer::new(&core.auth_secret(), PURPOSE)
+pub(super) async fn open(core: &Core, auth: &RequestAuth, raw: &str) -> Option<Position> {
+    let sealed: Sealed = Sealer::new(&core.auth_secret(), PURPOSE)
         .ok()?
-        .open(raw, &context(auth))
+        .open(raw, &context(auth))?;
+    sealed.usable(&server(core).await, chrono::Utc::now().timestamp())
 }
 
 /// The events of `collections` committed by `now` that a client at `since` wasn't sent, in
@@ -70,7 +132,7 @@ pub(super) async fn missed(
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
-    let Position(from, to, event) = since;
+    let Position { from, to, event } = since;
     // (as in `events_since`, two index lookups for what `from` hadn't seen)
     let rows = client
         .query(
@@ -84,8 +146,7 @@ pub(super) async fn missed(
             &[&collections, from, to, event, &now, &(MAX_EVENTS + 1)],
         )
         .await?;
-    // (looked at after the events were read, so that any removed before is accounted for; a
-    // position from past the database's present is one from before it was rewound)
+    // (looked at after the events were read, so that any removed before is accounted for)
     let complete: bool = client
         .query_one(
             "SELECT h.pruned < pg_snapshot_xmin($1::text::pg_snapshot)
@@ -97,4 +158,23 @@ pub(super) async fn missed(
         .await?
         .get(0);
     Ok((complete && rows.len() as i64 <= MAX_EVENTS).then_some(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_position_is_of_one_server_and_not_for_long() {
+        let sealed = |issued| Sealed {
+            at: Position::at("1:1:"),
+            server: "a/00000001".into(),
+            issued,
+        };
+        let retention = crate::scheduler::EVENT_RETENTION_SECS;
+        assert!(sealed(100).usable("a/00000001", 100 + retention).is_some());
+        assert!(sealed(100).usable("a/00000001", 101 + retention).is_none());
+        // another timeline, as after a recovery or a failover
+        assert!(sealed(100).usable("a/00000002", 100).is_none());
+    }
 }

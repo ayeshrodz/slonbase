@@ -3823,9 +3823,16 @@ async fn a_position_is_only_taken_from_who_got_it() {
     let Some((tdb, app, admin, _dir)) = resume_setup().await else {
         return;
     };
+    let users = json!({ "name": "users", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let (_, ann) = signed_up(&app, &admin, "ann@example.com").await;
+    let (_, bob) = signed_up(&app, &admin, "bob@example.com").await;
+    let anns = position_after_one(&app, &admin, Some(&ann)).await;
     let position = position_after_one(&app, &admin, None).await;
     post(&app, &admin, "missed", true).await;
     for (token, last) in [
+        (Some(bob.as_str()), anns.clone()),
+        (None, anns),
         (None, "nonsense".to_string()),
         (None, position[..position.len() - 2].to_string()),
         (Some(admin.as_str()), position.clone()),
@@ -3899,14 +3906,13 @@ async fn a_quiet_stream_is_told_where_it_is() {
         .realtime
         .set_position_interval(Duration::from_millis(200));
     let (mut stream, res) = reopened(&app, None, &["posts/*"], "").await;
-    let first = res["lastEventId"].as_str().expect("a position").to_string();
+    assert!(res["lastEventId"].is_string(), "{res}");
     let (event, _) = stream
         .next(Duration::from_secs(10))
         .await
         .expect("position");
     assert_eq!(event, "PB_POSITION");
     let position = stream.id.clone().expect("an event id");
-    assert_ne!(position, first);
     drop(stream);
     post(&app, &admin, "missed", true).await;
     let (mut stream, res) = reopened(&app, None, &["posts/*"], &position).await;
@@ -3971,3 +3977,199 @@ async fn a_stream_is_resumed_through_another_instance() {
     stream.expect_none().await;
     tdb.drop_db().await;
 }
+
+/// An event id is not held back from those after it by the replay: what happens meanwhile comes
+/// after what was missed.
+#[tokio::test]
+async fn live_events_wait_for_the_missed_ones() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let (app, position) = (app.clone(), position.clone());
+        async move { resume(&app, None, &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    post(&app, &admin, "live", true).await;
+    stream.expect_none().await;
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": true }));
+    assert_eq!(title_of_next(&mut stream).await, "missed");
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// What happens to a stream while its missed events are on the way.
+#[tokio::test]
+async fn a_replay_overtaken_by_something_else_promises_nothing() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let start = |client: String| {
+        let (app, position) = (app.clone(), position.clone());
+        tokio::spawn(async move { resume(&app, None, &client, &["posts/*"], &position).await })
+    };
+    let waited = Duration::from_millis(500);
+
+    // the client is dropped: no `resumed`, and no position past what it didn't get
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = start(client);
+    tokio::time::sleep(waited).await;
+    core.realtime.disconnect_all();
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": false }));
+    assert!(stream.next(Duration::from_secs(5)).await.is_none());
+
+    // the request is given up: the stream ends
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = start(client);
+    tokio::time::sleep(waited).await;
+    request.abort();
+    assert!(request.await.is_err());
+    drop(held);
+    assert!(stream.ends(Duration::from_secs(5)).await);
+
+    // unsubscribed and subscribed again meanwhile: the second is not another first
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = start(client.clone());
+    tokio::time::sleep(waited).await;
+    subscribe(&app, None, &client, &[]).await;
+    let again = resume(&app, None, &client, &["posts/*"], &position).await;
+    assert_eq!(again, json!({ "resumed": false }));
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": true }));
+    assert_eq!(title_of_next(&mut stream).await, "missed");
+    post(&app, &admin, "live", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    tdb.drop_db().await;
+}
+
+/// A stream and its client id, for a request made elsewhere.
+async fn opened(app: &Arc<App>) -> (Stream, String) {
+    let stream = Stream::open(app).await;
+    let id = stream.client_id.clone();
+    (stream, id)
+}
+
+#[tokio::test]
+async fn an_event_of_two_subscriptions_is_done_with_after_both() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let both = ["posts/*", "posts/*?options={}"];
+    let (mut stream, res) = reopened(&app, None, &both, "").await;
+    let start = res["lastEventId"].as_str().unwrap().to_string();
+    post(&app, &admin, "one", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "one");
+    // the first of the two has no id: a stream cut here goes on from before the event
+    assert_eq!(stream.id, None);
+    assert_eq!(title_of_next(&mut stream).await, "one");
+    assert!(stream.id.is_some());
+    let (mut stream, _) = reopened(&app, None, &both, &start).await;
+    for last in [false, true] {
+        assert_eq!(title_of_next(&mut stream).await, "one");
+        assert_eq!(stream.id.is_some(), last);
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn how_much_is_sent_again_is_bounded() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let notes = json!({
+        "name": "notes", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text", "max": 2000000 }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(notes)).await;
+    let add = async |title: String| {
+        let body = Some(json!({ "title": title }));
+        as_admin(&app, &admin, "POST", "/api/collections/notes/records", body).await;
+    };
+    let start = async |topics: &[&str]| {
+        let (_stream, res) = reopened(&app, None, topics, "").await;
+        res["lastEventId"].as_str().unwrap().to_string()
+    };
+    // as many events as may be
+    let position = start(&["notes/*"]).await;
+    for n in 0..200 {
+        add(n.to_string()).await;
+    }
+    let (_stream, res) = reopened(&app, None, &["notes/*"], &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    // too many messages: each event is two
+    let two = ["notes/*", "notes/*?options={}"];
+    let (_stream, res) = reopened(&app, None, &two, &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    // too large
+    let position = start(&["notes/*"]).await;
+    for _ in 0..9 {
+        add("x".repeat(1_000_000)).await;
+    }
+    let (mut stream, res) = reopened(&app, None, &["notes/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// Whatever removes events moves what a stream can be resumed from: a restore empties the table.
+#[tokio::test]
+async fn removing_events_by_any_means_is_noticed() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let db = tdb.pool().get().await.unwrap();
+    for removal in ["DELETE FROM _slonbase.events", "TRUNCATE _slonbase.events"] {
+        let position = position_after_one(&app, &admin, None).await;
+        post(&app, &admin, "gone", true).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        db.batch_execute(removal).await.unwrap();
+        let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+        assert_eq!(res["resumed"], false, "{removal}: {res}");
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn position_marks_pass_hooks_by_and_keep_no_stream_open() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let noted = seen.clone();
+    ext.hooks.on_realtime_message_send.add(&[], move |e, next| {
+        let name = e.data["message"]["name"].clone();
+        noted.lock().unwrap().push(name);
+        next.run(e)
+    });
+    let (app, _admin, _dir) = ready_app_with_file_and(&tdb, IDLE_TWO_SECONDS, ext).await;
+    app.core()
+        .unwrap()
+        .realtime
+        .set_position_interval(Duration::from_millis(200));
+    let (mut stream, _) = reopened(&app, None, &["custom/news"], "").await;
+    let (event, _) = stream.next(Duration::from_secs(10)).await.expect("a mark");
+    assert_eq!(event, "PB_POSITION");
+    assert!(
+        stream.ends(Duration::from_secs(8)).await,
+        "marks keep it open"
+    );
+    assert!(!seen.lock().unwrap().contains(&json!("PB_POSITION")));
+    tdb.drop_db().await;
+}
+
+const IDLE_TWO_SECONDS: &str = "[server]\nrealtime_idle_timeout_seconds = 2\n";

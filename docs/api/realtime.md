@@ -140,7 +140,7 @@ The `id` of every later event of a record or a custom topic is then the stream's
 opaque text. Keep the last one you got. About every 30 seconds an event named `PB_POSITION` (its
 data is `{}`) brings a new one, so listen for it too. (`PB_CONNECT` still carries the client id.)
 
-After reconnecting, subscribe with that position as `lastEventId`:
+After reconnecting, subscribe with that position as `lastEventId`. The answer says what follows:
 
 ```json
 { "resumed": true }
@@ -150,18 +150,23 @@ After reconnecting, subscribe with that position as `lastEventId`:
 |---|---|
 | `"resumed": true` | The events you missed follow on the stream, oldest first, then the new ones. Your data is complete once they are applied. |
 | `"resumed": false` | They can't all be sent again: load your data again. |
-| `"lastEventId"` | Present when no event is about to be sent: the position to keep from now. |
+| `"lastEventId"` | With the first subscription, when no event is about to be sent: the position to keep from now. |
 
-Only events that the subscriptions and your access rules allow are sent, checked as they are
-now. An event can arrive a second time, so apply events by record id. A stream can't be resumed
-when:
+Only events that the subscriptions and your access rules allow are sent. The rules and your
+account are checked as they are now; each record is as it was at the time of its event. An event
+can arrive a second time, so apply events by record id. A stream can't be resumed when:
 
-- events have been removed since the position (they are kept for five minutes);
+- events have been removed since the position (they are kept for five minutes), or it is older
+  than that;
 - more than 200 events of the subscribed collections are missed, or they make more than 256
-  messages;
-- the position was given to another account, or to a guest and you are now signed in, or the
-  database has been restored since;
-- the subscription isn't the first one of its connection.
+  messages or 8 MiB, or can't be prepared within three seconds;
+- the position was given to another account, or to a guest and you are now signed in;
+- the database has been restored, recovered to an earlier time or failed over since;
+- the stream already has subscriptions. (A connection that has unsubscribed from everything can
+  resume with its next subscription.)
+
+A database transaction left open for more than five minutes, anywhere in the PostgreSQL server,
+also keeps streams from being resumed until it ends.
 
 Messages a hook sends to a client, including `@oauth2`, carry no `id` and are not sent again.
 
