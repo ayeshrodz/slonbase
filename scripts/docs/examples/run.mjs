@@ -34,6 +34,11 @@ for (const page of pages) {
   const superuser = text.includes("<!-- as: superuser -->");
   const [collection, who] = superuser ? ["_superusers", SUPERUSER] : ["users", USER];
   const groups = [...text.matchAll(/(<!-- no-run: ([^>]*?) -->\s*)?<!-- tabs -->([\s\S]*?)<!-- \/tabs -->/g)];
+  // a page with tabs and no block to run means the markers or fence languages no longer match
+  if (groups.length && !groups.some(([, , , group]) => /^```(js|sh|json)\b/m.test(group))) {
+    failed++;
+    console.error(`FAILED: ${page}: its tabs hold no block the runner knows`);
+  }
   // one pass for each language, on fresh data: a page's two forms of a write do the same one
   for (const language of ["js", "sh"]) {
     await seed(base);
@@ -68,4 +73,5 @@ for (const page of pages) {
 }
 fs.rmSync(work, { recursive: true, force: true });
 console.log(`${ran} examples run, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+if (!ran) console.error("FAILED: no example was run");
+process.exit(failed || !ran ? 1 : 0);

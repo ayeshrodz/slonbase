@@ -62,71 +62,92 @@ answer, `?fields=` picks what is returned.
 
 ### GET /api/settings
 
+The settings, as described above. `sb.settings.getAll()`.
+
 ### PATCH /api/settings
 
-Settings (superusers; [how they are read and changed](#settings)): `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime` (see [application settings](../configuration.md#application-settings)). Roles, API keys, automations, templates and the values of extension settings pages are kept with them but have their own endpoints below. slonbase adds to PocketBase's endpoint.
+Changes the sections you send and answers with the saved settings. The sections are `meta`, `smtp`, `s3`, `backups`, `schedule`, `logs`, `batch`, `rateLimits`, `trustedProxy`, `superuserIPs`, `login`, `security`, `mailLayout`, `files` and `realtime`: see [application settings](../configuration.md#application-settings). `sb.settings.update({...})`.
 
 ### GET /api/settings/warnings
 
-What in the settings and collections deserves a look (a proxy header believed from any client, a rule open to everyone, hooks without limits, ...): `{items: [{code, title, message, subject, link}]}`, the same list the Health page shows and the log has at start. Superusers. slonbase only.
+What in the settings and collections deserves a look, such as a rule open to everyone or a proxy header believed from any client: `{items: [{code, title, message, subject, link}]}`. The Health page shows the same list. slonbase only.
 
 ### POST /api/settings/test/email
 
-Send a test email of a template.
+Sends a test email. Body: `email`, `template` (such as `verification` or `password-reset`) and optionally the auth `collection` the template belongs to. Answers `204`.
 
 ### POST /api/settings/test/s3
 
-Check the S3 settings by writing, reading and deleting a test file.
+Checks an S3 setup by writing, reading and deleting a test file. Body: `filesystem`, `storage` (the default) or `backups`. Answers `204`.
 
 ### POST /api/settings/apple/generate-client-secret
 
-Sign in with Apple's client secret (`{"clientId", "teamId", "keyId", "privateKey", "duration"}`), superusers.
+Makes Sign in with Apple's client secret. Body: `clientId`, `teamId`, `keyId`, `privateKey`, `duration` (seconds).
 
 ### GET /api/settings/storage
 
+Where the files are, the free space and what uploads take. slonbase only.
+
 ### POST /api/settings/storage/clear-thumbs
 
-Where files are, the free space and what uploads take; delete generated thumbnails. slonbase only.
+Deletes the generated thumbnails; they are made again as they are asked for. slonbase only.
 
 ### POST /api/settings/rate-limits/explain
 
-Which rate-limit rule a request meets (`{method, path, audience}`), superusers; `rules` has each one it counts against (an upsert's create and update rules). slonbase only.
+Which rate limit rule a request meets. Body: `method`, `path`, `audience`. The answer's `rules` lists every rule it counts against, such as both of an upsert's. slonbase only.
 
 ### POST /api/settings/mail/preview
 
-An email as it would be sent, with sample values (`{collection, template}` and/or `{subject, body, layout}`). slonbase only.
+An email as it would be sent, with sample values. Body: `collection` and `template`, or `subject`, `body` and `layout`. slonbase only.
 
 ## Team and API keys
 
+slonbase only. See [roles](#roles).
+
 ### GET /api/team
+
+The superusers with their roles, the API keys, and `capabilities`: which role may do what.
 
 ### GET /api/team/me
 
+The caller's own account and role.
+
 ### PATCH /api/team/members/{id}
 
-Superusers and their roles (owners change roles); `GET /api/team` also lists `capabilities`, which roles may do what, as the rules below enforce it. slonbase only.
+Changes a superuser's role. Body: `role`, one of `owner`, `admin`, `developer`, `viewer`. Owners only; there is always one owner left.
 
 ### POST /api/team/keys
 
+Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). The key is in this answer only. Admins and owners.
+
 ### DELETE /api/team/keys/{id}
 
-API keys (the key is in the answer, once). slonbase only.
+Revokes a key. Admins and owners.
 
 ## Scheduled jobs and automations
 
+The fields of a job, and who sees its settings, are in
+[automations through the API](../automations.md#through-the-api).
+
 ### GET /api/crons
+
+Every scheduled job (those of hooks, the automatic backup and the ones made in the dashboard) with its schedule in words, next run and last run. `sb.crons.getFullList()`.
 
 ### POST /api/crons/{id}
 
-Scheduled jobs (hooks', the automatic backup and the ones made in the dashboard), with their schedule in words, next run and last run; the second runs one now. See [automations through the API](../automations.md#through-the-api) for who sees a job's settings. slonbase adds to PocketBase's endpoint.
+Runs a job now. Only owners may run an SQL job. Answers `204`. `sb.crons.run(id)`.
 
 ### POST /api/crons
 
+Makes a job. Body: `name`, `expression`, `type`, `enabled`, `config`, and optionally `retries`, `retryDelaySeconds`, `notify`, `copyOf`. Admins and owners; the ids of these jobs start with `user:`. slonbase only.
+
 ### PATCH /api/crons/{id}
+
+Changes a job made through the API or the dashboard. Admins and owners. slonbase only.
 
 ### DELETE /api/crons/{id}
 
-Make, change and delete a cron job of the dashboard (`{name, expression, type, enabled, config, retries?, retryDelaySeconds?, notify?, copyOf?}`; the fields are in [automations through the API](../automations.md#through-the-api)). Admins and owners; their ids start with `user:`. slonbase only.
+Deletes such a job. Admins and owners. slonbase only.
 
 ### POST /api/cron-preview
 
@@ -134,83 +155,115 @@ Checks a job without saving it: its schedule in words, the next runs and, for a 
 
 ### GET /api/automations
 
+The [automations](../automations.md): jobs of type `steps`. slonbase only.
+
 ### POST /api/automations
+
+Makes an automation, with the fields of a job. Admins and owners. slonbase only.
 
 ### PATCH /api/automations/{id}
 
+Changes one. Admins and owners. slonbase only.
+
 ### DELETE /api/automations/{id}
+
+Deletes one. Admins and owners. slonbase only.
 
 ### POST /api/automations/{id}
 
-[Automations](../automations.md): the same jobs as `/api/crons`, with the same roles and fields; an automation is a job of `type` `steps`. Its steps, triggers, secrets and run `meta` are in [automations through the API](../automations.md#through-the-api). slonbase only.
+Runs one now. slonbase only.
 
 ### GET /api/jobs/runs
 
-What backups, cron jobs and automations did, newest first: filter by `kind` (`backup`, or `cron` for cron jobs and automations), `job` (its id), `status` (`running`, `ok`, `error` or `skipped`), and `limit` (50, at most 200); each run has its `trigger` and, for an automation, the `meta` of its steps. Superusers. slonbase only.
+What backups, jobs and automations did, newest first. Query: `kind` (`backup` or `cron`), `job` (its id), `status` (`running`, `ok`, `error`, `skipped`) and `limit` (50, at most 200). Each run has its `trigger` and, for an automation, the `meta` of its steps. slonbase only.
 
 ## Email templates
 
+A template is `{name, description, subject, body, sample}`: the subject and body use Jinja syntax,
+and `sample` is data to preview with. slonbase only.
+
 ### GET /api/templates
+
+The templates. Everyone on the team may read them.
 
 ### POST /api/templates
 
+Makes one. Admins and owners.
+
 ### PATCH /api/templates/{id}
+
+Changes one. Admins and owners.
 
 ### DELETE /api/templates/{id}
 
-Email templates: `{name, description, subject, body, sample}` (Jinja syntax; `sample` is data to preview with). Everyone on the team reads them; admins and owners change them. One that an automation sends can't be deleted. slonbase only.
+Deletes one; not one that an automation sends. Admins and owners.
 
 ### POST /api/templates/preview
 
+Renders `subject`, `body` and `data` to `{subject, html}` without saving or sending. Developers and up.
+
 ### POST /api/templates/{id}/test
 
-The first renders `{subject, body, data}` to `{subject, html}` without saving or sending (developers and up); the second sends the saved template to `{email}` with `{data}` or its sample (admins and owners). slonbase only.
+Sends the saved template to `email`, with `data` or its sample. Admins and owners. Answers `204`.
 
 ### POST /api/templates/{id}/send
 
-Sends the template to `{to}` (one address or up to 10) rendered with `{data}` (at most 64 KB). Checked at once, sent in the background (each address up to 3 tries): `202` with `{id, queued, duplicate}`. An `Idempotency-Key` header queues nothing the second time (7 days); a key is the caller's own, and the same key with other addresses or data is refused with `422`. At most 100 emails a minute per caller (`429` beyond). Developers, admins and owners. slonbase only.
+Sends the template to `to` (one address or up to 10), rendered with `data` (at most 64 KB). It is checked at once and sent in the background, each address up to 3 tries: `202` with `{id, queued, duplicate}`. An `Idempotency-Key` header queues nothing the second time (for 7 days); the same key with other addresses or data is refused with `422`. At most 100 emails a minute per caller (`429` beyond). Developers, admins and owners.
 
 ## SQL console
 
+Off unless the server is started with it: see
+[the SQL console](../configuration.md#sql-console). slonbase only.
+
 ### GET /api/sql
 
-Whether the SQL console is on, whether it may write, and its limits. slonbase only.
+Whether the console is on, whether it may write, and its limits.
 
 ### POST /api/sql
 
-The SQL console (when enabled): `{"query", "maxRows"?}`. slonbase only.
+Runs a statement. Body: `query`, and optionally `maxRows`. Owners signed in as themselves.
 
 ## Branding and extensions
 
+slonbase only.
+
 ### GET /api/extensions
 
-What the instance has loaded: `hooks` (`files`, `handlers` with their `event` and `collections`, `routes` with `method` and `path`), `cronJobs` registered by code, `jobKinds` (the kinds of background jobs its workers run) `settingsSections`, `stepFunctions` (what `automationStep` registered) and `settingsPages`. Developers, admins and owners. slonbase only.
+What the instance has loaded: `hooks` (`files`, `handlers` with their `event` and `collections`, `routes` with `method` and `path`), `cronJobs`, `jobKinds`, `settingsSections`, `stepFunctions` and `settingsPages`. Developers, admins and owners.
 
 ### GET /api/extensions/settings
 
+The settings pages hook files declared with `settingsAdd`: `[{name, title, fields, values}]`. Developers and up.
+
 ### PATCH /api/extensions/settings/{name}
 
-The settings pages hook files declared with `settingsAdd`: `[{name, title, fields, values}]` (developers and up), and saving `{values}` of one (admins and owners). A `secret` field comes back as `••••••••`, and the mask keeps the saved value. slonbase only.
+Saves the `values` of one page. A `secret` field comes back as `••••••••`, and sending that mask keeps the saved value. Admins and owners.
 
 ### GET /api/branding/assets
 
+The installation's images. Superusers.
+
 ### POST /api/branding/assets
+
+Uploads one, as multipart `file`.
 
 ### PATCH /api/branding/assets/{id}
 
+Renames one.
+
 ### DELETE /api/branding/assets/{id}
 
-The installation's images (superusers; upload as multipart `file`). slonbase only.
+Deletes one.
 
 ### GET /api/branding/assets/{id}
 
-An image, for anyone (sign-in pages and emails show them). slonbase only.
+The image itself, for anyone: sign-in pages and emails show them.
 
 ## Health and status
 
 ### GET /api/health
 
-Health check.
+Whether the server is up: `200` with `{code, message, data}`. `sb.health.check()`.
 
 ### GET /api/system/status
 
@@ -218,31 +271,49 @@ The installation's status and checks, for the dashboard's Health page (superuser
 
 ### GET /api/collections/meta/counts
 
-How many records each collection has, in one answer (`counts` by collection id, and `estimated` for the ids of tables counted from PostgreSQL's estimate), for the dashboard's overview (superusers). slonbase only.
+How many records each collection has: `counts` by collection id, and `estimated`, the ids counted from PostgreSQL's estimate. slonbase only.
 
 ## Projects
 
+Several isolated backends from one installation, for superusers of the main one. See
+[projects](../projects.md) and [the command center](../projects.md#the-command-center). slonbase
+only.
+
 ### GET /api/projects
+
+The projects.
 
 ### POST /api/projects
 
+Makes one. Body: `name`, `superuserEmail`, `superuserPassword`, `ownRole`, and `databaseUrl` to connect an existing database (owners only).
+
 ### GET /api/projects/{name}
+
+One project.
 
 ### PATCH /api/projects/{name}
 
+Sets its `hosts`.
+
 ### DELETE /api/projects/{name}
 
-Projects (superusers of the main installation; see [projects](../projects.md)). slonbase only.
+Removes it. Query: `confirm` (the project's name) and `backup` (`true` by default).
 
 ### GET /api/projects/overview
 
+The figures of every installation.
+
 ### GET /api/projects/{name}/settings
+
+A project's settings.
 
 ### PATCH /api/projects/{name}/settings
 
+Changes them.
+
 ### POST /api/projects/{name}/restart
 
-The command center: every installation's numbers, a project's settings, a restart (see [projects](../projects.md#the-command-center)). slonbase only.
+Restarts its app.
 
 ## Backups
 
@@ -255,7 +326,7 @@ The backups, with each one's `key`, `size` and `modified` time.
 
 ### POST /api/backups
 
-Makes a backup now. An optional `name` ending in `.zip` names it.
+Makes a backup now. An optional `name` ending in `.zip` (lowercase letters, digits, `_`, `-`) names it. Answers `204`.
 
 ### POST /api/backups/upload
 
@@ -263,12 +334,13 @@ Adds a backup made elsewhere, sent as multipart `file`.
 
 ### GET /api/backups/{key}
 
-Downloads one. It takes a [file token](files.md#protected-files) in `?token=`.
+Downloads one. It takes an owner's [file token](files.md#protected-files) in `?token=`.
 
 ### POST /api/backups/{key}/restore
 
-Replaces the installation's data with the backup's and restarts. An encrypted backup needs
-the identity file.
+Replaces the installation's data with the backup's and restarts. Owners only. A backup encrypted
+for an offline key takes `{"identity": "<the identity file's text>"}`, used for this restore
+only; other backups need no body.
 
 ### DELETE /api/backups/{key}
 

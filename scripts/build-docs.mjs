@@ -474,13 +474,26 @@ if (testing) {
   assert.deepEqual(endpoint.toc, []); // (the outline lists operations, not their paths)
   assert.doesNotMatch(render("api/records", "### Get the records\n").body, /class="method/);
 
-  // every route of the server is in the API reference (the dashboard's own pages aren't API)
+  // every route of the server, with each of its methods, has an endpoint heading in the reference
   const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
   const code = ["src/server.rs", "src/metrics.rs"].map((f) => read(f).split("#[cfg(test)]")[0]).join("");
   const norm = (s) => s.replace(/\{[^}]*\}/g, "{}");
-  const reference = norm(["docs/api.md", ...fs.readdirSync(new URL("../docs/api/", import.meta.url)).map((f) => `docs/api/${f}`)].map(read).join(""));
-  const missing = [...code.matchAll(/\.route\(\s*"([^"]+)"/g)].map((m) => m[1]).filter((r) => !/^\/(_|p)\//.test(r) && !reference.includes(norm(r)));
-  assert.deepEqual(missing, [], "routes the API reference doesn't mention");
+  const reference = fs.readdirSync(new URL("../docs/api/", import.meta.url)).map((f) => read(`docs/api/${f}`)).join("");
+  const documented = new Set([...reference.matchAll(/^### (GET|POST|PATCH|PUT|DELETE) (\/\S+)/gm)].map((m) => `${m[1]} ${norm(m[2])}`));
+  const missing = [];
+  // (from each `.route(` to the next one: its path, then the methods its handlers are given to)
+  for (const chunk of code.split(/\.route\(\s*(?=")/).slice(1)) {
+    const route = /^"([^"]+)"/.exec(chunk)[1];
+    if (/^\/(_|p)\//.test(route)) continue; // the dashboard, and projects under a path
+    const methods = new Set([...chunk.split(/\n\s*\.(?:merge|fallback|layer\(axum)/)[0].matchAll(/(?<![\w.]|::)(get|post|put|patch|delete)\(|\.(get|post|put|patch|delete)\(|routing::(get|post|put|patch|delete)\(/g)].map((m) => (m[1] || m[2] || m[3]).toUpperCase()));
+    // (a fixed path that is also a record of the collection or project of that name keeps the
+    // other methods of `.../{name}` there; "/" only redirects to the dashboard)
+    if (route === "/") continue;
+    const named = { "/api/collections/import": ["PUT"], "/api/projects/overview": ["GET"] }[route];
+    for (const method of named || methods) if (!documented.has(`${method} ${norm(route)}`)) missing.push(`${method} ${route}`);
+    if (!methods.size) missing.push(`(no method found) ${route}`);
+  }
+  assert.deepEqual(missing, [], "routes the API reference has no endpoint for");
   console.log("build-docs: ok");
   process.exit(0);
 }

@@ -1,11 +1,12 @@
 // sections that were on the API page before it was split: their old links still arrive
 const moved = {
+  "collections": "fields/",
   "upsert": "records/#create-or-update-upsert",
   "batch-requests": "records/#batch-several-writes-at-once",
   "aggregates": "records/#group-and-total-records",
   "record-history": "records/#record-history",
   "sign-in": "auth/",
-  "files": "files/#thumbnails",
+  "files": "files/",
   "thumbnails": "files/#thumbnails",
   "exact-behaviour": "filtering/",
   "filters-and-api-rules": "filtering/",

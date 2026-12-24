@@ -12,8 +12,8 @@ changes, listed in its **Upgrading** section.
 
 - **A full API reference** replaces the one long API page and its table of endpoints: a page each
   for records, filters and rules, sign-in, files, realtime, collections, fields, places and
-  time series, and operations, with examples in JavaScript and curl and each endpoint's
-  parameters and answers. CI runs the examples against the server. Old links into the API page
+  time series, and operations. Records, filters, sign-in, files, realtime and collections have
+  examples in JavaScript and curl. CI runs the examples against the server. Old links into the API page
   still arrive on the website.
 - **The documentation site's sidebar is arranged by task**: get started, the API reference,
   extending the server, operating it, and the rest under About. Search results are grouped the

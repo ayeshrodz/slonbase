@@ -77,8 +77,11 @@ tags.name ?~ "data"       // one of the related tags' names contains data
 | `meta.color` | a key inside a JSON field |
 | `comments_via_post.text` | records of `comments` whose `post` points here |
 | `@request.auth.id` | the signed-in user: any field of their record; empty for a guest |
+| `@request.auth.team.owner`, `@request.auth.groups.name ?= "editors"` | relations from the signed-in user |
 | `@request.body.title` | what the request sends (in rules) |
 | `@request.query.q`, `@request.headers.x_token` | the request's query string and headers |
+| `@request.method` | `GET`, `POST`, ... |
+| `@request.context` | what the rule is checked for: `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp`, `password`, else `default` |
 | `@collection.members.user` | another collection, to look something up |
 
 ## Dates and times
@@ -253,8 +256,7 @@ Functions and lookups:
 A function's arguments are fields and values: a function can't be an argument of another
 function.
 
-A rule of `null` allows superusers only, and `""` allows anyone. Filters are compiled to
-parameterized SQL, so PostgreSQL's planner and your indexes do the work.
+Filters are compiled to parameterized SQL, so PostgreSQL's planner and your indexes do the work.
 
 **A refused create** answers 400 without field errors: whether an address or another unique
 value is taken, or a related record exists, is only told to a caller for whom the create rule
@@ -338,22 +340,6 @@ and checks each record against its collection's rules: the view rule for records
 names, the list rule for those of a back-relation. A request names at most 24
 relations (the rest are left out) and loads at most 5000 records per path, and is refused when
 the answer would hold more than 50,000 records, counting each copy of a record that many others refer to.
-
-**Cursors.** `page` skips rows, so deep pages get slower, and rows move between pages as records
-are added or removed. A list asked with `cursor` pages by position instead: ask for the first page
-with an empty `cursor`, and pass each answer's `cursor` to get the next, until it is `""`.
-
-```text
-GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=
-GET /api/collections/posts/records?sort=-created&perPage=100&skipTotal=1&cursor=nXb3...
-```
-
-Every page costs what the first does when the first sort field is indexed, and records added or
-removed elsewhere neither repeat nor hide any. A cursor belongs to the caller who made it: it
-works only for the same signed-in record (or guest), collection and `sort`, and is meant for the
-same request otherwise (send the same `filter`, and what rules read from headers, query or body).
-It can't be read or altered, and stops working if the installation's token secret changes.
-`page` is ignored, and `@random` and `@nearest()` can't be paged.
 
 **Totals.** A list's `totalItems` is counted for the same filter, rule and caller, and the count
 is kept for up to 5 seconds, until any collection's data changes (from any instance or program),

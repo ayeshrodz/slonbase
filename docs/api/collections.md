@@ -125,23 +125,9 @@ The OAuth2 providers you can turn on. slonbase only.
 
 ## Field types
 
-| Type | Holds | Main options |
-|---|---|---|
-| `text` | a string | `min`, `max`, `pattern` |
-| `editor` | HTML from a rich text editor | `maxSize` |
-| `number` | a number | `min`, `max`, `onlyInt` |
-| `bool` | true or false | |
-| `email`, `url` | an address | `onlyDomains`, `exceptDomains` |
-| `date` | a UTC date and time | `min`, `max` |
-| `autodate` | set by the server | `onCreate`, `onUpdate` |
-| `select` | one or several of a list | `values`, `maxSelect` |
-| `relation` | ids of another collection's records | `collectionId`, `maxSelect`, `cascadeDelete` |
-| `file` | uploaded files | `maxSelect`, `maxSize`, `mimeTypes`, `thumbs`, `protected` |
-| `json` | any JSON | `maxSize` |
-| `geoPoint` | `{"lon", "lat"}` | |
-| `geography`, `vector` | shapes and embeddings | [places](data.md#places), [vectors](data.md#vector-fields) |
-
-Every field also takes `required`, `hidden` (superusers only) and `presentable`.
+`text`, `editor`, `number`, `bool`, `email`, `url`, `date`, `autodate`, `select`, `relation`,
+`file`, `json`, `geoPoint`, `geography` and `vector`. Their options and how each is stored are in
+[fields, views and indexes](fields.md).
 
 ## Update a collection
 
@@ -184,7 +170,9 @@ await sb.collections.delete("scratch"); // the collection itself
 
 ### DELETE /api/collections/{collection}/truncate
 
-Deletes every record. Answers `204`.
+Deletes every record. Answers `204`. System collections are refused. Where a delete hook is
+registered or a relation refers to the collection, it runs record by record and needs free disk
+in the backups directory of about the size of the records the after-success hooks receive.
 
 ### DELETE /api/collections/{collection}
 
@@ -210,5 +198,8 @@ await sb.collections.import(all, false); // true also deletes collections that a
 |---|---|---|
 | `collections` | array | Collection definitions. |
 | `deleteMissing` | boolean | Delete collections and fields that aren't listed. |
+
+It is one transaction, and each definition needs the role that changing its collection directly
+would.
 
 For schema changes you want in version control, use [migrations](../migrations.md).

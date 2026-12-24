@@ -103,14 +103,10 @@ request and kept.
 |---|---|
 | `100x100` | fills the box and crops the middle |
 | `100x100t`, `100x100b` | crops keeping the top, or the bottom |
-| `100x100f` | fits inside the box, no crop |
+| `100x100f` | fits inside the box, no crop, never enlarged |
 | `0x300`, `300x0` | one side fixed, proportions kept |
 
-Only `100x100` and the sizes listed in the field's `thumbs` option are made. **Any other size
-returns the original file**, with the reason in the `X-Thumb-Error` header, so declare the
-sizes your app uses. More in [thumbnails](#thumbnails).
-
-What a client app should know:
+For a client app:
 
 - **Declare the sizes you use.** A size is served only when it is `100x100` or one of the file
   field's `thumbs` (Data → the collection → Schema), so that nobody can make a thumbnail of every
@@ -121,9 +117,8 @@ What a client app should know:
   that redirect only: a browser follows the redirect without showing its headers to a script
   (`fetch` with `redirect: "manual"` gives an opaque response). Read it with a client that
   doesn't follow redirects (`curl -i`), or leave the setting off when a page's script needs it.
-- **Sizes:** `WxH` fills the box and crops the middle, with `t` (top), `b` (bottom) or `f` (fits
-  inside, no crop) after it; `0xH` and `Wx0` keep the proportions. At most 4000 pixels a side, and
-  an image of more than 100 MiB is served as it is (`X-Thumb-Error` says it is too large to be resized).
+- **Limits:** at most 4000 pixels a side, and an image of more than 100 MiB is served as it is
+  (`X-Thumb-Error` says it is too large to be resized).
 - **What comes out:** a JPEG stays a JPEG, a GIF a (still) GIF, a PNG a PNG, and a WebP a JPEG,
   or a PNG when it has transparency. A photograph is turned as its metadata says, so a picture
   taken with a phone held upright is upright. A file that isn't one of those types (an HEIC photo
@@ -155,9 +150,10 @@ it in the URL.
 <!-- tabs -->
 
 ```js
+await sb.collection("posts").update("post00000000001", { cover: new File(["..."], "cover.png") });
 const token = await sb.files.getToken();
 const post = await sb.collection("posts").getOne("post00000000001");
-const url = sb.files.getURL(post, "cover.png", { token });
+const url = sb.files.getURL(post, post.cover, { token });
 ```
 
 ```sh
@@ -185,7 +181,7 @@ unless the collection says otherwise.
 ## Delete
 
 Set the field to an empty value, or remove names with `field-`. Deleting a record deletes its
-files.
+files, and removing a file field from a collection deletes that field's files.
 
 <!-- tabs -->
 

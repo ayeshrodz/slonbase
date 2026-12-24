@@ -86,29 +86,8 @@ client has received everything.
 
 ## Custom topics
 
-Send your own messages, such as "Ann is typing", on topics under `custom/`. Set who may listen
-under Settings → Security → Realtime topics, then subscribe:
-
-<!-- no-run: needs a topic in the settings and a hook that publishes -->
-<!-- tabs -->
-
-```js
-await sb.realtime.subscribe("custom/room-1", (message) => console.log(message));
-```
-
-<!-- /tabs -->
-
-Publish from a [hook](../extending.md) or from SQL:
-
-```js
-$app.realtime().publish("room-1", { typing: "ann" });
-```
-
-```sql
-SELECT _slonbase.publish('room-1', '{"typing": "ann"}');
-```
-
-See [custom realtime topics](#custom-realtime-topics) for the rules and limits.
+You can also send your own messages, such as "Ann is typing": see
+[custom realtime topics](#custom-realtime-topics).
 
 ## Without the SDK
 
@@ -141,8 +120,6 @@ Send the `Authorization` header here: it decides what the stream receives. Answe
 
 ## How delivery works
 
-Realtime is a Server-Sent Events stream (`GET /api/realtime`) whose subscriptions a client sets
-with `POST /api/realtime`; with the SDK, `sb.collection("posts").subscribe("*", ...)`.
 Topics are `posts/*` and `posts/{id}`, optionally with `filter`, `expand` and `fields` options.
 A client may hold at most 1000 subscriptions, each topic at most 2500 characters and without
 line breaks. Each
@@ -185,7 +162,7 @@ whose checks take longer has its stream ended.
 
 Besides record changes, clients can receive messages on topics of your own: subscribe to
 `custom/<name>` (with the SDKs, `sb.realtime.subscribe("custom/room-1", onMessage)`), and publish
-from SQL or a hook:
+from SQL or a [hook](../extending.md):
 
 ```sql
 SELECT _slonbase.publish('room-1', '{"typing": "ann"}');

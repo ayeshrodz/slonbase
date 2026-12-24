@@ -153,6 +153,10 @@ for its exact terms before using compression, in particular before giving
 superuser access to people outside your organization, or use the Apache-2.0 edition. slonbase
 itself doesn't ship TimescaleDB, and its own license is unchanged.
 
+### GET /api/collections/meta/time-series
+
+Whether the database has TimescaleDB, and whether it compresses. Superusers.
+
 ## Materialized views
 
 A view collection with `"materialized": true` keeps the rows of its query instead of running it
@@ -172,6 +176,10 @@ on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute
   its indexes uses is refused: change the indexes first.
 - It is filled again when it is made again: when its query or indexes change, when any
   collection's fields change, and after a backup is restored. A slow query makes those slow.
+
+### POST /api/collections/{collection}/refresh
+
+Runs the view's query again. Superusers.
 
 ## Bulk import
 
@@ -203,3 +211,7 @@ slonbase import-records posts posts.csv
 
 `row` counts records from 1, without the CSV header; all failures are counted and the 1000 with
 the lowest `row` are listed.
+
+### POST /api/collections/{collection}/import
+
+Loads the request's CSV or NDJSON body, as described above. Superusers.

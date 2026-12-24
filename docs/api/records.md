@@ -14,7 +14,7 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
 
 In the `curl` examples `$TOKEN` is the `token` that
-[signing in](auth.md#sign-in-with-oauth2) returns. Leave the `Authorization` header out to call an
+[signing in](auth.md#sign-in-with-a-password) returns. Leave the `Authorization` header out to call an
 endpoint as a guest.
 
 **Who may do what** is decided by the collection's API rules, one for each action: `listRule`,
@@ -343,7 +343,9 @@ curl -X DELETE http://localhost:8090/api/collections/posts/records/post000000000
 
 Answers `204` with no body. Deleting a record also deletes its files. A record that another
 one requires through a relation can't be deleted (`400`); a relation with cascade delete
-removes the referring records too.
+removes the referring records too. When an after-success hook is to receive the records a
+cascade removes and they pass 1 MiB, they are kept in a file in the backups directory meanwhile:
+without free disk of about their size the delete answers `500` and removes nothing.
 
 ## Create or update (upsert)
 
@@ -354,7 +356,7 @@ slonbase only.
 <!-- tabs -->
 
 ```js
-// slonbase 0.1 has no upsert method of its own: send() calls any endpoint
+// slonbase 0.1 has upsert() in a batch only: send() calls the endpoint itself
 await sb.send("/api/collections/posts/records", {
   method: "PUT",
   body: { id: "post00000000001", title: "Hello again", author: sb.authStore.record.id },
@@ -459,20 +461,11 @@ Every request runs with the batch's sign-in and its own rule. To send files, use
 A request that fails undoes the whole batch; the error names it under `data.requests.{index}`.
 The limits (`maxRequests` 50, `timeout` 3 seconds, `maxBodySize`) are settings.
 
-In detail:
-
-- `PUT` on the records URL is an [upsert](#create-or-update-upsert). A request may also carry `headers`, and a
-  `?fields=` in its URL. Its own `Authorization` header is ignored: every request runs with
-  the batch's auth and its rules, and with the request hooks. Headers a reverse proxy sets (the
-  forwarding ones, `Host`) can't be overridden.
-- With `multipart/form-data`, the JSON goes in `@jsonPayload` and the files of a request are
-  named `requests.{index}.{field}`.
-- The answer is a list with a `{"status", "body"}` for each request, in order. If one fails,
-  nothing is committed and the error names it under `data.requests.{index}`. If the batch takes
-  longer than the `timeout`, nothing is committed either, and the answer is `400` ("Batch
-  transaction failed: the batch took too long.").
-- Limits (settings `batch`): `maxRequests` (50), `timeout` in seconds (3) and `maxBodySize`
-  (0: 128 MiB, which is also the most it can be set to).
+Each request's `Authorization` header is ignored: all run with the batch's sign-in and the
+request hooks, and headers a reverse proxy sets (the forwarding ones, `Host`) can't be
+overridden. A request may carry `?fields=` in its URL. The answer lists a `{"status", "body"}`
+for each request, in order. A batch that outlasts `timeout` commits nothing (`400`).
+`maxBodySize` 0 means 128 MiB, which is also its most.
 
 ## Group and total records
 
@@ -508,9 +501,9 @@ curl -G http://localhost:8090/api/collections/posts/aggregate \
 | Query parameter | Type | Description |
 |---|---|---|
 | `aggregate` | string | Any of `count()` (the default), `count_distinct(f)`, `sum(n)`, `avg(n)`, `min(f)`, `max(f)`. Name a column with `as`. |
-| `groupBy` | string | Up to 5 fields, or `date_trunc(month,created)`, or `date_bin(15 minutes,created)`. |
+| `groupBy` | string | Up to 5 expressions, such as `status,date_trunc(month,created)`: a field, `date_trunc(unit, date)` (`minute` to `year`) or `date_bin(15 minutes, date)`. |
 | `filter` | string | Which records to count, as in a list. |
-| `sort` | string | Columns of the answer, `-` for descending. |
+| `sort` | string | Columns of the answer, `-` for descending. Groups are ascending by default. |
 | `page`, `perPage` | number | Pages of groups: 30 by default, at most 1000. |
 
 <!-- tabs -->
@@ -528,8 +521,8 @@ curl -G http://localhost:8090/api/collections/posts/aggregate \
 
 <!-- /tabs -->
 
-The list rule applies as it does to a list, so people only total what they can read. Where a
-hook can change what a list shows, only superusers can aggregate.
+The list rule applies as it does to a list, so people only total what they can read, and rate
+limit rules for `list` count it too. No total of groups is counted.
 
 The columns of the answer:
 
@@ -566,7 +559,7 @@ curl http://localhost:8090/api/collections/posts/records/post00000000001/history
 ### GET /api/collections/{collection}/records/{id}/history
 
 Answers like a list, newest first, with `page` and `perPage`. The collection's `history.rule`
-says who besides superusers may read it.
+says who besides superusers may read it, applied to the record as it is now.
 
 <!-- tabs -->
 
@@ -591,7 +584,8 @@ says who besides superusers may read it.
 
 <!-- /tabs -->
 
-Turn it on in the collection's definition. `rule` says who besides superusers may read (`null`: nobody, `""`: anyone), `retentionDays` how long changes are kept (`0`: for good):
+Turn it on in the collection's definition. `rule` says who besides superusers may read (`null`: nobody, `""`: anyone), `retentionDays` how long changes are kept (`0`: for good). `history: null` stops recording; views
+and system collections have none.
 
 ```json
 { "history": { "rule": "owner = @request.auth.id", "retentionDays": 90 } }

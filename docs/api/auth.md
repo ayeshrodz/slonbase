@@ -131,7 +131,7 @@ without one.
 ## Sign in with OAuth2
 
 A superuser turns providers on in the collection's settings (Google, Apple, GitHub, Microsoft
-and [many more](#sign-in-with-oauth2)). In the provider's console, set the redirect URL to
+and [many more](#providers)). In the provider's console, set the redirect URL to
 `https://your-server/api/oauth2-redirect`.
 
 <!-- no-run: needs a provider's account -->
@@ -179,6 +179,13 @@ its signature, `extra.requireSignature` (`true`) to refuse the provider without 
 refuse redirects from `https://` to `http://` on its requests. Only emails the provider has
 verified are used to find existing records. Client secrets are never returned by the API.
 
+### GET /api/oauth2-redirect
+
+### POST /api/oauth2-redirect
+
+Where the provider sends the browser back to during `authWithOAuth2()`. You only register its
+address with the provider.
+
 ## Sign in with a one-time password
 
 The user gets a code by email and types it in. Turn on OTP in the collection's settings.
@@ -214,6 +221,8 @@ curl http://localhost:8090/api/collections/users/auth-with-otp \
 
 ### POST /api/collections/{collection}/request-otp
 
+Body: `email`.
+
 <!-- tabs -->
 
 ```json 200
@@ -231,7 +240,7 @@ curl http://localhost:8090/api/collections/users/auth-with-otp \
 
 ### How codes are protected
 
-a numeric code sent with the `otp.emailTemplate` (`{OTP}`, `{OTP_ID}`). It's
+The code is numeric, sent with the `otp.emailTemplate` (`{OTP}`, `{OTP_ID}`). It's
 single-use and it expires. Wrong attempts are counted by client address (an IPv6 one by its
 /64). The address that asked for the password has 5. Every other address has 3, and together
 they have one for each 20,000 codes there are, at least 15 and at most 95 (by `otp.length`:
@@ -264,13 +273,11 @@ try {
 
 <!-- /tabs -->
 
-with `mfa.enabled`, the first sign-in answers `401 {"mfaId"}`, and a sign-in with
-another method plus that `mfaId` returns the token. `mfa.rule` limits MFA to some records. It
-is read against the record signing in (also as `@request.auth`), and it holds, asking for the
-second method, when it holds either without the sign-in request's query, headers and body or
-with them. So a request value can add the requirement and never waive it:
-`@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for the second
-method even when the header is sent.
+`mfa.rule` limits MFA to some records. It is read against the record signing in (also as
+`@request.auth`), and it asks for the second method when it holds either without the sign-in
+request's query, headers and body or with them. So a request value can add the requirement and
+never waive it: `@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for
+the second method even when the header is sent.
 
 ### Linked accounts
 
@@ -285,6 +292,9 @@ The record itself or a superuser. A superuser of any role unlinks their own acco
 owner another superuser's.
 
 ## Verify an email, reset a password, change an email
+
+These emails, and those with a one-time password or about a new device, go through the SMTP
+server in the settings.
 
 Each is a pair: one call sends an email with a token, a second one, made by your app's page
 that the link opens, confirms with it. Set up [mail](../configuration.md#application-settings)
@@ -336,14 +346,6 @@ Body: `email`. Answers `204`.
 
 Body: `token`, `password` and `passwordConfirm`. It signs the account out everywhere.
 
-### POST /api/collections/{collection}/request-email-change
-
-Body: `newEmail`; needs a signed-in user.
-
-### POST /api/collections/{collection}/confirm-email-change
-
-Body: `token` and the account's `password`.
-
 <!-- tabs -->
 
 ```json 400
@@ -358,8 +360,13 @@ Body: `token` and the account's `password`.
 
 <!-- /tabs -->
 
-Emails (verification, password reset, email change, OTP, new-device alerts) are sent through the
-SMTP server in the settings. While SMTP is disabled, they're written to the log.
+### POST /api/collections/{collection}/request-email-change
+
+Body: `newEmail`; needs a signed-in user.
+
+### POST /api/collections/{collection}/confirm-email-change
+
+Body: `token` and the account's `password`.
 
 ## Which sign-in methods are on
 
@@ -396,7 +403,7 @@ curl http://localhost:8090/api/collections/users/auth-methods
 ## Sign out everywhere
 
 A token stays valid until it expires. To end every session of an account at once, after a lost
-phone for instance, revoke its tokens. The account itself or a superuser may. slonbase only.
+phone for instance, revoke its tokens. The account itself or a superuser may; a superuser's tokens are revoked only by that superuser or an owner. slonbase only.
 
 <!-- tabs -->
 
@@ -421,7 +428,7 @@ Answers `204`.
 
 ## Act as another user
 
-A superuser can get a token for any account, to debug what that user sees. It can't be
+A superuser with the admin or owner role can get a token for an account, to debug what that user sees (only an owner for another superuser's). It can't be
 refreshed. Keep it on a trusted server.
 
 <!-- no-run: needs a superuser -->
