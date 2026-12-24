@@ -553,15 +553,25 @@ pub async fn create_key(
     if name.is_empty() || name.chars().count() > 60 {
         errors.invalid("name", "Must be 1 to 60 characters.");
     }
-    let role = body
-        .get("role")
-        .and_then(Value::as_str)
-        .and_then(Role::parse)
-        .unwrap_or(Role::Viewer);
+    // (a misspelled limit is refused as well as one that can't be read: left out, the key would
+    // be made without it)
+    const FIELDS: [&str; 4] = ["name", "role", "expiresDays", "allowedIPs"];
+    for field in body.keys().filter(|k| !FIELDS.contains(&k.as_str())) {
+        errors.invalid(
+            field,
+            "Unknown field: a key has name, role, expiresDays and allowedIPs.",
+        );
+    }
+    let role = match body.get("role") {
+        None | Some(Value::Null) => Role::Viewer,
+        Some(role) => role.as_str().and_then(Role::parse).unwrap_or_else(|| {
+            errors.invalid("role", "Must be owner, admin, developer or viewer.");
+            Role::Viewer
+        }),
+    };
     if role > my_role {
         errors.invalid("role", "Can't be more than your own role.");
     }
-    // (a limit that can't be read is refused: left out, the key would be made without it)
     let days = match body.get("expiresDays") {
         None | Some(Value::Null) => 0,
         Some(days) => days.as_i64().unwrap_or(-1),

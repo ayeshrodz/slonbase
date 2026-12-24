@@ -24,6 +24,12 @@ changes, listed in its **Upgrading** section.
     and automation filters and realtime topic rules.
 - **A `~` pattern with `%` that ends in a backslash** no longer answers 500: the backslash is
   matched as it is.
+- **Making an API key refuses fields it doesn't know** (#560). `POST /api/team/keys` ignored them, so
+  a misspelled limit, such as `expires` for `expiresDays` or `allowedIps` for `allowedIPs`, made a
+  key without that limit. A role that doesn't exist, which became `viewer`, is refused too. A script
+  that sends other fields now gets a `400` that names them. The dashboard no longer takes an empty
+  "Expires after" for never. Look through your keys in Settings →
+  Team for any that never expire or work from any address by mistake.
 
 ### Added
 

@@ -562,12 +562,17 @@ async fn limits_of_roles_and_keys() {
     .await;
     assert_eq!(status, StatusCode::OK, "{res}");
 
-    // a limit of a key that can't be read is an error, not a key without it
+    // a limit of a key that can't be read, or is misspelled, is an error, not a key without it
     for (field, value) in [
         ("expiresDays", json!("30")),
+        ("expiresDays", json!("")),
         ("expiresDays", json!(1.5)),
         ("allowedIPs", json!("203.0.113.7")),
         ("allowedIPs", json!([7])),
+        ("expires", json!("2027-01-01")),
+        ("allowedIps", json!(["203.0.113.7"])),
+        ("role", json!("admim")),
+        ("role", json!(1)),
     ] {
         let mut body = json!({ "name": "k", "role": "viewer" });
         body[field] = value.clone();
@@ -575,6 +580,29 @@ async fn limits_of_roles_and_keys() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field} {value}: {res}");
         assert!(res["data"][field].is_object(), "{res}");
     }
+    let (_, team) = as_(&app, &owner, "GET", "/api/team", None).await;
+    assert!(
+        !team["apiKeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["name"] == "k"),
+        "{team}"
+    );
+    // without a role or limits: a viewer that doesn't expire
+    let (status, key) = as_(
+        &app,
+        &owner,
+        "POST",
+        "/api/team/keys",
+        Some(json!({ "name": "plain", "role": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    assert_eq!(
+        (&key["role"], &key["expires"]),
+        (&json!("viewer"), &json!(""))
+    );
 
     // the role is given with the account, or neither is made
     let account = |email: &str| {
