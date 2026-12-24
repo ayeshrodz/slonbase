@@ -1646,6 +1646,7 @@ async fn subscribe_here(
                 let authenticated = e.auth.superuser.is_some() || e.auth.record.is_some();
                 let auth = authenticated.then(|| e.auth.clone());
                 if resuming && !topics.is_empty() {
+                    let raws: Arc<[String]> = topics.iter().map(|t| t.raw.clone()).collect();
                     if let Some(server) = resume::server(&e.core).await {
                         *e.core.realtime.server.write().expect("server lock") = server;
                     }
@@ -1663,6 +1664,7 @@ async fn subscribe_here(
                             hold: Hold::start(&e.core, &client_id, &client),
                             dropped: client.dropped.load(SeqCst),
                             now: at,
+                            topics: raws,
                         });
                     }
                 }
@@ -1705,12 +1707,12 @@ async fn subscribe_here(
     let sent = send_missed(&core, client_id, &e.auth, &last, &first).await?;
     // (a client removed meanwhile may have missed what it was removed for: its stream ends,
     // and it keeps the position it had)
-    if !first.hold.release() {
+    let Some(carried) = first.hold.release() else {
         return Ok(axum::Json(json!({ "resumed": false })).into_response());
-    }
+    };
     let mut answer = json!({ "resumed": sent.is_some() });
     // (nothing is on its way that carries a position: this one does until something is)
-    if sent.unwrap_or(0) == 0 {
+    if sent.unwrap_or(0) == 0 && !carried {
         if let Some(position) = resume::seal(&core, &e.auth, &Position::at(&first.now)) {
             answer["lastEventId"] = position.into();
         }
@@ -1721,6 +1723,8 @@ async fn subscribe_here(
 /// A client's first subscription, when it asks to resume.
 struct FirstSubscription {
     hold: Hold,
+    /// What it subscribed to.
+    topics: Arc<[String]>,
     /// [`Client::dropped`] when it subscribed.
     dropped: u64,
     /// What had committed when it subscribed: what it missed ends there.
@@ -1747,13 +1751,15 @@ impl Hold {
         }
     }
 
-    /// Sends what was kept back: false when the client can't go on.
-    fn release(mut self) -> bool {
+    /// Sends what was kept back: whether any of it carries a position, or `None` when the client
+    /// can't go on.
+    fn release(mut self) -> Option<bool> {
         let mut held = self.client.held.lock().expect("held lock");
         let waiting = held.take().unwrap_or_default();
+        let carried = waiting.iter().any(|m| matches!(m.id, Id::Position(_)));
         self.released = !self.client.removed.load(SeqCst)
             && waiting.into_iter().all(|m| self.client.sender.push(m));
-        self.released
+        self.released.then_some(carried)
     }
 }
 
@@ -1780,10 +1786,13 @@ async fn send_missed(
     let deadline = tokio::time::Instant::now() + REPLAY_FOR;
     let ready = tokio::spawn(missed_messages(
         core.clone(),
-        client_id.to_string(),
         auth.clone(),
         last.to_string(),
         first.now.clone(),
+        Resuming {
+            client_id: client_id.to_string(),
+            topics: first.topics.clone(),
+        },
         deadline,
     ));
     let Ok(ready) = tokio::time::timeout_at(deadline, ready).await else {
@@ -1797,6 +1806,12 @@ async fn send_missed(
     let client = &first.hold.client;
     // (nothing was made for a client that is gone, or a topic it has dropped meanwhile)
     if client.removed.load(SeqCst) || client.dropped.load(SeqCst) != first.dropped {
+        return Ok(None);
+    }
+    // (as before live messages are sent: a token may have expired, or a key been deleted)
+    let ended = credential_ended(core);
+    if missed.iter().any(|(target, _)| ended(target)) {
+        core.realtime.remove(client_id);
         return Ok(None);
     }
     let sent = missed.len();
@@ -1814,10 +1829,10 @@ async fn send_missed(
 /// `deadline`.
 async fn missed_messages(
     core: Arc<Core>,
-    client_id: String,
     auth: RequestAuth,
     last: String,
     now: String,
+    resuming: Resuming,
     deadline: tokio::time::Instant,
 ) -> Result<Option<Vec<(Target, Message)>>, ApiError> {
     let core = &core;
@@ -1829,16 +1844,11 @@ async fn missed_messages(
     let Some(since) = resume::open(core, &auth, &last).await else {
         return Ok(None);
     };
-    let Some(client) = core.realtime.get(&client_id) else {
-        return Ok(None);
-    };
     let registry = core.registry();
-    let collections: Vec<String> = client
-        .subscriptions
-        .lock()
-        .expect("subscriptions lock")
+    let collections: Vec<String> = resuming
         .topics
         .iter()
+        .filter_map(|raw| Topic::parse(raw))
         .filter_map(|topic| match registry.get(&topic.collection) {
             Some(c) => Some(c.id.clone()),
             None => (topic.collection == crate::topics::COLLECTION)
@@ -1862,7 +1872,7 @@ async fn missed_messages(
             to: now.clone(),
             event: change.id,
         };
-        let mut messages = change.prepare(core, Some(&client_id)).await;
+        let mut messages = change.prepare(core, Some(&resuming)).await;
         bytes += messages.iter().map(|(_, m)| outbox::size(m)).sum::<usize>();
         if missed.len() + messages.len() > resume::MAX_MESSAGES || bytes > resume::MAX_BYTES {
             return Ok(None);
@@ -1984,6 +1994,13 @@ pub fn send_to_client(core: &Core, client_id: &str, topic: &str, data: String) -
 // ---------------------------------------------------------------------------
 // delivery
 
+/// A client resuming its stream: its id, and the subscriptions it resumed with.
+#[derive(Clone)]
+struct Resuming {
+    client_id: String,
+    topics: Arc<[String]>,
+}
+
 #[derive(Clone)]
 struct Target {
     client_id: String,
@@ -2064,7 +2081,7 @@ async fn prepare_published(
     core: &Arc<Core>,
     message: &Values,
     xid: u64,
-    only: Option<&str>,
+    only: Option<&Resuming>,
 ) -> Vec<(Target, Message)> {
     use futures_util::FutureExt;
     let Some(name) = message.get("topic").and_then(Value::as_str) else {
@@ -2164,19 +2181,19 @@ async fn may_receive(
 }
 
 /// The subscriptions an event is for, of those `wanted`: every subscriber's but those made
-/// after it, or all of the one client `only`, which is resuming its stream and missed it.
+/// after it, or those the client `only` resumed its stream with, which missed it.
 async fn targets(
     core: &Arc<Core>,
     collections: &[&str],
-    only: Option<&str>,
+    only: Option<&Resuming>,
     xid: u64,
     wanted: impl Fn(&Topic) -> bool,
 ) -> Vec<Target> {
     let clients = match only {
-        Some(id) => core
+        Some(resuming) => core
             .realtime
-            .get(id)
-            .map(|client| (id.to_string(), client))
+            .get(&resuming.client_id)
+            .map(|client| (resuming.client_id.clone(), client))
             .into_iter()
             .collect(),
         None => core.realtime.subscribed_to(collections),
@@ -2189,7 +2206,12 @@ async fn targets(
         let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
         let spent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         for topic in &subscriptions.topics {
-            if wanted(topic) && (only.is_some() || !topic.since.saw(xid)) {
+            // (one added since it asked to resume gets no old events)
+            let due = match only {
+                Some(resuming) => resuming.topics.contains(&topic.raw),
+                None => !topic.since.saw(xid),
+            };
+            if wanted(topic) && due {
                 targets.push(Target {
                     client_id: client_id.clone(),
                     client: client.clone(),
@@ -2211,7 +2233,7 @@ async fn prepare(
     action: Action,
     mut record: Values,
     xid: u64,
-    only: Option<&str>,
+    only: Option<&Resuming>,
 ) -> Vec<(Target, Message)> {
     use futures_util::FutureExt;
     let registry = core.registry();
@@ -3031,7 +3053,7 @@ impl Change {
     }
 
     /// Its messages: for its subscribers, or for the client `only` that missed it.
-    async fn prepare(self, core: &Arc<Core>, only: Option<&str>) -> Vec<(Target, Message)> {
+    async fn prepare(self, core: &Arc<Core>, only: Option<&Resuming>) -> Vec<(Target, Message)> {
         if self.collection_id == crate::topics::EVENTS_COLLECTION {
             return match self.record {
                 Value::Object(message) => prepare_published(core, &message, self.xid, only).await,

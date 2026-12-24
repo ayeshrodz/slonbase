@@ -162,8 +162,9 @@ can arrive a second time, so apply events by record id. A stream can't be resume
   messages or 8 MiB, or can't be prepared within three seconds;
 - the position was given to another account, or to a guest and you are now signed in;
 - the database has been restored, recovered to an earlier time or failed over since (a rollback
-  of the server's disk or virtual machine isn't recognised, nor is any of these where the server
-  doesn't say which timeline it is on: only the five minutes limit it then);
+  of the server's disk or virtual machine isn't recognised: only the five minutes limit it);
+- the database server doesn't say which timeline it is on (slonbase asks
+  `pg_control_system()` and `pg_walfile_name()`);
 - the stream already has subscriptions. (A connection that has unsubscribed from everything can
   resume with its next subscription.)
 

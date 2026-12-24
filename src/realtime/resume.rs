@@ -58,13 +58,14 @@ impl Sealed {
     /// The position, if it was made on this server not too long ago.
     fn usable(self, server: &str, now: i64) -> Option<Position> {
         let age = now.saturating_sub(self.issued);
-        (self.server == server && age <= crate::scheduler::EVENT_RETENTION_SECS).then_some(self.at)
+        let here = !server.is_empty() && self.server == server;
+        (here && age <= crate::scheduler::EVENT_RETENTION_SECS).then_some(self.at)
     }
 }
 
 /// Which server and timeline the database is on: after a recovery to an earlier time, or a
 /// failover, transaction ids are used again, on a new timeline. `None` when the database doesn't
-/// say (where it never does, age alone limits what an old position can do).
+/// say: no position is taken then, as nothing says where it is from.
 pub(super) async fn server(core: &Core) -> Option<String> {
     let read = async {
         let client = core
@@ -117,7 +118,7 @@ pub(super) async fn open(core: &Core, auth: &RequestAuth, raw: &str) -> Option<P
     let sealed: Sealed = Sealer::new(&core.auth_secret(), PURPOSE)
         .ok()?
         .open(raw, &context(auth))?;
-    let server = server(core).await.unwrap_or_default();
+    let server = server(core).await?;
     sealed.usable(&server, chrono::Utc::now().timestamp())
 }
 
@@ -176,6 +177,12 @@ mod tests {
         let retention = crate::scheduler::EVENT_RETENTION_SECS;
         assert!(sealed(100).usable("a/00000001", 100 + retention).is_some());
         assert!(sealed(100).usable("a/00000001", 101 + retention).is_none());
+        // a server that does not say which it is
+        let unknown = Sealed {
+            server: String::new(),
+            ..sealed(100)
+        };
+        assert!(unknown.usable("", 100).is_none());
         // another timeline, as after a recovery or a failover
         assert!(sealed(100).usable("a/00000002", 100).is_none());
     }
