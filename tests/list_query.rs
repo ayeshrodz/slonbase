@@ -356,6 +356,7 @@ async fn logs_are_paged_by_cursor() {
 
 /// Only the two list routes are reads: a route of an extension's own with such a path is what
 /// it says, a `POST`.
+#[cfg(feature = "js")]
 #[tokio::test]
 async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     let Some(tdb) = TestDb::create().await else {

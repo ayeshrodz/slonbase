@@ -795,7 +795,9 @@ pub async fn explain(
     // (no request matched a route here: the path is taken for the list's)
     let route = match canonical.rsplit_once('/') {
         Some((collection, last @ ("query" | "aggregate")))
-            if collection.starts_with("/api/collections/") =>
+            if collection
+                .strip_prefix("/api/collections/")
+                .is_some_and(|name| !name.is_empty() && !name.contains('/')) =>
         {
             format!("/api/collections/{{collection}}/{last}")
         }
