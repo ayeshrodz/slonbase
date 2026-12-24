@@ -145,7 +145,8 @@ import Slonbase from "https://cdn.jsdelivr.net/npm/slonbase@0.3.0/+esm";
 const sb = new Slonbase("http://127.0.0.1:8090");
 const $ = (selector) => document.querySelector(selector);
 
-// show what the server says, field by field
+// show what the server says, field by field; each new action clears the last message
+const clear = () => ($("#error").textContent = "");
 function fail(err) {
   const fields = Object.entries(err.fieldErrors ?? {}).map(([name, e]) => `${name}: ${e.message}`);
   $("#error").textContent = [err.message, ...fields].join(" ");
@@ -154,6 +155,7 @@ function fail(err) {
 // sign in, or create the account first
 $("#sign-in").addEventListener("submit", async (event) => {
   event.preventDefault();
+  clear();
   const form = new FormData(event.target);
   const email = form.get("email");
   const password = form.get("password");
@@ -173,12 +175,13 @@ $("#sign-out").addEventListener("click", () => sb.authStore.clear());
 // add a task; a chosen file goes with it
 $("#add").addEventListener("submit", async (event) => {
   event.preventDefault();
+  clear();
   const form = new FormData(event.target);
   if (!form.get("attachment").size) form.delete("attachment");
   form.set("owner", sb.authStore.record.id);
   try {
-    await sb.collection("tasks").create(form);
-    event.target.reset();
+    event.target.reset(); // the form is read already: ready for the next task
+    await sb.collection("tasks").create(form, { requestKey: null });
   } catch (err) {
     fail(err);
   }
@@ -189,7 +192,7 @@ let loads = 0;
 async function load() {
   const mine = ++loads;
   const tasks = await sb.collection("tasks").getFullList({ sort: "created", requestKey: null });
-  const token = await sb.files.getToken(); // for the protected attachments
+  const token = await sb.files.getToken({ requestKey: null }); // for the protected attachments
   if (mine !== loads) return;
   $("#list").replaceChildren(...tasks.map((task) => row(task, token)));
 }
@@ -202,7 +205,10 @@ function row(task, token) {
   box.type = "checkbox";
   box.checked = task.done;
   box.setAttribute("aria-label", `Done: ${task.title}`);
-  box.addEventListener("change", () => sb.collection("tasks").update(task.id, { done: box.checked }).catch(fail));
+  box.addEventListener("change", () => {
+    clear();
+    sb.collection("tasks").update(task.id, { done: box.checked }, { requestKey: null }).catch(fail);
+  });
 
   const title = document.createElement("span");
   title.textContent = task.title;
@@ -218,7 +224,10 @@ function row(task, token) {
   const remove = document.createElement("button");
   remove.className = "quiet";
   remove.textContent = "Delete";
-  remove.addEventListener("click", () => sb.collection("tasks").delete(task.id).catch(fail));
+  remove.addEventListener("click", () => {
+    clear();
+    sb.collection("tasks").delete(task.id, { requestKey: null }).catch(fail);
+  });
   item.append(remove);
   return item;
 }
@@ -246,6 +255,8 @@ What to notice:
 - **Signing in** returns a token that the SDK keeps in the browser's storage and sends with every
   request, so a reload stays signed in. `sb.authStore.onChange` redraws the screen when it changes.
 - **A file** goes with its record: a `FormData` is sent as `multipart/form-data`.
+- **`requestKey: null`:** the SDK cancels an earlier request like the one you make, which suits a
+  search box. Here every write and every load should finish.
 - **Protected files** need a short-lived token in their address, as a link can't send headers.
 - **Live updates:** every event loads the list again. That stays correct without tracking which
   records came or went, and `loads` keeps a slow, older load from replacing a newer one.
@@ -262,15 +273,16 @@ python3 -m http.server 5173
 ```
 
 Open <http://127.0.0.1:5173/> and choose **Create account** (a password of at least 8 characters).
-Open a second window, sign in as the same user, and change something in one: the other follows.
-Another user sees none of these tasks.
+Open a second window: it is signed in already, as the browser keeps the sign-in. Change something in
+one and the other follows. In a private window, create another account: it sees none of these
+tasks.
 
 ## Before you publish it
 
 - **HTTPS.** Put slonbase behind a [reverse proxy](deployment.md#reverse-proxy), and change the
   address in `app.js`.
-- **Origins.** Any website may call the API by default; list yours in
-  [the server's configuration](configuration.md#server-configuration) to allow only it.
+- **Origins.** Any website may call the API by default. To allow only yours, list it in
+  `security.allowedOrigins`, one of the [application settings](configuration.md#application-settings).
 - **Email.** Set up a mail server in the settings before you rely on verification or password
   reset, and see [sign-in](api/auth.md).
 - **Serve your own copy of the SDK** instead of the CDN's, or bundle it with your build.
@@ -282,7 +294,7 @@ Another user sees none of these tasks.
 | `400` with field messages | a value isn't valid: `err.fieldErrors` names each field |
 | `400` without them, on create | the create rule refuses it, for example another user's `owner` |
 | `404` on a record that exists | the rule hides it from this user |
-| `429` | too many requests, such as repeated sign-ins: wait a few seconds |
+| `429` | too many failed sign-ins (the account waits some minutes), or a rate limit you turned on |
 | An attachment link stops working | its token lasts a few minutes: reload the list for a new one |
 
 ## Next
