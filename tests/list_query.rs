@@ -126,7 +126,7 @@ async fn a_list_asked_for_in_a_body_is_the_list() {
         &app,
         Some(&token),
         "GET",
-        "/api/collections/posts/aggregate?aggregate=sum(rank)%20as%20total&filter=rank%3E0",
+        "/api/collections/posts/aggregate?aggregate=sum(rank)%20as%20total&filter=rank%3E1",
         None,
     )
     .await;
@@ -135,12 +135,12 @@ async fn a_list_asked_for_in_a_body_is_the_list() {
         Some(&token),
         "POST",
         "/api/collections/posts/aggregate",
-        Some(json!({ "aggregate": "sum(rank) as total", "filter": "rank>0" })),
+        Some(json!({ "aggregate": "sum(rank) as total", "filter": "rank>1" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{queried}");
     assert_eq!(queried, listed);
-    assert_eq!(queried["items"], json!([{ "total": 3 }]), "{queried}");
+    assert_eq!(queried["items"], json!([{ "total": 2 }]), "{queried}");
     let (_, picked) = call_as(
         &app,
         Some(&token),
