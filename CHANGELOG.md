@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Changed
 
+- **The documentation site's sidebar is arranged by task**: get started, the API reference,
+  extending the server, operating it, and the rest under About. Search results are grouped the
+  same way. The quickstart shows its first write with curl and with JavaScript.
 - **slonbase's own JavaScript SDK is the one shown first**, in the guides, the website and the
   dashboard's examples ([slonbase/js-sdk](https://github.com/slonbase/js-sdk), `npm install
   slonbase`). PocketBase's SDKs work as before, and the migration guide shows moving on from them.
