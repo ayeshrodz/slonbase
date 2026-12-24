@@ -10,6 +10,17 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.3] - 2026-12-24
 
+**Security fixes, and fixes for the dashboard, backups, jobs, hooks and PocketBase imports.** Fixes in sign-in, roles, access rules, OAuth2 and realtime connections, and for many defects that could lose edits, files or work. Read the Security and Changed sections before upgrading: several fixes change behaviour, and the server doesn't start if two email addresses of a collection now count as one.
+
+<!-- site-highlights
+Sign-in: One-time codes are harder for others to use up, and account recovery can't be skipped with a lookalike email address.
+Roles: Only owners change where mail and links go, and only owners download backups.
+Access rules: An @collection lookup that finds no record no longer passes for a value. Check your rules before upgrading, as some now match fewer records.
+Network and limits: OAuth2 providers are reached on public addresses unless listed, and realtime clients that stop reading stay within the limits.
+Dashboard: Unsaved edits are no longer lost without a question, and saving settings no longer undoes changes made elsewhere.
+Jobs and restores: Stops wait for emails and hooks, slow jobs no longer hold up the others, and a restore keeps its files when the database doesn't answer.
+-->
+
 ### Security
 
 Read these before upgrading: several change what a request, a rule or a role may do.
