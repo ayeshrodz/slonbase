@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Changed
+
+- **The documentation site's sidebar is arranged by task**: get started, the API reference,
+  extending the server, operating it, and the rest under About. Search results are grouped the
+  same way. The quickstart shows its first write with curl and with JavaScript.
+
 ## [2.8.3] - 2026-12-24
 
 **Security fixes, and fixes across the server and dashboard.** Fixes in sign-in, roles, access
