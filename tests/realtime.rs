@@ -4018,7 +4018,7 @@ async fn a_replay_overtaken_by_something_else_promises_nothing() {
         let (app, position) = (app.clone(), position.clone());
         tokio::spawn(async move { resume(&app, None, &client, &["posts/*"], &position).await })
     };
-    let waited = Duration::from_millis(500);
+    let waited = Duration::from_millis(1500);
 
     // the client is dropped: no `resumed`, and no position past what it didn't get
     let held = core.realtime.hold_replaying().await;
@@ -4049,8 +4049,8 @@ async fn a_replay_overtaken_by_something_else_promises_nothing() {
     let again = resume(&app, None, &client, &["posts/*"], &position).await;
     assert_eq!(again, json!({ "resumed": false }));
     drop(held);
-    assert_eq!(request.await.unwrap(), json!({ "resumed": true }));
-    assert_eq!(title_of_next(&mut stream).await, "missed");
+    // and the first, which gave its subscription up, promises nothing
+    assert_eq!(request.await.unwrap()["resumed"], false);
     post(&app, &admin, "live", true).await;
     assert_eq!(title_of_next(&mut stream).await, "live");
     tdb.drop_db().await;

@@ -161,7 +161,8 @@ can arrive a second time, so apply events by record id. A stream can't be resume
 - more than 200 events of the subscribed collections are missed, or they make more than 256
   messages or 8 MiB, or can't be prepared within three seconds;
 - the position was given to another account, or to a guest and you are now signed in;
-- the database has been restored, recovered to an earlier time or failed over since;
+- the database has been restored, recovered to an earlier time or failed over since (a rollback
+  of the server's disk or virtual machine isn't recognised: only the five minutes limit it);
 - the stream already has subscriptions. (A connection that has unsubscribed from everything can
   resume with its next subscription.)
 

@@ -63,9 +63,9 @@ impl Sealed {
 }
 
 /// Which server and timeline the database is on: after a recovery to an earlier time, or a
-/// failover, transaction ids are used again, on a new timeline. Empty where the database doesn't
-/// say (age then limits what an old position can do).
-pub(super) async fn server(core: &Core) -> String {
+/// failover, transaction ids are used again, on a new timeline. `None` when the database doesn't
+/// say (where it never does, age alone limits what an old position can do).
+pub(super) async fn server(core: &Core) -> Option<String> {
     let read = async {
         let client = core
             .db()
@@ -81,10 +81,11 @@ pub(super) async fn server(core: &Core) -> String {
             .await?;
         anyhow::Ok(row.get::<_, String>(0))
     };
-    read.await.unwrap_or_else(|err| {
-        tracing::debug!(error = %format!("{err:#}"), "the database's timeline can't be read");
-        String::new()
-    })
+    read.await
+        .inspect_err(|err| {
+            tracing::debug!(error = %format!("{err:#}"), "the database's timeline can't be read")
+        })
+        .ok()
 }
 
 /// Whom a position is for: it is only taken from the account (or guest) it was given to.
@@ -116,7 +117,8 @@ pub(super) async fn open(core: &Core, auth: &RequestAuth, raw: &str) -> Option<P
     let sealed: Sealed = Sealer::new(&core.auth_secret(), PURPOSE)
         .ok()?
         .open(raw, &context(auth))?;
-    sealed.usable(&server(core).await, chrono::Utc::now().timestamp())
+    let server = server(core).await.unwrap_or_default();
+    sealed.usable(&server, chrono::Utc::now().timestamp())
 }
 
 /// The events of `collections` committed by `now` that a client at `since` wasn't sent, in

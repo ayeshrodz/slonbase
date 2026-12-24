@@ -77,8 +77,8 @@ const POSITION_EVERY: Duration = Duration::from_secs(30);
 /// Replays of missed events made at once, each one event at a time, so that they leave most of
 /// the delivery's database slots to live events.
 const REPLAYS: usize = 2;
-/// The longest a replay may take, its wait for a turn included (less than a forwarded request
-/// is waited for).
+/// The longest the missed events may take to be made ready, the wait for a turn included (less
+/// than a forwarded request is waited for).
 const REPLAY_FOR: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------
@@ -414,6 +414,8 @@ struct Client {
     /// Set when it is no longer in the hub: what it may have missed isn't known from then on,
     /// so no further position is given.
     removed: AtomicBool,
+    /// Counts the changes of its subscriptions that dropped a topic.
+    dropped: std::sync::atomic::AtomicU64,
     /// The messages waiting for what the client missed to be sent first (see [`Hold`]).
     held: Mutex<Option<Vec<Message>>>,
 }
@@ -429,6 +431,7 @@ impl Client {
             checking: Default::default(),
             resumable: Default::default(),
             removed: Default::default(),
+            dropped: Default::default(),
             held: Default::default(),
         }
     }
@@ -1641,8 +1644,9 @@ async fn subscribe_here(
                 let authenticated = e.auth.superuser.is_some() || e.auth.record.is_some();
                 let auth = authenticated.then(|| e.auth.clone());
                 if resuming && !topics.is_empty() {
-                    let server = resume::server(&e.core).await;
-                    *e.core.realtime.server.write().expect("server lock") = server;
+                    if let Some(server) = resume::server(&e.core).await {
+                        *e.core.realtime.server.write().expect("server lock") = server;
+                    }
                     client.resumable.store(true, SeqCst);
                     // (and no replay under way for a subscription it has since given up)
                     let had_none = client
@@ -1655,6 +1659,7 @@ async fn subscribe_here(
                     if had_none {
                         *first.lock().expect("resume lock") = Some(FirstSubscription {
                             hold: Hold::start(&e.core, &client_id, &client),
+                            dropped: client.dropped.load(SeqCst),
                             now: at,
                         });
                     }
@@ -1666,6 +1671,13 @@ async fn subscribe_here(
                         for topic in &mut topics {
                             let had = subscriptions.topics.iter().find(|t| t.raw == topic.raw);
                             topic.since = had.map_or_else(|| now.clone(), |t| t.since.clone());
+                        }
+                        let drops = subscriptions
+                            .topics
+                            .iter()
+                            .any(|old| !topics.iter().any(|t| t.raw == old.raw));
+                        if drops {
+                            client.dropped.fetch_add(1, SeqCst);
                         }
                         subscriptions.auth = auth;
                         subscriptions.topics = topics;
@@ -1688,7 +1700,7 @@ async fn subscribe_here(
     let Some(first) = first else {
         return Ok(axum::Json(json!({ "resumed": false })).into_response());
     };
-    let sent = send_missed(&core, client_id, &e.auth, &last, &first.now).await?;
+    let sent = send_missed(&core, client_id, &e.auth, &last, &first).await?;
     // (a client removed meanwhile may have missed what it was removed for: its stream ends,
     // and it keeps the position it had)
     if !first.hold.release() {
@@ -1707,6 +1719,8 @@ async fn subscribe_here(
 /// A client's first subscription, when it asks to resume.
 struct FirstSubscription {
     hold: Hold,
+    /// [`Client::dropped`] when it subscribed.
+    dropped: u64,
     /// What had committed when it subscribed: what it missed ends there.
     now: String,
 }
@@ -1750,41 +1764,67 @@ impl Drop for Hold {
     }
 }
 
-/// Sends a client the events it missed since the position `last`, up to what had committed by
-/// `now`: how many messages that was, or `None` when it can't be sure to send all of them.
+/// Sends a client the events it missed since the position `last`, up to when it subscribed:
+/// how many messages that was, or `None` when it can't be sure to send all of them.
 async fn send_missed(
     core: &Arc<Core>,
     client_id: &str,
     auth: &RequestAuth,
     last: &str,
-    now: &str,
+    first: &FirstSubscription,
 ) -> Result<Option<usize>, ApiError> {
-    let deadline = tokio::time::Instant::now() + REPLAY_FOR;
+    let ready = missed_messages(core, client_id, auth, last, &first.now);
+    let Ok(ready) = tokio::time::timeout(REPLAY_FOR, ready).await else {
+        return Ok(None);
+    };
+    let Some(missed) = ready? else {
+        return Ok(None);
+    };
+    drop(core.realtime.replay_gate.lock().await);
+    let client = &first.hold.client;
+    // (nothing was made for a client that is gone, or a topic it has dropped meanwhile)
+    if client.removed.load(SeqCst) || client.dropped.load(SeqCst) != first.dropped {
+        return Ok(None);
+    }
+    let sent = missed.len();
+    for (target, message) in missed {
+        if !target.client.sender.push(target.client.identified(message)) {
+            return Err(ApiError::internal(anyhow::anyhow!(
+                "a resuming client can't take what it missed"
+            )));
+        }
+    }
+    Ok(Some(sent))
+}
+
+/// The messages of what a client missed, when they are all of it and not too much.
+async fn missed_messages(
+    core: &Arc<Core>,
+    client_id: &str,
+    auth: &RequestAuth,
+    last: &str,
+    now: &str,
+) -> Result<Option<Vec<(Target, Message)>>, ApiError> {
     let Some(since) = resume::open(core, auth, last).await else {
         return Ok(None);
     };
     let Some(client) = core.realtime.get(client_id) else {
         return Ok(None);
     };
-    let subscribed = || -> Vec<(String, String)> {
-        let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
-        let topics = subscriptions.topics.iter();
-        topics
-            .map(|t| (t.raw.clone(), t.collection.clone()))
-            .collect()
-    };
-    let topics = subscribed();
     let registry = core.registry();
-    let collections: Vec<String> = topics
+    let collections: Vec<String> = client
+        .subscriptions
+        .lock()
+        .expect("subscriptions lock")
+        .topics
         .iter()
-        .filter_map(|(_, collection)| match registry.get(collection) {
+        .filter_map(|topic| match registry.get(&topic.collection) {
             Some(c) => Some(c.id.clone()),
-            None => (collection == crate::topics::COLLECTION)
+            None => (topic.collection == crate::topics::COLLECTION)
                 .then(|| crate::topics::EVENTS_COLLECTION.to_string()),
         })
         .collect();
-    let Ok(Ok(turn)) = tokio::time::timeout_at(deadline, core.realtime.replays.acquire()).await
-    else {
+    let Ok(_turn) = core.realtime.replays.acquire().await else {
         return Ok(None);
     };
     let Some(rows) = resume::missed(core, &since, now, &collections)
@@ -1795,9 +1835,6 @@ async fn send_missed(
     };
     let (mut missed, mut bytes) = (Vec::new(), 0);
     for row in rows {
-        if tokio::time::Instant::now() >= deadline {
-            return Ok(None);
-        }
         let change = Change::from(&row);
         let position = Position {
             from: since.from.clone(),
@@ -1812,22 +1849,7 @@ async fn send_missed(
         place(core, &mut messages, &position);
         missed.extend(messages);
     }
-    drop(turn);
-    drop(core.realtime.replay_gate.lock().await);
-    // (nothing was made for a client that is gone, or a topic it has dropped meanwhile)
-    let kept = subscribed();
-    if client.removed.load(SeqCst) || !topics.iter().all(|t| kept.contains(t)) {
-        return Ok(None);
-    }
-    let sent = missed.len();
-    for (target, message) in missed {
-        if !target.client.sender.push(target.client.identified(message)) {
-            return Err(ApiError::internal(anyhow::anyhow!(
-                "a resuming client can't take what it missed"
-            )));
-        }
-    }
-    Ok(Some(sent))
+    Ok(Some(missed))
 }
 
 /// Gives each resumable client's last message of an event the event's position: the ones before
