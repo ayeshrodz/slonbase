@@ -322,6 +322,16 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await button(page, "Save changes").waitFor({ state: "detached", timeout: 2000 }).catch(() => failures.push("removed field: restoring leaves the draft changed"));
   });
 
+  await open("the API tab shows slonbase's SDK", async (page) => {
+    await visit(page, "/data/kept/schema");
+    await page.getByRole("tab", { name: "API", exact: true }).click();
+    // (the tab loads on first use)
+    await page.getByText("Call these endpoints").waitFor();
+    const text = await page.locator("body").innerText();
+    expect(text.includes("new Slonbase(") && text.includes('sb.collection("kept")'), "API tab: its examples aren't for slonbase's SDK");
+    expect(!text.includes("new PocketBase(") && !/\bpb\./.test(text), "API tab: it still shows PocketBase's SDK in an example");
+  });
+
   await open("leaving: discarding the settings keeps an email template's edits", async (page) => {
     await visit(page, "/settings/general");
     await page.getByLabel("Application name").fill("Not kept");

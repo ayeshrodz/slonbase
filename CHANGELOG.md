@@ -8,6 +8,13 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Changed
+
+- **slonbase's own JavaScript SDK is the one shown first**, in the guides, the website and the
+  dashboard's examples ([slonbase/js-sdk](https://github.com/slonbase/js-sdk), `npm install
+  slonbase`). PocketBase's SDKs work as before, and the migration guide shows moving on from them.
+  CI also runs the compatibility suite with slonbase's SDK.
+
 ## [2.8.3] - 2026-12-24
 
 **Security fixes, and fixes across the server and dashboard.** Fixes in sign-in, roles, access

@@ -1,6 +1,6 @@
 # Migrating from PocketBase
 
-slonbase implements PocketBase's API, so most apps move over by pointing the SDK at the new URL.
+slonbase implements PocketBase's API, so most apps move over by pointing PocketBase's SDK at the new URL.
 `slonbase import-pocketbase` brings over the data.
 
 ## What is tested
@@ -72,6 +72,8 @@ the reason.
 
 ## Pointing your app at slonbase
 
+First, keep PocketBase's SDK and change only the URL:
+
 ```js
 const pb = new PocketBase("https://new.example.com");   // the only change for most apps
 ```
@@ -79,6 +81,19 @@ const pb = new PocketBase("https://new.example.com");   // the only change for m
 The official JavaScript SDK is tested against slonbase in CI; the Dart SDK uses the same API but
 isn't tested. Tokens issued by PocketBase aren't valid on slonbase, so users sign in again.
 Their passwords keep working.
+
+Then, recommended for JavaScript and TypeScript apps, move to
+[slonbase's own SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`). It has the method names and arguments of
+PocketBase's JavaScript SDK 0.29:
+
+```js
+import Slonbase from "slonbase";
+
+const sb = new Slonbase("https://new.example.com");
+```
+
+What differs is listed in [its README](https://github.com/slonbase/js-sdk#moving-from-pocketbase). An app that already used
+PocketBase's SDK with slonbase keeps its users signed in. For Dart, stay with PocketBase's Dart SDK.
 
 ## JavaScript hooks
 

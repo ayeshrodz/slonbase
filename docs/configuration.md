@@ -570,7 +570,7 @@ sign-in and the `_superusers` endpoints only work from those addresses.
 
 ### Batch requests
 
-`POST /api/batch` (`pb.createBatch()` in the SDKs) runs record creates, updates, upserts and
+`POST /api/batch` (`sb.createBatch()` in the SDKs) runs record creates, updates, upserts and
 deletes in one transaction: all of them apply, or none, and the response carries the failing
 request's error. It is off by default: enable it with `batch.enabled`, or `/api/batch` answers
 `403`. Each request uses the batch's auth and rules and runs the request hooks. The request and

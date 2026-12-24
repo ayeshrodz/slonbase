@@ -495,7 +495,7 @@ if (path.basename(out) === "docs") {
   );
 
   const SUMMARY =
-    "slonbase is an open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. It is self-hosted, Apache-2.0-licensed, scales across several instances on one database, and works with the PocketBase SDKs. It is an independent project (not a fork of PocketBase) built and maintained by Ayesh Rodrigo.";
+    "slonbase is an open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. It is self-hosted, Apache-2.0-licensed, scales across several instances on one database, has its own JavaScript SDK (github.com/slonbase/js-sdk) and works with the PocketBase SDKs. It is an independent project (not a fork of PocketBase) built and maintained by Ayesh Rodrigo.";
   const optional = new Set(["design", "security-review", "changelog"]);
   const line = (slug) => `- [${SHORT[slug]}](${SITE}/docs/${slug}.md): ${BLURB[slug]}`;
   const groups = SECTIONS.map((g) => ({ title: g.title, pages: g.pages.filter((p) => !optional.has(p)) })).filter((g) => g.pages.length);

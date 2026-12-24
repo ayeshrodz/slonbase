@@ -97,7 +97,7 @@ function endpoints(c) {
         ["fields", "Fields to return, e.g. id,title"],
         ["skipTotal", "Skip counting for faster lists"],
       ],
-      sdk: `const page = await pb.collection("${c.name}").getList(1, 30, {\n  filter: "created > '2025-01-01'",\n  sort: "-created",\n});`,
+      sdk: `const page = await sb.collection("${c.name}").getList(1, 30, {\n  filter: "created > '2025-01-01'",\n  sort: "-created",\n});`,
       curl: `curl "$URL${base}/records?page=1&perPage=30&sort=-created"`,
     },
     {
@@ -109,7 +109,7 @@ function endpoints(c) {
         ["expand", "Relations to include"],
         ["fields", "Fields to return"],
       ],
-      sdk: `const record = await pb.collection("${c.name}").getOne("RECORD_ID");`,
+      sdk: `const record = await sb.collection("${c.name}").getOne("RECORD_ID");`,
       curl: `curl "$URL${base}/records/RECORD_ID"`,
     },
   ];
@@ -121,7 +121,7 @@ function endpoints(c) {
         title: "Create a record",
         rule: c.createRule,
         note: "Send JSON, or multipart form data to upload files.",
-        sdk: `const record = await pb.collection("${c.name}").create(${data.replace(/\n/g, "\n")});`,
+        sdk: `const record = await sb.collection("${c.name}").create(${data.replace(/\n/g, "\n")});`,
         curl: `curl -X POST "$URL${base}/records" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body(c))}'`,
       },
       {
@@ -130,7 +130,7 @@ function endpoints(c) {
         title: "Update a record",
         rule: c.updateRule,
         note: "Only the fields you send change. Use field+ / field- to append or remove files and relation ids.",
-        sdk: `const record = await pb.collection("${c.name}").update("RECORD_ID", { /* changes */ });`,
+        sdk: `const record = await sb.collection("${c.name}").update("RECORD_ID", { /* changes */ });`,
         curl: `curl -X PATCH "$URL${base}/records/RECORD_ID" \\\n  -H "Content-Type: application/json" \\\n  -d '{}'`,
       },
       {
@@ -138,7 +138,7 @@ function endpoints(c) {
         path: `${base}/records/:id`,
         title: "Delete a record",
         rule: c.deleteRule,
-        sdk: `await pb.collection("${c.name}").delete("RECORD_ID");`,
+        sdk: `await sb.collection("${c.name}").delete("RECORD_ID");`,
         curl: `curl -X DELETE "$URL${base}/records/RECORD_ID"`,
       },
       {
@@ -147,7 +147,7 @@ function endpoints(c) {
         title: "Subscribe to changes",
         rule: c.listRule,
         note: "Server-sent events; each subscriber only gets records its list/view rules allow.",
-        sdk: `pb.collection("${c.name}").subscribe("*", (e) => {\n  console.log(e.action, e.record);\n});`,
+        sdk: `sb.collection("${c.name}").subscribe("*", (e) => {\n  console.log(e.action, e.record);\n});`,
         curl: `# realtime uses server-sent events; see the SDK example`,
       }
     );
@@ -159,28 +159,28 @@ function endpoints(c) {
         path: `${base}/auth-with-password`,
         title: "Sign in with a password",
         rule: c.authRule,
-        sdk: `const auth = await pb.collection("${c.name}").authWithPassword("test@example.com", "a-strong-password");`,
+        sdk: `const auth = await sb.collection("${c.name}").authWithPassword("test@example.com", "a-strong-password");`,
         curl: `curl -X POST "$URL${base}/auth-with-password" \\\n  -H "Content-Type: application/json" \\\n  -d '{"identity":"test@example.com","password":"a-strong-password"}'`,
       },
       {
         method: "POST",
         path: `${base}/auth-refresh`,
         title: "Refresh the auth token",
-        sdk: `await pb.collection("${c.name}").authRefresh();`,
+        sdk: `await sb.collection("${c.name}").authRefresh();`,
         curl: `curl -X POST "$URL${base}/auth-refresh" -H "Authorization: TOKEN"`,
       },
       {
         method: "GET",
         path: `${base}/auth-methods`,
         title: "List sign-in methods",
-        sdk: `const methods = await pb.collection("${c.name}").listAuthMethods();`,
+        sdk: `const methods = await sb.collection("${c.name}").listAuthMethods();`,
         curl: `curl "$URL${base}/auth-methods"`,
       },
       {
         method: "POST",
         path: `${base}/request-password-reset`,
         title: "Request a password reset",
-        sdk: `await pb.collection("${c.name}").requestPasswordReset("test@example.com");`,
+        sdk: `await sb.collection("${c.name}").requestPasswordReset("test@example.com");`,
         curl: `curl -X POST "$URL${base}/request-password-reset" -d '{"email":"test@example.com"}' -H "Content-Type: application/json"`,
       }
     );
@@ -195,8 +195,8 @@ export function ApiDocs({ collection: c }) {
   return html`<div class="stack page-narrow">
     <div class="row">
       <${Callout}>
-        Call these endpoints with any HTTP client, or with the PocketBase <a href="https://ganigeorgiev.com/pocketbase/js-sdk" target="_blank" rel="noopener">JavaScript</a>
-        and Dart SDKs, which work with slonbase's API: <code>new PocketBase("${location.origin + BASE}")</code>.
+        Call these endpoints with any HTTP client, or with the <a href="https://github.com/slonbase/js-sdk" target="_blank" rel="noopener">slonbase JavaScript SDK</a>:
+        <code>new Slonbase("${location.origin + BASE}")</code>. PocketBase's SDKs work too.
       </${Callout}>
     </div>
     <div class="row"><span class="grow section-title">Endpoints</span><${Segmented} value=${lang} onChange=${setLang} options=${[{ value: "sdk", label: "JS SDK" }, { value: "curl", label: "curl" }]} /></div>

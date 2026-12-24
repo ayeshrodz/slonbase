@@ -367,7 +367,7 @@ export function AppUsers() {
     </${Card}>
     <${Card} title="OAuth2 redirect URL" subtitle="Register it with each provider (Google, GitHub…) for every collection" icon="link">
       <div class="row"><code class="grow ellipsis">${redirect}</code><${IconButton} icon="copy" label="Copy" onClick=${() => navigator.clipboard.writeText(redirect).then(() => toast("Copied."), toast.error)} /></div>
-      <div class="small muted">It's the application URL (Settings → Application) followed by <code>/api/oauth2-redirect</code>; the PocketBase SDKs use it as they are.</div>
+      <div class="small muted">It's the application URL (Settings → Application) followed by <code>/api/oauth2-redirect</code>; the JavaScript SDKs use it as it is.</div>
     </${Card}>
   </div>`;
 }
