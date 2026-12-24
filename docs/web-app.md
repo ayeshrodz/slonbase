@@ -159,14 +159,18 @@ $("#sign-in").addEventListener("submit", async (event) => {
   const form = new FormData(event.target);
   const email = form.get("email");
   const password = form.get("password");
+  const button = event.submitter;
+  button.disabled = true; // one attempt at a time
   try {
-    if (event.submitter.name === "register") {
+    if (button.name === "register") {
       await sb.collection("users").create({ email, password, passwordConfirm: password });
     }
     await sb.collection("users").authWithPassword(email, password);
     event.target.reset();
   } catch (err) {
     fail(err);
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -179,11 +183,15 @@ $("#add").addEventListener("submit", async (event) => {
   const form = new FormData(event.target);
   if (!form.get("attachment").size) form.delete("attachment");
   form.set("owner", sb.authStore.record.id);
+  const button = event.submitter;
+  button.disabled = true; // until it is saved, so that it isn't sent twice
   try {
-    event.target.reset(); // the form is read already: ready for the next task
-    await sb.collection("tasks").create(form, { requestKey: null });
+    await sb.collection("tasks").create(form);
+    event.target.reset(); // only once it is saved: a refused task stays to be corrected
   } catch (err) {
     fail(err);
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -256,7 +264,7 @@ What to notice:
   request, so a reload stays signed in. `sb.authStore.onChange` redraws the screen when it changes.
 - **A file** goes with its record: a `FormData` is sent as `multipart/form-data`.
 - **`requestKey: null`:** the SDK cancels an earlier request like the one you make, which suits a
-  search box. Here every write and every load should finish.
+  search box. Here each change to a task and each load should finish.
 - **Protected files** need a short-lived token in their address, as a link can't send headers.
 - **Live updates:** every event loads the list again. That stays correct without tracking which
   records came or went, and `loads` keeps a slow, older load from replacing a newer one.
@@ -294,7 +302,7 @@ tasks.
 | `400` with field messages | a value isn't valid: `err.fieldErrors` names each field |
 | `400` without them, on create | the create rule refuses it, for example another user's `owner` |
 | `404` on a record that exists | the rule hides it from this user |
-| `429` | too many failed sign-ins (the account waits some minutes), or a rate limit you turned on |
+| `429` | too many failed sign-ins (that email, from your address, waits some minutes), or a rate limit you turned on |
 | An attachment link stops working | its token lasts a few minutes: reload the list for a new one |
 
 ## Next
