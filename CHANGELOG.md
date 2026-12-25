@@ -10,12 +10,13 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.4] - 2026-12-25
 
-**A security fix for quoted filter texts, lists asked for in a request body, and new docs.** Also
-cursor pages for the log, `Retry-After` on refusals and fixes around record ids and API keys. Read
-the Upgrading and Security sections first: several changes affect how existing values are read.
+**A security fix for quoted filter texts, lists asked for in a request body, and new docs.** The
+log also pages by cursor, a `429` says when to try again, and record ids and API keys are checked
+more strictly. Read the Upgrading and Security sections first: several changes affect how existing
+values are read.
 
 <!-- site-highlights
-Filters: A backslash in a quoted text is now an escape, as in PocketBase, so a value can't change the rest of a filter.
+Filters: A backslash in a quoted text is now an escape, as in PocketBase. If you quote values yourself, escape backslashes too.
 Lists: Long filters and vectors can be sent in a request body, and the log pages by cursor.
 Refusals: A 429 says when to try again, and a new API key with a misspelled limit is refused.
 Docs: A full API reference, a web app guide, diagrams and screenshots, in the look of the website.
@@ -30,11 +31,12 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 - Multiply a `tcp_user_timeout` set in the database URL by 1000: it is now read in milliseconds.
 - Code that expands a back-relation over a unique relation field now reads a record, not a list
   (#556).
-- Check custom `id` patterns: ones that allow characters such as `/` can no longer create records
-  (#552).
+- Check custom `id` patterns: new ids with characters such as `/`, or Windows' device names, are
+  refused, and an `autogeneratePattern` that makes such ids has to be changed (#552).
 - Scripts that make API keys are refused if they send a field or role that doesn't exist (#560).
-- An extension that registered `POST /api/collections/{collection}/query` or `.../aggregate`
-  itself now clashes with the built-in routes (#562).
+- A hook file (`routerAdd`) or Rust extension that registers
+  `POST /api/collections/{collection}/query` or `.../aggregate` now clashes with the built-in
+  routes, and the server doesn't start until the route is moved (#562).
 
 ### Security
 
@@ -58,8 +60,8 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 - **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
   and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
   filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
-  rate limits treat it as the `GET`. An extension that registered one of these two `POST` routes
-  itself now clashes with them.
+  rate limits treat it as the `GET`. A hook file or extension that registered one of these two
+  `POST` routes itself now clashes with them.
 - **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
   gets each entry once (#564).
 - **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
@@ -104,8 +106,8 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 - **Record ids PocketBase refuses are refused** (#552). With an id pattern of its own, a
   collection took ids with characters such as `/`, which put one record's files inside another's
   folder: deleting record `a` also deleted the files of record `a/b`. As in PocketBase, those
-  characters and Windows' device names are now refused when a record is created, from any source,
-  and so is an `autogeneratePattern` that would make them. A collection already saved with such a
+  characters and Windows' device names are now refused when a record is created (`import-pocketbase`
+  keeps the ids it finds), and so is an `autogeneratePattern` that would make them. A collection already saved with such a
   pattern can't create records without an `id`, or be changed, until the pattern is fixed: check
   custom `id` patterns before upgrading. Ids already stored stay as they are: if files were
   uploaded to records with `/` in their ids, don't delete the record named by the part before the
