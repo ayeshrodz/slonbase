@@ -125,7 +125,7 @@ try {
 A request cancels an earlier one with the same method and path that has no answer yet, which suits
 a search box. That goes for writes such as `create` too, and the server may already have applied
 the cancelled one. Its promise rejects with `err.isAbort` set. To run two side by side, give each
-`{ requestKey: null }`.
+`{ requestKey: null }`. `upsert`, imports and `slonbase/admin` calls are never cancelled this way.
 
 ## TypeScript
 
