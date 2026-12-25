@@ -2368,6 +2368,90 @@ async fn the_app_a_restart_is_starting_is_not_left_behind() {
     tdb.drop_db().await;
 }
 
+/// Once the server stops, no project is left starting, and none starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_every_start_and_allows_no_new_one() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let body = json!({ "name": "blog", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&app, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let project_url =
+        tdb.url
+            .replacen(&format!("/{}", tdb.name), &format!("/{}_blog", tdb.name), 1);
+    let (client, connection) = tokio_postgres::connect(&project_url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema_lock = async |function: &str| {
+        let sql = format!("SELECT {function}($1)");
+        client
+            .execute(&sql, &[&slonbase::migrations::SCHEMA_LOCK_KEY])
+            .await
+            .unwrap();
+    };
+    let ready = |app: &Arc<App>| matches!(app.mode(), slonbase::app::Mode::Ready { .. });
+
+    // a restart that gave up waiting leaves a listed project that is still starting
+    app.projects()
+        .restart_wait_ms
+        .store(100, std::sync::atomic::Ordering::Relaxed);
+    schema_lock("pg_advisory_lock").await;
+    app.projects().restart("blog").await.unwrap();
+    let starting = app.projects().get("blog").unwrap().app.clone();
+    assert!(!ready(&starting));
+    app.projects().apps_to_drain();
+    schema_lock("pg_advisory_unlock").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!ready(&starting), "it started after the stop");
+
+    // and a restart asked for later starts nothing
+    let res = app.projects().restart("blog").await;
+    assert!(res.is_err(), "a project was restarted after the stop");
+    assert!(app.projects().pending_app().is_none());
+    assert!(Arc::ptr_eq(
+        &starting,
+        &app.projects().get("blog").unwrap().app
+    ));
+    delete_project(&app, &token, "blog").await;
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// A project another instance adds is listed by a stopping one, and not started.
+#[tokio::test]
+async fn a_stopping_instance_starts_no_project_added_elsewhere() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (_dir2, config2) = temp_config();
+    let other = new_app(&config2, Some(tdb.url.clone()));
+    other.bootstrap().await.unwrap();
+    app.projects().apps_to_drain();
+
+    let body = json!({ "name": "shop", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&other, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(
+        eventually(async || app.projects().get("shop").is_some()).await,
+        "the stopping instance didn't list the project"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let listed = app.projects().get("shop").unwrap().app.clone();
+    assert!(
+        !matches!(listed.mode(), slonbase::app::Mode::Ready { .. }),
+        "it was started after the stop"
+    );
+    delete_project(&other, &token, "shop").await;
+    drop((app, other));
+    tdb.drop_db().await;
+}
+
 /// A request with a superuser's token.
 async fn admin(
     app: &std::sync::Arc<slonbase::app::App>,

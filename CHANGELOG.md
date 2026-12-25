@@ -73,6 +73,8 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A project being restarted, or picked up from another instance, could start while the server
+  was stopping.** A stop now ends such starts and lets no new one begin.
 - **A new API key with a misspelled limit is refused** (#560). `POST /api/team/keys` ignored a
   field it didn't know, such as `expires` for `expiresDays`, and made the key without the limit.
   It now answers `400` for any other field and for a role that doesn't exist. Check keys you made
