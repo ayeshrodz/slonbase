@@ -195,6 +195,14 @@ export const api = {
   delete: (path, options) => request("DELETE", path, undefined, options),
 };
 
+let statusRequest = null;
+// GET /api/system/status for the parts of a page that ask at the same moment (the status bar and
+// the Overview): one request, one answer.
+export function systemStatus() {
+  statusRequest ||= api.get("/api/system/status").finally(() => (statusRequest = null));
+  return statusRequest;
+}
+
 export function qs(params) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {

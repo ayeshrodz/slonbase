@@ -2,11 +2,12 @@
 //! dashboard's Health page: this instance, the others sharing the database, PostgreSQL, the
 //! file storage, backups, recent errors, and checks with what to do about them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -127,8 +128,81 @@ pub(crate) fn host_name() -> Option<String> {
         })
 }
 
+/// How long the log's figures are kept: every open tab asks for the status, and the two reads
+/// cover a day of log entries.
+const LOG_FIGURES_KEPT: Duration = Duration::from_secs(10);
+
+/// What the status says from the log of the last 24 hours.
+#[derive(Clone)]
+struct LogCounts {
+    errors: i64,
+    warnings: i64,
+    requests_per_hour: Vec<i64>,
+}
+
+/// The [`LogCounts`] last read, and when. The lock is held while they are read, so that those
+/// who ask meanwhile get that answer instead of reading the log too.
+#[derive(Default)]
+pub(crate) struct LogFigures(tokio::sync::Mutex<Option<(Instant, LogCounts)>>);
+
+impl LogFigures {
+    async fn get(
+        &self,
+        client: &deadpool_postgres::Object,
+        fresh: bool,
+    ) -> Result<LogCounts, ApiError> {
+        let mut kept = self.0.lock().await;
+        if let Some((read, counts)) = kept.as_ref()
+            && !fresh
+            && read.elapsed() < LOG_FIGURES_KEPT
+        {
+            return Ok(counts.clone());
+        }
+        let read = Instant::now();
+        let counts = LogCounts::read(client).await?;
+        *kept = Some((read, counts.clone()));
+        Ok(counts)
+    }
+
+    /// The log was emptied.
+    pub(crate) async fn clear(&self) {
+        *self.0.lock().await = None;
+    }
+}
+
+impl LogCounts {
+    async fn read(client: &deadpool_postgres::Object) -> Result<Self, ApiError> {
+        let logs = client
+        .query_one(
+            "SELECT
+                    -- errors that need looking at: a request that failed on the server (5xx), or an
+                    -- error outside requests (hooks, crons, mail). A 401 or 403 is logged at the
+                    -- error level too (PocketBase's format), but it's the client's, not the server's.
+                    count(*) FILTER (WHERE level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
+                                                          OR CASE WHEN data->>'status' ~ '^[0-9]{1,9}$'
+                                                               THEN (data->>'status')::int >= 500 END)),
+                    count(*) FILTER (WHERE level >= 4 AND level < 8)
+             FROM _slonbase.logs WHERE created > now() - interval '24 hours'",
+            &[],
+        )
+        .await?;
+        let (errors, warnings): (i64, i64) = (logs.get(0), logs.get(1));
+        // requests are the ones the server answered, not the dashboard's own calls to show
+        // itself; the total is the sum of the hours, read once, so the two always agree
+        let requests_per_hour = crate::logs::counted_requests_by_period(client, 3600, 24)
+            .await
+            .map_err(ApiError::internal)?;
+        Ok(Self {
+            errors,
+            warnings,
+            requests_per_hour,
+        })
+    }
+}
+
 pub async fn status(
     State(app): State<Arc<App>>,
+    Query(query): Query<HashMap<String, String>>,
     auth: RequestAuth,
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
@@ -183,26 +257,14 @@ pub async fn status(
         })
         .collect();
     let live_instances = instances.iter().filter(|i| i["live"] == true).count();
-    let logs = client
-        .query_one(
-            "SELECT
-                    -- errors that need looking at: a request that failed on the server (5xx), or an
-                    -- error outside requests (hooks, crons, mail). A 401 or 403 is logged at the
-                    -- error level too (PocketBase's format), but it's the client's, not the server's.
-                    count(*) FILTER (WHERE level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
-                                                          OR CASE WHEN data->>'status' ~ '^[0-9]{1,9}$'
-                                                               THEN (data->>'status')::int >= 500 END)),
-                    count(*) FILTER (WHERE level >= 4 AND level < 8)
-             FROM _slonbase.logs WHERE created > now() - interval '24 hours'",
-            &[],
-        )
-        .await?;
-    let (errors, warnings): (i64, i64) = (logs.get(0), logs.get(1));
-    // requests are the ones the server answered, not the dashboard's own calls to show itself;
-    // the total is the sum of the hours, read once, so the two always agree
-    let requests_per_hour = crate::logs::counted_requests_by_period(&client, 3600, 24)
-        .await
-        .map_err(ApiError::internal)?;
+    let fresh = query
+        .get("fresh")
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
+    let LogCounts {
+        errors,
+        warnings,
+        requests_per_hour,
+    } = core.log_figures.get(&client, fresh).await?;
     let requests: i64 = requests_per_hour.iter().sum();
     // every client of the server, not only this instance's: what the server's limit is spent on
     let connections = client

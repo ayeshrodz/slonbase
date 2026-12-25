@@ -1,6 +1,6 @@
 // The overview: counts, recent traffic and the collections at a glance.
 import { html, useState, useEffect, useStore, navigate } from "../lib/core.js";
-import { api, qs, enc, session, BASE } from "../lib/api.js";
+import { api, qs, enc, session, BASE, systemStatus } from "../lib/api.js";
 import { app } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
 import { Button, CollectionGlyph, CopyButton, CountUp, Skeleton } from "../lib/ui.js";
@@ -29,7 +29,7 @@ export function Overview() {
   // the request figures come with the status (the Health page's too), so both agree
   useEffect(() => {
     api.get("/api/backups").then(setBackups).catch(() => setBackups([]));
-    api.get("/api/system/status").then(setStatus).catch(() => {});
+    systemStatus().then(setStatus).catch(() => {});
   }, []);
 
   // the records of every collection, counted in one request
