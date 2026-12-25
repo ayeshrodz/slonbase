@@ -8,6 +8,34 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.4] - 2026-12-25
+
+**A security fix for quoted filter texts, lists asked for in a request body, and new docs.** Also
+cursor pages for the log, `Retry-After` on refusals and fixes around record ids and API keys. Read
+the Upgrading and Security sections first: several changes affect how existing values are read.
+
+<!-- site-highlights
+Filters: A backslash in a quoted text is now an escape, as in PocketBase, so a value can't change the rest of a filter.
+Lists: Long filters and vectors can be sent in a request body, and the log pages by cursor.
+Refusals: A 429 says when to try again, and a new API key with a misspelled limit is refused.
+Docs: A full API reference, a web app guide, diagrams and screenshots, in the look of the website.
+Before upgrading: Check saved filters that hold backslashes, custom id patterns and tcp_user_timeout.
+-->
+
+### Upgrading
+
+- Escape backslashes in filter values you quote yourself, and check saved rules, view filters,
+  check constraints, job and automation filters and realtime topic rules that hold one (see
+  Security).
+- Multiply a `tcp_user_timeout` set in the database URL by 1000: it is now read in milliseconds.
+- Code that expands a back-relation over a unique relation field now reads a record, not a list
+  (#556).
+- Check custom `id` patterns: ones that allow characters such as `/` can no longer create records
+  (#552).
+- Scripts that make API keys are refused if they send a field or role that doesn't exist (#560).
+- An extension that registered `POST /api/collections/{collection}/query` or `.../aggregate`
+  itself now clashes with the built-in routes (#562).
+
 ### Security
 
 - **A backslash in a quoted filter text is an escape, as in PocketBase.** Before, only a
@@ -3881,7 +3909,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.4...HEAD
+[2.8.4]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...v2.8.3
 [2.8.2]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0...v2.8.1
