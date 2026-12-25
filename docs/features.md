@@ -6,7 +6,7 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 ## Data and API
 
 - **Collections as real tables.** Base, auth and view collections with 16 field types, indexes
-  (unique and partial ones too) and relations. Each collection is a table in the `slonbase`
+  (unique, partial and expression ones too) and relations. Each collection is a table in the `slonbase`
   schema: query it with SQL, join it, replicate it. See the [API guide](api.md).
 - **A REST API** with filtering, sorting, paging, `expand` for relations, field selection,
   batch requests in one transaction and clear, field-level validation errors.
@@ -18,8 +18,8 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
   and split readings by day, week or month ([guide](api/data.md)).
 - **Full-text search,** [aggregates](api/records.md#group-and-total-records), cursor pages, upserts
   by a unique key and [bulk import](api/data.md#bulk-import).
-- **[Record history](api/records.md#record-history):** what each record held before and after every
-  change, and who made it.
+- **[Record history](api/records.md#record-history),** turned on per collection: what each record
+  held before and after every change, and who made it.
 - **Generated fields, exact numbers and constraints** that PostgreSQL enforces
   ([fields](api/fields.md)).
 - **Migrations** in JavaScript, each in a transaction, with automigrate ([migrations](migrations.md)).
@@ -82,7 +82,8 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 - A one-command **installer**, `.deb` and `.rpm` packages from signed repositories, a Docker image
   and Compose file, and setups for Render, Railway, Fly.io, Coolify and Dokploy
   ([installation](installation.md), [platforms](platforms.md)).
-- Upgrades tested in place from every release, and a [stability promise](stability.md).
+- Upgrades tested in place from the first release and from the previous one, and a
+  [stability promise](stability.md).
 
 ## Extending
 

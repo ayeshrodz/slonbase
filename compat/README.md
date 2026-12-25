@@ -27,9 +27,9 @@ same way (fixed record ids), sends them the same requests and compares their ans
 values that differ by nature (times, tokens, generated ids) are compared by type, and error
 answers by their fields' validation codes. The requests cover reads, filters, expand, fields,
 writes, view previews, sign-up, sign-in, confirm tokens, rules for signed-in users and batches
-(126 of them). It also
-compares the `:excerpt` modifier on random HTML documents (`FUZZ`, default 1000; `FUZZ_SEED`
-picks them). CI runs it on every code change.
+(126 of them). It also checks which records filters and rules match when values are missing, empty
+or lists, and compares the `:excerpt` modifier on random HTML documents (`FUZZ`, default 1000;
+`FUZZ_SEED` picks them). CI runs it on every code change.
 
 ```sh
 POCKETBASE_BIN=/path/to/pocketbase \
@@ -39,8 +39,9 @@ compat/diff/run.sh            # add --only <name> to run some requests, -v to li
 
 ## Imports and upgrades
 
-- `import/run.sh` fills a PocketBase through its SDK, imports its `pb_data` into a fresh slonbase and
-  checks the result against what PocketBase held.
+- `import/run.sh` fills a PocketBase through its SDK, imports its backup into a fresh slonbase and
+  checks the result against what PocketBase held. It also applies PocketBase's migration files to a
+  new project and checks that they give the same collections.
 - `upgrade/run.sh <version>` (or `previous`) sets up a released slonbase, fills it, starts this build
   on the same database and files, and checks that everything is still there and works.
 

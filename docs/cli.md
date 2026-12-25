@@ -135,7 +135,7 @@ Sets up without the web wizard: initialises the database and creates the first s
 |---|---|---|
 | `--email <email>` | `SLONBASE_SUPERUSER_EMAIL` | Email of the first superuser (required) |
 | `--password <password>` | `SLONBASE_SUPERUSER_PASSWORD` | Password (required); prefer the environment variable, which stays out of your shell history |
-| | `SLONBASE_SETUP_DATABASE_URL` | The database URL to save to the config file, as `--database-url` does, without showing its password in the process list |
+| | `SLONBASE_SETUP_DATABASE_URL` | The database URL to use and save to the config file, as `--database-url` does, without showing its password in the process list. `--database-url` overrides it, and it overrides `SLONBASE_DATABASE_URL`, which `setup` uses but doesn't save |
 
 ## health
 

@@ -68,6 +68,7 @@ file, and then the defaults.
 | `project create --connect` | `SLONBASE_PROJECT_DATABASE_URL` | | none: the existing database a new project uses |
 | `serve --setup-token` | `SLONBASE_SETUP_TOKEN` | | random |
 | `setup --email`, `--password` | `SLONBASE_SUPERUSER_EMAIL`, `SLONBASE_SUPERUSER_PASSWORD` | | required by `setup` (the password is better in the environment) |
+| `setup` | `SLONBASE_SETUP_DATABASE_URL` | | none: the database URL that `setup` uses and saves to the config file ([details](cli.md#setup)) |
 | `rekey --to` | `SLONBASE_NEW_ENCRYPTION_KEY` | | none (removes the encryption) |
 
 Settings with no flag or environment variable are set in the config file only.

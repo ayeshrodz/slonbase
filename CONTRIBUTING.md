@@ -8,7 +8,7 @@ welcome.
 - **Pick something:** issues labelled
   [`help wanted`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
   or [`good first issue`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
-  or an area in the [roadmap](ROADMAP.md). Say in the issue that you're taking it, so nobody
+  or an item in the [roadmap](ROADMAP.md). Say in the issue that you're taking it, so nobody
   does it twice. For a larger change, describe your plan in the issue first.
 - **You don't need the whole setup to start.** Documentation (`docs/`, `README.md`) needs no Rust
   at all. The dashboard (`ui/`) is plain ES modules with no JavaScript build step. For Rust code,

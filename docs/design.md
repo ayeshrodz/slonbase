@@ -146,9 +146,9 @@ Before validating a change, the registry is reloaded from the database, so chang
 other instances are seen.
 
 **Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset:
-columns, a few expressions, operator classes, `COLLATE NOCASE` and conditions (`WHERE`), listed in
-the [API guide](api/fields.md#indexes). The SQL that runs is regenerated with quoted identifiers,
-never passed through.
+columns, a few expressions, index methods such as `gin`, operator classes, `COLLATE NOCASE`,
+`INCLUDE` and conditions (`WHERE`), listed in the [API guide](api/fields.md#indexes). The SQL that
+runs is regenerated with quoted identifiers, never passed through.
 
 **Filters and rules** are parsed once into an AST and compiled per request into parameterized
 SQL. All values are bound as `text` parameters with explicit casts, never inlined. SQLite (and so
@@ -1458,8 +1458,8 @@ test files; how and when they run is in [the CI workflow](../.github/workflows/c
 
 ## Roadmap
 
-Where help is welcome, with the open issues by area: the [roadmap](../ROADMAP.md). The plan
-slonbase has followed so far, up to what comes next:
+What comes next, and where help is welcome: the [roadmap](../ROADMAP.md). What slonbase has built
+so far, release by release:
 
 0. **Foundation** (done): server, config, setup mode and wizard, system migrations, packaging,
    CI and releases.
@@ -1543,4 +1543,3 @@ slonbase has followed so far, up to what comes next:
     full-text search; generated fields, exact numbers and constraints; custom realtime topics;
     PostgreSQL 15 as the oldest version. Its patch releases carry the fixes of a review of the
     whole code (2.8.2 and 2.8.3), and an API reference and illustrated guides (2.8.4).
-28. **Next:** see the [roadmap](../ROADMAP.md).
