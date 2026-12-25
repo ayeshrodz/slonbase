@@ -2,12 +2,14 @@
 //! dashboard's Health page: this instance, the others sharing the database, PostgreSQL, the
 //! file storage, backups, recent errors, and checks with what to do about them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -127,8 +129,102 @@ pub(crate) fn host_name() -> Option<String> {
         })
 }
 
+/// How long the log's figures are kept: every open tab asks for the status, and the two reads
+/// cover a day of log entries.
+const LOG_FIGURES_KEPT: Duration = Duration::from_secs(10);
+
+/// What the status says from the log of the last 24 hours.
+#[derive(Clone)]
+struct LogCounts {
+    errors: i64,
+    warnings: i64,
+    requests_per_hour: Vec<i64>,
+}
+
+/// A read of the [`LogCounts`], as it ended.
+struct Read {
+    started: Instant,
+    finished: Instant,
+    counts: Result<LogCounts, ApiError>,
+}
+
+impl Read {
+    /// Whether this answers a request that arrived at `arrived`: a read that ended while the
+    /// request waited, failed ones included, or a recent one. A `fresh` request takes only a
+    /// read that began after it asked.
+    fn answers(&self, arrived: Instant, fresh: bool) -> bool {
+        if fresh {
+            return self.started >= arrived;
+        }
+        self.finished >= arrived
+            || (self.counts.is_ok() && self.finished.elapsed() < LOG_FIGURES_KEPT)
+    }
+}
+
+/// The last read of the [`LogCounts`]. The lock is held while they are read, so that those who
+/// ask meanwhile get that answer instead of reading the log too.
+#[derive(Default)]
+pub(crate) struct LogFigures(tokio::sync::Mutex<Option<Read>>);
+
+impl LogFigures {
+    async fn get<R>(&self, fresh: bool, read: impl FnOnce() -> R) -> Result<LogCounts, ApiError>
+    where
+        R: Future<Output = Result<LogCounts, ApiError>>,
+    {
+        let arrived = Instant::now();
+        let mut last = self.0.lock().await;
+        if let Some(last) = last.as_ref().filter(|last| last.answers(arrived, fresh)) {
+            return last.counts.clone();
+        }
+        let started = Instant::now();
+        let counts = read().await;
+        *last = Some(Read {
+            started,
+            finished: Instant::now(),
+            counts: counts.clone(),
+        });
+        counts
+    }
+
+    /// The log was emptied.
+    pub(crate) async fn clear(&self) {
+        *self.0.lock().await = None;
+    }
+}
+
+impl LogCounts {
+    async fn read(client: &deadpool_postgres::Object) -> Result<Self, ApiError> {
+        let logs = client
+        .query_one(
+            "SELECT
+                    -- errors that need looking at: a request that failed on the server (5xx), or an
+                    -- error outside requests (hooks, crons, mail). A 401 or 403 is logged at the
+                    -- error level too (PocketBase's format), but it's the client's, not the server's.
+                    count(*) FILTER (WHERE level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
+                                                          OR CASE WHEN data->>'status' ~ '^[0-9]{1,9}$'
+                                                               THEN (data->>'status')::int >= 500 END)),
+                    count(*) FILTER (WHERE level >= 4 AND level < 8)
+             FROM _slonbase.logs WHERE created > now() - interval '24 hours'",
+            &[],
+        )
+        .await?;
+        let (errors, warnings): (i64, i64) = (logs.get(0), logs.get(1));
+        // requests are the ones the server answered, not the dashboard's own calls to show
+        // itself; the total is the sum of the hours, read once, so the two always agree
+        let requests_per_hour = crate::logs::counted_requests_by_period(client, 3600, 24)
+            .await
+            .map_err(ApiError::internal)?;
+        Ok(Self {
+            errors,
+            warnings,
+            requests_per_hour,
+        })
+    }
+}
+
 pub async fn status(
     State(app): State<Arc<App>>,
+    Query(query): Query<HashMap<String, String>>,
     auth: RequestAuth,
 ) -> Result<Json<Value>, ApiError> {
     let core = app.core()?;
@@ -183,27 +279,6 @@ pub async fn status(
         })
         .collect();
     let live_instances = instances.iter().filter(|i| i["live"] == true).count();
-    let logs = client
-        .query_one(
-            "SELECT
-                    -- errors that need looking at: a request that failed on the server (5xx), or an
-                    -- error outside requests (hooks, crons, mail). A 401 or 403 is logged at the
-                    -- error level too (PocketBase's format), but it's the client's, not the server's.
-                    count(*) FILTER (WHERE level >= 8 AND (data->>'type' IS DISTINCT FROM 'request'
-                                                          OR CASE WHEN data->>'status' ~ '^[0-9]{1,9}$'
-                                                               THEN (data->>'status')::int >= 500 END)),
-                    count(*) FILTER (WHERE level >= 4 AND level < 8)
-             FROM _slonbase.logs WHERE created > now() - interval '24 hours'",
-            &[],
-        )
-        .await?;
-    let (errors, warnings): (i64, i64) = (logs.get(0), logs.get(1));
-    // requests are the ones the server answered, not the dashboard's own calls to show itself;
-    // the total is the sum of the hours, read once, so the two always agree
-    let requests_per_hour = crate::logs::counted_requests_by_period(&client, 3600, 24)
-        .await
-        .map_err(ApiError::internal)?;
-    let requests: i64 = requests_per_hour.iter().sum();
     // every client of the server, not only this instance's: what the server's limit is spent on
     let connections = client
         .query_one(
@@ -217,6 +292,22 @@ pub async fn status(
     let (connections_used, connections_max): (i64, i64) = (connections.get(0), connections.get(1));
     let role_is_superuser = connections.get::<_, Option<bool>>(2).unwrap_or(false);
     drop(client);
+    // (after the connection is given back: a request that waits for another's read holds none)
+    let fresh = query
+        .get("fresh")
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
+    let LogCounts {
+        errors,
+        warnings,
+        requests_per_hour,
+    } = core
+        .log_figures
+        .get(fresh, || async {
+            let client = core.db().get().await?;
+            LogCounts::read(&client).await
+        })
+        .await?;
+    let requests: i64 = requests_per_hour.iter().sum();
     let pool = core.db().status();
     let in_use = pool.size.saturating_sub(pool.available);
 
@@ -684,5 +775,92 @@ mod tests {
                 "{found}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod log_figures_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+
+    use super::*;
+
+    /// A read that takes `took` and says how many reads there were so far, or fails.
+    async fn read(reads: &AtomicUsize, took: Duration, fails: bool) -> Result<LogCounts, ApiError> {
+        let errors = reads.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+        tokio::time::sleep(took).await;
+        if fails {
+            return Err(ApiError::internal(anyhow::anyhow!("timed out")));
+        }
+        Ok(LogCounts {
+            errors,
+            warnings: 0,
+            requests_per_hour: Vec::new(),
+        })
+    }
+
+    async fn three(
+        figures: &LogFigures,
+        reads: &AtomicUsize,
+        fresh: bool,
+        fails: bool,
+    ) -> Vec<Option<i64>> {
+        // (slower than the figures are kept)
+        let slow = LOG_FIGURES_KEPT * 2;
+        let ask = || async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            figures
+                .get(fresh, || read(reads, slow, fails))
+                .await
+                .ok()
+                .map(|counts| counts.errors)
+        };
+        let first = figures.get(fresh, || read(reads, slow, fails));
+        let (first, second, third) = tokio::join!(first, ask(), ask());
+        vec![first.ok().map(|counts| counts.errors), second, third]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn those_who_wait_for_a_slow_read_share_it() {
+        let (figures, reads) = (LogFigures::default(), AtomicUsize::new(0));
+        assert_eq!(three(&figures, &reads, false, false).await, [Some(1); 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn those_who_wait_for_a_failing_read_fail_with_it_and_the_next_reads_again() {
+        let (figures, reads) = (LogFigures::default(), AtomicUsize::new(0));
+        assert_eq!(three(&figures, &reads, false, true).await, [None; 3]);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let next = figures.get(false, || read(&reads, Duration::ZERO, false));
+        assert_eq!(next.await.unwrap().errors, 2);
+    }
+
+    /// The waiters answer as the reader did, not with an error of their own.
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_failure_keeps_its_status() {
+        let figures = LogFigures::default();
+        let busy = || async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "busy"))
+        };
+        let waiter = async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            figures.get(false, busy).await.err()
+        };
+        let (_, shared) = tokio::join!(figures.get(false, busy), waiter);
+        assert_eq!(shared.unwrap().status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// A `fresh` request doesn't take a read that began before it, and those that wait together
+    /// share the next one.
+    #[tokio::test(start_paused = true)]
+    async fn fresh_requests_that_wait_share_one_read_begun_after_them() {
+        let (figures, reads) = (LogFigures::default(), AtomicUsize::new(0));
+        assert_eq!(
+            three(&figures, &reads, true, false).await,
+            [Some(1), Some(2), Some(2)]
+        );
     }
 }

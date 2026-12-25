@@ -88,7 +88,8 @@ export function Health() {
     }, REQUEST_TIMEOUT);
     setLoading(true);
     try {
-      const s = await api.get("/api/system/status", { signal: ctl.signal });
+      // (asked for by hand, it reads the log figures anew; the timed refreshes share them)
+      const s = await api.get(options?.auto ? "/api/system/status" : "/api/system/status?fresh=true", { signal: ctl.signal });
       // (an answer whose body stalled and was cancelled comes back empty, not as an error)
       if (ctl.signal.aborted) throw new DOMException("The request was cancelled.", "AbortError");
       if (!s?.database) throw new Error("The status answer was incomplete.");

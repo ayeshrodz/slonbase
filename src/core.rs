@@ -65,6 +65,8 @@ pub struct Core {
     pub backups_dir: PathBuf,
     /// List totals kept between requests (see [`crate::count_cache`]).
     pub(crate) counts: crate::count_cache::CountCache,
+    /// The log's figures of the status answer (see `status::LogFigures`).
+    pub(crate) log_figures: crate::status::LogFigures,
     /// The last database probe of the health check (see `server::health`).
     pub(crate) health: crate::server::HealthProbe,
     /// Where view collections' file fields come from: (view id, field) to the collection and
@@ -348,6 +350,7 @@ impl Core {
             backup_encryption_required: config.security.backup_encryption_required(),
             secrets_key,
             counts: Default::default(),
+            log_figures: Default::default(),
             health: Default::default(),
             view_file_sources: Default::default(),
             backup_lock: tokio::sync::Mutex::new(()),

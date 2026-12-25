@@ -8,6 +8,13 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Logs page no longer sorts the whole log to show its newest entries (#575).
+- Open tabs share the status figures read from the log, which are kept for 10 seconds, instead of
+  each reading a day of entries; the Overview and the status bar send one request (#577).
+  `GET /api/system/status?fresh=true` reads them anew, as the Health page's Refresh does.
+
 ## [2.8.4] - 2026-12-26
 
 **A security fix for quoted filter texts, lists asked for in a request body, and new docs.** The
