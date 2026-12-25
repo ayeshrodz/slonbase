@@ -1458,8 +1458,8 @@ test files; how and when they run is in [the CI workflow](../.github/workflows/c
 
 ## Roadmap
 
-What comes next, and where help is welcome: the [roadmap](../ROADMAP.md). What slonbase has built
-so far, release by release:
+What comes next, and where help is welcome: the [roadmap](../ROADMAP.md). What has been built so
+far, in order:
 
 0. **Foundation** (done): server, config, setup mode and wizard, system migrations, packaging,
    CI and releases.

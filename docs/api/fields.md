@@ -239,7 +239,7 @@ CREATE [UNIQUE] INDEX name ON collection [USING method] (item, ...) [INCLUDE (fi
 | `method` | `btree` (the default), `gin`, `gist`, `brin` or `hash`; `hnsw` or `ivfflat` for a [vector field](data.md#vector-fields) |
 | `item` | a field, `lower(field)`, `(field->>'key')` or `JSON_EXTRACT(field, '$.a.b')`, then optionally `COLLATE NOCASE`, an operator class and `ASC` or `DESC` |
 | full text | `fts('english', title, body)`, the only item of a `gin` index |
-| operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops`; `vector_cosine_ops`, `vector_l2_ops`, `vector_ip_ops` for a vector field |
+| operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops`; on a vector field it always follows the field's `metric`, so leave it out |
 | `condition` | fields compared with literals, combined with `AND`, `OR`, `NOT` and parentheses |
 
 An expression is used by the filters and rules that compute the same thing:
