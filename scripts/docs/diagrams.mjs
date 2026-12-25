@@ -115,7 +115,7 @@ const DIAGRAMS = {
       box(490, 222, 180, 56, "stop", "Subscriber", "rule refuses: nothing"),
       arrow("430,195 460,195 460,168 488,168"),
       arrow("430,218 460,218 460,250 488,250"),
-      box(170, 282, 350, 36, "warn", "Events missed while offline aren't sent again"),
+      box(170, 282, 350, 36, "warn", "The SDKs don't ask for events missed offline"),
     ],
   },
   "files": {

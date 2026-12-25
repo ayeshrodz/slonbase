@@ -21,6 +21,8 @@ struct Stream {
     body: Body,
     buffer: String,
     client_id: String,
+    /// The `id` of the last event read.
+    id: Option<String>,
 }
 
 impl Stream {
@@ -35,6 +37,7 @@ impl Stream {
             body: res.into_body(),
             buffer: String::new(),
             client_id: String::new(),
+            id: None,
         };
         let (event, data) = stream
             .next(Duration::from_secs(5))
@@ -53,16 +56,20 @@ impl Stream {
                 let block: String = self.buffer.drain(..end + 2).collect();
                 let mut event = String::new();
                 let mut data = String::new();
+                let mut id = None;
                 for line in block.lines() {
                     if let Some(v) = line.strip_prefix("event:") {
                         event = v.trim().to_string();
                     } else if let Some(v) = line.strip_prefix("data:") {
                         data.push_str(v.trim());
+                    } else if let Some(v) = line.strip_prefix("id:") {
+                        id = Some(v.trim().to_string());
                     }
                 }
                 if event.is_empty() {
                     continue; // a comment / keep-alive
                 }
+                self.id = id;
                 return Some((event, serde_json::from_str(&data).unwrap_or(Value::Null)));
             }
             let frame = tokio::time::timeout_at(deadline, self.body.frame())
@@ -1627,6 +1634,7 @@ async fn connection_limits_are_off_unless_set() {
         body: res.into_body(),
         buffer: String::new(),
         client_id: String::new(),
+        id: None,
     };
     let (event, _) = stream
         .next(Duration::from_secs(5))
@@ -3691,5 +3699,824 @@ async fn a_client_that_does_not_read_counts_until_its_stream_ends() {
     assert_eq!(open().await, StatusCode::OK);
     drop(core);
     drop(app);
+    tdb.drop_db().await;
+}
+
+/// Subscribes with `lastEventId` (empty to start), which is answered with what became of it.
+async fn resume(
+    app: &Arc<App>,
+    token: Option<&str>,
+    client_id: &str,
+    topics: &[&str],
+    last: &str,
+) -> Value {
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+    let body = json!({ "clientId": client_id, "subscriptions": topics, "lastEventId": last });
+    let (status, res) = request(app, "POST", "/api/realtime", &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    res
+}
+
+/// A stream subscribed to `topics` that resumes from `last`, and the answer.
+async fn reopened(
+    app: &Arc<App>,
+    token: Option<&str>,
+    topics: &[&str],
+    last: &str,
+) -> (Stream, Value) {
+    let stream = Stream::open(app).await;
+    let res = resume(app, token, &stream.client_id, topics, last).await;
+    (stream, res)
+}
+
+/// An app with a collection `posts` anyone may read the public records of.
+async fn resume_setup() -> Option<(TestDb, Arc<App>, String, tempfile::TempDir)> {
+    let tdb = TestDb::create().await?;
+    let (app, admin, dir) = ready_app(&tdb).await;
+    as_admin(
+        &app,
+        &admin,
+        "POST",
+        "/api/collections",
+        Some(json!({
+            "name": "posts",
+            "fields": [{ "name": "title", "type": "text" }, { "name": "public", "type": "bool" }],
+            "listRule": "public = true",
+            "viewRule": "public = true"
+        })),
+    )
+    .await;
+    Some((tdb, app, admin, dir))
+}
+
+async fn post(app: &Arc<App>, admin: &str, title: &str, public: bool) {
+    as_admin(
+        app,
+        admin,
+        "POST",
+        "/api/collections/posts/records",
+        Some(json!({ "title": title, "public": public })),
+    )
+    .await;
+}
+
+async fn title_of_next(stream: &mut Stream) -> String {
+    let (_, data) = stream.expect().await;
+    data["record"]["title"].as_str().unwrap_or_default().into()
+}
+
+/// The position to go on from, after a first stream that got one post.
+async fn position_after_one(app: &Arc<App>, admin: &str, token: Option<&str>) -> String {
+    let (mut stream, res) = reopened(app, token, &["posts/*"], "").await;
+    assert_eq!(res["resumed"], false, "{res}");
+    post(app, admin, "seen", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "seen");
+    let position = stream.id.clone().expect("an event id");
+    assert_ne!(position, stream.client_id);
+    position
+}
+
+#[tokio::test]
+async fn a_resumed_stream_gets_what_it_missed_once() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    // without `lastEventId` nothing changes: the events have the client's id
+    let mut plain = Stream::open(&app).await;
+    let status = subscribe(&app, None, &plain.client_id, &["posts/*"]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let position = position_after_one(&app, &admin, None).await;
+    assert_eq!(title_of_next(&mut plain).await, "seen");
+    assert_eq!(plain.id, Some(plain.client_id.clone()));
+
+    post(&app, &admin, "missed 1", true).await;
+    post(&app, &admin, "private", false).await;
+    post(&app, &admin, "missed 2", true).await;
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res, json!({ "resumed": true }));
+    // in order, and only what the rules let through
+    assert_eq!(title_of_next(&mut stream).await, "missed 1");
+    let midway = stream.id.clone().expect("an event id");
+    assert_eq!(title_of_next(&mut stream).await, "missed 2");
+    let last = stream.id.clone().expect("an event id");
+    post(&app, &admin, "live", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    stream.expect_none().await;
+
+    // a stream that ended in the middle of what it missed goes on from there
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], &midway).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    assert_eq!(title_of_next(&mut stream).await, "missed 2");
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    stream.expect_none().await;
+
+    // nothing missed: a position to go on from comes with the answer
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &last).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_position_is_only_taken_from_who_got_it() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let users = json!({ "name": "users", "type": "auth" });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(users)).await;
+    let (_, ann) = signed_up(&app, &admin, "ann@example.com").await;
+    let (_, bob) = signed_up(&app, &admin, "bob@example.com").await;
+    let anns = position_after_one(&app, &admin, Some(&ann)).await;
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    for (token, last) in [
+        (Some(bob.as_str()), anns.clone()),
+        (None, anns),
+        (None, "nonsense".to_string()),
+        (None, position[..position.len() - 2].to_string()),
+        (Some(admin.as_str()), position.clone()),
+    ] {
+        let (mut stream, res) = reopened(&app, token, &["posts/*"], &last).await;
+        assert_eq!(res["resumed"], false, "{last}: {res}");
+        assert!(res["lastEventId"].is_string(), "{res}");
+        stream.expect_none().await;
+    }
+    // only the first subscription of a stream resumes
+    let (mut stream, _) = reopened(&app, None, &["posts/*"], "").await;
+    let res = resume(&app, None, &stream.client_id, &["posts/*"], &position).await;
+    assert_eq!(res, json!({ "resumed": false }));
+    stream.expect_none().await;
+    // and it is a text
+    let (status, res) = request(
+        &app,
+        "POST",
+        "/api/realtime",
+        &[],
+        Some(json!({ "clientId": stream.client_id, "subscriptions": [], "lastEventId": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_stream_is_not_resumed_when_events_are_gone_or_too_many() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    for n in 0..201 {
+        post(&app, &admin, &format!("{n}"), true).await;
+    }
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    stream.expect_none().await;
+
+    let position = position_after_one_more(&app, &admin).await;
+    post(&app, &admin, "gone", true).await;
+    let db = tdb.pool().get().await.unwrap();
+    db.batch_execute("UPDATE _slonbase.events SET created = now() - interval '2 days'")
+        .await
+        .unwrap();
+    slonbase::scheduler::prune_expired(&app.core().unwrap())
+        .await
+        .unwrap();
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// The position after one more post.
+async fn position_after_one_more(app: &Arc<App>, admin: &str) -> String {
+    let (mut stream, _) = reopened(app, None, &["posts/*"], "").await;
+    post(app, admin, "again", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "again");
+    stream.id.clone().expect("an event id")
+}
+
+#[tokio::test]
+async fn a_quiet_stream_is_told_where_it_is() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    app.core()
+        .unwrap()
+        .realtime
+        .set_position_interval(Duration::from_millis(200));
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], "").await;
+    assert!(res["lastEventId"].is_string(), "{res}");
+    let (event, _) = stream
+        .next(Duration::from_secs(10))
+        .await
+        .expect("position");
+    assert_eq!(event, "PB_POSITION");
+    let position = stream.id.clone().expect("an event id");
+    drop(stream);
+    post(&app, &admin, "missed", true).await;
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    assert_eq!(title_of_next(&mut stream).await, "missed");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn published_messages_are_resumed_too() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let db = tdb.pool().get().await.unwrap();
+    let topics = json!({ "realtime": { "topics": [{ "name": "news", "rule": "" }] } });
+    as_admin(&app, &admin, "PATCH", "/api/settings", Some(topics)).await;
+    let publish = async |text: &str| {
+        db.execute(
+            "SELECT _slonbase.publish('news', to_jsonb($1::text))",
+            &[&text],
+        )
+        .await
+        .unwrap();
+    };
+    let (mut stream, _) = reopened(&app, None, &["custom/news"], "").await;
+    publish("seen").await;
+    assert_eq!(stream.expect().await.1, "seen");
+    let position = stream.id.clone().expect("an event id");
+    drop(stream);
+    publish("missed").await;
+    let (mut stream, res) = reopened(&app, None, &["custom/news"], &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    assert_eq!(stream.expect().await.1, "missed");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_stream_is_resumed_through_another_instance() {
+    let Some((tdb, first, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let (_dir2, config2) = temp_config();
+    let second = new_app(&config2, Some(tdb.url.clone()));
+    second.bootstrap().await.unwrap();
+    let (core1, core2) = (first.core().unwrap(), second.core().unwrap());
+    for _ in 0..200 {
+        if core1.realtime.other_instances() == 1 && core2.realtime.other_instances() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(core1.realtime.other_instances(), 1);
+    let position = position_after_one(&first, &admin, None).await;
+    post(&first, &admin, "missed", true).await;
+
+    // the stream is on the second instance, and the request arrives at the first
+    let mut stream = Stream::open(&second).await;
+    let res = resume(&first, None, &stream.client_id, &["posts/*"], &position).await;
+    assert_eq!(res, json!({ "resumed": true }));
+    assert_eq!(title_of_next(&mut stream).await, "missed");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// An event id is not held back from those after it by the replay: what happens meanwhile comes
+/// after what was missed.
+#[tokio::test]
+async fn live_events_wait_for_the_missed_ones() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let (app, position) = (app.clone(), position.clone());
+        async move { resume(&app, None, &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    post(&app, &admin, "live", true).await;
+    stream.expect_none().await;
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": true }));
+    assert_eq!(title_of_next(&mut stream).await, "missed");
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// What happens to a stream while its missed events are on the way.
+#[tokio::test]
+async fn a_replay_overtaken_by_something_else_promises_nothing() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let start = |client: String| {
+        let (app, position) = (app.clone(), position.clone());
+        tokio::spawn(async move { resume(&app, None, &client, &["posts/*"], &position).await })
+    };
+    let waited = Duration::from_millis(1500);
+
+    // the client is dropped: no `resumed`, and no position past what it didn't get
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = start(client);
+    tokio::time::sleep(waited).await;
+    core.realtime.disconnect_all();
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": false }));
+    assert!(stream.next(Duration::from_secs(5)).await.is_none());
+
+    // the request is given up: the stream ends
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = start(client);
+    tokio::time::sleep(waited).await;
+    request.abort();
+    assert!(request.await.is_err());
+    drop(held);
+    assert!(stream.ends(Duration::from_secs(5)).await);
+
+    // unsubscribed and subscribed again meanwhile: the second is not another first
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = start(client.clone());
+    tokio::time::sleep(waited).await;
+    subscribe(&app, None, &client, &[]).await;
+    let again = resume(&app, None, &client, &["posts/*"], &position).await;
+    assert_eq!(again, json!({ "resumed": false }));
+    drop(held);
+    // and the first, which gave its subscription up, promises nothing
+    assert_eq!(request.await.unwrap()["resumed"], false);
+    post(&app, &admin, "live", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    tdb.drop_db().await;
+}
+
+/// A stream and its client id, for a request made elsewhere.
+async fn opened(app: &Arc<App>) -> (Stream, String) {
+    let stream = Stream::open(app).await;
+    let id = stream.client_id.clone();
+    (stream, id)
+}
+
+#[tokio::test]
+async fn an_event_of_two_subscriptions_is_done_with_after_both() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let both = ["posts/*", "posts/*?options={}"];
+    let (mut stream, res) = reopened(&app, None, &both, "").await;
+    let start = res["lastEventId"].as_str().unwrap().to_string();
+    post(&app, &admin, "one", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "one");
+    // the first of the two has no id: a stream cut here goes on from before the event
+    assert_eq!(stream.id, None);
+    assert_eq!(title_of_next(&mut stream).await, "one");
+    assert!(stream.id.is_some());
+    let (mut stream, _) = reopened(&app, None, &both, &start).await;
+    for last in [false, true] {
+        assert_eq!(title_of_next(&mut stream).await, "one");
+        assert_eq!(stream.id.is_some(), last);
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn how_much_is_sent_again_is_bounded() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let notes = json!({
+        "name": "notes", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text", "max": 2000000 }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(notes)).await;
+    let add = async |title: String| {
+        let body = Some(json!({ "title": title }));
+        as_admin(&app, &admin, "POST", "/api/collections/notes/records", body).await;
+    };
+    let start = async |topics: &[&str]| {
+        let (_stream, res) = reopened(&app, None, topics, "").await;
+        res["lastEventId"].as_str().unwrap().to_string()
+    };
+    // as many events as may be
+    let position = start(&["notes/*"]).await;
+    for n in 0..200 {
+        add(n.to_string()).await;
+    }
+    let (_stream, res) = reopened(&app, None, &["notes/*"], &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    // too many messages: each event is two
+    let two = ["notes/*", "notes/*?options={}"];
+    let (_stream, res) = reopened(&app, None, &two, &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    // too large
+    let position = start(&["notes/*"]).await;
+    for _ in 0..9 {
+        add("x".repeat(1_000_000)).await;
+    }
+    let (mut stream, res) = reopened(&app, None, &["notes/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// Whatever removes events moves what a stream can be resumed from: a restore empties the table.
+#[tokio::test]
+async fn removing_events_by_any_means_is_noticed() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let db = tdb.pool().get().await.unwrap();
+    for removal in ["DELETE FROM _slonbase.events", "TRUNCATE _slonbase.events"] {
+        let position = position_after_one(&app, &admin, None).await;
+        post(&app, &admin, "gone", true).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        db.batch_execute(removal).await.unwrap();
+        let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+        assert_eq!(res["resumed"], false, "{removal}: {res}");
+    }
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn position_marks_pass_hooks_by_and_keep_no_stream_open() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let noted = seen.clone();
+    ext.hooks.on_realtime_message_send.add(&[], move |e, next| {
+        let name = e.data["message"]["name"].clone();
+        noted.lock().unwrap().push(name);
+        next.run(e)
+    });
+    let (app, _admin, _dir) = ready_app_with_file_and(&tdb, IDLE_TWO_SECONDS, ext).await;
+    app.core()
+        .unwrap()
+        .realtime
+        .set_position_interval(Duration::from_millis(200));
+    let (mut stream, _) = reopened(&app, None, &["custom/news"], "").await;
+    let (event, _) = stream.next(Duration::from_secs(10)).await.expect("a mark");
+    assert_eq!(event, "PB_POSITION");
+    assert!(
+        stream.ends(Duration::from_secs(8)).await,
+        "marks keep it open"
+    );
+    assert!(!seen.lock().unwrap().contains(&json!("PB_POSITION")));
+    tdb.drop_db().await;
+}
+
+const IDLE_TWO_SECONDS: &str = "[server]\nrealtime_idle_timeout_seconds = 2\n";
+
+/// A replay that takes too long is given up on without leaving its statement in the way of
+/// whoever next gets the connection.
+#[tokio::test]
+async fn a_slow_replay_leaves_the_server_answering() {
+    let Some((tdb, app, admin, stream, locks, _dir)) = delivery_setup_with(15).await else {
+        return;
+    };
+    drop(stream);
+    let (mut first, _) = reopened(&app, None, &["posts/*"], "").await;
+    post_named(&app, &admin, "seen").await;
+    first.expect().await;
+    let position = first.id.clone().expect("an event id");
+    drop(first);
+    post_named(&app, &admin, "missed").await;
+
+    // the rule reads `members`, so the check of what was missed waits for this
+    locks
+        .batch_execute("BEGIN; LOCK TABLE slonbase.members IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    let started = tokio::time::Instant::now();
+    for _ in 0..8 {
+        as_admin(&app, &admin, "GET", "/api/collections", None).await;
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    locks.batch_execute("ROLLBACK").await.unwrap();
+    tdb.drop_db().await;
+}
+
+/// A subscription added while the missed events are being checked doesn't get the old ones.
+#[tokio::test]
+async fn a_topic_added_during_a_replay_gets_none_of_it() {
+    let Some((tdb, app, admin, stream, locks, _dir)) = delivery_setup_with(15).await else {
+        return;
+    };
+    drop(stream);
+    let (mut first, _) = reopened(&app, None, &["posts/*"], "").await;
+    post_named(&app, &admin, "seen").await;
+    first.expect().await;
+    let position = first.id.clone().expect("an event id");
+    drop(first);
+    post_named(&app, &admin, "missed 1").await;
+    post_named(&app, &admin, "missed 2").await;
+
+    locks
+        .batch_execute("BEGIN; LOCK TABLE slonbase.members IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let (app, client, position) = (app.clone(), client.clone(), position.clone());
+        async move { resume(&app, None, &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let both = ["posts/*", "posts/*?options={}"];
+    subscribe(&app, None, &client, &both).await;
+    locks.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(request.await.unwrap(), json!({ "resumed": true }));
+    for _ in 0..2 {
+        assert_eq!(stream.expect().await.0, "posts/*");
+    }
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// The position in an answer is the one to keep only while nothing else on its way has one.
+#[tokio::test]
+async fn the_answer_has_no_position_when_an_event_brings_one() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { resume(&app, None, &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    post(&app, &admin, "live", true).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": true }));
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_key_revoked_during_a_replay_gets_nothing_of_it() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let body = Some(json!({ "name": "reader", "role": "viewer" }));
+    let key = as_admin(&app, &admin, "POST", "/api/team/keys", body).await;
+    let token = key["key"].as_str().unwrap().to_string();
+    let position = position_after_one(&app, &admin, Some(&token)).await;
+    post(&app, &admin, "missed", true).await;
+
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { resume(&app, Some(&token), &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let uri = format!("/api/team/keys/{}", key["id"].as_str().unwrap());
+    as_admin(&app, &admin, "DELETE", &uri, None).await;
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": false }));
+    assert!(stream.next(Duration::from_secs(5)).await.is_none());
+    tdb.drop_db().await;
+}
+
+/// A dump loaded back into the database keeps its server and timeline, and takes events away.
+#[tokio::test]
+async fn a_position_is_not_taken_once_the_events_table_is_another() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    let pool = tdb.pool();
+    let database = pool.get().await.unwrap();
+    database
+        .batch_execute(
+            "CREATE TABLE _slonbase.restored (LIKE _slonbase.events INCLUDING ALL);
+             INSERT INTO _slonbase.restored OVERRIDING SYSTEM VALUE SELECT * FROM _slonbase.events;
+             DROP TABLE _slonbase.events;
+             ALTER TABLE _slonbase.restored RENAME TO events",
+        )
+        .await
+        .unwrap();
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    drop(database);
+    tdb.drop_db().await;
+}
+
+/// More live events than can wait behind a replay: the replay is given up, not the stream.
+#[tokio::test]
+async fn a_replay_outrun_by_live_events_leaves_the_stream_open() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let topics = [
+        "posts/*",
+        "posts/*?options={}",
+        "posts/*?options= {}",
+        "posts/*?options={ }",
+    ];
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { resume(&app, None, &client, &topics, &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // (four messages each)
+    for i in 0..80 {
+        post(&app, &admin, &format!("live {i}"), true).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    drop(held);
+    assert_eq!(request.await.unwrap()["resumed"], false);
+    for i in 0..80 {
+        for _ in 0..4 {
+            assert_eq!(title_of_next(&mut stream).await, format!("live {i}"));
+        }
+    }
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// Only a position that can be used waits its turn.
+#[tokio::test]
+async fn a_new_subscription_waits_for_no_replay() {
+    let Some((tdb, app, _admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let core = app.core().unwrap();
+    let _turns = core.realtime.hold_replay_turns().await;
+    for last in ["", "nonsense"] {
+        let started = std::time::Instant::now();
+        let (_stream, res) = reopened(&app, None, &["posts/*"], last).await;
+        assert_eq!(res["resumed"], false, "{res}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{last:?}");
+    }
+    tdb.drop_db().await;
+}
+
+/// What happens in a collection the subscriber can never read doesn't show in the answer.
+#[tokio::test]
+async fn resumed_tells_nothing_of_a_collection_nobody_may_list() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let body = Some(json!({ "name": "secrets", "fields": [{ "name": "n", "type": "number" }] }));
+    as_admin(&app, &admin, "POST", "/api/collections", body).await;
+    let position = position_after_one(&app, &admin, None).await;
+    for n in 0..201 {
+        let uri = "/api/collections/secrets/records";
+        as_admin(&app, &admin, "POST", uri, Some(json!({ "n": n }))).await;
+    }
+    let topics = ["posts/*", "secrets/*"];
+    let (_stream, res) = reopened(&app, None, &topics, &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    tdb.drop_db().await;
+}
+
+/// A hook that answers the subscription itself doesn't end the stream.
+#[tokio::test]
+async fn a_subscribe_hook_with_an_answer_of_its_own_keeps_the_stream() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_realtime_subscribe_request
+        .add(&[], |e, next| async move {
+            let mut e = next.run(e).await?;
+            e.response = Some(axum::response::IntoResponse::into_response("mine"));
+            Ok(e)
+        });
+    let (app, admin, _dir) = ready_app_with(&tdb, ext).await;
+    let body = json!({
+        "name": "posts",
+        "fields": [{ "name": "title", "type": "text" }, { "name": "public", "type": "bool" }],
+        "listRule": "public = true",
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(body)).await;
+    let (mut stream, client) = opened(&app).await;
+    let body = json!({ "clientId": client, "subscriptions": ["posts/*"], "lastEventId": "" });
+    let (status, _) = request(&app, "POST", "/api/realtime", &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    post(&app, &admin, "after", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "after");
+    tdb.drop_db().await;
+}
+
+/// A client told nothing yet would take a newer position for proof of what it never got.
+#[tokio::test]
+async fn an_outrun_replay_gives_no_position_before_it_answers() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let (app, position) = (app.clone(), position.clone());
+        async move { resume(&app, None, &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for i in 0..260 {
+        post(&app, &admin, &format!("live {i}"), true).await;
+    }
+    for i in 0..260 {
+        assert_eq!(title_of_next(&mut stream).await, format!("live {i}"));
+        assert_eq!(stream.id, None, "live {i}");
+    }
+    drop(held);
+    let answer = request.await.unwrap();
+    assert_eq!(answer["resumed"], false, "{answer}");
+    // the answer's position is from before them all, and positions go on from here
+    assert!(answer["lastEventId"].is_string(), "{answer}");
+    post(&app, &admin, "after", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "after");
+    assert!(stream.id.is_some());
+    tdb.drop_db().await;
+}
+
+/// Messages of a topic the caller didn't ask for don't count against it.
+#[tokio::test]
+async fn resumed_tells_nothing_of_other_custom_topics() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    as_admin(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "realtime": { "topics": [{ "name": "*", "rule": "" }] } })),
+    )
+    .await;
+    let position = position_after_one(&app, &admin, None).await;
+    let pool = tdb.pool();
+    let database = pool.get().await.unwrap();
+    database
+        .batch_execute(
+            "SELECT _slonbase.publish('other', to_jsonb(n)) FROM generate_series(1, 201) n",
+        )
+        .await
+        .unwrap();
+    let topics = ["posts/*", "custom/mine"];
+    let (_stream, res) = reopened(&app, None, &topics, &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    drop(database);
+    tdb.drop_db().await;
+}
+
+/// Resuming again before the first answer is no fresh start: that one still holds the stream.
+#[tokio::test]
+async fn a_second_resume_waits_for_no_hold_of_the_first() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let turns = core.realtime.hold_replay_turns().await;
+    let (mut stream, client) = opened(&app).await;
+    let start = |client: String| {
+        let (app, position) = (app.clone(), position.clone());
+        tokio::spawn(async move { resume(&app, None, &client, &["posts/*"], &position).await })
+    };
+    let first = start(client.clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // more than can wait: the first replay is given up, with no answer yet
+    for n in 0..260 {
+        post(&app, &admin, &format!("flood {n}"), true).await;
+    }
+    for n in 0..260 {
+        assert_eq!(title_of_next(&mut stream).await, format!("flood {n}"));
+    }
+    assert!(!first.is_finished(), "posting took too long");
+    subscribe(&app, None, &client, &[]).await;
+    let second = start(client.clone());
+    assert_eq!(second.await.unwrap(), json!({ "resumed": false }));
+    assert!(!first.is_finished(), "the second waited for the first");
+    post(&app, &admin, "live", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    assert_eq!(stream.id, None, "the first is still unanswered");
+    assert_eq!(first.await.unwrap()["resumed"], false);
+    drop(turns);
     tdb.drop_db().await;
 }
