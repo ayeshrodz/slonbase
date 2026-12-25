@@ -19,6 +19,25 @@ welcome.
   this page asks for (the PocketBase comparison, for example), say so in the pull request and the
   maintainer will help.
 
+## What fits slonbase
+
+slonbase is a PocketBase-compatible backend that needs only PostgreSQL beside it. How to start
+depends on the change:
+
+| Change | How to start |
+|---|---|
+| A small fix, documentation, a test | Open the pull request. If there is an issue for it, say there first that you're taking it. |
+| A difference from PocketBase, or a bug you won't fix yourself | Open an issue. A failing test in [`compat/`](compat/) helps most. |
+| New behaviour: a feature, an option, a change to the API or the hooks | Open an issue or a [discussion](https://github.com/ayeshrodz/slonbase/discussions) first, so the approach is agreed before you write code. |
+| A separate tool: an SDK, an integration, a server or app that uses slonbase's API | Give it its own repository, and tell us about it in a discussion. If it fits, it may be moved to [github.com/slonbase](https://github.com/slonbase). |
+
+A security problem is the exception to all of this: report it privately ([SECURITY.md](SECURITY.md))
+before you write anything public, a pull request included.
+
+Some changes are unlikely to be accepted, however well they are written: ones that break an app
+using the PocketBase SDKs, ones that need another service to run slonbase, and ones that add a
+build step to the dashboard. If you think one is worth it anyway, start a discussion.
+
 ## Reporting bugs
 
 Open an issue with the slonbase version (`slonbase --version`), the PostgreSQL version, how you
@@ -84,6 +103,9 @@ build step. See [ui/README.md](ui/README.md).
 - Update the docs (`docs/`, `README.md`) and add a line to `CHANGELOG.md` under
   "Unreleased" for user-visible changes.
 - Write commit messages that say what changed and why.
+- Use whatever tools help you, coding assistants included. You are the author of what you send:
+  understand every line of it, test it yourself and answer review comments in your own words. A
+  pull request whose author can't explain it may be closed.
 
 Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
@@ -130,6 +152,33 @@ request can't be merged until it passes. Some things to expect:
 - **Maintainer and bot pull requests** skip the check.
 
 See [license and contributing terms](docs/licensing.md).
+
+## How decisions are made
+
+slonbase has one maintainer, [Ayesh Rodrigo](https://github.com/ayeshrodz), who decides what goes
+in, merges pull requests, publishes releases and handles security reports. One person having the
+last word keeps the project consistent. It doesn't mean decisions are made out of sight:
+
+- Features, bugs and design questions are discussed in public, in issues, discussions and pull
+  requests. Security reports are the exception ([SECURITY.md](SECURITY.md)).
+- Anyone may argue for or against a change. What counts is the argument: what users need,
+  compatibility with PocketBase and what it costs to keep working.
+- A "no" comes with its reason, and can be raised again when something has changed.
+- If you have heard nothing on your issue or pull request for a week, comment again.
+
+### From contributor to co-maintainer
+
+There are no forms and no fixed numbers, and nobody has to go further than they want to: a single
+pull request is welcome.
+
+1. **Contributor.** A pull request, a good bug report or an answer to someone's question.
+2. **Reviewer.** After several good changes in one area, such as the dashboard, the documentation
+   or filters, you may be asked to review pull requests there and to help sort new issues.
+3. **Co-maintainer.** A reviewer whose judgement the project has come to rely on may be invited to
+   merge changes in their areas.
+
+Releases, security reports and the final say stay with the maintainer. You can step back at any
+time.
 
 ## Releases and maintaining
 
