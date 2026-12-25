@@ -243,7 +243,7 @@ fn move_aside(dir: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(target))
 }
 
-/// The app of a restart under way (see [`Projects::set_pending`]). One that didn't take over,
+/// The app of a restart under way (see [`Projects::start_pending`]). One that didn't take over,
 /// also because the restart was dropped, is ended.
 struct Pending<'a> {
     projects: &'a Projects,
@@ -492,10 +492,9 @@ impl Projects {
             return Ok(());
         };
         let project = start(&root, old.row()).await?;
-        let mut pending = self.set_pending(name, project.app.clone());
         // in a task of its own: a start that takes longer than the wait goes on (dropped, it
         // would leave the project starting for good)
-        let mut bootstrap = project.app.spawn_bootstrap();
+        let (mut pending, mut bootstrap) = self.start_pending(name, project.app.clone());
         // (the others are created, deleted and followed while this one gets ready)
         drop(guard);
         let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
@@ -535,14 +534,23 @@ impl Projects {
         project
     }
 
-    /// Records the app a restart is starting, until what is returned is dropped.
-    fn set_pending(&self, name: &str, app: Arc<App>) -> Pending<'_> {
-        *self.pending.lock().expect("pending lock") = Some((name.to_string(), app.clone()));
-        Pending {
+    /// Starts the app of a restart, and records it until what is returned is dropped.
+    fn start_pending(
+        &self,
+        name: &str,
+        app: Arc<App>,
+    ) -> (Pending<'_>, tokio::task::JoinHandle<()>) {
+        // (started under the lock: whoever finds the app here can end its start, where a stop
+        // between the two steps would have found nothing to end)
+        let mut pending = self.pending.lock().expect("pending lock");
+        let start = app.spawn_bootstrap();
+        *pending = Some((name.to_string(), app.clone()));
+        let guard = Pending {
             projects: self,
             app,
             installed: false,
-        }
+        };
+        (guard, start)
     }
 
     /// Ends the app a restart is starting for `name`: its project was stopped or replaced.
