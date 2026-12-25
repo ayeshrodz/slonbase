@@ -253,7 +253,7 @@ async fn lock(core: &Core) -> Result<Locks<'_>, BackupError> {
 // ---------------------------------------------------------------------------
 // leftovers
 
-/// The scratch folders a backup, a restore or an upload left behind: it was cut short without
+/// The scratch folders and temporary files a backup, a restore or an upload left behind: it was cut short without
 /// running its cleanup (the process was killed). Those of a backup or restore are only left
 /// over when nothing holds the backup lock.
 async fn leftovers(core: &Core) -> Vec<PathBuf> {
@@ -265,6 +265,9 @@ async fn leftovers(core: &Core) -> Vec<PathBuf> {
             found.push(path);
         }
     }
+    // the temporary file of a copy into the backups directory (see `Storage::put_file`); a
+    // recent one may still be written, by an upload that takes no lock
+    found.extend(abandoned_copies(&core.backups_dir).await);
     // the files a restore put beside the storage directory and never swapped in. (Not the
     // `-before-restore-` folder: after a crash between the two renames of the swap it holds
     // the only copy of the files.)
@@ -288,6 +291,31 @@ async fn leftovers(core: &Core) -> Vec<PathBuf> {
                 })
                 .map(|(path, _)| path),
         );
+    }
+    found
+}
+
+/// The temporary files in `dir` that nothing wrote for [`UPLOAD_ABANDONED_AFTER`].
+async fn abandoned_copies(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return found;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let temporary = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(SCRATCH_PREFIX));
+        if !temporary || !entry.file_type().await.is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let modified = entry.metadata().await.and_then(|m| m.modified()).ok();
+        if modified
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= UPLOAD_ABANDONED_AFTER)
+        {
+            found.push(entry.path());
+        }
     }
     found
 }
@@ -337,7 +365,11 @@ async fn remove_leftovers(core: &Core) {
     // (before the staged files of a restore that committed are taken for leftovers)
     let _ = recover_swap(core).await;
     for path in leftovers(core).await {
-        match tokio::fs::remove_dir_all(&path).await {
+        let removed = match tokio::fs::symlink_metadata(&path).await {
+            Ok(meta) if meta.is_file() => tokio::fs::remove_file(&path).await,
+            _ => tokio::fs::remove_dir_all(&path).await,
+        };
+        match removed {
             Ok(()) => tracing::info!(
                 path = %path.display(),
                 "removed what an interrupted backup or restore left behind"

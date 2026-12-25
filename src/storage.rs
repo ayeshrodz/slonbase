@@ -835,6 +835,26 @@ mod tests {
         assert_eq!(stored, b"backup");
     }
 
+    /// What `put_file` does across file systems, where a move doesn't work.
+    #[tokio::test]
+    async fn a_copy_takes_its_name_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("made.zip");
+        let target = dir.path().join("store").join("b.zip");
+        tokio::fs::create_dir(target.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&source, b"backup").await.unwrap();
+        tokio::fs::write(&target, b"older").await.unwrap();
+        copy_into_place(&source, &target).await.unwrap();
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"backup");
+        let names: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["b.zip"]);
+    }
+
     /// A file that can't take its name leaves no temporary copy, which would be listed among
     /// the backups, and keeps its source.
     #[tokio::test]

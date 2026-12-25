@@ -580,10 +580,20 @@ impl Client {
         // asked for is cut out of it, so it is never passed on as something it isn't)
         let whole = response.status() != StatusCode::PARTIAL_CONTENT;
         let size = response.content_length();
+        let response_range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let stream = response
             .bytes_stream()
             .map(|chunk| chunk.map_err(std::io::Error::other));
         if !whole {
+            // (the part it says it sends must be the one asked for)
+            let answered = response_range.as_deref().map(parse_range);
+            if answered.is_some_and(|got| got.is_none_or(|(from, to)| from != start || to > end)) {
+                bail!("S3 download failed: the server answered another range than asked for");
+            }
             return Ok(Some(Object {
                 size,
                 stream: Box::pin(stream),
@@ -1089,6 +1099,13 @@ fn xml_values(xml: &str, tag: &str) -> Vec<String> {
         rest = &rest[end + close.len()..];
     }
     out
+}
+
+/// The first and last byte a `Content-Range` names (`bytes 3-5/10`).
+fn parse_range(value: &str) -> Option<(u64, u64)> {
+    let span = value.strip_prefix("bytes ")?.split('/').next()?;
+    let (from, to) = span.split_once('-')?;
+    Some((from.parse().ok()?, to.parse().ok()?))
 }
 
 /// `len` bytes of a stream, after the first `skip`; the rest isn't read.
@@ -1613,6 +1630,70 @@ mod tests {
             force_path_style: true,
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_slice_crosses_chunks_and_ends_with_an_error_of_the_stream() {
+        use futures_util::TryStreamExt;
+        let chunks = |parts: &[&'static str]| {
+            let parts: Vec<std::io::Result<Bytes>> = parts
+                .iter()
+                .map(|p| Ok(Bytes::from_static(p.as_bytes())))
+                .collect();
+            futures_util::stream::iter(parts)
+        };
+        let parts = ["01", "", "234", "5", "", "6789"];
+        for (skip, len, want) in [
+            (0, 10, "0123456789"),
+            (3, 4, "3456"),
+            (7, 9, "789"),
+            (10, 1, ""),
+        ] {
+            let got: Vec<Bytes> = slice(chunks(&parts), skip, len)
+                .try_collect()
+                .await
+                .unwrap();
+            assert!(got.iter().all(|chunk| !chunk.is_empty()), "{skip} {len}");
+            assert_eq!(got.concat(), want.as_bytes(), "{skip} {len}");
+        }
+        let broken = chunks(&["01"]).chain(futures_util::stream::iter([Err(
+            std::io::Error::other("cut"),
+        )]));
+        let got: std::io::Result<Vec<Bytes>> = slice(broken, 1, 5).try_collect().await;
+        assert!(got.is_err());
+    }
+
+    /// A `206` for another part than the one asked for is refused rather than passed on.
+    #[tokio::test]
+    async fn a_206_for_another_range_is_refused() {
+        for (answered, accepted) in [
+            ("bytes 3-5/10", true),
+            ("bytes 3-4/5", true),
+            ("bytes 0-2/10", false),
+            ("bytes 3-9/10", false),
+        ] {
+            let router = axum::Router::new().fallback(move || async move {
+                (
+                    axum::http::StatusCode::PARTIAL_CONTENT,
+                    [("content-range", answered)],
+                    "345",
+                )
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let client = Client::new(Config {
+                endpoint: format!("http://{addr}"),
+                bucket: "b".into(),
+                region: "us-east-1".into(),
+                access_key: "k".into(),
+                secret: "s".into(),
+                force_path_style: true,
+            })
+            .unwrap();
+            let got = client.open_range("k", 3, 5).await;
+            assert_eq!(got.is_ok(), accepted, "{answered}");
+        }
     }
 
     /// Some S3-compatible servers and proxies ignore `Range` and answer `200` with the whole
