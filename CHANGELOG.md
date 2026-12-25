@@ -36,7 +36,8 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 - Scripts that make API keys are refused if they send a field or role that doesn't exist (#560).
 - A hook file (`routerAdd`) or Rust extension that registers
   `POST /api/collections/{collection}/query` or `.../aggregate` now clashes with the built-in
-  routes, and the server doesn't start until the route is moved (#562).
+  routes: move the route before upgrading (#562). Otherwise the server doesn't start, or, for a
+  [project](docs/projects.md)'s hook files, the project answers `503`.
 
 ### Security
 
