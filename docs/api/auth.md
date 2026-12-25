@@ -2,7 +2,7 @@
 
 Users are records of an **auth collection**, such as `users`. Signing in returns a token; send
 it in the `Authorization` header and every [API rule](filtering.md#api-rules) sees who is
-asking. The SDK does that for you.
+asking. The [SDKs](../sdks.md) do that for you.
 
 ```js
 import Slonbase from "slonbase";

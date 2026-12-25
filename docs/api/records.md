@@ -4,7 +4,7 @@ Every collection gets the same set of endpoints for its records: list and search
 create, update and delete one, and group them. This page uses a `posts` collection with a
 `title`, a `status`, a `views` number, an `author` relation to `users` and a `cover` file.
 
-The examples use [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) and `curl`:
+The examples use [slonbase's JavaScript SDK](../sdks/javascript.md) and `curl`:
 
 ```js
 import Slonbase from "slonbase";

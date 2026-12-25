@@ -26,12 +26,16 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
   { title: "Build your app", pages: ["web-app"] },
+  { title: "SDKs", pages: ["sdks", "sdks/javascript", "sdks/python"] },
   { title: "API reference", pages: ["api", "api/records", "api/filtering", "api/auth", "api/files", "api/realtime", "api/collections", "api/fields", "api/data", "api/operations"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
   { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
 ];
 const SHORT = {
+  sdks: "Overview",
+  "sdks/javascript": "JavaScript",
+  "sdks/python": "Python",
   about: "About",
   features: "Features",
   demo: "Live demo",
@@ -72,6 +76,9 @@ const SHORT = {
   changelog: "Changelog",
 };
 const BLURB = {
+  sdks: "slonbase's client libraries for JavaScript and Python: what each has, and the other clients that work.",
+  "sdks/javascript": "Install and use the slonbase JavaScript SDK: sign-in, records, files, realtime, errors and TypeScript types.",
+  "sdks/python": "Install and use the slonbase Python SDK: sign-in, records, files, realtime and errors, blocking or with asyncio.",
   about: "What slonbase is, who it is for, what it is not, and who builds it.",
   licensing: "slonbase is licensed under Apache 2.0: what you can do, the trademark policy, the contributor agreement and what stays free.",
   privacy: "What slonbase collects (nothing) and how this website counts visits, with consent.",
@@ -114,6 +121,9 @@ const BLURB = {
 
 // titles that say what the page is about, for search results (the others are "<title> · slonbase docs")
 const SEO_TITLE = {
+  sdks: "slonbase SDKs for JavaScript and Python",
+  "sdks/javascript": "slonbase JavaScript and TypeScript SDK",
+  "sdks/python": "slonbase Python SDK",
   about: "About slonbase: an open-source backend platform on PostgreSQL",
   licensing: "slonbase license: Apache 2.0, free to use, modify and host",
   privacy: "slonbase privacy: no telemetry in the software, consent-based analytics on the website",
@@ -219,6 +229,7 @@ function rewriteLink(href, fromSlug) {
 
 const KEYWORDS = {
   js: "const let var function return if else for while of in new await async try catch throw class extends import export from default true false null undefined this typeof",
+  py: "and as assert async await break class continue def del elif else except finally for from global if import in is lambda not or pass raise return try while with yield True False None",
   rust: "fn let mut pub use mod struct enum impl trait for in if else match return async await move where self Self crate true false Some None Ok Err",
   sql: "select from where insert into values update set delete create table index unique on and or not null primary key references default alter drop as join left order by limit returning begin commit",
   sh: "sudo cd export echo if then fi for do done in",
@@ -226,14 +237,14 @@ const KEYWORDS = {
   json: "true false null",
   nginx: "server listen location proxy_pass proxy_set_header proxy_http_version proxy_buffering proxy_read_timeout return",
 };
-const ALIASES = { javascript: "js", ts: "js", bash: "sh", shell: "sh", console: "sh", zsh: "sh" };
+const ALIASES = { javascript: "js", ts: "js", python: "py", bash: "sh", shell: "sh", console: "sh", zsh: "sh" };
 
 // a small tokenizer: comments, strings, numbers, keywords, keys and curl's words, enough to make
 // examples readable
 function highlight(code, lang) {
   lang = ALIASES[lang] || lang;
   const words = new Set((KEYWORDS[lang] || "").split(" ").filter(Boolean));
-  const comment = { js: /\/\/[^\n]*|\/\*[\s\S]*?\*\//y, rust: /\/\/[^\n]*/y, sql: /--[^\n]*/y, sh: /#[^\n]*/y, toml: /#[^\n]*/y, nginx: /#[^\n]*/y }[lang];
+  const comment = { js: /\/\/[^\n]*|\/\*[\s\S]*?\*\//y, rust: /\/\/[^\n]*/y, py: /#[^\n]*/y, sql: /--[^\n]*/y, sh: /#[^\n]*/y, toml: /#[^\n]*/y, nginx: /#[^\n]*/y }[lang];
   if (!comment && !words.size) return escape(code);
   const string = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/y;
   const number = /\b\d[\d_.]*\b/y;
@@ -313,7 +324,7 @@ function themedImage(href, slug, alt, title) {
 const STATUS = { 200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests" };
 
 // the tab of a code block among `<!-- tabs -->`: what follows the language, else its name
-const LABELS = { js: "JavaScript", ts: "TypeScript", sh: "curl", json: "JSON", sql: "SQL", rust: "Rust", dart: "Dart" };
+const LABELS = { js: "JavaScript", ts: "TypeScript", py: "Python", sh: "curl", json: "JSON", sql: "SQL", rust: "Rust", dart: "Dart" };
 
 function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8")) {
   let open = 0;
@@ -549,6 +560,9 @@ if (testing) {
   SHORT["api/records"] = "Records";
 
   const tabs = render("api/records", "<!-- tabs -->\n\n```js\n1\n```\n\n```sh\n2\n```\n\n```json 200\n{}\n```\n\n<!-- /tabs -->\n").body;
+  const python = render("api/records", "<!-- tabs -->\n\n```js\n1\n```\n\n```py\nif x is None:  # why\n```\n\n<!-- /tabs -->\n").body;
+  assert.match(python, /data-label="Python"/);
+  assert.match(python, /<span class="k">None<\/span>[\s\S]*<span class="c"># why<\/span>/);
   assert.match(tabs, /^<div class="tabs">[\s\S]*data-label="JavaScript"[\s\S]*data-label="curl"[\s\S]*data-label="200"[\s\S]*<\/div>\n$/);
   assert.throws(() => render("api/records", "<!-- tabs -->\n\ntext\n"), /pair up/);
   assert.doesNotMatch(render("api/records", "```html\n<!-- tabs -->\n```\n").body, /class="tabs"/);

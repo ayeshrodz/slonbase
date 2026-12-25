@@ -96,7 +96,8 @@ What differs is listed in [its README](https://github.com/slonbase/js-sdk#moving
 PocketBase's SDK with slonbase keeps its users signed in. For Dart, stay with PocketBase's Dart SDK.
 
 For Python, [slonbase's SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`) has PocketBase's method
-names written in snake_case (`getFirstListItem` is `get_first_list_item`). PocketBase has no official Python SDK.
+names written in snake_case (`getFirstListItem` is `get_first_list_item`). PocketBase has no official Python SDK. See
+the [Python SDK guide](sdks/python.md).
 
 ## JavaScript hooks
 
