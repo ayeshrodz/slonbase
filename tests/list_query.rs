@@ -645,3 +645,82 @@ async fn a_posted_list_is_bounded_and_cut_around_global_middleware() {
     }
     tdb.drop_db().await;
 }
+
+/// A route an extension already has where a list is asked for in a body keeps its place: the
+/// server starts, the route answers, and it is the `POST` it says, not a read.
+#[tokio::test]
+async fn an_extensions_route_keeps_the_place_of_a_posted_list() {
+    use axum::routing::{MethodRouter, any, post};
+    let mine = || async { "mine" };
+    let cases: [(&str, MethodRouter<Arc<App>>); 5] = [
+        ("/api/collections/{collection}/query", post(mine)),
+        ("/api/collections/{name}/query", post(mine)),
+        ("/api/collections/{collection}/query", any(mine)),
+        ("/api/collections/{collection}/aggregate", post(mine)),
+        ("/api/collections/{collection}/aggregate", any(mine)),
+    ];
+    for (route, handler) in cases {
+        let Some(tdb) = TestDb::create().await else {
+            return;
+        };
+        let mut extensions = slonbase::Extensions::default();
+        extensions.route(route, handler);
+        let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
+        posts(&app, &token, json!("")).await;
+        let (ours, other) = match route.ends_with("/query") {
+            true => ("query", "aggregate"),
+            false => ("aggregate", "query"),
+        };
+        let uri = format!("/api/collections/posts/{ours}");
+
+        // the route's own answer, to a body of any size and with any `fields`
+        let body = json!({ "fields": "id,(", "key": "x".repeat(2 << 20) });
+        let (status, res) = call_as(&app, Some(&token), "POST", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {res}");
+        assert!(res.get("items").is_none(), "{route}: {res}");
+
+        // a write, as it was: not for a viewer's key
+        let key = json!({ "name": "reader", "role": "viewer" });
+        let (status, key) = call_as(&app, Some(&token), "POST", "/api/team/keys", Some(key)).await;
+        assert_eq!(status, StatusCode::OK, "{key}");
+        let (status, res) = call_as(&app, key["key"].as_str(), "POST", &uri, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {res}");
+
+        let ask = json!({ "method": "POST", "path": uri });
+        let explain = "/api/settings/rate-limits/explain";
+        let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let labels = res["labels"].to_string();
+        assert!(!labels.contains("GET "), "{route}: {labels}");
+
+        // the other list asked for in a body is still there, and still a read
+        let uri = format!("/api/collections/posts/{other}");
+        let body = (other == "aggregate").then(|| json!({ "aggregate": "count()" }));
+        let (status, res) = call_as(&app, key["key"].as_str(), "POST", &uri, body).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {res}");
+        tdb.drop_db().await;
+    }
+}
+
+/// An extension's route for another method there doesn't stop the server either.
+#[tokio::test]
+async fn an_extensions_get_route_there_lets_the_server_start() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut extensions = slonbase::Extensions::default();
+    let mine = || axum::routing::get(|| async { "mine" });
+    extensions.route("/api/collections/{name}/query", mine());
+    // (nor does a route naming an odd collection hide one with a parameter there)
+    let post = || axum::routing::post(|| async { "mine" });
+    extensions.route("/api/collections/~probe~/aggregate", post());
+    extensions.route("/api/collections/{collection}/aggregate", post());
+    let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
+    posts(&app, &token, json!("")).await;
+    let uri = "/api/collections/posts/aggregate";
+    let body = json!({});
+    let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(res.get("items").is_none(), "{res}");
+    tdb.drop_db().await;
+}

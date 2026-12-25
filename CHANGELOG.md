@@ -22,6 +22,9 @@ changes, listed in its **Upgrading** section.
   - Stored filters that hold `\\`, `\n`, `\t`, `\r`, or a backslash before the other kind of quote
     now read as they do in PocketBase: check saved rules, view filters, check constraints, job
     and automation filters and realtime topic rules.
+  - A few stored filters no longer parse, such as a quote after two backslashes (`"a\\"b"`):
+    a collection with such a rule answers `500` to those the rule applies to until it is
+    rewritten.
 - **A `~` pattern with `%` that ends in a backslash** no longer answers 500: the backslash is
   matched as it is.
 
@@ -30,8 +33,10 @@ changes, listed in its **Upgrading** section.
 - **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
   and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
   filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
-  rate limits treat it as the `GET`. An extension that registered one of these two `POST` routes
-  itself now clashes with them.
+  rate limits treat it as the `GET`. A hook file or extension that already has a route at one of
+  these paths keeps it, and that list can't be asked for in a body there. A route that only
+  reached them through a parameter or wildcard no longer receives requests of any method to
+  `.../query`, or `POST`s to `.../aggregate`.
 - **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
   gets each entry once (#564).
 - **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
@@ -76,12 +81,12 @@ changes, listed in its **Upgrading** section.
 - **Record ids PocketBase refuses are refused** (#552). With an id pattern of its own, a
   collection took ids with characters such as `/`, which put one record's files inside another's
   folder: deleting record `a` also deleted the files of record `a/b`. As in PocketBase, those
-  characters and Windows' device names are now refused when a record is created, from any source,
-  and so is an `autogeneratePattern` that would make them. A collection already saved with such a
-  pattern can't create records without an `id`, or be changed, until the pattern is fixed: check
-  custom `id` patterns before upgrading. Ids already stored stay as they are: if files were
-  uploaded to records with `/` in their ids, don't delete the record named by the part before the
-  `/` without copying them first.
+  characters and Windows' device names are now refused when a record is created
+  (`import-pocketbase` keeps the ids it finds), and so is an `autogeneratePattern` that would
+  make them. A collection already saved with such a pattern can't create records without an
+  `id`, or be changed, until the pattern is fixed: check custom `id` patterns before upgrading.
+  Ids already stored stay as they are: if files were uploaded to records with `/` in their ids,
+  don't delete the record named by the part before the `/` without copying them first.
 
 ## [2.8.3] - 2026-12-24
 
