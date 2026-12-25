@@ -30,10 +30,10 @@ changes, listed in its **Upgrading** section.
 - **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
   and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
   filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
-  rate limits treat it as the `GET`. A hook file or extension that already has a `POST` route at
-  one of these paths keeps it, and that list can't be asked for in a body there. A route that only
-  reached them through a parameter or wildcard in place of `query` or `aggregate` no longer
-  receives these requests.
+  rate limits treat it as the `GET`. A hook file or extension that already has a route at one of
+  these paths keeps it, and that list can't be asked for in a body there. A route that only
+  reached them through a parameter or wildcard no longer receives requests of any method to
+  `.../query`, or `POST`s to `.../aggregate`.
 - **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
   gets each entry once (#564).
 - **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
