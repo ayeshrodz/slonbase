@@ -8,7 +8,7 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
-## [2.8.4] - 2026-12-25
+## [2.8.4] - 2026-12-26
 
 **A security fix for quoted filter texts, lists asked for in a request body, and new docs.** The
 log also pages by cursor, a `429` says when to try again, and record ids and API keys are checked
@@ -104,6 +104,8 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 
 ### Fixed
 
+- **A project being restarted, or picked up from another instance, could start while the server
+  was stopping.** A stop now ends such starts and lets no new one begin.
 - **A new API key with a misspelled limit is refused** (#560). `POST /api/team/keys` ignored a
   field it didn't know, such as `expires` for `expiresDays`, and made the key without the limit.
   It now answers `400` for any other field and for a role that doesn't exist. Check keys you made
