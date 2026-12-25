@@ -26,9 +26,13 @@ depends on the change:
 
 | Change | How to start |
 |---|---|
-| A bug fix, documentation, a test, a compatibility report | Open the pull request. No need to ask first. |
+| A small fix, documentation, a test | Open the pull request. If there is an issue for it, say there first that you're taking it. |
+| A difference from PocketBase, or a bug you won't fix yourself | Open an issue. A failing test in [`compat/`](compat/) helps most. |
 | New behaviour: a feature, an option, a change to the API or the hooks | Open an issue or a [discussion](https://github.com/ayeshrodz/slonbase/discussions) first, so the approach is agreed before you write code. |
-| A separate tool: an SDK, an integration, a server or app that uses slonbase's API | Give it its own repository, and tell us about it in a discussion. It can live under [github.com/slonbase](https://github.com/slonbase). |
+| A separate tool: an SDK, an integration, a server or app that uses slonbase's API | Give it its own repository, and tell us about it in a discussion. If it fits, it may be moved to [github.com/slonbase](https://github.com/slonbase). |
+
+A security problem is the exception to all of this: report it privately ([SECURITY.md](SECURITY.md))
+before you write anything public, a pull request included.
 
 Some changes are unlikely to be accepted, however well they are written: ones that break an app
 using the PocketBase SDKs, ones that need another service to run slonbase, and ones that add a
@@ -101,7 +105,7 @@ build step. See [ui/README.md](ui/README.md).
 - Write commit messages that say what changed and why.
 - Use whatever tools help you, coding assistants included. You are the author of what you send:
   understand every line of it, test it yourself and answer review comments in your own words. A
-  pull request its author can't explain is closed.
+  pull request whose author can't explain it may be closed.
 
 Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
@@ -164,7 +168,8 @@ last word keeps the project consistent. It doesn't mean decisions are made out o
 
 ### From contributor to co-maintainer
 
-There are no forms and no fixed numbers, and nobody is expected to move on from the first step.
+There are no forms and no fixed numbers, and nobody has to go further than they want to: a single
+pull request is welcome.
 
 1. **Contributor.** A pull request, a good bug report or an answer to someone's question.
 2. **Reviewer.** After several good changes in one area, such as the dashboard, the documentation
