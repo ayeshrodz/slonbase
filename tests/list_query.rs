@@ -428,7 +428,10 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     let hooks = tempfile::tempdir().unwrap();
     std::fs::write(
         hooks.path().join("main.pb.js"),
-        r#"routerAdd("POST", "/api/collections/reports/query", (e) => e.json(200, { wrote: true }), $apis.requireSuperuserAuth());"#,
+        r#"routerAdd("POST", "/api/collections/reports/query", (e) => e.json(200, { wrote: true }), $apis.requireSuperuserAuth());
+           routerAdd("ANY", "/api/collections/anyway/query", (e) => e.json(200, {}));
+           routerAdd("POST", "/api/collections/{name}/aggregate/{rest...}", (e) => e.json(200, {}));
+           routerAdd("POST", "/api/collections/totals/{action}", (e) => e.json(200, {}));"#,
     )
     .unwrap();
     let mut extensions = slonbase::Extensions::default();
@@ -458,6 +461,17 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     assert_eq!(status, StatusCode::OK, "{res}");
     let labels = res["labels"].to_string();
     assert!(!labels.contains("records"), "{labels}");
+    // nor of a route for any method, or with a parameter
+    for path in [
+        "/api/collections/anyway/query",
+        "/api/collections/totals/aggregate",
+    ] {
+        let ask = json!({ "method": "POST", "path": path });
+        let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let labels = res["labels"].to_string();
+        assert!(!labels.contains("GET "), "{path}: {labels}");
+    }
     // a collection that doesn't exist is still asked of the list's route
     let ask = json!({ "method": "POST", "path": "/api/collections/missing/query" });
     let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;

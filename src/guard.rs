@@ -798,6 +798,18 @@ pub async fn record_sign_in(
     }
 }
 
+/// Whether `path` is one the route `pattern` takes, a `{name}` standing for any one segment.
+fn matches_route(pattern: &str, path: &str) -> bool {
+    let (mut pattern, mut path) = (pattern.split('/'), path.split('/'));
+    loop {
+        match (pattern.next(), path.next()) {
+            (None, None) => return true,
+            (Some(p), Some(s)) if p == s || (p.starts_with('{') && !s.is_empty()) => {}
+            _ => return false,
+        }
+    }
+}
+
 /// What the rate limits do with a request: its labels, most specific first, and the rule that
 /// applies (`POST /api/settings/rate-limits/explain`, superusers).
 pub async fn explain(
@@ -830,13 +842,11 @@ pub async fn explain(
         return Err(ApiError::bad_request("Invalid collection in the path."));
     };
     // (no request matched a route here: the path is taken for the list's, unless a hook file
-    // has a route of its own there)
-    let own_route = core
-        .hooks
-        .loaded
-        .routes
-        .iter()
-        .any(|(m, p)| m.eq_ignore_ascii_case(method.as_str()) && *p == canonical);
+    // has a route of its own for it. Routes added from Rust aren't known by path.)
+    let own_route = core.hooks.loaded.routes.iter().any(|(m, pattern)| {
+        (m == "*" || m == "ANY" || m.eq_ignore_ascii_case(method.as_str()))
+            && matches_route(pattern, &canonical)
+    });
     let route = match canonical.rsplit_once('/') {
         Some((collection, last @ ("query" | "aggregate")))
             if !own_route
