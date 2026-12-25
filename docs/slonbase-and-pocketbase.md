@@ -28,6 +28,7 @@ importer does and doesn't bring over, are in [migrating](migrating-from-pocketba
 |---|---|---|
 | Database | PostgreSQL 15+ (yours, or managed) | SQLite, inside the process |
 | Your data | Real tables: SQL, replicas, `pg_dump`, reporting tools | A SQLite file |
+| Data features | Also vectors, PostGIS shapes, time series, materialized views, record history, aggregates, full-text search and bulk import | Plain fields, `geoPoint` and views |
 | Instances | Any number on one database, behind any load balancer | One |
 | Projects | Many isolated projects in one installation, with a command center | One installation per process |
 | Realtime | Every change to a table, including SQL and other programs | Changes made through the app |

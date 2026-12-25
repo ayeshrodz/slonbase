@@ -6,13 +6,22 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 ## Data and API
 
 - **Collections as real tables.** Base, auth and view collections with 16 field types, indexes
-  (unique and partial ones too) and relations. Each collection is a table in the `slonbase`
-  schema: query it with SQL, join it, replicate it. See the [API guide](api.md).
+  (unique, partial and expression ones too) and relations. Each collection is a table in the
+  `slonbase` schema: query it with SQL, join it, replicate it. See the [API guide](api.md).
 - **A REST API** with filtering, sorting, paging, `expand` for relations, field selection,
   batch requests in one transaction and clear, field-level validation errors.
 - **One filter language** for queries and for access rules, compiled to parameterized SQL that
   uses your indexes: relation paths, `@request.*`, `@collection.*`.
-- **View collections** from an SQL query, with a live preview while you write it.
+- **View collections** from an SQL query, with a live preview while you write it, or
+  [materialized](api/data.md#materialized-views): stored, and refreshed on a schedule or on demand.
+- **Places, vectors and time series:** sort by what is nearest, find similar records with pgvector,
+  and split readings by day, week or month ([guide](api/data.md)).
+- **Full-text search,** [aggregates](api/records.md#group-and-total-records), cursor pages, upserts
+  by a unique key and [bulk import](api/data.md#bulk-import).
+- **[Record history](api/records.md#record-history),** turned on per collection: what each record
+  held before and after a change, and which signed-in account or API key made it.
+- **Generated fields, exact numbers and constraints** that PostgreSQL enforces
+  ([fields](api/fields.md)).
 - **Migrations** in JavaScript, each in a transaction, with automigrate ([migrations](migrations.md)).
 
 ## Authentication and access
@@ -30,6 +39,7 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 - Subscriptions over SSE with per-subscriber rules, filters and `expand`.
 - **Events for every change to a table, whoever makes it:** the API, your own SQL, an auth flow
   or another program. A trigger on each table announces the write.
+- **[Topics of your own](api/realtime.md),** sent from SQL or a hook.
 
 ## Files
 
@@ -72,7 +82,8 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 - A one-command **installer**, `.deb` and `.rpm` packages from signed repositories, a Docker image
   and Compose file, and setups for Render, Railway, Fly.io, Coolify and Dokploy
   ([installation](installation.md), [platforms](platforms.md)).
-- Upgrades tested in place from every release, and a [stability promise](stability.md).
+- Upgrades tested in place from the first release and from the previous one, and a
+  [stability promise](stability.md).
 
 ## Extending
 

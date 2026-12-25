@@ -31,7 +31,7 @@ PocketBase's SQL is written for SQLite throughout (JSON functions, `PRAGMA`s, `s
 `core/base.go` changed in 41 commits between mid-2024 and late 2026). A fork that edits them
 falls behind quickly. [thewandererbg/pgbase](https://github.com/thewandererbg/pgbase), a direct
 PocketBase-on-PostgreSQL fork, is an example: it is still based on PocketBase 0.27 while upstream
-is at 0.40.
+is at 0.43.
 
 Building fresh lets the design use PostgreSQL properly instead of emulating SQLite.
 
@@ -145,10 +145,10 @@ values converts the column in place. Changing a field's type is rejected, as in 
 Before validating a change, the registry is reloaded from the database, so changes made by
 other instances are seen.
 
-**Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset
-(plain column lists). The SQL that runs is regenerated with quoted identifiers, never passed
-through. Expressions and `COLLATE` are rejected for now; partial indexes (`WHERE`) are accepted
-(see the [API guide](api/fields.md)).
+**Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset:
+columns, a few expressions, index methods such as `gin`, operator classes, `COLLATE NOCASE`,
+`INCLUDE` and conditions (`WHERE`), listed in the [API guide](api/fields.md#indexes). The SQL that
+runs is regenerated with quoted identifiers, never passed through.
 
 **Filters and rules** are parsed once into an AST and compiled per request into parameterized
 SQL. All values are bound as `text` parameters with explicit casts, never inlined. SQLite (and so
@@ -1458,8 +1458,8 @@ test files; how and when they run is in [the CI workflow](../.github/workflows/c
 
 ## Roadmap
 
-Where help is welcome, with the open issues by area: the [roadmap](../ROADMAP.md). The plan
-slonbase has followed so far, up to what comes next:
+What comes next, and where help is welcome: the [roadmap](../ROADMAP.md). What has been built so
+far, in order:
 
 0. **Foundation** (done): server, config, setup mode and wizard, system migrations, packaging,
    CI and releases.
@@ -1538,5 +1538,8 @@ slonbase has followed so far, up to what comes next:
     record changes, email templates and signed webhooks; time, memory and network limits for
     hooks; types and a development mode for hook authors; a two-level Data page and a Health
     page per instance; experimental macOS and Windows archives.
-27. **Next:** the differential runner over file uploads and realtime events, and the remaining
-    per-request overhead on lists.
+27. **2.8** (done): data beyond plain fields ([places, vectors, time series, materialized views
+    and bulk import](api/data.md)); record history, aggregates, upserts, cursor pages and
+    full-text search; generated fields, exact numbers and constraints; custom realtime topics;
+    PostgreSQL 15 as the oldest version. Its patch releases carry the fixes of a review of the
+    whole code (2.8.2 and 2.8.3), and an API reference and illustrated guides (2.8.4).

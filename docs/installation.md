@@ -581,6 +581,25 @@ for upgrades in place from the first release (0.1.0) and from the previous one: 
 old release with data, starts the new build on it, and checks the data, files, settings, old
 passwords and tokens, rules, realtime and backups (`compat/upgrade/run.sh`).
 
+**To 2.8:** stop every instance before starting the new version, and read the notes of each release
+after yours in the [changelog](../CHANGELOG.md). These points need a look at your own installation:
+
+- **2.8.0:** PostgreSQL 15 or newer is required (above), and a statement ends after 30 seconds
+  unless `database.statement_timeout` says otherwise (migrations, schema changes, imports and
+  backups are exempt). Coming from a release before 2.7.5 (or 2.6.3 on 2.6), check rules that use
+  `@request.context` or `@request.body`, and clients that write hidden fields.
+- **2.8.2:** rules that compare with a missing or empty value match differently, and a JavaScript
+  hook on a change that doesn't call `e.next()` now stops the change (validate hooks excepted).
+- **2.8.3:** the first start remakes the indexes on email and date fields, which takes time on large
+  tables, and stops if two email addresses of a collection now count as one. Check rules that
+  compare dates or use `@collection`, OAuth2 providers on private networks, and cron schedules.
+  Admins can no longer change where mail and links go, or download backups; owners can. Check
+  JavaScript hooks and migrations, and `SLONBASE_*` switches set to `false`, which now override the
+  config file.
+- **2.8.4:** a backslash in a quoted filter text is an escape. Check stored rules and filters that
+  hold one, custom `id` patterns, and `tcp_user_timeout` in the database URL. Code that expands a
+  back-relation over a unique relation field now gets one record, not a list.
+
 **To 2.7.1:** if several instances share one database, stop all of them before you start the new
 version: 2.7.1 adds one migration (it stores what each instance reports on Health), and rolling
 upgrades aren't supported (see [several instances](deployment.md#several-instances)). A single
