@@ -253,9 +253,9 @@ async fn lock(core: &Core) -> Result<Locks<'_>, BackupError> {
 // ---------------------------------------------------------------------------
 // leftovers
 
-/// The scratch folders and temporary files a backup, a restore or an upload left behind: it was cut short without
-/// running its cleanup (the process was killed). Those of a backup or restore are only left
-/// over when nothing holds the backup lock.
+/// The scratch folders and temporary files a backup, a restore or an upload left behind: it was cut
+/// short without running its cleanup (the process was killed). Those of a backup or restore are
+/// only left over when nothing holds the backup lock.
 async fn leftovers(core: &Core) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for (path, name) in folders(&core.backups_dir).await {
