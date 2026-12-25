@@ -65,7 +65,8 @@ await posts.delete(post.id);
 ```
 
 Put every value that comes from a person through `sb.filter()`, which quotes it. With version 0.3.0
-against slonbase 2.8.4, a value that contains a backslash finds nothing.
+against slonbase 2.8.4, a backslash before another backslash, a quote, `n`, `t` or `r` is read as
+an escape, so the filter looks for a different text. A value that ends with a backslash is refused.
 
 Several writes that all apply, or none, once batch requests are turned on in the settings:
 
@@ -109,7 +110,7 @@ need there: it reads the stream with `fetch`. See [realtime](../api/realtime.md)
 
 ## Errors
 
-Every method rejects with a `SlonbaseError`:
+A request that fails rejects with a `SlonbaseError`:
 
 ```js
 try {
@@ -122,7 +123,9 @@ try {
 ```
 
 A request cancels an earlier one with the same method and path that has no answer yet, which suits
-a search box. To run two side by side, give each `{ requestKey: null }`.
+a search box. That goes for writes such as `create` too, and the server may already have applied
+the cancelled one. Its promise rejects with `err.isAbort` set. To run two side by side, give each
+`{ requestKey: null }`.
 
 ## TypeScript
 
@@ -145,14 +148,15 @@ page.items[0]?.title; // string
 ## Managing a server
 
 `slonbase/admin` is a second import, so that apps in a browser don't load it. The client must be
-signed in as a superuser or use an API key.
+signed in as a superuser or use an API key, whose role says what it may do. Making API keys needs a
+signed-in admin or owner: a key can't make another.
 
 ```js
 import { admin } from "slonbase/admin";
 
 const ops = admin(sb);
 const status = await ops.system.getStatus();
-const { key } = await ops.team.createKey({ name: "CI", role: "developer", expiresDays: 90 });
+const runs = await ops.jobs.getRuns({ limit: 10 });
 ```
 
 The [operations API](../api/operations.md) lists what a server offers.

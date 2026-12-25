@@ -34,7 +34,8 @@ sb.auth_store.save(os.environ["SLONBASE_API_KEY"])
 
 In a web app, make a client for each request or user, so that one's sign-in is never another's.
 
-With asyncio the methods are the same:
+With asyncio the methods have the same names. Await the ones that send a request, and close the
+client with `async with` or `await sb.aclose()`:
 
 ```py
 import asyncio
@@ -76,7 +77,8 @@ posts.delete(post.id)
 
 A record is a `dict` whose fields can also be read as attributes: `post["title"]` or `post.title`.
 Put every value that comes from a person through `sb.filter()`, which quotes it. With version 0.2.0
-against slonbase 2.8.4, a value that contains a backslash finds nothing.
+against slonbase 2.8.4, a backslash before another backslash, a quote, `n`, `t` or `r` is read as
+an escape, so the filter looks for a different text. A value that ends with a backslash is refused.
 
 Several writes that all apply, or none, once batch requests are turned on in the settings:
 

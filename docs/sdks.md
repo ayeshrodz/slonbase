@@ -12,7 +12,7 @@ that this reference describes, so anything an SDK does you can also do with a pl
 | Sign-in: password, one-time password, OAuth2 code | yes | yes |
 | OAuth2 popup window | yes | no |
 | Realtime | callbacks | loops over events, blocking or asyncio |
-| Types of your collections | `npx slonbase types` | |
+| Types of your collections | `npx slonbase types` | no |
 | Server management (projects, team, automations) | `slonbase/admin` | with `send()` |
 | Source and changelog | [js-sdk](https://github.com/slonbase/js-sdk) | [python-sdk](https://github.com/slonbase/python-sdk) |
 
