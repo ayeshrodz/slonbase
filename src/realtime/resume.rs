@@ -153,6 +153,7 @@ pub(super) async fn missed(
     since: &Position,
     now: &str,
     collections: &[String],
+    published: &[String],
 ) -> anyhow::Result<Option<Vec<tokio_postgres::Row>>> {
     let client = core
         .db()
@@ -171,10 +172,20 @@ pub(super) async fn missed(
                  WHERE xid = ANY(ARRAY(SELECT pg_snapshot_xip($2::text::pg_snapshot)))
              ) e
              WHERE collection_id = ANY($1)
+               AND (collection_id <> $7 OR record->>'topic' = ANY($8))
                AND NOT (id <= $4 AND pg_visible_in_snapshot(xid, $3::text::pg_snapshot))
                AND pg_visible_in_snapshot(xid, $5::text::pg_snapshot)
              ORDER BY id LIMIT $6",
-            &[&collections, from, to, event, &now, &(MAX_EVENTS + 1)],
+            &[
+                &collections,
+                from,
+                to,
+                event,
+                &now,
+                &(MAX_EVENTS + 1),
+                &crate::topics::EVENTS_COLLECTION,
+                &published,
+            ],
         )
         .await?;
     // (looked at after the events were read, so that any removed before is accounted for)

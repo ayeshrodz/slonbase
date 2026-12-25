@@ -154,7 +154,8 @@ After reconnecting, subscribe with that position as `lastEventId`. The answer sa
 
 Only `"resumed": true` says that nothing is missing: an earlier version of slonbase ignores
 `lastEventId` and answers with no body. After `false`, keep no newer position until you have
-loaded your data again.
+loaded your data again. Until a subscription is answered, keep the position you had: a connection
+that drops first may not have had what you missed.
 
 Only events that the subscriptions and your access rules allow are sent. The rules and your
 account are checked as they are now; each record is as it was at the time of its event. An event
@@ -163,7 +164,9 @@ can arrive a second time, so apply events by record id. A stream can't be resume
 - events have been removed since the position (they are kept for five minutes), or it is older
   than that;
 - more than 200 events of the subscribed collections are missed (whether or not you may see
-  them; collections only superusers may read don't count for others), or they make more than 256
+  them; of collections and custom
+  topics only superusers may read none count for others, and of custom topics only those you
+  subscribe to), or they make more than 256
   messages or 8 MiB, or can't be prepared within three seconds;
 - more live events than can wait arrive while they are prepared (the stream goes on with them),
   or so many streams resume at once that yours gets no turn within those seconds;

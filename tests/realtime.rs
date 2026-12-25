@@ -4344,7 +4344,7 @@ async fn a_replay_outrun_by_live_events_leaves_the_stream_open() {
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
     drop(held);
-    assert_eq!(request.await.unwrap(), json!({ "resumed": false }));
+    assert_eq!(request.await.unwrap()["resumed"], false);
     for i in 0..80 {
         for _ in 0..4 {
             assert_eq!(title_of_next(&mut stream).await, format!("live {i}"));
@@ -4417,5 +4417,69 @@ async fn a_subscribe_hook_with_an_answer_of_its_own_keeps_the_stream() {
     assert_eq!(status, StatusCode::OK);
     post(&app, &admin, "after", true).await;
     assert_eq!(title_of_next(&mut stream).await, "after");
+    tdb.drop_db().await;
+}
+
+/// A client told nothing yet would take a newer position for proof of what it never got.
+#[tokio::test]
+async fn an_outrun_replay_gives_no_position_before_it_answers() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let request = tokio::spawn({
+        let (app, position) = (app.clone(), position.clone());
+        async move { resume(&app, None, &client, &["posts/*"], &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for i in 0..260 {
+        post(&app, &admin, &format!("live {i}"), true).await;
+    }
+    for i in 0..260 {
+        assert_eq!(title_of_next(&mut stream).await, format!("live {i}"));
+        assert_eq!(stream.id, None, "live {i}");
+    }
+    drop(held);
+    let answer = request.await.unwrap();
+    assert_eq!(answer["resumed"], false, "{answer}");
+    // the answer's position is from before them all, and positions go on from here
+    assert!(answer["lastEventId"].is_string(), "{answer}");
+    post(&app, &admin, "after", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "after");
+    assert!(stream.id.is_some());
+    tdb.drop_db().await;
+}
+
+/// Messages of a topic the caller didn't ask for don't count against it.
+#[tokio::test]
+async fn resumed_tells_nothing_of_other_custom_topics() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    as_admin(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "realtime": { "topics": [{ "name": "*", "rule": "" }] } })),
+    )
+    .await;
+    let position = position_after_one(&app, &admin, None).await;
+    let pool = tdb.pool();
+    let database = pool.get().await.unwrap();
+    database
+        .batch_execute(
+            "SELECT _slonbase.publish('other', to_jsonb(n)) FROM generate_series(1, 201) n",
+        )
+        .await
+        .unwrap();
+    let topics = ["posts/*", "custom/mine"];
+    let (_stream, res) = reopened(&app, None, &topics, &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    drop(database);
     tdb.drop_db().await;
 }

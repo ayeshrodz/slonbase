@@ -418,8 +418,14 @@ struct Client {
     dropped: std::sync::atomic::AtomicU64,
     /// The messages waiting for what the client missed to be sent first (see [`Hold`]).
     held: Mutex<Option<Vec<Message>>>,
-    /// Set when too many were waiting: they were sent, and what was missed won't be.
+    /// Set when too many were waiting: they were sent, and what was missed won't be if it
+    /// hadn't been.
     outrun: AtomicBool,
+    /// Set once what was missed is queued.
+    replayed: AtomicBool,
+    /// Set from then until the request is answered when what was missed won't be sent: the
+    /// client doesn't know yet, and would take a newer position to mean it has had it all.
+    unplaced: AtomicBool,
 }
 
 impl Client {
@@ -436,6 +442,8 @@ impl Client {
             dropped: Default::default(),
             held: Default::default(),
             outrun: Default::default(),
+            replayed: Default::default(),
+            unplaced: Default::default(),
         }
     }
 
@@ -452,8 +460,11 @@ impl Client {
     /// Sends a message, after those the client missed when they're on their way: false when
     /// there is no room for it, or nobody to read it.
     fn deliver(&self, message: Message) -> bool {
-        let message = self.identified(message);
+        let mut message = self.identified(message);
         let mut hold = self.held.lock().expect("held lock");
+        if self.unplaced.load(SeqCst) && !unplace(&mut message) {
+            return true;
+        }
         let Some(held) = hold.as_mut() else {
             return self.sender.push(message);
         };
@@ -467,11 +478,13 @@ impl Client {
         }
         // (more than can wait: what is missed is given up, and the stream goes on live)
         self.outrun.store(true, SeqCst);
-        let waiting = hold.take().unwrap_or_default();
-        waiting
-            .into_iter()
-            .chain([message])
-            .all(|m| self.sender.push(m))
+        let mut waiting = hold.take().unwrap_or_default();
+        waiting.push(message);
+        if !self.replayed.load(SeqCst) {
+            self.unplaced.store(true, SeqCst);
+            waiting.retain_mut(unplace);
+        }
+        waiting.into_iter().all(|m| self.sender.push(m))
     }
 
     /// Waits for a change of the client's subscriptions to end, if one is under way. The change
@@ -482,6 +495,14 @@ impl Client {
             drop(self.subscribing.lock().await);
         }
     }
+}
+
+/// Takes a message's position from it: false for one that was only its position.
+fn unplace(message: &mut Message) -> bool {
+    if matches!(message.id, Id::Position(_)) {
+        message.id = Id::Nothing;
+    }
+    !message.mark
 }
 
 /// What `server.realtime_*` limits (all 0 = off: nothing is limited unless asked).
@@ -1665,9 +1686,7 @@ async fn subscribe_here(
                 let auth = authenticated.then(|| e.auth.clone());
                 if resuming && !topics.is_empty() {
                     let raws: Arc<[String]> = topics.iter().map(|t| t.raw.clone()).collect();
-                    if let Some(server) = resume::server(&e.core).await {
-                        *e.core.realtime.server.write().expect("server lock") = server;
-                    }
+                    refresh_server(&e.core).await;
                     client.resumable.store(true, SeqCst);
                     // (and no replay under way for a subscription it has since given up)
                     let had_none = client
@@ -1712,7 +1731,7 @@ async fn subscribe_here(
     if let Some(response) = e.response {
         // (nothing is replayed under an answer that doesn't say so: the stream just goes on)
         if let Some(first) = first.lock().expect("resume lock").take() {
-            first.hold.release();
+            first.hold.release(false);
         }
         return Ok(response);
     }
@@ -1729,7 +1748,7 @@ async fn subscribe_here(
     let sent = send_missed(&core, client_id, &e.auth, &last, &first).await?;
     // (a client removed meanwhile may have missed what it was removed for: its stream ends,
     // and it keeps the position it had)
-    let Some(carried) = first.hold.release() else {
+    let Some(carried) = first.hold.release(sent.is_some()) else {
         return Ok(axum::Json(json!({ "resumed": false })).into_response());
     };
     let mut answer = json!({ "resumed": sent.is_some() });
@@ -1766,6 +1785,8 @@ impl Hold {
     fn start(core: &Arc<Core>, id: &str, client: &Arc<Client>) -> Self {
         *client.held.lock().expect("held lock") = Some(Vec::new());
         client.outrun.store(false, SeqCst);
+        client.replayed.store(false, SeqCst);
+        client.unplaced.store(false, SeqCst);
         Self {
             core: core.clone(),
             id: id.to_string(),
@@ -1774,13 +1795,17 @@ impl Hold {
         }
     }
 
-    /// Sends what was kept back: whether any of it carries a position, or `None` when the client
-    /// can't go on.
-    fn release(mut self) -> Option<bool> {
+    /// Sends what was kept back, without positions when what was missed wasn't sent: whether
+    /// any position is on its way, or `None` when the client can't go on.
+    fn release(mut self, replayed: bool) -> Option<bool> {
         let mut held = self.client.held.lock().expect("held lock");
-        let waiting = held.take().unwrap_or_default();
-        // (those sent on before had positions too)
-        let carried = self.client.outrun.load(SeqCst)
+        let mut waiting = held.take().unwrap_or_default();
+        if !replayed {
+            waiting.retain_mut(unplace);
+        }
+        self.client.unplaced.store(false, SeqCst);
+        // (those sent on before, after what was missed, had positions too)
+        let carried = (replayed && self.client.outrun.load(SeqCst))
             || waiting.iter().any(|m| matches!(m.id, Id::Position(_)));
         self.released = !self.client.removed.load(SeqCst)
             && waiting.into_iter().all(|m| self.client.sender.push(m));
@@ -1849,6 +1874,7 @@ async fn send_missed(
     if held.is_none() {
         return Ok(None);
     }
+    client.replayed.store(true, SeqCst);
     for message in missed {
         if !client.sender.push(message) {
             return Err(ApiError::internal(anyhow::anyhow!(
@@ -1882,10 +1908,27 @@ async fn missed_messages(
         return Ok(None);
     };
     let registry = core.registry();
-    let collections: Vec<String> = resuming
+    let asked: Vec<Topic> = resuming
         .topics
         .iter()
         .filter_map(|raw| Topic::parse(raw))
+        .collect();
+    let settings = core.settings();
+    // (nothing published is sent while there is a collection of the name, see `prepare_published`)
+    let published: Vec<String> = asked
+        .iter()
+        .filter(|t| {
+            t.collection == crate::topics::COLLECTION && registry.get(&t.collection).is_none()
+        })
+        .filter_map(|t| t.record_id.clone())
+        .filter(|name| {
+            auth.is_superuser()
+                || crate::topics::rule_for(&settings.realtime.topics, name)
+                    .is_some_and(|(topic, _)| topic.rule.is_some())
+        })
+        .collect();
+    let mut collections: Vec<String> = asked
+        .iter()
         .filter_map(|topic| match registry.get(&topic.collection) {
             Some(c) => {
                 let rule = match topic.record_id {
@@ -1896,11 +1939,13 @@ async fn missed_messages(
                 // much goes on there)
                 (auth.is_superuser() || rule.is_some()).then(|| c.id.clone())
             }
-            None => (topic.collection == crate::topics::COLLECTION)
-                .then(|| crate::topics::EVENTS_COLLECTION.to_string()),
+            None => None,
         })
         .collect();
-    let Some(rows) = resume::missed(core, &since, &now, &collections)
+    if !published.is_empty() {
+        collections.push(crate::topics::EVENTS_COLLECTION.to_string());
+    }
+    let Some(rows) = resume::missed(core, &since, &now, &collections, &published)
         .await
         .map_err(ApiError::internal)?
     else {
@@ -1908,7 +1953,11 @@ async fn missed_messages(
     };
     let (mut missed, mut bytes) = (Vec::new(), 0);
     for row in rows {
-        if tokio::time::Instant::now() >= deadline {
+        let outrun = core
+            .realtime
+            .get(&resuming.client_id)
+            .is_none_or(|client| client.outrun.load(SeqCst));
+        if outrun || tokio::time::Instant::now() >= deadline {
             return Ok(None);
         }
         let change = Change::from(&row);
@@ -3033,12 +3082,21 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
                 core.realtime
                     .disconnect_after_loss("events couldn't be read");
             } else if batch.ids.is_empty() || marked.elapsed() >= core.realtime.position_every() {
+                // (the database may have started again since the last time)
+                refresh_server(&core).await;
                 mark(&core, &batch.to);
                 marked = tokio::time::Instant::now();
             }
         }
     });
     sender
+}
+
+/// Notes which database positions are of (see [`resume::server`]).
+async fn refresh_server(core: &Core) {
+    if let Some(server) = resume::server(core).await {
+        *core.realtime.server.write().expect("server lock") = server;
+    }
 }
 
 /// Tells the resumable clients that they have had everything committed by `snapshot`.
