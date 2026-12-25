@@ -19,7 +19,7 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 - **Full-text search,** [aggregates](api/records.md#group-and-total-records), cursor pages, upserts
   by a unique key and [bulk import](api/data.md#bulk-import).
 - **[Record history](api/records.md#record-history),** turned on per collection: what each record
-  held before and after every change, and who made it.
+  held before and after a change, and which signed-in account or API key made it.
 - **Generated fields, exact numbers and constraints** that PostgreSQL enforces
   ([fields](api/fields.md)).
 - **Migrations** in JavaScript, each in a transaction, with automigrate ([migrations](migrations.md)).

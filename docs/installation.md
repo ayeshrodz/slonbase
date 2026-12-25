@@ -585,11 +585,11 @@ passwords and tokens, rules, realtime and backups (`compat/upgrade/run.sh`).
 after yours in the [changelog](../CHANGELOG.md). These points need a look at your own installation:
 
 - **2.8.0:** PostgreSQL 15 or newer is required (above), and a statement ends after 30 seconds
-  unless `database.statement_timeout` says otherwise. Coming from a release before 2.7.5 (or 2.6.3
-  on 2.6), check rules that use `@request.context` or `@request.body`, and clients that write hidden
-  fields.
+  unless `database.statement_timeout` says otherwise (migrations, schema changes, imports and
+  backups are exempt). Coming from a release before 2.7.5 (or 2.6.3 on 2.6), check rules that use
+  `@request.context` or `@request.body`, and clients that write hidden fields.
 - **2.8.2:** rules that compare with a missing or empty value match differently, and a JavaScript
-  hook on a change that doesn't call `e.next()` now stops the change.
+  hook on a change that doesn't call `e.next()` now stops the change (validate hooks excepted).
 - **2.8.3:** the first start remakes the indexes on email and date fields, which takes time on large
   tables, and stops if two email addresses of a collection now count as one. Check rules that
   compare dates or use `@collection`, OAuth2 providers on private networks, and cron schedules.
