@@ -133,12 +133,14 @@ impl Fields {
     }
 }
 
-/// `{"page", "perPage", "totalItems", "totalPages", "items"}`, as the list endpoints answer.
+/// `{"page", "perPage", "totalItems", "totalPages", "items"}`, as the list endpoints answer,
+/// with the `cursor` of a page asked for by one.
 fn is_search_result(data: &Value) -> bool {
     let Value::Object(map) = data else {
         return false;
     };
-    map.len() == 5
+    let cursor = usize::from(map.get("cursor").is_some_and(Value::is_string));
+    map.len() == 5 + cursor
         && ["page", "perPage", "totalItems", "totalPages"]
             .iter()
             .all(|k| map.contains_key(*k))

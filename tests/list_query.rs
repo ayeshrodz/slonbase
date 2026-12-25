@@ -401,6 +401,14 @@ async fn logs_are_paged_by_cursor() {
         assert_eq!(read, ids(&whole), "{sort}");
     }
 
+    // `fields` picks from the entries of a cursor's page, and keeps the cursor
+    let picked = page("cursor=&fields=id".into()).await;
+    assert_eq!(
+        picked["items"],
+        json!([{ "id": "later" }, { "id": "entry4" }])
+    );
+    assert!(!picked["cursor"].as_str().unwrap().is_empty(), "{picked}");
+
     // without it, the answer is as it was
     assert!(page("page=1".into()).await.get("cursor").is_none());
     let (status, res) = call_as(&app, Some(&token), "GET", "/api/logs?cursor=nonsense", None).await;
