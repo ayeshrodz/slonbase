@@ -477,6 +477,17 @@ async fn rate_limits_are_shared_by_instances() {
         statuses.push(status.as_u16());
     }
     assert_eq!(statuses, [200, 200, 200, 200, 429, 429, 429, 429]);
+    // the shared window says when it ends
+    let (_, headers, _) = raw_request(
+        &second,
+        "GET",
+        "/api/collections/notes/records",
+        &[("x-forwarded-for", "8.8.4.4")],
+        Vec::new(),
+    )
+    .await;
+    let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
     // another client has its own window
     let (status, _) = call(
         &second,

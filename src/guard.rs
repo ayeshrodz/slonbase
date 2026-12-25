@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -307,6 +307,9 @@ struct Window {
     duration: u64,
 }
 
+/// What a count came to: `Err` once over a limit, with the seconds until its window ends.
+type Counted = Result<(), u32>;
+
 /// Fixed-window counters, per limiter and client.
 #[derive(Default)]
 pub struct RateLimiter {
@@ -326,7 +329,8 @@ const MAX_WINDOWS: usize = 200_000;
 pub const DEGRADED_REPORT_SECONDS: u64 = 15 * 60;
 
 impl RateLimiter {
-    fn allow(&self, limiter: String, client: IpAddr, rule: &RateLimitRule) -> bool {
+    /// Counts one; `Err` once over, with the seconds until the window ends.
+    fn allow(&self, limiter: String, client: IpAddr, rule: &RateLimitRule) -> Counted {
         let now = Instant::now();
         let mut windows = self.windows.lock().expect("rate limiter lock");
         // many distinct clients can't grow the map without bound between prunes: past the cap,
@@ -348,7 +352,7 @@ impl RateLimiter {
             // a flood within the same second: a new client isn't tracked until room frees up,
             // clients already counted stay limited
             if windows.len() >= MAX_WINDOWS && !windows.contains_key(&(limiter.clone(), client)) {
-                return true;
+                return Ok(());
             }
         }
         let window = windows.entry((limiter, client)).or_insert(Window {
@@ -361,10 +365,12 @@ impl RateLimiter {
             window.remaining = rule.max_requests;
         }
         if window.remaining == 0 {
-            return false;
+            // (whole seconds, rounded up: the elapsed ones are rounded down)
+            let elapsed = now.duration_since(window.started).as_secs();
+            return Err(retry_seconds(window.duration.saturating_sub(elapsed)));
         }
         window.remaining -= 1;
-        true
+        Ok(())
     }
 
     /// Seconds since the shared counters last failed, if they did in the last
@@ -523,7 +529,7 @@ async fn shared_claim_mail(
 /// counters fail, each instance counts in memory against its share of the limit (the limit
 /// divided by the live instances, rounded up), so the instances together still allow about
 /// the configured number, and the failure is logged and shown in Health.
-async fn allow(core: &Core, limiter: String, ip: IpAddr, rule: &RateLimitRule) -> bool {
+async fn allow(core: &Core, limiter: String, ip: IpAddr, rule: &RateLimitRule) -> Counted {
     let ip = limit_key(ip);
     let others = core.realtime.other_instances();
     if others > 0 {
@@ -587,7 +593,7 @@ async fn shared_allow(
     limiter: &str,
     ip: IpAddr,
     rule: &RateLimitRule,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Counted> {
     let client = core
         .db()
         .get()
@@ -596,15 +602,16 @@ async fn shared_allow(
     shared_count(&client, &format!("{limiter}|{ip}"), rule).await
 }
 
-/// Counts one under `key` in its window (shared by the instances); false once over.
+/// Counts one under `key` in its window (shared by the instances); `Err` once over, with the
+/// seconds until the window ends.
 async fn shared_count(
     client: &deadpool_postgres::Object,
     key: &str,
     rule: &RateLimitRule,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Counted> {
     let max = i32::try_from(rule.max_requests).unwrap_or(i32::MAX);
     let duration = rule.duration as f64;
-    let remaining: i32 = client
+    let row = client
         .query_one(
             "INSERT INTO _slonbase.rate_limits AS r (key, started, remaining, expires) \
              VALUES ($1, now(), $2::int4 - 1, now() + make_interval(secs => $3::float8)) \
@@ -614,28 +621,40 @@ async fn shared_count(
                started = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END, \
                remaining = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN $2::int4 - 1 \
                                 ELSE r.remaining - 1 END \
-             RETURNING remaining",
+             RETURNING remaining, LEAST(ceil(extract(epoch FROM expires - now())), $3::float8)::int8",
             &[
                 &key as &(dyn tokio_postgres::types::ToSql + Sync),
                 &max,
                 &duration,
             ],
         )
-        .await?
-        .get(0);
-    Ok(remaining >= 0)
+        .await?;
+    Ok(counted(&row))
 }
 
-/// Counts `n` under `key` against `max` per `seconds` (shared by the instances): false once
-/// over. For limits a feature sets on what it does (emails sent through the API), next to the
-/// rate limits of the settings.
+/// A wait for `Retry-After`: at least a second.
+fn retry_seconds(wait: u64) -> u32 {
+    u32::try_from(wait.max(1)).unwrap_or(u32::MAX)
+}
+
+/// What a count in the database came to, from its `remaining` and the seconds left.
+fn counted(row: &tokio_postgres::Row) -> Counted {
+    if row.get::<_, i32>(0) >= 0 {
+        return Ok(());
+    }
+    Err(retry_seconds(row.get::<_, i64>(1).max(0) as u64))
+}
+
+/// Counts `n` under `key` against `max` per `seconds` (shared by the instances): `Err` once
+/// over, with the seconds until the window ends. For limits a feature sets on what it does
+/// (emails sent through the API), next to the rate limits of the settings.
 pub(crate) async fn within_limit(
     core: &Core,
     key: &str,
     n: u32,
     max: u32,
     seconds: u64,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Counted> {
     let client = core.db().get().await.map_err(|e| match e {
         // kept as it is, so a wait for a free connection answers 503 where it is reported
         deadpool_postgres::PoolError::Timeout(t) => {
@@ -647,7 +666,7 @@ pub(crate) async fn within_limit(
         i32::try_from(n).unwrap_or(i32::MAX),
         i32::try_from(max).unwrap_or(i32::MAX),
     );
-    let remaining: i32 = client
+    let row = client
         .query_one(
             "INSERT INTO _slonbase.rate_limits AS r (key, started, remaining, expires) \
              VALUES ($1, now(), $2::int4 - $4::int4, now() + make_interval(secs => $3::float8)) \
@@ -657,7 +676,7 @@ pub(crate) async fn within_limit(
                started = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN now() ELSE r.started END, \
                remaining = CASE WHEN r.started <= now() - make_interval(secs => $3::float8) THEN $2::int4 - $4::int4 \
                                 ELSE GREATEST(r.remaining, -1000000) - $4::int4 END \
-             RETURNING remaining",
+             RETURNING remaining, LEAST(ceil(extract(epoch FROM expires - now())), $3::float8)::int8",
             &[
                 &key as &(dyn tokio_postgres::types::ToSql + Sync),
                 &max,
@@ -665,9 +684,8 @@ pub(crate) async fn within_limit(
                 &n,
             ],
         )
-        .await?
-        .get(0);
-    Ok(remaining >= 0)
+        .await?;
+    Ok(counted(&row))
 }
 
 // ---------------------------------------------------------------------------
@@ -735,12 +753,14 @@ pub async fn check_lockout(
         .map_err(|e| ApiError::internal(e.into()))?
         .is_some();
     if locked {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
+        // the lockout's whole length, as the message says: what is left of it would tell when
+        // the failures were, which may have been someone else's
+        return Err(ApiError::too_many_requests(
             format!(
                 "Too many failed sign-ins. Try again in {} minute(s).",
                 lockout.minutes
             ),
+            Some(lockout.minutes.max(1).saturating_mul(60)),
         ));
     }
     Ok(())
@@ -784,7 +804,8 @@ pub async fn record_sign_in(
                     duration: u64::from(lockout.minutes.max(1)) * 60,
                     max_requests: attempts,
                 };
-                shared_count(&client, &key, &rule).await?;
+                // (over or not: the next sign-in reads the count)
+                let _ = shared_count(&client, &key, &rule).await?;
             } else {
                 client
                     .execute("DELETE FROM _slonbase.rate_limits WHERE key = $1", &[&key])
@@ -915,8 +936,8 @@ pub async fn explain(
     })))
 }
 
-fn too_many_requests() -> Response {
-    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests.").into_response()
+fn too_many_requests(retry_after: u32) -> Response {
+    ApiError::too_many_requests("Too Many Requests.", Some(retry_after)).into_response()
 }
 
 fn not_allowed() -> Response {
@@ -1112,8 +1133,8 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
                     continue;
                 }
                 counted.push(limiter.clone());
-                if !allow(&core, limiter, ip, rule).await {
-                    return too_many_requests();
+                if let Err(wait) = allow(&core, limiter, ip, rule).await {
+                    return too_many_requests(wait);
                 }
             }
         }
@@ -1465,13 +1486,15 @@ mod tests {
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let other: IpAddr = "10.0.0.2".parse().unwrap();
         let r = rule("/api/", "");
-        assert!(limiter.allow("a".into(), ip, &r));
-        assert!(limiter.allow("a".into(), ip, &r));
-        assert!(!limiter.allow("a".into(), ip, &r));
-        assert!(limiter.allow("a".into(), other, &r), "per client");
-        assert!(limiter.allow("b".into(), ip, &r), "per limiter");
+        assert!(limiter.allow("a".into(), ip, &r).is_ok());
+        assert!(limiter.allow("a".into(), ip, &r).is_ok());
+        // what is left of the window, in whole seconds
+        let wait = limiter.allow("a".into(), ip, &r).unwrap_err();
+        assert!((1..=r.duration).contains(&u64::from(wait)), "{wait}");
+        assert!(limiter.allow("a".into(), other, &r).is_ok(), "per client");
+        assert!(limiter.allow("b".into(), ip, &r).is_ok(), "per limiter");
         limiter.reset();
-        assert!(limiter.allow("a".into(), ip, &r));
+        assert!(limiter.allow("a".into(), ip, &r).is_ok());
     }
 
     #[test]
@@ -1484,7 +1507,7 @@ mod tests {
         };
         for n in 0..(MAX_WINDOWS as u32 * 2) {
             let ip = IpAddr::from(std::net::Ipv4Addr::from(n));
-            limiter.allow("a".into(), ip, &r);
+            let _ = limiter.allow("a".into(), ip, &r);
         }
         let held = limiter.windows.lock().unwrap().len();
         assert!(held <= MAX_WINDOWS, "{held} counters held");
@@ -1533,14 +1556,14 @@ mod tests {
             ..rule("/api/", "")
         };
         for n in 0..MAX_WINDOWS as u32 {
-            limiter.allow("a".into(), IpAddr::from(std::net::Ipv4Addr::from(n)), &r);
+            let _ = limiter.allow("a".into(), IpAddr::from(std::net::Ipv4Addr::from(n)), &r);
         }
         // the next new client finds the map full of running windows: the oldest are dropped,
         // and the client is counted from then on
         let newcomer: IpAddr = "203.0.113.7".parse().unwrap();
-        assert!(limiter.allow("a".into(), newcomer, &r));
+        assert!(limiter.allow("a".into(), newcomer, &r).is_ok());
         assert!(
-            !limiter.allow("a".into(), newcomer, &r),
+            limiter.allow("a".into(), newcomer, &r).is_err(),
             "the newcomer is counted"
         );
     }
