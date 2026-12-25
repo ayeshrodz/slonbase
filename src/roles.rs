@@ -38,6 +38,9 @@ pub enum Role {
     Owner,
 }
 
+/// The names [`Role::parse`] takes, for the messages that refuse another.
+const ROLE_NAMES: &str = "owner, admin, developer or viewer";
+
 impl Role {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
@@ -420,7 +423,7 @@ pub async fn set_role(
         .get("role")
         .and_then(Value::as_str)
         .and_then(Role::parse)
-        .ok_or_else(|| ApiError::bad_request("role must be owner, admin, developer or viewer."))?;
+        .ok_or_else(|| ApiError::bad_request(format!("role must be {ROLE_NAMES}.")))?;
     // the change runs to its end even when the client goes away while the commit is on its way
     tokio::spawn(async move { change_role(core, id, role).await })
         .await
@@ -553,11 +556,22 @@ pub async fn create_key(
     if name.is_empty() || name.chars().count() > 60 {
         errors.invalid("name", "Must be 1 to 60 characters.");
     }
-    let role = body
-        .get("role")
-        .and_then(Value::as_str)
-        .and_then(Role::parse)
-        .unwrap_or(Role::Viewer);
+    // a field or a role that isn't known is refused: a misspelled limit would be left out, and
+    // the key made without it
+    for field in body.keys() {
+        if !["name", "role", "expiresDays", "allowedIPs"].contains(&field.as_str()) {
+            errors.invalid(field.as_str(), "Unknown field.");
+        }
+    }
+    let role = match body.get("role") {
+        None | Some(Value::Null) => Some(Role::Viewer),
+        Some(Value::String(role)) if role.is_empty() => Some(Role::Viewer),
+        Some(role) => role.as_str().and_then(Role::parse),
+    };
+    if role.is_none() {
+        errors.invalid("role", format!("Must be {ROLE_NAMES}."));
+    }
+    let role = role.unwrap_or(Role::Viewer);
     if role > my_role {
         errors.invalid("role", "Can't be more than your own role.");
     }

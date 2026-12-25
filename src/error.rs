@@ -2,7 +2,7 @@
 //! `{"status": 400, "message": "...", "data": {"field": {"code": "...", "message": "..."}}}`.
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use tokio_postgres::error::SqlState;
@@ -20,6 +20,8 @@ pub struct ApiError {
     /// Whether sending the same request again may succeed (a deadlock, a busy pool): a caller
     /// that retries, such as an automation, tries again on a `4xx` that says so.
     pub retryable: bool,
+    /// Sent as `Retry-After`: in how many seconds the request may be tried again.
+    pub retry_after: Option<u32>,
 }
 
 /// Attached to error responses for the request log.
@@ -39,7 +41,15 @@ impl ApiError {
             data: Map::new(),
             details: None,
             retryable: false,
+            retry_after: None,
         }
+    }
+
+    /// A 429, with when to try again where that is known.
+    pub(crate) fn too_many_requests(message: impl Into<String>, retry_after: Option<u32>) -> Self {
+        let mut error = Self::new(StatusCode::TOO_MANY_REQUESTS, message);
+        error.retry_after = retry_after;
+        error
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -234,6 +244,11 @@ impl IntoResponse for ApiError {
             "data": &self.data,
         });
         let mut response = (self.status, Json(body)).into_response();
+        if let Some(seconds) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
         response.extensions_mut().insert(ErrorInfo {
             message: self.message,
             data: self.data,
