@@ -431,7 +431,8 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
         r#"routerAdd("POST", "/api/collections/reports/query", (e) => e.json(200, { wrote: true }), $apis.requireSuperuserAuth());
            routerAdd("ANY", "/api/collections/anyway/query", (e) => e.json(200, {}));
            routerAdd("POST", "/api/collections/{name}/aggregate/{rest...}", (e) => e.json(200, {}));
-           routerAdd("POST", "/api/collections/totals/{action}", (e) => e.json(200, {}));"#,
+           routerAdd("POST", "/api/collections/totals/{action}", (e) => e.json(200, {}));
+           routerAdd("POST", "/api/collections/{collection}/{action}", (e) => e.json(200, {}));"#,
     )
     .unwrap();
     let mut extensions = slonbase::Extensions::default();
@@ -472,7 +473,8 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
         let labels = res["labels"].to_string();
         assert!(!labels.contains("GET "), "{path}: {labels}");
     }
-    // a collection that doesn't exist is still asked of the list's route
+    // but the list's own route is taken before one with a parameter for the collection, so a
+    // collection that doesn't exist is still asked of the list's route
     let ask = json!({ "method": "POST", "path": "/api/collections/missing/query" });
     let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
     assert_eq!(status, StatusCode::OK, "{res}");

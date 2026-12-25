@@ -842,10 +842,14 @@ pub async fn explain(
         return Err(ApiError::bad_request("Invalid collection in the path."));
     };
     // (no request matched a route here: the path is taken for the list's, unless a hook file
-    // has a route of its own for it. Routes added from Rust aren't known by path.)
+    // has a route of its own for it, naming the collection: one with a parameter there is taken
+    // after the list's. Routes added from Rust aren't known by path.)
     let own_route = core.hooks.loaded.routes.iter().any(|(m, pattern)| {
         (m == "*" || m == "ANY" || m.eq_ignore_ascii_case(method.as_str()))
             && matches_route(pattern, &canonical)
+            && pattern
+                .strip_prefix("/api/collections/")
+                .is_some_and(|rest| !rest.starts_with('{'))
     });
     let route = match canonical.rsplit_once('/') {
         Some((collection, last @ ("query" | "aggregate")))
