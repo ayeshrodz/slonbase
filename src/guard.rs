@@ -798,16 +798,44 @@ pub async fn record_sign_in(
     }
 }
 
-/// Whether `path` is one the route `pattern` takes, a `{name}` standing for any one segment.
-fn matches_route(pattern: &str, path: &str) -> bool {
-    let (mut pattern, mut path) = (pattern.split('/'), path.split('/'));
-    loop {
-        match (pattern.next(), path.next()) {
-            (None, None) => return true,
-            (Some(p), Some(s)) if p == s || (p.starts_with('{') && !s.is_empty()) => {}
-            _ => return false,
-        }
-    }
+/// Whether an extension's route takes a request before the list's route would: one naming the
+/// collection, as one with a parameter there is taken after it. The routes are asked, without
+/// their handlers being run.
+async fn extension_takes(app: &Arc<App>, method: &Method, path: &str) -> bool {
+    use tower::ServiceExt as _;
+
+    #[derive(Clone)]
+    struct Taken(String);
+
+    let probe = app
+        .extra_routes()
+        .layer(axum::middleware::from_fn(
+            |request: Request, _: Next| async move {
+                let route = request.extensions().get::<MatchedPath>().cloned();
+                let mut response = ().into_response();
+                if let Some(route) = route {
+                    response
+                        .extensions_mut()
+                        .insert(Taken(route.as_str().to_string()));
+                }
+                response
+            },
+        ))
+        .with_state(app.clone());
+    let Ok(request) = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(axum::body::Body::empty())
+    else {
+        return false;
+    };
+    let Ok(response) = probe.oneshot(request).await;
+    response.extensions().get::<Taken>().is_some_and(|taken| {
+        taken
+            .0
+            .strip_prefix("/api/collections/")
+            .is_some_and(|rest| !rest.starts_with('{'))
+    })
 }
 
 /// What the rate limits do with a request: its labels, most specific first, and the rule that
@@ -841,16 +869,9 @@ pub async fn explain(
     let Some(canonical) = crate::roles::canonical_path(&path, &registry) else {
         return Err(ApiError::bad_request("Invalid collection in the path."));
     };
-    // (no request matched a route here: the path is taken for the list's, unless a hook file
-    // has a route of its own for it, naming the collection: one with a parameter there is taken
-    // after the list's. Routes added from Rust aren't known by path.)
-    let own_route = core.hooks.loaded.routes.iter().any(|(m, pattern)| {
-        (m == "*" || m == "ANY" || m.eq_ignore_ascii_case(method.as_str()))
-            && matches_route(pattern, &canonical)
-            && pattern
-                .strip_prefix("/api/collections/")
-                .is_some_and(|rest| !rest.starts_with('{'))
-    });
+    // (no request matched a route here: the path is taken for the list's, unless an extension
+    // has a route of its own for it)
+    let own_route = extension_takes(&app, &method, &path).await;
     let route = match canonical.rsplit_once('/') {
         Some((collection, last @ ("query" | "aggregate")))
             if !own_route

@@ -441,7 +441,16 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
         ..Default::default()
     };
     slonbase::js::load(&config, &mut extensions).await.unwrap();
+    // and routes added from Rust, one of them merged
+    let answer = || axum::routing::post(|| async { "mine" });
+    extensions.route("/api/collections/rusty/query", answer());
+    extensions.merge(axum::Router::new().route("/api/collections/merged/aggregate", answer()));
+    extensions.route("/api/collections/posts/query2", answer());
+    extensions.route("/api/collections/named/query", answer());
     let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
+    let body = json!({ "name": "named", "fields": [] });
+    let (status, named) = call_as(&app, Some(&token), "POST", "/api/collections", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{named}");
     let (status, key) = call_as(
         &app,
         Some(&token),
@@ -473,6 +482,24 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
         let labels = res["labels"].to_string();
         assert!(!labels.contains("GET "), "{path}: {labels}");
     }
+    for path in [
+        "/api/collections/rusty/query",
+        "/api/collections/merged/aggregate",
+        "/api/collections/named/query",
+    ] {
+        let ask = json!({ "method": "POST", "path": path });
+        let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let labels = res["labels"].to_string();
+        assert!(!labels.contains("GET "), "{path}: {labels}");
+    }
+    // (by its id the collection's path isn't the route's: the list takes it)
+    let path = format!("/api/collections/{}/query", named["id"].as_str().unwrap());
+    let ask = json!({ "method": "POST", "path": path });
+    let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let labels = res["labels"].to_string();
+    assert!(labels.contains("named/records"), "{labels}");
     // but the list's own route is taken before one with a parameter for the collection, so a
     // collection that doesn't exist is still asked of the list's route
     let ask = json!({ "method": "POST", "path": "/api/collections/missing/query" });
