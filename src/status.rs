@@ -145,7 +145,7 @@ struct LogCounts {
 struct Read {
     started: Instant,
     finished: Instant,
-    counts: Result<LogCounts, String>,
+    counts: Result<LogCounts, ApiError>,
 }
 
 impl Read {
@@ -174,20 +174,14 @@ impl LogFigures {
         let arrived = Instant::now();
         let mut last = self.0.lock().await;
         if let Some(last) = last.as_ref().filter(|last| last.answers(arrived, fresh)) {
-            return last
-                .counts
-                .clone()
-                .map_err(|why| ApiError::internal(anyhow::anyhow!(why)));
+            return last.counts.clone();
         }
         let started = Instant::now();
         let counts = read().await;
         *last = Some(Read {
             started,
             finished: Instant::now(),
-            counts: match &counts {
-                Ok(counts) => Ok(counts.clone()),
-                Err(_) => Err("the log figures couldn't be read".to_string()),
-            },
+            counts: counts.clone(),
         });
         counts
     }
@@ -788,6 +782,8 @@ mod tests {
 mod log_figures_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use axum::http::StatusCode;
+
     use super::*;
 
     /// A read that takes `took` and says how many reads there were so far, or fails.
@@ -839,6 +835,22 @@ mod log_figures_tests {
         tokio::time::sleep(Duration::from_millis(1)).await;
         let next = figures.get(false, || read(&reads, Duration::ZERO, false));
         assert_eq!(next.await.unwrap().errors, 2);
+    }
+
+    /// The waiters answer as the reader did, not with an error of their own.
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_failure_keeps_its_status() {
+        let figures = LogFigures::default();
+        let busy = || async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "busy"))
+        };
+        let waiter = async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            figures.get(false, busy).await.err()
+        };
+        let (_, shared) = tokio::join!(figures.get(false, busy), waiter);
+        assert_eq!(shared.unwrap().status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// A `fresh` request doesn't take a read that began before it, and those that wait together

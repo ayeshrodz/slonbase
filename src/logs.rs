@@ -811,6 +811,8 @@ pub async fn truncate(
     auth.require_superuser()?;
     let client = core.db().get().await?;
     client.batch_execute("TRUNCATE _slonbase.logs").await?;
+    // (given back first: a read of the figures, which this waits for, may need a connection)
+    drop(client);
     core.log_figures.clear().await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
