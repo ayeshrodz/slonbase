@@ -204,9 +204,17 @@ export const api = {
 // doesn't stand in for every later one.
 export function systemStatus() {
   if (!statusRequest) {
-    const mine = api.get("/api/system/status", { signal: AbortSignal.timeout(30_000) }).finally(() => {
-      if (statusRequest === mine) statusRequest = null;
-    });
+    const signal = AbortSignal.timeout(30_000);
+    const mine = api
+      .get("/api/system/status", { signal })
+      .then((status) => {
+        // (an answer whose body stalled and was cancelled comes back empty, not as an error)
+        if (signal.aborted) throw new ApiError(0, "The status request timed out.");
+        return status;
+      })
+      .finally(() => {
+        if (statusRequest === mine) statusRequest = null;
+      });
     statusRequest = mine;
   }
   return statusRequest;
