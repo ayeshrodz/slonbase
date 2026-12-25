@@ -55,44 +55,53 @@ impl<S: Send + Sync> FromRequest<S> for ListBody {
                 "A list asked for in a body takes its parameters there, not in the address.",
             ));
         }
-        let bytes = axum::body::to_bytes(body, MAX_LIST_BODY)
-            .await
-            .map_err(|e| {
-                let longer =
-                    std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
-                        .any(|e| e.is::<http_body_util::LengthLimitError>());
-                if longer {
-                    ApiError::new(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "The body of a list request is at most 1 MB.",
-                    )
-                } else {
-                    crate::records::files::body_error(&e, "Failed to read the request body.")
-                }
-            })?;
+        let bytes = list_body(body).await?;
         let req = Request::from_parts(parts, bytes.into());
         let JsonObject(body) = JsonObject::from_request(req, state).await?;
         let mut query = HashMap::new();
         for (name, value) in body {
-            let value = match value {
-                Value::Null => continue,
-                Value::String(text) => text,
-                Value::Number(_) | Value::Bool(_) => value.to_string(),
-                _ => {
-                    return Err(ApiError::bad_request(format!(
-                        "{name:?} must be a text, a number or a boolean."
-                    )));
-                }
-            };
-            if value.len() > MAX_ADDRESS_PARAM
-                && !matches!(name.as_str(), "filter" | "sort" | "cursor")
-            {
-                return Err(ApiError::bad_request(format!("{name:?} is at most 64 KB.")));
+            if let Some(value) = list_param(&name, value)? {
+                query.insert(name, value);
             }
-            query.insert(name, value);
         }
         Ok(Self(query))
     }
+}
+
+/// The body of a request for a list, which is at most [`MAX_LIST_BODY`].
+pub(crate) async fn list_body(body: axum::body::Body) -> Result<Bytes, ApiError> {
+    axum::body::to_bytes(body, MAX_LIST_BODY)
+        .await
+        .map_err(|e| {
+            let longer = std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
+                .any(|e| e.is::<http_body_util::LengthLimitError>());
+            if longer {
+                ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "The body of a list request is at most 1 MB.",
+                )
+            } else {
+                crate::records::files::body_error(&e, "Failed to read the request body.")
+            }
+        })
+}
+
+/// A parameter of such a body, as it would be in the address: `None` for `null`.
+pub(crate) fn list_param(name: &str, value: Value) -> Result<Option<String>, ApiError> {
+    let value = match value {
+        Value::Null => return Ok(None),
+        Value::String(text) => text,
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        _ => {
+            return Err(ApiError::bad_request(format!(
+                "{name:?} must be a text, a number or a boolean."
+            )));
+        }
+    };
+    if value.len() > MAX_ADDRESS_PARAM && !matches!(name, "filter" | "sort" | "cursor") {
+        return Err(ApiError::bad_request(format!("{name:?} is at most 64 KB.")));
+    }
+    Ok(Some(value))
 }
 
 /// A JSON object request body. An empty body is treated as `{}`.

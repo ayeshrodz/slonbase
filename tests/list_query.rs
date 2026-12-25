@@ -458,6 +458,12 @@ async fn an_extensions_post_route_of_that_shape_is_not_a_read() {
     assert_eq!(status, StatusCode::OK, "{res}");
     let labels = res["labels"].to_string();
     assert!(!labels.contains("records"), "{labels}");
+    // a collection that doesn't exist is still asked of the list's route
+    let ask = json!({ "method": "POST", "path": "/api/collections/missing/query" });
+    let (status, res) = call_as(&app, Some(&token), "POST", explain, Some(ask)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let labels = res["labels"].to_string();
+    assert!(labels.contains("missing/records"), "{labels}");
     // and its rate limit rules are still its own
     let (status, res) = call_as(
         &app,
@@ -544,5 +550,47 @@ async fn fields_cut_a_hooks_own_answer_to_a_posted_list() {
     let body = json!({ "fields": "x(" });
     let (status, res) = call_as(&app, None, "POST", uri, Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}
+
+/// Global middleware runs inside what bounds the body of a posted list and cuts its answer.
+#[cfg(feature = "js")]
+#[tokio::test]
+async fn a_posted_list_is_bounded_and_cut_around_global_middleware() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        hooks.path().join("main.pb.js"),
+        r#"routerUse((e) => {
+            if (e.request.header.get("X-Mine")) {
+                return e.json(200, { id: "x", extra: "y" });
+            }
+            return e.next();
+        });"#,
+    )
+    .unwrap();
+    let mut extensions = slonbase::Extensions::default();
+    let config = slonbase::config::HooksConfig {
+        dir: hooks.path().to_path_buf(),
+        ..Default::default()
+    };
+    slonbase::js::load(&config, &mut extensions).await.unwrap();
+    let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
+    posts(&app, &token, json!("")).await;
+    let mine = [("x-mine", "1")];
+    for uri in [
+        "/api/collections/posts/query",
+        "/api/collections/posts/aggregate",
+    ] {
+        let body = Some(json!({ "fields": "id" }));
+        let (status, res) = request(&app, "POST", uri, &mine, body).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {res}");
+        assert_eq!(res, json!({ "id": "x" }), "{uri}");
+        let body = Some(json!({ "filter": "x".repeat(2 << 20) }));
+        let (status, res) = request(&app, "POST", uri, &mine, body).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}: {res}");
+    }
     tdb.drop_db().await;
 }

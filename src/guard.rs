@@ -829,12 +829,20 @@ pub async fn explain(
     let Some(canonical) = crate::roles::canonical_path(&path, &registry) else {
         return Err(ApiError::bad_request("Invalid collection in the path."));
     };
-    // (no request matched a route here: the path is taken for the list's)
+    // (no request matched a route here: the path is taken for the list's, unless a hook file
+    // has a route of its own there)
+    let own_route = core
+        .hooks
+        .loaded
+        .routes
+        .iter()
+        .any(|(m, p)| m.eq_ignore_ascii_case(method.as_str()) && *p == canonical);
     let route = match canonical.rsplit_once('/') {
         Some((collection, last @ ("query" | "aggregate")))
-            if collection
-                .strip_prefix("/api/collections/")
-                .is_some_and(|name| registry.get(name).is_some()) =>
+            if !own_route
+                && collection
+                    .strip_prefix("/api/collections/")
+                    .is_some_and(|name| !name.is_empty() && !name.contains('/')) =>
         {
             format!("/api/collections/{{collection}}/{last}")
         }

@@ -333,10 +333,7 @@ pub async fn aggregate_posted(
     auth: RequestAuth,
     ListBody(query): ListBody,
 ) -> Result<Response, ApiError> {
-    // (`picker::layer` reads `fields` from the address)
-    let fields = query.get("fields").cloned();
-    let answer = aggregate(state, collection, Query(query), Method::GET, headers, auth).await?;
-    Ok(crate::picker::apply_fields(answer, fields).await)
+    aggregate(state, collection, Query(query), Method::GET, headers, auth).await
 }
 
 /// `GET /api/collections/{collection}/aggregate`

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use axum::body::Body;
+use axum::extract::MatchedPath;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
@@ -437,6 +438,9 @@ const MAX_PICKED_BODY: usize = 64 << 20;
 /// refused before it runs when its `fields` can't be parsed (PocketBase makes the change, then
 /// answers 400); other requests get the 400 in place of their JSON answer, as in PocketBase.
 pub async fn layer(request: Request, next: Next) -> Response {
+    if posted_list(&request) {
+        return pick_posted(request, next).await;
+    }
     let Some(raw) = from_query(request.uri().query()) else {
         return next.run(request).await;
     };
@@ -452,10 +456,37 @@ pub async fn layer(request: Request, next: Next) -> Response {
     select(response, fields).await
 }
 
-/// [`layer`]'s work on an answer, for a request whose `fields` isn't in its address.
-/// (An answer its handler has picked already stays as it is.)
-pub(crate) async fn apply_fields(response: Response, raw: Option<String>) -> Response {
-    match raw.filter(|raw| !raw.is_empty()) {
+fn posted_list(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|route| {
+            crate::policy::posted_list(request.method(), route.as_str(), request.uri().path())
+                .is_some()
+        })
+}
+
+/// [`layer`] for a list asked for in a body: `fields` is there. Here, around the global
+/// middleware of extensions, so that the body is bounded before they read it and their answers
+/// are cut as the list's own are.
+async fn pick_posted(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let bytes = match crate::extract::list_body(body).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    // (a body that isn't an object of parameters is for its handler to refuse)
+    let fields = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|mut body| body.get_mut("fields").map(Value::take))
+        .map(|fields| crate::extract::list_param("fields", fields));
+    let raw = match fields {
+        Some(Ok(raw)) => raw.filter(|raw| !raw.is_empty()),
+        Some(Err(err)) => return err.into_response(),
+        None => None,
+    };
+    let response = next.run(Request::from_parts(parts, bytes.into())).await;
+    match raw {
         Some(raw) => select(response, Fields::parse(&raw)).await,
         None => response,
     }
