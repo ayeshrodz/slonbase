@@ -9,37 +9,34 @@ does the same work twice. For a larger change, describe the approach in the issu
 
 ## Open work
 
-**Security**
+**2.8.5: fixes.** The bugs in its
+[milestone](https://github.com/ayeshrodz/slonbase/milestone/5):
 
-- [#220](https://github.com/ayeshrodz/slonbase/issues/220): bound the cost of `@collection`
-  filters that join many collections, and give queries a default statement timeout.
-- [#217](https://github.com/ayeshrodz/slonbase/issues/217): an SQL console that a statement can't
-  switch out of. The console itself can now run on a login of its own (`sql_console_url`, from
-  [#257](https://github.com/ayeshrodz/slonbase/pull/257)); a collections import still checks its
-  view queries with the `sql_console_role` switch.
+- [#575](https://github.com/ayeshrodz/slonbase/issues/575),
+  [#576](https://github.com/ayeshrodz/slonbase/issues/576) and
+  [#577](https://github.com/ayeshrodz/slonbase/issues/577): fewer and cheaper queries for the log
+  pages, record deletes and the dashboard's status request.
+- [#578](https://github.com/ayeshrodz/slonbase/issues/578): dashboard placeholders that stay when a
+  request is slow or fails.
+- [#579](https://github.com/ayeshrodz/slonbase/issues/579): stored backups synced to disk.
+- [#580](https://github.com/ayeshrodz/slonbase/issues/580): partial downloads from S3 servers that
+  ignore ranges.
 
-**API keys**
+**2.9.0: the inside of the code.** Smaller modules with clearer boundaries, less repeated code, and
+limits that are fixed today made configurable, with their present values as the defaults. The API,
+configuration and data stay compatible, as [stability](docs/stability.md) promises.
 
-- [#250](https://github.com/ayeshrodz/slonbase/issues/250): what is left of the per-route key
-  policy: the batch request header allowlist, and whether the guard should read the `KEY_POLICY`
-  table instead of its own checks.
+**Later**
 
-**Data integrity**
-
-- [#253](https://github.com/ayeshrodz/slonbase/issues/253): when a record is deleted, check
-  relation minimums against everything the cascade removes, not one relation at a time.
-
-**Performance**
-
-- [#237](https://github.com/ayeshrodz/slonbase/issues/237): cascade deletes and collection
-  truncation without N+1 queries or unbounded buffering.
-- [#236](https://github.com/ayeshrodz/slonbase/issues/236): cheaper count caching and log scans for
-  the projects overview.
+- [#563](https://github.com/ayeshrodz/slonbase/issues/563): a realtime client that reconnects
+  continues where it stopped.
 
 ## Ways to help without a big change
 
 - **Compatibility reports.** Try an app built for PocketBase against slonbase and report what
   differs. A failing test in [`compat/`](compat/) is the best report there is.
+- **The differential runner.** [`compat/diff/`](compat/diff) sends PocketBase and slonbase the same
+  requests and compares the answers. It doesn't cover file uploads or realtime events yet.
 - **macOS and Windows.** Their builds are experimental (see the
   [installation guide](docs/installation.md#macos)); reports of what works and what doesn't help.
 - **Documentation.** Corrections, examples and guides, in [`docs/`](docs/). These need no Rust.

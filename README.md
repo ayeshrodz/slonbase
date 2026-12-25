@@ -92,7 +92,9 @@ can query, replicate, back up and scale with the tools you already trust.
 - `expand`, back-relations, sorting and paging
 - `fields` with nested paths and plain-text `:excerpt`s of HTML, as in PocketBase
 - Batch requests in one transaction
-- Indexes, including unique and partial ones
+- Indexes, including unique, partial and expression ones; full-text search
+- Aggregates, upserts, cursor pages, bulk import and a history of each record
+- [Places, vectors, time series and materialized views](docs/api/data.md)
 
 **Auth**
 - Password, OAuth2 (Google, GitHub, Microsoft, OIDC, …), one-time passwords and MFA
@@ -104,7 +106,7 @@ can query, replicate, back up and scale with the tools you already trust.
 
 **Realtime and files**
 - SSE subscriptions with per-subscriber rules, filters and `expand`
-- Events for every change, made through the API or not
+- Events for every change, made through the API or not, and topics of your own
 - File fields on disk or any S3-compatible bucket; thumbnails, protected files, byte ranges
 
 **Operations**
@@ -180,7 +182,8 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret");
 const posts = await sb.collection("posts").getList(1, 20, { filter: 'published = true', expand: "author" });
 ```
 
-The PocketBase JavaScript SDK works too. For Dart, use [PocketBase's Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
+There is a [Python SDK](https://github.com/slonbase/python-sdk) as well (`pip install slonbase`), and
+the PocketBase JavaScript SDK works too. For Dart, use [PocketBase's Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
 expected to work but isn't tested.
 
 ## Already using PocketBase?

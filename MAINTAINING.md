@@ -3,10 +3,16 @@
 For the maintainer. A contributor doesn't need anything on this page (see
 [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## How slonbase is developed
+
+The maintainer develops slonbase by pair programming with AI agents, which help write, test and
+review the code. The maintainer sets the direction, decides what is merged and is responsible for
+all of it. Every change goes through the process below, however it was written.
+
 ## How changes reach `main`
 
-Every change, the maintainer's and an agent's included, arrives by pull request and merges only
-when CI passes (squash merge, branch deleted afterwards). `main` is protected by a ruleset:
+Every change arrives by pull request and merges only when CI passes (squash merge, branch deleted
+afterwards). `main` is protected by a ruleset:
 
 - pull request required, with two checks and conversations resolved: `CI passed` (see "How much
   CI runs" below for why it is one check and not one per job) and `dco` (every commit signed off,
@@ -71,8 +77,8 @@ The `slonbase` crate's supported interface (`Extensions` and the visible modules
 the newest stable release of the same major version. The crate isn't published, so the baseline
 is a revision: `.github/semver-baseline` names the first release that carries the marking, and
 the script compares with the newest `vX.Y.Z` tag of that major version (so a supported item
-added in a minor release is protected from the next one on). While the first release doesn't
-exist yet the job prints a notice and passes; it starts checking once it is tagged.
+added in a minor release is protected from the next one on). When the file names a release that
+isn't tagged yet, as at the start of a new major version, the job prints a notice and passes.
 
 Change `.github/semver-baseline` only for a new major version, to the first release of it.
 When the check fails, the change breaks the supported interface: either it is meant for the

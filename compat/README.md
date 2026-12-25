@@ -29,7 +29,7 @@ answers by their fields' validation codes. The requests cover reads, filters, ex
 writes, view previews, sign-up, sign-in, confirm tokens, rules for signed-in users and batches
 (126 of them). It also
 compares the `:excerpt` modifier on random HTML documents (`FUZZ`, default 1000; `FUZZ_SEED`
-picks them). CI runs it on every push.
+picks them). CI runs it on every code change.
 
 ```sh
 POCKETBASE_BIN=/path/to/pocketbase \
@@ -37,3 +37,11 @@ DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/diff?sslmode=disable' 
 compat/diff/run.sh            # add --only <name> to run some requests, -v to list them all
 ```
 
+## Imports and upgrades
+
+- `import/run.sh` fills a PocketBase through its SDK, imports its `pb_data` into a fresh slonbase and
+  checks the result against what PocketBase held.
+- `upgrade/run.sh <version>` (or `previous`) sets up a released slonbase, fills it, starts this build
+  on the same database and files, and checks that everything is still there and works.
+
+Each script's header says what it needs.

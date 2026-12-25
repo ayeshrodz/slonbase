@@ -12,7 +12,16 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
   batch requests in one transaction and clear, field-level validation errors.
 - **One filter language** for queries and for access rules, compiled to parameterized SQL that
   uses your indexes: relation paths, `@request.*`, `@collection.*`.
-- **View collections** from an SQL query, with a live preview while you write it.
+- **View collections** from an SQL query, with a live preview while you write it, or
+  [materialized](api/data.md#materialized-views): stored, and refreshed on a schedule or on demand.
+- **Places, vectors and time series:** sort by what is nearest, find similar records with pgvector,
+  and split readings by day, week or month ([guide](api/data.md)).
+- **Full-text search,** [aggregates](api/records.md#group-and-total-records), cursor pages, upserts
+  by a unique key and [bulk import](api/data.md#bulk-import).
+- **[Record history](api/records.md#record-history):** what each record held before and after every
+  change, and who made it.
+- **Generated fields, exact numbers and constraints** that PostgreSQL enforces
+  ([fields](api/fields.md)).
 - **Migrations** in JavaScript, each in a transaction, with automigrate ([migrations](migrations.md)).
 
 ## Authentication and access
@@ -30,6 +39,7 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 - Subscriptions over SSE with per-subscriber rules, filters and `expand`.
 - **Events for every change to a table, whoever makes it:** the API, your own SQL, an auth flow
   or another program. A trigger on each table announces the write.
+- **[Topics of your own](api/realtime.md),** sent from SQL or a hook.
 
 ## Files
 
