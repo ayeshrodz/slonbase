@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use bytes::Bytes;
-use futures_util::StreamExt;
+use bytes::{Buf, Bytes};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use hmac::{Hmac, KeyInit, Mac};
 use md5::Md5;
 use reqwest::{Method, StatusCode, Url};
@@ -576,13 +576,34 @@ impl Client {
             ensure_success(response, "download").await?;
             bail!("unreachable: the response was an error");
         }
+        // (a server or proxy that ignores `Range` answers 200 with the whole object: the part
+        // asked for is cut out of it, so it is never passed on as something it isn't)
+        let whole = response.status() != StatusCode::PARTIAL_CONTENT;
         let size = response.content_length();
-        let stream: ByteStream = Box::pin(
-            response
-                .bytes_stream()
-                .map(|chunk| chunk.map_err(std::io::Error::other)),
-        );
-        Ok(Some(Object { size, stream }))
+        let response_range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let stream = response
+            .bytes_stream()
+            .map(|chunk| chunk.map_err(std::io::Error::other));
+        if !whole {
+            // (the part it says it sends must be the one asked for)
+            let answered = response_range.as_deref().map(parse_range);
+            if answered.is_some_and(|got| got.is_none_or(|(from, to)| from != start || to > end)) {
+                bail!("S3 download failed: the server answered another range than asked for");
+            }
+            return Ok(Some(Object {
+                size,
+                stream: Box::pin(stream),
+            }));
+        }
+        let len = (end - start).saturating_add(1);
+        Ok(Some(Object {
+            size: size.map(|size| size.saturating_sub(start).min(len)),
+            stream: slice(stream, start, len),
+        }))
     }
 
     pub async fn exists(&self, key: &str) -> Result<bool> {
@@ -1080,6 +1101,41 @@ fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     out
 }
 
+/// The first and last byte a `Content-Range` names (`bytes 3-5/10`).
+fn parse_range(value: &str) -> Option<(u64, u64)> {
+    let span = value.strip_prefix("bytes ")?.split('/').next()?;
+    let (from, to) = span.split_once('-')?;
+    Some((from.parse().ok()?, to.parse().ok()?))
+}
+
+/// `len` bytes of a stream, after the first `skip`; the rest isn't read.
+fn slice(
+    stream: impl Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+    skip: u64,
+    len: u64,
+) -> ByteStream {
+    let state = (Box::pin(stream), skip, len);
+    Box::pin(futures_util::stream::try_unfold(
+        state,
+        |(mut stream, mut skip, mut left)| async move {
+            while left > 0 {
+                let Some(mut chunk) = stream.try_next().await? else {
+                    break;
+                };
+                let skipped = skip.min(chunk.len() as u64);
+                skip -= skipped;
+                chunk.advance(skipped as usize);
+                chunk.truncate(usize::try_from(left).unwrap_or(usize::MAX));
+                if !chunk.is_empty() {
+                    left -= chunk.len() as u64;
+                    return Ok(Some((chunk, (stream, skip, left))));
+                }
+            }
+            Ok(None)
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1463,6 +1519,11 @@ mod tests {
                 mock.aborted.lock().unwrap().push(id.clone());
                 axum::http::StatusCode::NO_CONTENT.into_response()
             }
+            // (the whole object whatever `Range` asks, as a server that ignores it)
+            ("GET", None, None) => match mock.objects.lock().unwrap().get(&key) {
+                Some(object) => object.clone().into_response(),
+                None => axum::http::StatusCode::NOT_FOUND.into_response(),
+            },
             ("HEAD", None, None) => match mock.objects.lock().unwrap().get(&key) {
                 Some(object) => match mock.marks.lock().unwrap().get(&key) {
                     Some(mark) => ([(UPLOAD_MARK, mark.clone())], object.clone()).into_response(),
@@ -1572,8 +1633,103 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_object_without_a_content_length_has_no_size_of_zero() {
+    async fn a_slice_crosses_chunks_and_ends_with_an_error_of_the_stream() {
         use futures_util::TryStreamExt;
+        let chunks = |parts: &[&'static str]| {
+            let parts: Vec<std::io::Result<Bytes>> = parts
+                .iter()
+                .map(|p| Ok(Bytes::from_static(p.as_bytes())))
+                .collect();
+            futures_util::stream::iter(parts)
+        };
+        let parts = ["01", "", "234", "5", "", "6789"];
+        for (skip, len, want) in [
+            (0, 10, "0123456789"),
+            (3, 4, "3456"),
+            (7, 9, "789"),
+            (10, 1, ""),
+        ] {
+            let got: Vec<Bytes> = slice(chunks(&parts), skip, len)
+                .try_collect()
+                .await
+                .unwrap();
+            assert!(got.iter().all(|chunk| !chunk.is_empty()), "{skip} {len}");
+            assert_eq!(got.concat(), want.as_bytes(), "{skip} {len}");
+        }
+        let broken = chunks(&["01"]).chain(futures_util::stream::iter([Err(
+            std::io::Error::other("cut"),
+        )]));
+        let got: std::io::Result<Vec<Bytes>> = slice(broken, 1, 5).try_collect().await;
+        assert!(got.is_err());
+    }
+
+    /// A `206` for another part than the one asked for is refused rather than passed on.
+    #[tokio::test]
+    async fn a_206_for_another_range_is_refused() {
+        for (answered, accepted) in [
+            ("bytes 3-5/10", true),
+            ("bytes 3-4/5", true),
+            ("bytes 0-2/10", false),
+            ("bytes 3-9/10", false),
+        ] {
+            let router = axum::Router::new().fallback(move || async move {
+                (
+                    axum::http::StatusCode::PARTIAL_CONTENT,
+                    [("content-range", answered)],
+                    "345",
+                )
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let client = Client::new(Config {
+                endpoint: format!("http://{addr}"),
+                bucket: "b".into(),
+                region: "us-east-1".into(),
+                access_key: "k".into(),
+                secret: "s".into(),
+                force_path_style: true,
+            })
+            .unwrap();
+            let got = client.open_range("k", 3, 5).await;
+            assert_eq!(got.is_ok(), accepted, "{answered}");
+        }
+    }
+
+    /// Some S3-compatible servers and proxies ignore `Range` and answer `200` with the whole
+    /// object: the part asked for is cut out of it.
+    #[tokio::test]
+    async fn a_range_the_server_ignores_is_cut_from_the_whole_object() {
+        let mock = MockS3::default();
+        mock.objects
+            .lock()
+            .unwrap()
+            .insert("/b/k".into(), b"0123456789".to_vec());
+        let client = start_mock(mock).await;
+        for (start, end, want) in [
+            (0, 0, "0"),
+            (3, 5, "345"),
+            (7, 9, "789"),
+            (7, 100, "789"),
+            (0, 9, "0123456789"),
+            (20, 25, ""),
+        ] {
+            let object = client.open_range("k", start, end).await.unwrap().unwrap();
+            assert_eq!(object.size, Some(want.len() as u64), "{start}-{end}");
+            let body: Vec<u8> = object
+                .stream
+                .try_fold(Vec::new(), |mut all, chunk| async move {
+                    all.extend_from_slice(&chunk);
+                    Ok(all)
+                })
+                .await
+                .unwrap();
+            assert_eq!(body, want.as_bytes(), "{start}-{end}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_object_without_a_content_length_has_no_size_of_zero() {
         let client = start_lengthless(Lengthless::Range).await;
         // opened: the size is unknown, not 0, and all of the bytes come
         let object = client.open("k").await.unwrap().unwrap();
