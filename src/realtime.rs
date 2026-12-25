@@ -418,6 +418,8 @@ struct Client {
     dropped: std::sync::atomic::AtomicU64,
     /// The messages waiting for what the client missed to be sent first (see [`Hold`]).
     held: Mutex<Option<Vec<Message>>>,
+    /// Set when too many were waiting: they were sent, and what was missed won't be.
+    outrun: AtomicBool,
 }
 
 impl Client {
@@ -433,6 +435,7 @@ impl Client {
             removed: Default::default(),
             dropped: Default::default(),
             held: Default::default(),
+            outrun: Default::default(),
         }
     }
 
@@ -450,8 +453,8 @@ impl Client {
     /// there is no room for it, or nobody to read it.
     fn deliver(&self, message: Message) -> bool {
         let message = self.identified(message);
-        let mut held = self.held.lock().expect("held lock");
-        let Some(held) = held.as_mut() else {
+        let mut hold = self.held.lock().expect("held lock");
+        let Some(held) = hold.as_mut() else {
             return self.sender.push(message);
         };
         // (half of what may wait: the other half is for the missed messages ahead of these)
@@ -460,8 +463,15 @@ impl Client {
             || (!held.is_empty() && bytes > CLIENT_BUFFER_BYTES / 2);
         if !full {
             held.push(message);
+            return true;
         }
-        !full
+        // (more than can wait: what is missed is given up, and the stream goes on live)
+        self.outrun.store(true, SeqCst);
+        let waiting = hold.take().unwrap_or_default();
+        waiting
+            .into_iter()
+            .chain([message])
+            .all(|m| self.sender.push(m))
     }
 
     /// Waits for a change of the client's subscriptions to end, if one is under way. The change
@@ -864,6 +874,14 @@ impl Hub {
     #[doc(hidden)]
     pub async fn hold_replaying(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.replay_gate.lock().await
+    }
+
+    /// Takes every turn there is to make a replay, until dropped. Public for the integration
+    /// tests.
+    #[doc(hidden)]
+    pub async fn hold_replay_turns(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let all = self.replays.clone().acquire_many_owned(REPLAYS as u32);
+        all.await.ok()
     }
 
     fn position_every(&self) -> Duration {
@@ -1692,6 +1710,10 @@ async fn subscribe_here(
             .await?
     };
     if let Some(response) = e.response {
+        // (nothing is replayed under an answer that doesn't say so: the stream just goes on)
+        if let Some(first) = first.lock().expect("resume lock").take() {
+            first.hold.release();
+        }
         return Ok(response);
     }
     if !applied.load(SeqCst) {
@@ -1743,6 +1765,7 @@ struct Hold {
 impl Hold {
     fn start(core: &Arc<Core>, id: &str, client: &Arc<Client>) -> Self {
         *client.held.lock().expect("held lock") = Some(Vec::new());
+        client.outrun.store(false, SeqCst);
         Self {
             core: core.clone(),
             id: id.to_string(),
@@ -1756,7 +1779,9 @@ impl Hold {
     fn release(mut self) -> Option<bool> {
         let mut held = self.client.held.lock().expect("held lock");
         let waiting = held.take().unwrap_or_default();
-        let carried = waiting.iter().any(|m| matches!(m.id, Id::Position(_)));
+        // (those sent on before had positions too)
+        let carried = self.client.outrun.load(SeqCst)
+            || waiting.iter().any(|m| matches!(m.id, Id::Position(_)));
         self.released = !self.client.removed.load(SeqCst)
             && waiting.into_iter().all(|m| self.client.sender.push(m));
         self.released.then_some(carried)
@@ -1814,9 +1839,18 @@ async fn send_missed(
         core.realtime.remove(client_id);
         return Ok(None);
     }
+    let missed: Vec<_> = missed
+        .into_iter()
+        .map(|(target, message)| target.client.identified(message))
+        .collect();
     let sent = missed.len();
-    for (target, message) in missed {
-        if !target.client.sender.push(target.client.identified(message)) {
+    // (held while they are sent, so that the live messages can't get in between)
+    let held = client.held.lock().expect("held lock");
+    if held.is_none() {
+        return Ok(None);
+    }
+    for message in missed {
+        if !client.sender.push(message) {
             return Err(ApiError::internal(anyhow::anyhow!(
                 "a resuming client can't take what it missed"
             )));
@@ -1836,12 +1870,15 @@ async fn missed_messages(
     deadline: tokio::time::Instant,
 ) -> Result<Option<Vec<(Target, Message)>>, ApiError> {
     let core = &core;
+    let Some(position) = resume::unseal(core, &auth, &last) else {
+        return Ok(None);
+    };
     // (held by this task, so for as long as it asks the database anything)
     let turn = core.realtime.replays.clone().acquire_owned();
     let Ok(Ok(_turn)) = tokio::time::timeout_at(deadline, turn).await else {
         return Ok(None);
     };
-    let Some(since) = resume::open(core, &auth, &last).await else {
+    let Some(since) = position.of(core).await else {
         return Ok(None);
     };
     let registry = core.registry();
@@ -1850,7 +1887,15 @@ async fn missed_messages(
         .iter()
         .filter_map(|raw| Topic::parse(raw))
         .filter_map(|topic| match registry.get(&topic.collection) {
-            Some(c) => Some(c.id.clone()),
+            Some(c) => {
+                let rule = match topic.record_id {
+                    Some(_) => &c.view_rule,
+                    None => &c.list_rule,
+                };
+                // (what nobody but a superuser reads isn't counted: the answer would tell how
+                // much goes on there)
+                (auth.is_superuser() || rule.is_some()).then(|| c.id.clone())
+            }
             None => (topic.collection == crate::topics::COLLECTION)
                 .then(|| crate::topics::EVENTS_COLLECTION.to_string()),
         })

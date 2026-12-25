@@ -152,19 +152,25 @@ After reconnecting, subscribe with that position as `lastEventId`. The answer sa
 | `"resumed": false` | They can't all be sent again: load your data again. |
 | `"lastEventId"` | With the first subscription, when no event is about to be sent: the position to keep from now. |
 
+Only `"resumed": true` says that nothing is missing: an earlier version of slonbase ignores
+`lastEventId` and answers with no body. After `false`, keep no newer position until you have
+loaded your data again.
+
 Only events that the subscriptions and your access rules allow are sent. The rules and your
 account are checked as they are now; each record is as it was at the time of its event. An event
 can arrive a second time, so apply events by record id. A stream can't be resumed when:
 
 - events have been removed since the position (they are kept for five minutes), or it is older
   than that;
-- more than 200 events of the subscribed collections are missed, or they make more than 256
+- more than 200 events of the subscribed collections are missed (whether or not you may see
+  them; collections only superusers may read don't count for others), or they make more than 256
   messages or 8 MiB, or can't be prepared within three seconds;
+- more live events than can wait arrive while they are prepared (the stream goes on with them),
+  or so many streams resume at once that yours gets no turn within those seconds;
 - the position was given to another account, or to a guest and you are now signed in;
-- the database has been restored, recovered to an earlier time or failed over since (a rollback
-  of the server's disk or virtual machine isn't recognised: only the five minutes limit it);
-- the database server doesn't say which timeline it is on (slonbase asks
-  `pg_control_system()` and `pg_walfile_name()`);
+- the database has been restored, recovered to an earlier time, failed over or restarted since;
+- the database server doesn't say which it is (slonbase asks `pg_control_system()` and
+  `pg_walfile_name()`);
 - the stream already has subscriptions. (A connection that has unsubscribed from everything can
   resume with its next subscription.)
 

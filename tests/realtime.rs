@@ -4291,3 +4291,131 @@ async fn a_key_revoked_during_a_replay_gets_nothing_of_it() {
     assert!(stream.next(Duration::from_secs(5)).await.is_none());
     tdb.drop_db().await;
 }
+
+/// A dump loaded back into the database keeps its server and timeline, and takes events away.
+#[tokio::test]
+async fn a_position_is_not_taken_once_the_events_table_is_another() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    let pool = tdb.pool();
+    let database = pool.get().await.unwrap();
+    database
+        .batch_execute(
+            "CREATE TABLE _slonbase.restored (LIKE _slonbase.events INCLUDING ALL);
+             INSERT INTO _slonbase.restored OVERRIDING SYSTEM VALUE SELECT * FROM _slonbase.events;
+             DROP TABLE _slonbase.events;
+             ALTER TABLE _slonbase.restored RENAME TO events",
+        )
+        .await
+        .unwrap();
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    drop(database);
+    tdb.drop_db().await;
+}
+
+/// More live events than can wait behind a replay: the replay is given up, not the stream.
+#[tokio::test]
+async fn a_replay_outrun_by_live_events_leaves_the_stream_open() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let held = core.realtime.hold_replaying().await;
+    let (mut stream, client) = opened(&app).await;
+    let topics = [
+        "posts/*",
+        "posts/*?options={}",
+        "posts/*?options= {}",
+        "posts/*?options={ }",
+    ];
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { resume(&app, None, &client, &topics, &position).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // (four messages each)
+    for i in 0..80 {
+        post(&app, &admin, &format!("live {i}"), true).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    drop(held);
+    assert_eq!(request.await.unwrap(), json!({ "resumed": false }));
+    for i in 0..80 {
+        for _ in 0..4 {
+            assert_eq!(title_of_next(&mut stream).await, format!("live {i}"));
+        }
+    }
+    stream.expect_none().await;
+    tdb.drop_db().await;
+}
+
+/// Only a position that can be used waits its turn.
+#[tokio::test]
+async fn a_new_subscription_waits_for_no_replay() {
+    let Some((tdb, app, _admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let core = app.core().unwrap();
+    let _turns = core.realtime.hold_replay_turns().await;
+    for last in ["", "nonsense"] {
+        let started = std::time::Instant::now();
+        let (_stream, res) = reopened(&app, None, &["posts/*"], last).await;
+        assert_eq!(res["resumed"], false, "{res}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{last:?}");
+    }
+    tdb.drop_db().await;
+}
+
+/// What happens in a collection the subscriber can never read doesn't show in the answer.
+#[tokio::test]
+async fn resumed_tells_nothing_of_a_collection_nobody_may_list() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let body = Some(json!({ "name": "secrets", "fields": [{ "name": "n", "type": "number" }] }));
+    as_admin(&app, &admin, "POST", "/api/collections", body).await;
+    let position = position_after_one(&app, &admin, None).await;
+    for n in 0..201 {
+        let uri = "/api/collections/secrets/records";
+        as_admin(&app, &admin, "POST", uri, Some(json!({ "n": n }))).await;
+    }
+    let topics = ["posts/*", "secrets/*"];
+    let (_stream, res) = reopened(&app, None, &topics, &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    tdb.drop_db().await;
+}
+
+/// A hook that answers the subscription itself doesn't end the stream.
+#[tokio::test]
+async fn a_subscribe_hook_with_an_answer_of_its_own_keeps_the_stream() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_realtime_subscribe_request
+        .add(&[], |e, next| async move {
+            let mut e = next.run(e).await?;
+            e.response = Some(axum::response::IntoResponse::into_response("mine"));
+            Ok(e)
+        });
+    let (app, admin, _dir) = ready_app_with(&tdb, ext).await;
+    let body = json!({
+        "name": "posts",
+        "fields": [{ "name": "title", "type": "text" }, { "name": "public", "type": "bool" }],
+        "listRule": "public = true",
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(body)).await;
+    let (mut stream, client) = opened(&app).await;
+    let body = json!({ "clientId": client, "subscriptions": ["posts/*"], "lastEventId": "" });
+    let (status, _) = request(&app, "POST", "/api/realtime", &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    post(&app, &admin, "after", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "after");
+    tdb.drop_db().await;
+}

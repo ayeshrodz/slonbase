@@ -7,8 +7,8 @@
 //! in the order of their ids). Snapshots say which transactions had committed, so nothing is
 //! skipped however transactions overlap; an event may be sent a second time.
 //!
-//! Snapshots only mean something on the server and timeline they were taken on, so a position
-//! says which, and is not taken for longer than events are kept.
+//! Snapshots only mean something in the database they were taken in, so a position says which
+//! (see [`server`]), and is not taken for longer than events are kept.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,14 @@ pub(super) const MAX_MESSAGES: usize = super::CLIENT_BUFFER / 2;
 pub(super) const MAX_BYTES: usize = super::CLIENT_BUFFER_BYTES / 4;
 
 const PURPOSE: &str = "slonbase realtime position v1";
+
+/// A position is sealed with the key of the hour it was made in: a busy server makes far too
+/// many for one key, whose random nonces would in time repeat.
+const KEY_SECONDS: i64 = 3600;
+
+fn sealer(secret: &[u8], hour: i64) -> anyhow::Result<Sealer> {
+    Sealer::new(secret, &format!("{PURPOSE} {hour}"))
+}
 
 /// See the module.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,7 +54,7 @@ impl Position {
 
 /// What a position's `id` seals.
 #[derive(Serialize, Deserialize)]
-struct Sealed {
+pub(super) struct Sealed {
     at: Position,
     /// The server and timeline (see [`server`]).
     server: String,
@@ -63,9 +71,10 @@ impl Sealed {
     }
 }
 
-/// Which server and timeline the database is on: after a recovery to an earlier time, or a
-/// failover, transaction ids are used again, on a new timeline. `None` when the database doesn't
-/// say: no position is taken then, as nothing says where it is from.
+/// Which database the positions are of. After a recovery to an earlier time, or a failover,
+/// transaction ids are used again: on a new timeline, or (a recovery made twice) after a new
+/// start of the server. A dump loaded back keeps both, but makes another events table. `None`
+/// when the database doesn't say: no position is taken then, as nothing says where it is from.
 pub(super) async fn server(core: &Core) -> Option<String> {
     let read = async {
         let client = core
@@ -76,7 +85,11 @@ pub(super) async fn server(core: &Core) -> Option<String> {
         let row = client
             .query_one(
                 "SELECT (SELECT system_identifier FROM pg_control_system())::text
-                        || '/' || left(pg_walfile_name(pg_current_wal_lsn()), 8)",
+                        || '/' || left(pg_walfile_name(pg_current_wal_lsn()), 8)
+                        || '/' || extract(epoch FROM pg_postmaster_start_time())::text
+                        || '/' || (SELECT oid FROM pg_database
+                                   WHERE datname = current_database())::text
+                        || '/' || '_slonbase.events'::regclass::oid::text",
                 &[],
             )
             .await?;
@@ -108,18 +121,29 @@ pub(super) fn seal(core: &Core, auth: &RequestAuth, position: &Position) -> Opti
         server: core.realtime.server.read().expect("server lock").clone(),
         issued: chrono::Utc::now().timestamp(),
     };
-    Sealer::new(&core.auth_secret(), PURPOSE)
+    sealer(&core.auth_secret(), sealed.issued / KEY_SECONDS)
         .and_then(|sealer| sealer.seal(&sealed, &context(auth)))
         .inspect_err(|err| tracing::error!(error = %format!("{err:#}"), "no realtime position"))
         .ok()
 }
 
-pub(super) async fn open(core: &Core, auth: &RequestAuth, raw: &str) -> Option<Position> {
-    let sealed: Sealed = Sealer::new(&core.auth_secret(), PURPOSE)
-        .ok()?
-        .open(raw, &context(auth))?;
-    let server = server(core).await?;
-    sealed.usable(&server, chrono::Utc::now().timestamp())
+/// What an `id` seals, when it was given to this caller; [`Sealed::of`] says whether it can
+/// still be used. (Without a database: what is no position waits for nothing.)
+pub(super) fn unseal(core: &Core, auth: &RequestAuth, raw: &str) -> Option<Sealed> {
+    let secret = core.auth_secret();
+    let hour = chrono::Utc::now().timestamp() / KEY_SECONDS;
+    // (no position is taken for longer than an hour, see `Sealed::usable`)
+    [hour, hour - 1]
+        .into_iter()
+        .find_map(|hour| sealer(&secret, hour).ok()?.open(raw, &context(auth)))
+}
+
+impl Sealed {
+    /// The position, if it was made in this database not too long ago.
+    pub(super) async fn of(self, core: &Core) -> Option<Position> {
+        let server = server(core).await?;
+        self.usable(&server, chrono::Utc::now().timestamp())
+    }
 }
 
 /// The events of `collections` committed by `now` that a client at `since` wasn't sent, in
@@ -139,10 +163,14 @@ pub(super) async fn missed(
     // (as in `events_since`, two index lookups for what `from` hadn't seen)
     let rows = client
         .query(
-            "SELECT id, collection_id, action, record, xid::text FROM _slonbase.events
+            "SELECT id, collection_id, action, record, xid::text FROM (
+                 SELECT * FROM _slonbase.events
+                 WHERE xid >= pg_snapshot_xmax($2::text::pg_snapshot)
+                 UNION ALL
+                 SELECT * FROM _slonbase.events
+                 WHERE xid = ANY(ARRAY(SELECT pg_snapshot_xip($2::text::pg_snapshot)))
+             ) e
              WHERE collection_id = ANY($1)
-               AND (xid >= pg_snapshot_xmax($2::text::pg_snapshot)
-                    OR xid = ANY(ARRAY(SELECT pg_snapshot_xip($2::text::pg_snapshot))))
                AND NOT (id <= $4 AND pg_visible_in_snapshot(xid, $3::text::pg_snapshot))
                AND pg_visible_in_snapshot(xid, $5::text::pg_snapshot)
              ORDER BY id LIMIT $6",
