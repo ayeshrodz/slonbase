@@ -73,8 +73,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- **A server stop during a project restart** could, rarely, find the restart too early to end
-  it, and the project started while the server was stopping.
+- **A stop of the server could let a project start while it was stopping**, when the project was
+  being restarted or picked up from another instance. Starts under way are now ended, and no new
+  one begins.
 
 - **A new API key with a misspelled limit is refused** (#560). `POST /api/team/keys` ignored a
   field it didn't know, such as `expires` for `expiresDays`, and made the key without the limit.
