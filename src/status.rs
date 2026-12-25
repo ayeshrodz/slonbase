@@ -4,11 +4,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -140,28 +141,55 @@ struct LogCounts {
     requests_per_hour: Vec<i64>,
 }
 
-/// The [`LogCounts`] last read, and when. The lock is held while they are read, so that those
-/// who ask meanwhile get that answer instead of reading the log too.
+/// A read of the [`LogCounts`], as it ended.
+struct Read {
+    started: Instant,
+    finished: Instant,
+    counts: Result<LogCounts, String>,
+}
+
+impl Read {
+    /// Whether this answers a request that arrived at `arrived`: a read that ended while the
+    /// request waited, failed ones included, or a recent one. A `fresh` request takes only a
+    /// read that began after it asked.
+    fn answers(&self, arrived: Instant, fresh: bool) -> bool {
+        if fresh {
+            return self.started >= arrived;
+        }
+        self.finished >= arrived
+            || (self.counts.is_ok() && self.finished.elapsed() < LOG_FIGURES_KEPT)
+    }
+}
+
+/// The last read of the [`LogCounts`]. The lock is held while they are read, so that those who
+/// ask meanwhile get that answer instead of reading the log too.
 #[derive(Default)]
-pub(crate) struct LogFigures(tokio::sync::Mutex<Option<(Instant, LogCounts)>>);
+pub(crate) struct LogFigures(tokio::sync::Mutex<Option<Read>>);
 
 impl LogFigures {
-    async fn get(
-        &self,
-        client: &deadpool_postgres::Object,
-        fresh: bool,
-    ) -> Result<LogCounts, ApiError> {
-        let mut kept = self.0.lock().await;
-        if let Some((read, counts)) = kept.as_ref()
-            && !fresh
-            && read.elapsed() < LOG_FIGURES_KEPT
-        {
-            return Ok(counts.clone());
+    async fn get<R>(&self, fresh: bool, read: impl FnOnce() -> R) -> Result<LogCounts, ApiError>
+    where
+        R: Future<Output = Result<LogCounts, ApiError>>,
+    {
+        let arrived = Instant::now();
+        let mut last = self.0.lock().await;
+        if let Some(last) = last.as_ref().filter(|last| last.answers(arrived, fresh)) {
+            return last
+                .counts
+                .clone()
+                .map_err(|why| ApiError::internal(anyhow::anyhow!(why)));
         }
-        let read = Instant::now();
-        let counts = LogCounts::read(client).await?;
-        *kept = Some((read, counts.clone()));
-        Ok(counts)
+        let started = Instant::now();
+        let counts = read().await;
+        *last = Some(Read {
+            started,
+            finished: Instant::now(),
+            counts: match &counts {
+                Ok(counts) => Ok(counts.clone()),
+                Err(_) => Err("the log figures couldn't be read".to_string()),
+            },
+        });
+        counts
     }
 
     /// The log was emptied.
@@ -257,15 +285,6 @@ pub async fn status(
         })
         .collect();
     let live_instances = instances.iter().filter(|i| i["live"] == true).count();
-    let fresh = query
-        .get("fresh")
-        .is_some_and(|v| crate::picker::go_parse_bool(v));
-    let LogCounts {
-        errors,
-        warnings,
-        requests_per_hour,
-    } = core.log_figures.get(&client, fresh).await?;
-    let requests: i64 = requests_per_hour.iter().sum();
     // every client of the server, not only this instance's: what the server's limit is spent on
     let connections = client
         .query_one(
@@ -279,6 +298,22 @@ pub async fn status(
     let (connections_used, connections_max): (i64, i64) = (connections.get(0), connections.get(1));
     let role_is_superuser = connections.get::<_, Option<bool>>(2).unwrap_or(false);
     drop(client);
+    // (after the connection is given back: a request that waits for another's read holds none)
+    let fresh = query
+        .get("fresh")
+        .is_some_and(|v| crate::picker::go_parse_bool(v));
+    let LogCounts {
+        errors,
+        warnings,
+        requests_per_hour,
+    } = core
+        .log_figures
+        .get(fresh, || async {
+            let client = core.db().get().await?;
+            LogCounts::read(&client).await
+        })
+        .await?;
+    let requests: i64 = requests_per_hour.iter().sum();
     let pool = core.db().status();
     let in_use = pool.size.saturating_sub(pool.available);
 
@@ -746,5 +781,74 @@ mod tests {
                 "{found}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod log_figures_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// A read that takes `took` and says how many reads there were so far, or fails.
+    async fn read(reads: &AtomicUsize, took: Duration, fails: bool) -> Result<LogCounts, ApiError> {
+        let errors = reads.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+        tokio::time::sleep(took).await;
+        if fails {
+            return Err(ApiError::internal(anyhow::anyhow!("timed out")));
+        }
+        Ok(LogCounts {
+            errors,
+            warnings: 0,
+            requests_per_hour: Vec::new(),
+        })
+    }
+
+    async fn three(
+        figures: &LogFigures,
+        reads: &AtomicUsize,
+        fresh: bool,
+        fails: bool,
+    ) -> Vec<Option<i64>> {
+        // (slower than the figures are kept)
+        let slow = LOG_FIGURES_KEPT * 2;
+        let ask = || async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            figures
+                .get(fresh, || read(reads, slow, fails))
+                .await
+                .ok()
+                .map(|counts| counts.errors)
+        };
+        let first = figures.get(fresh, || read(reads, slow, fails));
+        let (first, second, third) = tokio::join!(first, ask(), ask());
+        vec![first.ok().map(|counts| counts.errors), second, third]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn those_who_wait_for_a_slow_read_share_it() {
+        let (figures, reads) = (LogFigures::default(), AtomicUsize::new(0));
+        assert_eq!(three(&figures, &reads, false, false).await, [Some(1); 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn those_who_wait_for_a_failing_read_fail_with_it_and_the_next_reads_again() {
+        let (figures, reads) = (LogFigures::default(), AtomicUsize::new(0));
+        assert_eq!(three(&figures, &reads, false, true).await, [None; 3]);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let next = figures.get(false, || read(&reads, Duration::ZERO, false));
+        assert_eq!(next.await.unwrap().errors, 2);
+    }
+
+    /// A `fresh` request doesn't take a read that began before it, and those that wait together
+    /// share the next one.
+    #[tokio::test(start_paused = true)]
+    async fn fresh_requests_that_wait_share_one_read_begun_after_them() {
+        let (figures, reads) = (LogFigures::default(), AtomicUsize::new(0));
+        assert_eq!(
+            three(&figures, &reads, true, false).await,
+            [Some(1), Some(2), Some(2)]
+        );
     }
 }
