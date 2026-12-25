@@ -4,8 +4,9 @@ import { api, qs, enc, fileUrl, realtime, getFileToken, remembered, scopedKey } 
 import { stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
 import { Button, IconButton, Check, Skeleton, Empty, Menu, Switch, toast, confirmDialog, CopyButton, Portal, tone } from "../lib/ui.js";
-import { formatDate, relativeTime, truncate, stripHtml, isImage, plural, recordLabel } from "../lib/format.js";
+import { formatDate, relativeTime, truncate, stripHtml, hasThumb, plural, recordLabel } from "../lib/format.js";
 import { RecordEditor } from "./record-editor.js";
+import { Thumb, holdThumbs } from "../lib/thumbs.js";
 import { app } from "../lib/state.js";
 
 const PER_PAGE = [20, 50, 100, 200, 500];
@@ -86,8 +87,8 @@ export function Cell({ field, record, collections, fileToken }) {
       if (!list.length) return empty;
       return html`<span class="thumbs">
         ${list.slice(0, 4).map((name) =>
-          isImage(name)
-            ? html`<img class="thumb" loading="lazy" src=${fileUrl(record, name, { thumb: "100x100", token: field.protected ? fileToken : "" })} alt=${name} />`
+          hasThumb(name)
+            ? html`<${Thumb} key=${name} src=${fileUrl(record, name, { thumb: "100x100", token: field.protected ? fileToken : "" })} alt=${name} />`
             : html`<span class="thumb tip" data-tip=${name}><${Icon} name="file" size=${14} /></span>`
         )}
         ${list.length > 4 && html`<span class="chip">+${list.length - 4}</span>`}
@@ -130,6 +131,8 @@ export function Cell({ field, record, collections, fileToken }) {
 }
 
 export function Records({ collection: c, recordId }) {
+  // (the open record goes first: thumbnails not asked for yet wait until it is closed)
+  useEffect(() => (recordId ? holdThumbs() : undefined), [recordId]);
   const collections = useStore(app, (s) => s.collections);
   const { query: routeQuery } = useStore(route);
   const columns = columnsOf(c);

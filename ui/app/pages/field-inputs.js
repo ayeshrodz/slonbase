@@ -3,7 +3,7 @@ import { html, useState, useEffect, useRef, cx, useDebounced } from "../lib/core
 import { api, qs, enc, fileUrl, getFileToken } from "../lib/api.js";
 import { parse, stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, NumberInput, TextArea, Switch, Modal, SheetHead, Check, Skeleton, Empty, Segmented } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, NumberInput, TextArea, Switch, Modal, SheetHead, Check, Skeleton, LoadFailed, Empty, Segmented } from "../lib/ui.js";
 import { isImage, bytes, recordLabel, truncate } from "../lib/format.js";
 import { collectionByName } from "../lib/state.js";
 
@@ -198,6 +198,7 @@ function RelationPicker({ field, value, onClose, onPick }) {
   const q = useDebounced(query, 250);
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!target) return;
     // a later search replaces this one: its answer is dropped
@@ -215,7 +216,7 @@ function RelationPicker({ field, value, onClose, onPick }) {
     return () => {
       current = false;
     };
-  }, [q]);
+  }, [q, attempt]);
   const toggle = (id) => {
     if (!multi) {
       setSelected([id]);
@@ -230,7 +231,7 @@ function RelationPicker({ field, value, onClose, onPick }) {
         <div class="filter-box" style="flex:none"><${Icon} name="search" size=${15} /><input autofocus placeholder="Search" value=${query} onInput=${(e) => setQuery(e.target.value)} style="font-family:var(--font)" /></div>
         <div class="picker-list">
           ${error
-            ? html`<div class="small" style="padding:12px;color:var(--danger)">${error.message}</div>`
+            ? html`<${LoadFailed} error=${error} onRetry=${() => (setError(null), setAttempt((n) => n + 1))} />`
             : items === null
             ? [0, 1, 2].map(() => html`<${Skeleton} height=${36} />`)
             : items.length === 0
