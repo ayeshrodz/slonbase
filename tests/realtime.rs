@@ -4483,3 +4483,40 @@ async fn resumed_tells_nothing_of_other_custom_topics() {
     drop(database);
     tdb.drop_db().await;
 }
+
+/// Resuming again before the first answer is no fresh start: that one still holds the stream.
+#[tokio::test]
+async fn a_second_resume_waits_for_no_hold_of_the_first() {
+    let Some((tdb, app, admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let position = position_after_one(&app, &admin, None).await;
+    post(&app, &admin, "missed", true).await;
+    let core = app.core().unwrap();
+    let turns = core.realtime.hold_replay_turns().await;
+    let (mut stream, client) = opened(&app).await;
+    let start = |client: String| {
+        let (app, position) = (app.clone(), position.clone());
+        tokio::spawn(async move { resume(&app, None, &client, &["posts/*"], &position).await })
+    };
+    let first = start(client.clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // more than can wait: the first replay is given up, with no answer yet
+    for n in 0..260 {
+        post(&app, &admin, &format!("flood {n}"), true).await;
+    }
+    for n in 0..260 {
+        assert_eq!(title_of_next(&mut stream).await, format!("flood {n}"));
+    }
+    assert!(!first.is_finished(), "posting took too long");
+    subscribe(&app, None, &client, &[]).await;
+    let second = start(client.clone());
+    assert_eq!(second.await.unwrap(), json!({ "resumed": false }));
+    assert!(!first.is_finished(), "the second waited for the first");
+    post(&app, &admin, "live", true).await;
+    assert_eq!(title_of_next(&mut stream).await, "live");
+    assert_eq!(stream.id, None, "the first is still unanswered");
+    assert_eq!(first.await.unwrap()["resumed"], false);
+    drop(turns);
+    tdb.drop_db().await;
+}

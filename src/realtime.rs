@@ -421,6 +421,8 @@ struct Client {
     /// Set when too many were waiting: they were sent, and what was missed won't be if it
     /// hadn't been.
     outrun: AtomicBool,
+    /// Set while a request resumes the stream, from its [`Hold`] until that is released.
+    replaying: AtomicBool,
     /// Set once what was missed is queued.
     replayed: AtomicBool,
     /// Set from then until the request is answered when what was missed won't be sent: the
@@ -442,6 +444,7 @@ impl Client {
             dropped: Default::default(),
             held: Default::default(),
             outrun: Default::default(),
+            replaying: Default::default(),
             replayed: Default::default(),
             unplaced: Default::default(),
         }
@@ -1695,7 +1698,7 @@ async fn subscribe_here(
                         .expect("subscriptions lock")
                         .topics
                         .is_empty()
-                        && client.held.lock().expect("held lock").is_none();
+                        && !client.replaying.load(SeqCst);
                     if had_none {
                         *first.lock().expect("resume lock") = Some(FirstSubscription {
                             hold: Hold::start(&e.core, &client_id, &client),
@@ -1785,6 +1788,7 @@ impl Hold {
     fn start(core: &Arc<Core>, id: &str, client: &Arc<Client>) -> Self {
         *client.held.lock().expect("held lock") = Some(Vec::new());
         client.outrun.store(false, SeqCst);
+        client.replaying.store(true, SeqCst);
         client.replayed.store(false, SeqCst);
         client.unplaced.store(false, SeqCst);
         Self {
@@ -1804,6 +1808,7 @@ impl Hold {
             waiting.retain_mut(unplace);
         }
         self.client.unplaced.store(false, SeqCst);
+        self.client.replaying.store(false, SeqCst);
         // (those sent on before, after what was missed, had positions too)
         let carried = (replayed && self.client.outrun.load(SeqCst))
             || waiting.iter().any(|m| matches!(m.id, Id::Position(_)));
