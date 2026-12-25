@@ -820,40 +820,10 @@ pub async fn record_sign_in(
 }
 
 /// Whether an extension's route takes a request before the list's route would: one naming the
-/// collection, as one with a parameter there is taken after it. The routes are asked, without
-/// their handlers being run.
-async fn extension_takes(app: &Arc<App>, method: &Method, path: &str) -> bool {
-    use tower::ServiceExt as _;
-
-    #[derive(Clone)]
-    struct Taken(String);
-
-    let probe = app
-        .extra_routes()
-        .layer(axum::middleware::from_fn(
-            |request: Request, _: Next| async move {
-                let route = request.extensions().get::<MatchedPath>().cloned();
-                let mut response = ().into_response();
-                if let Some(route) = route {
-                    response
-                        .extensions_mut()
-                        .insert(Taken(route.as_str().to_string()));
-                }
-                response
-            },
-        ))
-        .with_state(app.clone());
-    let Ok(request) = Request::builder()
-        .method(method)
-        .uri(path)
-        .body(axum::body::Body::empty())
-    else {
-        return false;
-    };
-    let Ok(response) = probe.oneshot(request).await;
-    response.extensions().get::<Taken>().is_some_and(|taken| {
-        taken
-            .0
+/// collection, as one with a parameter there is taken after it.
+fn extension_takes(app: &Arc<App>, method: &Method, path: &str) -> bool {
+    crate::server::extension_route(app, method, path).is_some_and(|route| {
+        route
             .strip_prefix("/api/collections/")
             .is_some_and(|rest| !rest.starts_with('{'))
     })
@@ -892,7 +862,7 @@ pub async fn explain(
     };
     // (no request matched a route here: the path is taken for the list's, unless an extension
     // has a route of its own for it)
-    let own_route = extension_takes(&app, &method, &path).await;
+    let own_route = extension_takes(&app, &method, &path);
     let route = match canonical.rsplit_once('/') {
         Some((collection, last @ ("query" | "aggregate")))
             if !own_route
@@ -903,6 +873,11 @@ pub async fn explain(
             format!("/api/collections/{{collection}}/{last}")
         }
         _ => String::new(),
+    };
+    // (nor where an extension's route has the list's place)
+    let route = match app.has_taken(&route) {
+        true => String::new(),
+        false => route,
     };
     // (an upsert meets a rule as a create and one as an update: `rules` has both)
     let (met, looked_up) = met_rules(
@@ -1020,6 +995,8 @@ pub async fn middleware(State(app): State<Arc<App>>, mut request: Request, next:
     let route = request
         .extensions()
         .get::<MatchedPath>()
+        // (an extension's route where a list is asked for in a body is not that list)
+        .filter(|r| !app.has_taken(r.as_str()))
         .map(|r| r.as_str().to_string())
         .unwrap_or_default();
     // the path as the handlers read it: roles, the superusers' IP allowlist, rate limits and

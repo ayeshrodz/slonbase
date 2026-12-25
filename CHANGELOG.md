@@ -27,17 +27,17 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 
 - Escape backslashes in filter values you quote yourself, and check saved rules, view filters,
   check constraints, job and automation filters and realtime topic rules that hold one (see
-  Security).
+  Security). A few stored filters no longer parse.
 - Multiply a `tcp_user_timeout` set in the database URL by 1000: it is now read in milliseconds.
 - Code that expands a back-relation over a unique relation field now reads a record, not a list
   (#556).
 - Check custom `id` patterns: new ids with characters such as `/`, or Windows' device names, are
   refused, and an `autogeneratePattern` that makes such ids has to be changed (#552).
 - Scripts that make API keys are refused if they send a field or role that doesn't exist (#560).
-- A hook file (`routerAdd`) or Rust extension that registers
-  `POST /api/collections/{collection}/query` or `.../aggregate` now clashes with the built-in
-  routes: move the route before upgrading (#562). Otherwise the server doesn't start, or, for a
-  [project](docs/projects.md)'s hook files, the project answers `503`.
+- A hook file or extension with a route at `/api/collections/{collection}/query` or
+  `.../aggregate` keeps it, and that list can't be asked for in a body there. A route that only
+  reached those paths through a parameter or wildcard may no longer receive them: see Added
+  (#562).
 
 ### Security
 
@@ -53,6 +53,9 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
   - Stored filters that hold `\\`, `\n`, `\t`, `\r`, or a backslash before the other kind of quote
     now read as they do in PocketBase: check saved rules, view filters, check constraints, job
     and automation filters and realtime topic rules.
+  - A few stored filters no longer parse, such as a quote after two backslashes (`"a\\"b"`):
+    a collection with such a rule answers `500` to those the rule applies to until it is
+    rewritten.
 - **A `~` pattern with `%` that ends in a backslash** no longer answers 500: the backslash is
   matched as it is.
 
@@ -61,8 +64,10 @@ Before upgrading: Check saved filters that hold backslashes, custom id patterns 
 - **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
   and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
   filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
-  rate limits treat it as the `GET`. A hook file or extension that registered one of these two
-  `POST` routes itself now clashes with them.
+  rate limits treat it as the `GET`. A hook file or extension that already has a route at one of
+  these paths keeps it, and that list can't be asked for in a body there. A route that only
+  reached them through a parameter or wildcard no longer receives requests of any method to
+  `.../query`, or `POST`s to `.../aggregate`.
 - **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
   gets each entry once (#564).
 - **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
