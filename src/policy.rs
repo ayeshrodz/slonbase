@@ -191,6 +191,25 @@ fn account_route(rest: &str) -> bool {
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// The routes that ask for a list in a body (`POST .../query`, `POST .../aggregate`).
+const POSTED_LISTS: [&str; 2] = [
+    "/api/collections/{collection}/query",
+    "/api/collections/{collection}/aggregate",
+];
+
+/// A list asked for in a body is a read: the path of the `GET` it stands for, which roles, API
+/// keys and rate limits go by. `route` is the route the request matched: an extension's route
+/// of its own with such a path (`/api/collections/reports/query`) is the `POST` it says.
+pub(crate) fn posted_list(method: &Method, route: &str, path: &str) -> Option<String> {
+    if *method != Method::POST || !POSTED_LISTS.contains(&route) {
+        return None;
+    }
+    Some(match path.trim_end_matches('/').strip_suffix("/query") {
+        Some(collection) => format!("{collection}/records"),
+        None => path.to_string(),
+    })
+}
+
 impl Operation {
     /// The operation of a request: `path` is the path as the handlers read it (see
     /// [`crate::roles::canonical_path`]).

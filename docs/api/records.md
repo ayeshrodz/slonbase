@@ -153,6 +153,28 @@ and `sort` it was made for, and stops working if the installation's token secret
 `cursor`, `page` is ignored, and `@random` and `@nearest()` orders are refused. Records added or
 removed meanwhile neither repeat nor hide any.
 
+### POST /api/collections/{collection}/query
+
+slonbase only. The same list, with its parameters in a JSON body instead of the address. Use it
+for a long filter or a vector (an address over 64 KB is refused, and a proxy may refuse one over
+8 KB), or for values that shouldn't end up in a proxy's access log.
+
+```sh
+curl http://localhost:8090/api/collections/posts/query \
+  -H "Authorization: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"filter": "title != \"\"", "sort": "-created", "perPage": 10, "expand": "author"}'
+```
+
+The parameters and the answer are those of the list above; each is a string, a number or a
+boolean, at most 64 KB except `filter`, `sort` and `cursor`, and `null` leaves it out. None go in the address (`400`). The body is at most 1 MB, and the limits on a filter stay as
+they are. It is a read in every way: the list rule, hooks, roles and API keys treat it as the
+`GET`, rules see `@request.method = "GET"` and the body as `@request.query`, and rate limit
+rules count it as `list`. A rule written for `GET /api/collections/posts/records` applies to it,
+and one written for the `POST` (`POST /api/collections/posts/query`, or `POST /api/`) is a further
+limit on it.
+
+[Aggregates](#post-apicollectionscollectionaggregate) take their parameters the same way.
+
 ## View a record
 
 <!-- tabs -->
@@ -534,6 +556,17 @@ The columns of the answer:
 - Only fields holding one value, and shown to the caller in lists, can be used: hidden fields and
   the `email` of auth collections are the superusers'.
 - Where a list or enrich hook can change what a list shows, only superusers can aggregate.
+
+### POST /api/collections/{collection}/aggregate
+
+slonbase only. The same totals, with the parameters above in a JSON body, as a
+[list in a body](#post-apicollectionscollectionquery) takes them.
+
+```sh
+curl http://localhost:8090/api/collections/posts/aggregate \
+  -H "Authorization: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"aggregate": "count(), sum(views) as views", "groupBy": "status"}'
+```
 
 ## Record history
 

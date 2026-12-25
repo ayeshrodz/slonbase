@@ -1,6 +1,6 @@
 //! Keyset pagination: `?cursor=` pages a list by where the last page ended rather than by
-//! `OFFSET`, so a deep page costs what the first does and records added or removed before it
-//! don't shift it.
+//! `OFFSET`, so a deep page costs what the first does and rows added or removed before it
+//! don't shift it. The records lists and the logs use it; "record" below is a log entry there.
 //!
 //! A cursor holds the last record's values of what the list is sorted by, among them its place
 //! in the order of insertion, so it is encrypted under a key derived from the installation's
@@ -157,6 +157,31 @@ impl Keyset {
             .collect::<Result<Position>>()
             .context("reading the position of a record")?;
         self.seal(&position)
+    }
+
+    /// The queries of a page of the rows `matching`: the condition of the first and, for the
+    /// rows a second takes when those run out (see [`After::nulls`]), its condition and
+    /// parameters. `params` is the first query's.
+    pub fn page(&self, matching: &str, params: &mut Params) -> (String, Option<(String, Params)>) {
+        let tail_params = params.clone();
+        let Some(after) = self.after(params) else {
+            return (matching.to_string(), None);
+        };
+        let tail = after
+            .nulls
+            .map(|nulls| (format!("{matching} AND {nulls}"), tail_params));
+        (format!("{matching} AND {}", after.condition), tail)
+    }
+
+    /// Cuts rows read one beyond a page to the page, and returns the cursor of what comes after
+    /// it: empty after the last page.
+    pub fn cut(&self, rows: &mut Vec<Row>, per_page: i64) -> Result<String> {
+        let more = rows.len() as i64 > per_page;
+        rows.truncate(per_page as usize);
+        match rows.last() {
+            Some(last) if more => self.next(last),
+            _ => Ok(String::new()),
+        }
     }
 
     /// The conditions for the records after the cursor's position, `None` on the first page.

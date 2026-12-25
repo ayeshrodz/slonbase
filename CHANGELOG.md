@@ -27,6 +27,13 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
+  and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
+  filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
+  rate limits treat it as the `GET`. An extension that registered one of these two `POST` routes
+  itself now clashes with them.
+- **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
+  gets each entry once (#564).
 - **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
   sign-ins and templates sent over their limit. Pages of another origin can read the header, of
   the maintenance answer too (#561).

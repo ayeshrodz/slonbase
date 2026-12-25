@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use axum::body::Body;
+use axum::extract::MatchedPath;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
@@ -132,12 +133,14 @@ impl Fields {
     }
 }
 
-/// `{"page", "perPage", "totalItems", "totalPages", "items"}`, as the list endpoints answer.
+/// `{"page", "perPage", "totalItems", "totalPages", "items"}`, as the list endpoints answer,
+/// with the `cursor` of a page asked for by one.
 fn is_search_result(data: &Value) -> bool {
     let Value::Object(map) = data else {
         return false;
     };
-    map.len() == 5
+    let cursor = usize::from(map.get("cursor").is_some_and(Value::is_string));
+    map.len() == 5 + cursor
         && ["page", "perPage", "totalItems", "totalPages"]
             .iter()
             .all(|k| map.contains_key(*k))
@@ -437,6 +440,9 @@ const MAX_PICKED_BODY: usize = 64 << 20;
 /// refused before it runs when its `fields` can't be parsed (PocketBase makes the change, then
 /// answers 400); other requests get the 400 in place of their JSON answer, as in PocketBase.
 pub async fn layer(request: Request, next: Next) -> Response {
+    if posted_list(&request) {
+        return pick_posted(request, next).await;
+    }
     let Some(raw) = from_query(request.uri().query()) else {
         return next.run(request).await;
     };
@@ -449,6 +455,47 @@ pub async fn layer(request: Request, next: Next) -> Response {
         return invalid_fields();
     }
     let response = next.run(request).await;
+    select(response, fields).await
+}
+
+fn posted_list(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|route| {
+            crate::policy::posted_list(request.method(), route.as_str(), request.uri().path())
+                .is_some()
+        })
+}
+
+/// [`layer`] for a list asked for in a body: `fields` is there. Here, around the global
+/// middleware of extensions, so that the body is bounded before they read it and their answers
+/// are cut as the list's own are.
+async fn pick_posted(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let bytes = match crate::extract::list_body(body).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    // (a body that isn't an object of parameters is for its handler to refuse)
+    let fields = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|mut body| body.get_mut("fields").map(Value::take))
+        .map(|fields| crate::extract::list_param("fields", fields));
+    let raw = match fields {
+        Some(Ok(raw)) => raw.filter(|raw| !raw.is_empty()),
+        Some(Err(err)) => return err.into_response(),
+        None => None,
+    };
+    let response = next.run(Request::from_parts(parts, bytes.into())).await;
+    match raw {
+        Some(raw) => select(response, Fields::parse(&raw)).await,
+        None => response,
+    }
+}
+
+/// Cuts a successful JSON answer down to `fields`; a `400` in its place when they can't be read.
+async fn select<E>(response: Response, fields: Result<Fields, E>) -> Response {
     let json = response
         .headers()
         .get(header::CONTENT_TYPE)
