@@ -2421,6 +2421,37 @@ async fn a_stop_ends_every_start_and_allows_no_new_one() {
     tdb.drop_db().await;
 }
 
+/// A project another instance adds is listed by a stopping one, and not started.
+#[tokio::test]
+async fn a_stopping_instance_starts_no_project_added_elsewhere() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let (_dir2, config2) = temp_config();
+    let other = new_app(&config2, Some(tdb.url.clone()));
+    other.bootstrap().await.unwrap();
+    app.projects().apps_to_drain();
+
+    let body = json!({ "name": "shop", "superuserEmail": PROJECT_EMAIL,
+                       "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = admin(&other, &token, "POST", "/api/projects", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(
+        eventually(async || app.projects().get("shop").is_some()).await,
+        "the stopping instance didn't list the project"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let listed = app.projects().get("shop").unwrap().app.clone();
+    assert!(
+        !matches!(listed.mode(), slonbase::app::Mode::Ready { .. }),
+        "it was started after the stop"
+    );
+    delete_project(&other, &token, "shop").await;
+    drop((app, other));
+    tdb.drop_db().await;
+}
+
 /// A request with a superuser's token.
 async fn admin(
     app: &std::sync::Arc<slonbase::app::App>,
