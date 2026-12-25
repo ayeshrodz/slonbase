@@ -175,6 +175,11 @@ limit on it.
 
 [Aggregates](#post-apicollectionscollectionaggregate) take their parameters the same way.
 
+A hook file or extension with a `POST` route of its own at
+`/api/collections/{collection}/query` or `.../aggregate`, whatever it calls the parameter, keeps
+the route: it answers as the `POST` it is, and that list can't be asked for in a body on that
+server, which logs a warning when it starts.
+
 ## View a record
 
 <!-- tabs -->

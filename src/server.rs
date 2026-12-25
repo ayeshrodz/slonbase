@@ -6,11 +6,15 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::extract::MatchedPath;
 use axum::extract::Path;
+use axum::extract::Request;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
+use futures_util::FutureExt as _;
 
 use crate::records::{auth_api, oauth2_api};
 use crate::{collections, logs, realtime, records, settings};
@@ -63,6 +67,85 @@ pub fn router(app: Arc<App>) -> Router {
             app,
             crate::projects::host_dispatch,
         ))
+}
+
+/// The pattern of the extension route that would take a request of `path`, asked of the routes
+/// without their handlers being run.
+pub(crate) fn extension_route(app: &Arc<App>, method: &Method, path: &str) -> Option<String> {
+    use tower::ServiceExt as _;
+
+    #[derive(Clone)]
+    struct Taken(String);
+
+    let probe = app
+        .extra_routes()
+        .layer(axum::middleware::from_fn(
+            |request: Request, _: Next| async move {
+                let route = request.extensions().get::<MatchedPath>().cloned();
+                let mut response = ().into_response();
+                if let Some(route) = route {
+                    response
+                        .extensions_mut()
+                        .insert(Taken(route.as_str().to_string()));
+                }
+                response
+            },
+        ))
+        .with_state(app.clone());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(axum::body::Body::empty())
+        .ok()?;
+    // (nothing here waits: the answer is there at once)
+    let Ok(response) = probe.oneshot(request).now_or_never()?;
+    response.extensions().get::<Taken>().map(|t| t.0.clone())
+}
+
+/// Whether an extension has a route where `route` asks for a list in a body: the same path with
+/// a parameter of any name for the collection. Such a route was there first and keeps its place.
+fn takes_the_place_of(app: &Arc<App>, route: &str) -> bool {
+    let path = route.replace("{collection}", "~probe~");
+    let last = route.rsplit('/').next().unwrap_or_default();
+    extension_route(app, &Method::POST, &path).is_some_and(|theirs| {
+        theirs
+            .strip_prefix("/api/collections/{")
+            .and_then(|rest| rest.split_once("}/"))
+            .is_some_and(|(name, rest)| !name.starts_with('*') && rest == last)
+    })
+}
+
+/// The routes of lists asked for in a body, and of the aggregate's `GET`, but not the ones an
+/// extension's own routes have the place of.
+fn list_routes(app: &Arc<App>) -> Router<Arc<App>> {
+    let taken = app.taken_posted_lists.get_or_init(|| {
+        let routes = crate::policy::POSTED_LISTS.into_iter();
+        routes.filter(|r| takes_the_place_of(app, r)).collect()
+    });
+    for route in taken {
+        tracing::warn!(
+            route,
+            "an extension's route is here, so this list can't be asked for in a request body"
+        );
+    }
+    // (each written out: the tests of roles and of the API reference read the routes here)
+    let mut routes = Router::new().route(
+        "/api/collections/{collection}/aggregate",
+        get(records::api::aggregate),
+    );
+    if !app.has_taken("/api/collections/{collection}/aggregate") {
+        routes = routes.route(
+            "/api/collections/{collection}/aggregate",
+            post(records::api::aggregate_posted),
+        );
+    }
+    if !app.has_taken("/api/collections/{collection}/query") {
+        routes = routes.route(
+            "/api/collections/{collection}/query",
+            post(records::api::query),
+        );
+    }
+    routes
 }
 
 /// The routes of the main installation, without the projects.
@@ -353,14 +436,7 @@ fn app_router(app: Arc<App>) -> Router {
             "/api/collections/{collection}/records/{id}/history",
             get(records::api::history),
         )
-        .route(
-            "/api/collections/{collection}/aggregate",
-            get(records::api::aggregate).post(records::api::aggregate_posted),
-        )
-        .route(
-            "/api/collections/{collection}/query",
-            post(records::api::query),
-        )
+        .merge(list_routes(&app))
         .route(
             "/api/collections/{collection}/records/{id}",
             get(records::api::view)
@@ -414,7 +490,10 @@ fn app_router(app: Arc<App>) -> Router {
             crate::hooks::request_middleware,
         ))
         // the `fields` parameter, on every JSON answer (routerUse ones included)
-        .layer(axum::middleware::from_fn(crate::picker::layer))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::picker::layer,
+        ))
         .layer(axum::middleware::from_fn(crate::origin::layer))
         // JSON answers gzipped, but never those that carry secrets
         .layer(axum::middleware::from_fn_with_state(

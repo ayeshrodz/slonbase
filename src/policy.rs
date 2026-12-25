@@ -192,7 +192,7 @@ fn account_route(rest: &str) -> bool {
 }
 
 /// The routes that ask for a list in a body (`POST .../query`, `POST .../aggregate`).
-const POSTED_LISTS: [&str; 2] = [
+pub(crate) const POSTED_LISTS: [&str; 2] = [
     "/api/collections/{collection}/query",
     "/api/collections/{collection}/aggregate",
 ];

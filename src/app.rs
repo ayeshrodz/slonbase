@@ -60,6 +60,8 @@ pub struct App {
     pub(crate) hooks: Arc<crate::hooks::Hooks>,
     /// Extra routes, merged into the router.
     routes: axum::Router<Arc<App>>,
+    /// The `POST` routes of lists that the extension routes have the place of.
+    pub(crate) taken_posted_lists: std::sync::OnceLock<Vec<&'static str>>,
     /// The project's name, for the apps of projects (`None` for the main installation).
     project: Option<String>,
     /// The projects hosted by the main installation (empty for projects).
@@ -219,6 +221,7 @@ impl App {
             started_ok: tokio::sync::watch::channel(false).0,
             hooks: Arc::new(extensions.hooks),
             routes: extensions.routes,
+            taken_posted_lists: Default::default(),
             project: project.clone(),
             projects: crate::projects::Projects::new(app.clone()),
             bootstrap_task: Mutex::new(None),
@@ -277,6 +280,14 @@ impl App {
 
     pub(crate) fn set_config(&self, loaded: Loaded) {
         *self.config.lock().expect("config lock") = loaded;
+    }
+
+    /// Whether an extension's route has the place of a list asked for in a body (known once
+    /// the router is built).
+    pub(crate) fn has_taken(&self, route: &str) -> bool {
+        self.taken_posted_lists
+            .get()
+            .is_some_and(|taken| taken.contains(&route))
     }
 
     pub(crate) fn extra_routes(&self) -> axum::Router<Arc<App>> {

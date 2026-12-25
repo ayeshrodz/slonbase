@@ -7,13 +7,17 @@
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::MatchedPath;
 use axum::extract::Request;
+use axum::extract::State;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+
+use crate::app::App;
 use serde_json::{Map, Value};
 
 /// A parsed `fields` parameter.
@@ -439,8 +443,8 @@ const MAX_PICKED_BODY: usize = 64 << 20;
 /// Applies `fields` to successful JSON responses. A request that would change something is
 /// refused before it runs when its `fields` can't be parsed (PocketBase makes the change, then
 /// answers 400); other requests get the 400 in place of their JSON answer, as in PocketBase.
-pub async fn layer(request: Request, next: Next) -> Response {
-    if posted_list(&request) {
+pub async fn layer(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    if posted_list(&app, &request) {
         return pick_posted(request, next).await;
     }
     let Some(raw) = from_query(request.uri().query()) else {
@@ -458,10 +462,11 @@ pub async fn layer(request: Request, next: Next) -> Response {
     select(response, fields).await
 }
 
-fn posted_list(request: &Request) -> bool {
+fn posted_list(app: &App, request: &Request) -> bool {
     request
         .extensions()
         .get::<MatchedPath>()
+        .filter(|route| !app.has_taken(route.as_str()))
         .is_some_and(|route| {
             crate::policy::posted_list(request.method(), route.as_str(), request.uri().path())
                 .is_some()
