@@ -711,11 +711,16 @@ async fn an_extensions_get_route_there_lets_the_server_start() {
     let mut extensions = slonbase::Extensions::default();
     let mine = || axum::routing::get(|| async { "mine" });
     extensions.route("/api/collections/{name}/query", mine());
+    // (nor does a route naming an odd collection hide one with a parameter there)
+    let post = || axum::routing::post(|| async { "mine" });
+    extensions.route("/api/collections/~probe~/aggregate", post());
+    extensions.route("/api/collections/{collection}/aggregate", post());
     let (app, token, _dir) = ready_app_with(&tdb, extensions).await;
     posts(&app, &token, json!("")).await;
     let uri = "/api/collections/posts/aggregate";
-    let body = json!({ "aggregate": "count()" });
+    let body = json!({});
     let (status, res) = call_as(&app, Some(&token), "POST", uri, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(res.get("items").is_none(), "{res}");
     tdb.drop_db().await;
 }

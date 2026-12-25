@@ -105,7 +105,8 @@ pub(crate) fn extension_route(app: &Arc<App>, method: &Method, path: &str) -> Op
 /// Whether an extension has a route where `route` asks for a list in a body: the same path with
 /// a parameter of any name for the collection. Such a route was there first and keeps its place.
 fn takes_the_place_of(app: &Arc<App>, route: &str) -> bool {
-    let path = route.replace("{collection}", "~probe~");
+    // (a name no route can spell out, or that route would be matched in its place)
+    let path = route.replace("{collection}", &crate::ids::random_id(24));
     let last = route.rsplit('/').next().unwrap_or_default();
     extension_route(app, &Method::POST, &path).is_some_and(|theirs| {
         theirs
