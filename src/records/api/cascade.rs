@@ -402,7 +402,7 @@ async fn clear_references(
 }
 
 /// Locks, in the order of their ids, the records of `table` that `matches` (with the id in
-/// `$1`), except those in `except`, and returns their ids.
+/// `$1`), except those in `except`, and with `by_id` returns their ids.
 async fn lock_referring(
     tx: &Transaction<'_>,
     table: &str,
@@ -410,16 +410,33 @@ async fn lock_referring(
     id: &str,
     except: &[String],
     lock: &str,
-) -> Result<Vec<String>, ApiError> {
-    let rows = tx
-        .query(
-            &format!(
-                "SELECT id FROM {table} WHERE {matches} AND NOT (id = ANY($2::text[])) ORDER BY id {lock}"
-            ),
-            &[&id, &except],
-        )
-        .await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
+    by_id: bool,
+) -> Result<Option<Vec<String>>, ApiError> {
+    let sql = format!(
+        "SELECT id FROM {table} WHERE {matches} AND NOT (id = ANY($2::text[])) ORDER BY id {lock}"
+    );
+    if !by_id {
+        tx.execute(&sql, &[&id, &except]).await?;
+        return Ok(None);
+    }
+    let rows = tx.query(&sql, &[&id, &except]).await?;
+    Ok(Some(rows.iter().map(|row| row.get(0)).collect()))
+}
+
+/// Whether the records of `other` that refer to `c`, once locked, are all there are until the
+/// delete commits: a new reference to a record of `c` waits for its delete (`lock_of_targets`),
+/// unless `c` is a compressed time series, or an execute hook of `other` may set the relation
+/// after it was checked.
+fn all_locked(core: &Core, c: &Collection, other: &Collection) -> bool {
+    !time_series::compressed(c)
+        && !core
+            .hooks
+            .on_record_create_execute
+            .has_handlers(Some(other))
+        && !core
+            .hooks
+            .on_record_update_execute
+            .has_handlers(Some(other))
 }
 
 /// Locks the record `id` of `c` for its delete, unless its `field` no longer refers to
@@ -597,9 +614,6 @@ pub(super) fn delete_with_references<'b>(
                 Some(FieldKind::Relation(o)) if o.cascade_delete
             )
         });
-        // whether a new reference to this record waits for the delete (see `lock_of_targets`):
-        // only then are the records locked here all that refer to it
-        let held = !time_series::compressed(&c);
         for (other, field_name) in references {
             let Some(field) = other.field(&field_name) else {
                 continue;
@@ -614,6 +628,9 @@ pub(super) fn delete_with_references<'b>(
             // take them: a record changed meanwhile is read again once it is locked, and one
             // that no longer refers to this one is left alone)
             let ordered = !time_series::compressed(&other);
+            // (the change that follows the lock then finds them by their ids, without reading
+            // the table for the relation again)
+            let by_id = all_locked(core, &c, &other);
 
             // records no hook sees and nothing refers to go by one statement (unless the walk is
             // at its depth limit, which the walk below reports)
@@ -625,14 +642,15 @@ pub(super) fn delete_with_references<'b>(
                 let ids = if ordered {
                     // (the lock waits for other writers as the delete that follows would)
                     let bound = crate::db::lift_statement_timeout(tx).await?;
+                    let lock = "FOR UPDATE";
                     let locked =
-                        lock_referring(tx, &table, &matches, &id, &[], "FOR UPDATE").await?;
-                    let ids = match (held, locked.is_empty()) {
-                        (true, true) => locked,
-                        (true, false) => {
+                        lock_referring(tx, &table, &matches, &id, &[], lock, by_id).await?;
+                    let ids = match locked {
+                        Some(none) if none.is_empty() => none,
+                        Some(locked) => {
                             delete_rows(tx, &other, "id = ANY($1::text[])", &[&locked]).await?
                         }
-                        (false, _) => delete_rows(tx, &other, &matches, &[&id]).await?,
+                        None => delete_rows(tx, &other, &matches, &[&id]).await?,
                     };
                     crate::db::restore_statement_timeout(tx, &bound).await?;
                     ids
@@ -742,12 +760,12 @@ pub(super) fn delete_with_references<'b>(
             // to this one after the read above is checked too
             let locked = if ordered {
                 let lock = "FOR NO KEY UPDATE";
-                Some(lock_referring(tx, &table, &matches, &id, &going, lock).await?)
+                lock_referring(tx, &table, &matches, &id, &going, lock, by_id).await?
             } else {
                 None
             };
             let referring = match &locked {
-                Some(locked) if held => Referring::Locked(locked),
+                Some(locked) => Referring::Locked(locked),
                 _ if going.is_empty() => Referring::All,
                 _ => Referring::Except(&going),
             };

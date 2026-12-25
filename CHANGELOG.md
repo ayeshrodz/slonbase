@@ -10,8 +10,8 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
-- Deleting a record that others refer to reads each referring table once less, and once when
-  nothing refers to it (#576).
+- Deleting a record that others refer to reads each referring table once less, unless the
+  table's collection has a create or update execute hook (#576).
 
 ## [2.8.4] - 2026-12-26
 

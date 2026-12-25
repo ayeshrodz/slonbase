@@ -41,8 +41,9 @@ in an import (`PUT /api/collections/import`, `app.importCollections`), which ref
 
 **Relations of large collections.** A relation field has no index of its own. Deleting a record
 looks up everything that refers to it, and without an index each lookup reads the whole table: add
-one for each relation field of a large collection, for example
-``CREATE INDEX idx_comments_post ON comments (post)`` in its `indexes`.
+one in `indexes` for each relation field of a large collection, for example
+`CREATE INDEX idx_comments_post ON comments (post)`, or for a multiple relation a GIN index,
+`CREATE INDEX idx_posts_tags ON posts USING gin (tags)`.
 
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's
