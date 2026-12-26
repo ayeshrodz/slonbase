@@ -946,6 +946,11 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await page.waitForTimeout(500);
     expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the collections");
     await retry(page, "the collections", state, page.locator(".coll-row").first());
+    state.failing = true;
+    await page.evaluate(() => (location.hash = "/data/flaky/records"));
+    await page.reload();
+    await page.waitForSelector(".sidebar");
+    await retry(page, "a link to a collection", state, rows(page).first());
   });
   await open("a record list that doesn't load", async (page) => {
     const state = await broken(page, "**/api/collections/flaky/records?*");
