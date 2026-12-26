@@ -1,0 +1,334 @@
+# What breaks the structure rules today (scripts/check-structure.py, docs/plans/2.9.0.md).
+# CI fails on anything that isn't listed here, and on a line that is no longer needed: remove
+# the line when you fix it. Don't add lines; if you must, say why in your pull request.
+long-file src/automations.rs
+long-file src/backup_crypt.rs
+long-file src/backups.rs
+long-file src/cli.rs
+long-file src/collections/model.rs
+long-file src/collections/store.rs
+long-file src/collections/validate.rs
+long-file src/filter/compile.rs
+long-file src/guard.rs
+long-file src/js/migrate.rs
+long-file src/js/mod.rs
+long-file src/js/native.rs
+long-file src/oauth2.rs
+long-file src/projects.rs
+long-file src/realtime.rs
+long-file src/records/api/write.rs
+long-file src/records/auth_api.rs
+long-file src/records/files.rs
+long-file src/records/values.rs
+long-file src/roles.rs
+long-file src/s3.rs
+long-function src/app.rs App::bootstrap_unchecked
+long-function src/automations.rs run
+long-function src/automations.rs run_step
+long-function src/automations.rs validate_step
+long-function src/backups.rs create_locked
+long-function src/backups.rs restore_database
+long-function src/backups.rs restore_locked
+long-function src/cli.rs project_command
+long-function src/cli.rs rekey_command
+long-function src/cli.rs run_cli
+long-function src/cli.rs serve
+long-function src/collections/api/import.rs import
+long-function src/collections/api/import.rs import_locked
+long-function src/collections/api/meta.rs dry_run_view
+long-function src/collections/drift.rs remake
+long-function src/collections/indexes.rs Index::parse
+long-function src/collections/indexes.rs parse_column
+long-function src/collections/schema.rs update
+long-function src/collections/store.rs apply_checked_with_views_pending
+long-function src/collections/time_series.rs upkeep
+long-function src/collections/tx.rs import
+long-function src/collections/validate.rs prepare_fields
+long-function src/collections/validate.rs prepare_inner
+long-function src/collections/validate.rs validate_auth_methods
+long-function src/collections/validate.rs validate_options
+long-function src/collections/validate.rs validate_time_series
+long-function src/config.rs read
+long-function src/core.rs Core::load
+long-function src/cron_jobs/run.rs run_queued
+long-function src/events.rs pass
+long-function src/filter/compile.rs Compiler::compare
+long-function src/filter/compile.rs Compiler::compare_values
+long-function src/filter/compile.rs Compiler::field_value_in
+long-function src/filter/compile.rs Compiler::relation_path
+long-function src/filter/compile.rs Compiler::strftime
+long-function src/filter/compile.rs strftime_plan
+long-function src/filter/parser.rs tokenize
+long-function src/guard.rs middleware
+long-function src/http_policy.rs middleware
+long-function src/import_pb.rs copy_records
+long-function src/import_pb.rs run
+long-function src/js/migrate.rs call_in_tx
+long-function src/js/mod.rs record_request
+long-function src/js/mod.rs register
+long-function src/js/mod.rs worker
+long-function src/js/native.rs run
+long-function src/logs.rs middleware
+long-function src/metrics.rs render
+long-function src/oauth2.rs Provider::user
+long-function src/oauth2.rs extract
+long-function src/projects.rs Projects::connect
+long-function src/projects.rs Projects::create
+long-function src/projects.rs Projects::delete
+long-function src/realtime.rs connect
+long-function src/realtime.rs forward
+long-function src/realtime.rs spawn_listener
+long-function src/records/api/cascade.rs delete_with_references
+long-function src/records/api/history.rs history
+long-function src/records/api/read.rs list
+long-function src/records/api/write.rs create_checked_inner
+long-function src/records/api/write.rs delete_checked
+long-function src/records/api/write.rs insert_record
+long-function src/records/api/write.rs update_checked_inner
+long-function src/records/auth_api.rs auth_with_password
+long-function src/records/auth_api.rs confirm_email_change
+long-function src/records/batch.rs run_request
+long-function src/records/batch.rs transact
+long-function src/records/expand.rs apply
+long-function src/records/files.rs RecordBody::read
+long-function src/records/files.rs apply
+long-function src/records/files.rs make_missing_thumb
+long-function src/records/files.rs serve_file
+long-function src/records/oauth2_api.rs auth_with_oauth2
+long-function src/records/oauth2_api.rs update_existing
+long-function src/records/txtask.rs run_transaction
+long-function src/records/values.rs apply_body
+long-function src/records/values.rs converted
+long-function src/records/values.rs validate_value
+long-function src/roles.rs create_key
+long-function src/s3.rs Client::send
+long-function src/server.rs app_router
+long-function src/settings/validate.rs validate
+long-function src/sql_console.rs run_on
+long-function src/status.rs status
+long-function src/templates.rs send_api
+long-function src/warnings.rs collect
+upward src/assets.rs -> app
+upward src/assets.rs -> auth
+upward src/assets.rs -> extract
+upward src/auth.rs -> app
+upward src/auth.rs -> guard
+upward src/auth.rs -> logs
+upward src/backups.rs -> app
+upward src/backups.rs -> extract
+upward src/backups.rs -> guard
+upward src/backups.rs -> hooks
+upward src/collections/api/change_hooks.rs -> hooks
+upward src/collections/api/import.rs -> js
+upward src/collections/api/import.rs -> ledger
+upward src/collections/api/import.rs -> roles
+upward src/collections/api/import.rs -> sql_console
+upward src/collections/api/meta.rs -> fleet
+upward src/collections/api/meta.rs -> records
+upward src/collections/api/meta.rs -> sql_console
+upward src/collections/api/mod.rs -> app
+upward src/collections/api/mod.rs -> auth
+upward src/collections/api/mod.rs -> core
+upward src/collections/api/mod.rs -> extract
+upward src/collections/api/mod.rs -> filter
+upward src/collections/api/mod.rs -> hooks
+upward src/collections/api/mod.rs -> records
+upward src/collections/api/mod.rs -> roles
+upward src/collections/api/mod.rs -> sql_console
+upward src/collections/api/pipeline.rs -> hooks
+upward src/collections/api/pipeline.rs -> js
+upward src/collections/api/pipeline.rs -> ledger
+upward src/collections/api/write.rs -> js
+upward src/collections/constraints.rs -> filter
+upward src/collections/drift.rs -> cluster
+upward src/collections/drift.rs -> filter
+upward src/collections/generated.rs -> filter
+upward src/collections/indexes.rs -> filter
+upward src/collections/schema.rs -> filter
+upward src/collections/store.rs -> cluster
+upward src/collections/store.rs -> filter
+upward src/collections/store.rs -> records
+upward src/collections/system.rs -> cluster
+upward src/collections/time_series.rs -> core
+upward src/collections/time_series.rs -> filter
+upward src/collections/time_series.rs -> queue
+upward src/collections/time_series.rs -> services
+upward src/collections/validate.rs -> filter
+upward src/collections/validate.rs -> oauth2
+upward src/collections/validate.rs -> records
+upward src/collections/view.rs -> filter
+upward src/collections/view.rs -> records
+upward src/config.rs -> backup_crypt
+upward src/connections.rs -> queue
+upward src/core.rs -> auth
+upward src/core.rs -> backup_crypt
+upward src/core.rs -> backups
+upward src/core.rs -> cron_jobs
+upward src/core.rs -> guard
+upward src/core.rs -> hooks
+upward src/core.rs -> http
+upward src/core.rs -> js
+upward src/core.rs -> logs
+upward src/core.rs -> mail
+upward src/core.rs -> matviews
+upward src/core.rs -> queue
+upward src/core.rs -> realtime
+upward src/core.rs -> s3
+upward src/core.rs -> server
+upward src/core.rs -> storage
+upward src/core.rs -> templates
+upward src/core.rs -> warnings
+upward src/cron_jobs/mod.rs -> app
+upward src/cron_jobs/mod.rs -> extract
+upward src/db.rs -> config
+upward src/db.rs -> filter
+upward src/detach.rs -> app
+upward src/error.rs -> db
+upward src/error.rs -> superusers
+upward src/extensions.rs -> app
+upward src/extensions.rs -> extract
+upward src/filter/compile.rs -> records
+upward src/filter/sort.rs -> records
+upward src/fleet.rs -> app
+upward src/fleet.rs -> extract
+upward src/guard.rs -> app
+upward src/hooks.rs -> app
+upward src/http_policy.rs -> app
+upward src/ip.rs -> settings
+upward src/jobs.rs -> app
+upward src/js/mod.rs -> app
+upward src/js/mod.rs -> extract
+upward src/js/mod.rs -> guard
+upward src/js/mod.rs -> http_policy
+upward src/js/mod.rs -> lib
+upward src/js/mod.rs -> server
+upward src/ledger.rs -> hooks
+upward src/ledger.rs -> realtime
+upward src/ledger.rs -> records
+upward src/ledger.rs -> storage
+upward src/logs.rs -> app
+upward src/logs.rs -> extract
+upward src/matviews.rs -> app
+upward src/metrics.rs -> app
+upward src/oauth2.rs -> http
+upward src/origin.rs -> auth
+upward src/origin.rs -> guard
+upward src/origin.rs -> records
+upward src/picker.rs -> app
+upward src/picker.rs -> extract
+upward src/picker.rs -> policy
+upward src/projects.rs -> app
+upward src/projects.rs -> js
+upward src/projects.rs -> lib
+upward src/projects.rs -> server
+upward src/queue.rs -> hooks
+upward src/queue.rs -> metrics
+upward src/realtime.rs -> app
+upward src/realtime.rs -> extract
+upward src/realtime.rs -> guard
+upward src/records/access.rs -> auth
+upward src/records/api/aggregate.rs -> extract
+upward src/records/api/cascade.rs -> hooks
+upward src/records/api/hooks.rs -> hooks
+upward src/records/api/mod.rs -> app
+upward src/records/api/mod.rs -> auth
+upward src/records/api/mod.rs -> extract
+upward src/records/api/mod.rs -> hooks
+upward src/records/api/mod.rs -> realtime
+upward src/records/api/read.rs -> extract
+upward src/records/api/write.rs -> records::oauth2_api
+upward src/records/api/write.rs -> roles
+upward src/records/auth_api.rs -> app
+upward src/records/auth_api.rs -> extract
+upward src/records/auth_api.rs -> guard
+upward src/records/auth_api.rs -> hooks
+upward src/records/auth_api.rs -> mail
+upward src/records/auth_hooks.rs -> app
+upward src/records/auth_hooks.rs -> extract
+upward src/records/auth_hooks.rs -> hooks
+upward src/records/batch.rs -> app
+upward src/records/batch.rs -> auth
+upward src/records/batch.rs -> extract
+upward src/records/batch.rs -> hooks
+upward src/records/batch.rs -> roles
+upward src/records/bulk.rs -> app
+upward src/records/bulk.rs -> auth
+upward src/records/cursor.rs -> auth
+upward src/records/expand.rs -> auth
+upward src/records/files.rs -> app
+upward src/records/files.rs -> auth
+upward src/records/files.rs -> extract
+upward src/records/files.rs -> guard
+upward src/records/files.rs -> hooks
+upward src/records/files.rs -> http_policy
+upward src/records/files.rs -> request_body
+upward src/records/files.rs -> s3
+upward src/records/files.rs -> storage
+upward src/records/hook_state.rs -> realtime
+upward src/records/oauth2_api.rs -> app
+upward src/records/oauth2_api.rs -> extract
+upward src/records/oauth2_api.rs -> realtime
+upward src/records/otp.rs -> app
+upward src/records/otp.rs -> extract
+upward src/records/otp.rs -> guard
+upward src/records/otp.rs -> mail
+upward src/records/service.rs -> auth
+upward src/records/spool.rs -> hooks
+upward src/records/spool.rs -> realtime
+upward src/records/unit.rs -> js
+upward src/records/upsert.rs -> app
+upward src/records/upsert.rs -> auth
+upward src/records/upsert.rs -> extract
+upward src/roles.rs -> app
+upward src/roles.rs -> extract
+upward src/roles.rs -> services
+upward src/scheduler.rs -> backups
+upward src/scheduler.rs -> hooks
+upward src/scheduler.rs -> logs
+upward src/server.rs -> app
+upward src/services/sql.rs -> sql_console
+upward src/settings/api.rs -> collections
+upward src/settings/api.rs -> filter
+upward src/settings/api.rs -> mail
+upward src/settings/api.rs -> oauth2
+upward src/settings/api.rs -> records
+upward src/settings/api.rs -> records::auth_api
+upward src/settings/api.rs -> roles
+upward src/settings/api.rs -> storage
+upward src/settings/mod.rs -> app
+upward src/settings/mod.rs -> auth
+upward src/settings/mod.rs -> core
+upward src/settings/mod.rs -> cron_jobs
+upward src/settings/mod.rs -> extract
+upward src/settings/mod.rs -> hooks
+upward src/settings/mod.rs -> mail
+upward src/settings/mod.rs -> migrations
+upward src/settings/mod.rs -> roles
+upward src/settings/mod.rs -> s3
+upward src/settings/mod.rs -> templates
+upward src/settings/store.rs -> assets
+upward src/settings/store.rs -> backups
+upward src/settings/store.rs -> cluster
+upward src/settings/store.rs -> collections
+upward src/settings/store.rs -> core
+upward src/settings/store.rs -> events
+upward src/settings/store.rs -> ledger
+upward src/settings/store.rs -> logs
+upward src/settings/store.rs -> realtime
+upward src/settings/store.rs -> roles
+upward src/settings/validate.rs -> assets
+upward src/settings/validate.rs -> collections
+upward src/settings/validate.rs -> http_policy
+upward src/settings/validate.rs -> topics
+upward src/setup.rs -> app
+upward src/sql_console.rs -> app
+upward src/sql_console.rs -> extract
+upward src/sql_console.rs -> hooks
+upward src/status.rs -> app
+upward src/status.rs -> realtime
+upward src/storage_info.rs -> app
+upward src/templates.rs -> app
+upward src/templates.rs -> extract
+upward src/templates.rs -> guard
+upward src/ui.rs -> app
+upward src/warnings.rs -> app

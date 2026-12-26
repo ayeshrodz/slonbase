@@ -96,6 +96,10 @@ jobs:
       - run: scripts/supported-releases.py --check
       # preparing a release, a release candidate and the release after it changes what it should
       - run: python3 scripts/test-prepare-release.py
+      # the code keeps its layers, and functions and files don't grow past the limits: nothing new
+      # beyond .github/structure-baseline, and nothing left in it that is no longer needed
+      - run: python3 scripts/test-check-structure.py
+      - run: python3 scripts/check-structure.py
       - run: cargo clippy --all-targets --locked -- -D warnings
         if: needs.plan.outputs.code == 'true'
       # the documentation site builds, and its links between pages and headings all resolve
