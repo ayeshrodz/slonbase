@@ -25,6 +25,8 @@ if (!base) {
 }
 const pages = (only.length ? only : fs.readdirSync(docs).filter((f) => f.endsWith(".md")).sort());
 const work = fs.mkdtempSync(path.join(here, ".run-"));
+// (Python runs in `work`, so a relative path to it is read from where the runner was started)
+const python = process.env.PYTHON?.includes("/") ? path.resolve(process.env.PYTHON) : process.env.PYTHON || "python3";
 let failed = 0;
 let ran = 0;
 // (a file the examples upload)
@@ -66,7 +68,7 @@ for (const page of pages) {
             ? ""
             : `from slonbase import Slonbase\nsb = Slonbase(${JSON.stringify(base)})\nsb.collection(${JSON.stringify(collection)}).auth_with_password(${JSON.stringify(who.email)}, ${JSON.stringify(who.password)})\n`;
           fs.writeFileSync(file, `${preamble}${source}`);
-          await run(process.env.PYTHON || "python3", [file], { timeout: 30000, cwd: work });
+          await run(python, [file], { timeout: 30000, cwd: work });
         } else {
           // (an answer of 400 and above fails the block)
           const script = `set -euo pipefail\ncurl() { command curl --fail-with-body -sS "$@"; }\n${source}`;

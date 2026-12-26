@@ -392,7 +392,8 @@ from slonbase import SlonbaseError
 try:
     sb.collection("posts").create({"title": "", "author": sb.auth_store.record.id})
 except SlonbaseError as error:
-    print(error.status, error.field_errors["title"].message)  # 400 Cannot be blank.
+    title = error.field_errors.get("title")
+    print(error.status, title and title.message)  # 400 Cannot be blank.
 ```
 
 <!-- /tabs -->

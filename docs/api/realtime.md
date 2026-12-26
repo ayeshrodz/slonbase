@@ -124,6 +124,7 @@ async function load() {
 
 await sb.collection("posts").subscribe("*", load);
 await load();
+await sb.collection("posts").update("post00000000001", { "views+": 1 }); // a change, to see it arrive
 ```
 
 ```py

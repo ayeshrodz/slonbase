@@ -4,7 +4,7 @@
 #   DATABASE_URL=postgres://.../empty_db scripts/docs/examples/run.sh [page.md ...]
 #
 # Needs a built slonbase (target/debug/slonbase, or SLONBASE_BIN), `npm ci` here and, for the Python
-# examples, a python3 (or PYTHON) with `pip install -r requirements.txt`.
+# examples, a python3 (or PYTHON) with `pip install --require-hashes -r requirements.txt`.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 : "${DATABASE_URL:?DATABASE_URL must point at an empty database}"
