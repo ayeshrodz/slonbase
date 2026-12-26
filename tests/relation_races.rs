@@ -261,3 +261,62 @@ async fn a_delete_does_not_wait_past_the_statement_limit() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
     tdb.drop_db().await;
 }
+
+/// A relation an execute hook sets is written after the relations were checked, so it doesn't
+/// wait for the delete of its target. The delete still finds such a record when it is committed
+/// while the delete waits.
+#[tokio::test]
+async fn a_delete_finds_a_relation_that_an_execute_hook_set_meanwhile() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let mut ext = slonbase::Extensions::default();
+    ext.hooks
+        .on_record_create_execute
+        .add(&["owned", "loose"], |mut e, next| async move {
+            if e.record["id"] == "bbbbbbbbbbbbbbb" {
+                e.record.insert("tag".to_string(), json!(TAG));
+            }
+            next.run(e).await
+        });
+    let (app, token, _dir) = ready_app_with(&tdb, ext).await;
+    let tags = collection(&app, &token, "tags", json!([])).await;
+    for (name, cascade) in [("owned", true), ("loose", false)] {
+        let fields = json!([relation("tag", &tags, cascade), { "name": "n", "type": "number" }]);
+        collection(&app, &token, name, fields).await;
+    }
+    let pool = tdb.pool();
+    let client = pool.get().await.unwrap();
+    for name in ["owned", "loose"] {
+        record(&app, &token, "tags", json!({ "id": TAG })).await;
+        let first = json!({ "id": "aaaaaaaaaaaaaaa", "tag": TAG });
+        record(&app, &token, name, first).await;
+        client
+            .batch_execute(&format!("BEGIN; UPDATE slonbase.{name} SET n = 1"))
+            .await
+            .unwrap();
+        let pid: i32 = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let uri = format!("/api/collections/tags/records/{TAG}");
+        let delete = tokio::spawn(send(&app, &token, "DELETE", &uri, None));
+        until_blocked_by(&tdb.url, pid).await;
+        record(&app, &token, name, json!({ "id": "bbbbbbbbbbbbbbb" })).await;
+        client.batch_execute("COMMIT").await.unwrap();
+        let (status, res) = delete.await.unwrap();
+        assert_eq!(status, StatusCode::NO_CONTENT, "{name}: {res}");
+        let pointing: i64 = client
+            .query_one(
+                &format!("SELECT count(*) FROM slonbase.{name} WHERE tag = $1::text"),
+                &[&TAG],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(pointing, 0, "{name}");
+    }
+    drop(client);
+    tdb.drop_db().await;
+}

@@ -8,6 +8,11 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- Deleting a record that others refer to reads each referring table once less, unless the
+  table's collection has a create or update execute hook (#576).
+
 ## [2.8.4] - 2026-12-26
 
 **A security fix for quoted filter texts, lists asked for in a request body, and new docs.** The

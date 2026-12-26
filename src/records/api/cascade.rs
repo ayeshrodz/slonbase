@@ -183,6 +183,18 @@ pub(super) async fn delete_in_bulk(
     params: &[&(dyn ToSql + Sync)],
 ) -> Result<Vec<String>, ApiError> {
     let bound = crate::db::lift_statement_timeout(tx).await?;
+    let deleted = delete_rows(tx, c, condition, params).await?;
+    crate::db::restore_statement_timeout(tx, &bound).await?;
+    Ok(deleted)
+}
+
+/// [`delete_in_bulk`] under whatever statement limit is in force.
+async fn delete_rows(
+    tx: &Transaction<'_>,
+    c: &Collection,
+    condition: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<String>, ApiError> {
     let deleted: Vec<String> = tx
         .query(
             &format!(
@@ -198,7 +210,6 @@ pub(super) async fn delete_in_bulk(
     if c.is_auth() {
         delete_sign_in_data(tx, &c.id, &deleted).await?;
     }
-    crate::db::restore_statement_timeout(tx, &bound).await?;
     Ok(deleted)
 }
 
@@ -261,8 +272,36 @@ fn refers_to(field: &Field, column: &str, param: &str, many: bool) -> String {
     }
 }
 
+/// Which of the records that refer to what is gone a [`clearing_update`] changes.
+#[derive(Clone, Copy)]
+enum Referring<'a> {
+    All,
+    Except(&'a [String]),
+    /// Those [`lock_referring`] found and locked: found by their ids, without reading the table
+    /// for the relation again.
+    Locked(&'a [String]),
+}
+
+impl<'a> Referring<'a> {
+    /// The ids in `$2`, when the statement has them.
+    fn ids(self) -> Option<&'a [String]> {
+        match self {
+            Self::All => None,
+            Self::Except(ids) | Self::Locked(ids) => Some(ids),
+        }
+    }
+
+    fn condition(self) -> String {
+        match self {
+            Self::All => String::new(),
+            Self::Except(_) => format!(" AND NOT ({ALIAS}.id = ANY($2::text[]))"),
+            Self::Locked(_) => format!(" AND {ALIAS}.id = ANY($2::text[])"),
+        }
+    }
+}
+
 /// An UPDATE that drops the ids in `$1` from `field` of the records of `other` that refer to one
-/// of them (but not those in `$2`, with `except`), and returns each record it changed, followed by
+/// of them (those `referring` takes, with their ids in `$2`), and returns each record it changed, followed by
 /// whether the record is now below the field's minimum, and with `before` by the record as it
 /// was (`locked` for that read, which a compressed table can't be). An optional multiple relation may end up
 /// empty; one that keeps some, but too few, is below it.
@@ -270,7 +309,7 @@ fn clearing_update(
     other: &Collection,
     field: &Field,
     options: &RelationOptions,
-    except: bool,
+    referring: Referring<'_>,
     before: bool,
     locked: bool,
 ) -> String {
@@ -291,11 +330,7 @@ fn clearing_update(
     } else {
         ("''".to_string(), (needed > 0).to_string())
     };
-    let except = if except {
-        format!(" AND NOT ({ALIAS}.id = ANY($2::text[]))")
-    } else {
-        String::new()
-    };
+    let among = referring.condition();
     // the records change, so their update dates say so
     let now = crate::datetime::format(&chrono::Utc::now());
     let dates: String = other
@@ -308,16 +343,16 @@ fn clearing_update(
     let fields = select_list(&other_fields);
     if !before {
         return format!(
-            "UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} WHERE {matches}{except} RETURNING {fields}, {short}"
+            "UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} WHERE {matches}{among} RETURNING {fields}, {short}"
         );
     }
     // (a name with a space is no field's)
     let lock = if locked { " FOR NO KEY UPDATE" } else { "" };
     format!(
         "WITH _was AS (SELECT {ALIAS}.id AS \"was id\", {fields} FROM {table} AS {ALIAS} \
-         WHERE {matches}{except}{lock}) \
+         WHERE {matches}{among}{lock}) \
          UPDATE {table} AS {ALIAS} SET {column} = {set}{dates} FROM _was \
-         WHERE {ALIAS}.id = _was.\"was id\" AND {matches}{except} RETURNING {fields}, {short}, _was.*"
+         WHERE {ALIAS}.id = _was.\"was id\" AND {matches}{among} RETURNING {fields}, {short}, _was.*"
     )
 }
 
@@ -329,7 +364,7 @@ async fn clear_references(
     field: &Field,
     options: &RelationOptions,
     gone_ids: &[String],
-    except: &[String],
+    referring: Referring<'_>,
     changes: &mut Kept,
 ) -> Result<(), ApiError> {
     // the records as they were are read only for the hooks that see them after the update, or
@@ -338,10 +373,11 @@ async fn clear_references(
     let before = hooks.after_hook(Action::Update).has_handlers(Some(other))
         || (changes.errors_too && hooks.error_hook(Action::Update).has_handlers(Some(other)));
     let locked = !time_series::compressed(other);
-    let update = clearing_update(other, field, options, !except.is_empty(), before, locked);
+    let update = clearing_update(other, field, options, referring, before, locked);
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&gone_ids];
-    if !except.is_empty() {
-        params.push(&except);
+    let ids = referring.ids();
+    if let Some(ids) = &ids {
+        params.push(ids);
     }
     let other_fields = all_fields(other);
     let mut short = false;
@@ -366,7 +402,7 @@ async fn clear_references(
 }
 
 /// Locks, in the order of their ids, the records of `table` that `matches` (with the id in
-/// `$1`), except those in `except`.
+/// `$1`), except those in `except`, and with `by_id` returns their ids.
 async fn lock_referring(
     tx: &Transaction<'_>,
     table: &str,
@@ -374,15 +410,34 @@ async fn lock_referring(
     id: &str,
     except: &[String],
     lock: &str,
-) -> Result<(), ApiError> {
-    tx.execute(
-        &format!(
-            "SELECT 1 FROM {table} WHERE {matches} AND NOT (id = ANY($2::text[])) ORDER BY id {lock}"
-        ),
-        &[&id, &except],
-    )
-    .await?;
-    Ok(())
+    by_id: bool,
+) -> Result<Option<Vec<String>>, ApiError> {
+    let sql = format!(
+        "SELECT id FROM {table} WHERE {matches} AND NOT (id = ANY($2::text[])) ORDER BY id {lock}"
+    );
+    if !by_id {
+        tx.execute(&sql, &[&id, &except]).await?;
+        return Ok(None);
+    }
+    let rows = tx.query(&sql, &[&id, &except]).await?;
+    Ok(Some(rows.iter().map(|row| row.get(0)).collect()))
+}
+
+/// Whether the records of `other` that refer to `c`, once locked, are all there are until the
+/// delete commits: a new reference to a record of `c` waits for its delete (`lock_of_targets`),
+/// unless `c` is a compressed time series, or an execute hook of `other` may set the relation
+/// after it was checked. It speaks for writes through the records service: raw SQL takes no
+/// such lock, and can leave a relation naming a record that is gone at any time.
+fn all_locked(core: &Core, c: &Collection, other: &Collection) -> bool {
+    !time_series::compressed(c)
+        && !core
+            .hooks
+            .on_record_create_execute
+            .has_handlers(Some(other))
+        && !core
+            .hooks
+            .on_record_update_execute
+            .has_handlers(Some(other))
 }
 
 /// Locks the record `id` of `c` for its delete, unless its `field` no longer refers to
@@ -437,7 +492,8 @@ impl DeleteWalk {
                 continue;
             };
             let removed: Vec<String> = removed.into_iter().collect();
-            clear_references(tx, other, field, options, &removed, &[], &mut self.changes).await?;
+            let all = Referring::All;
+            clear_references(tx, other, field, options, &removed, all, &mut self.changes).await?;
         }
         Ok(())
     }
@@ -573,6 +629,9 @@ pub(super) fn delete_with_references<'b>(
             // take them: a record changed meanwhile is read again once it is locked, and one
             // that no longer refers to this one is left alone)
             let ordered = !time_series::compressed(&other);
+            // (the change that follows the lock then finds them by their ids, without reading
+            // the table for the relation again)
+            let by_id = all_locked(core, &c, &other);
 
             // records no hook sees and nothing refers to go by one statement (unless the walk is
             // at its depth limit, which the walk below reports)
@@ -580,14 +639,25 @@ pub(super) fn delete_with_references<'b>(
                 && depth < MAX_CASCADE_DEPTH
                 && deleted_in_bulk(core, registry, &other)
             {
-                if ordered {
-                    // (it waits for other writers as the delete that follows would)
-                    let bound = crate::db::lift_statement_timeout(tx).await?;
-                    lock_referring(tx, &table, &matches, &id, &[], "FOR UPDATE").await?;
-                    crate::db::restore_statement_timeout(tx, &bound).await?;
-                }
                 // (their ids: the files and the totals of what the walk deleted are settled from them)
-                let ids = delete_in_bulk(tx, &other, &matches, &[&id]).await?;
+                let ids = if ordered {
+                    // (the lock waits for other writers as the delete that follows would)
+                    let bound = crate::db::lift_statement_timeout(tx).await?;
+                    let lock = "FOR UPDATE";
+                    let locked =
+                        lock_referring(tx, &table, &matches, &id, &[], lock, by_id).await?;
+                    let ids = match locked {
+                        Some(none) if none.is_empty() => none,
+                        Some(locked) => {
+                            delete_rows(tx, &other, "id = ANY($1::text[])", &[&locked]).await?
+                        }
+                        None => delete_rows(tx, &other, &matches, &[&id]).await?,
+                    };
+                    crate::db::restore_statement_timeout(tx, &bound).await?;
+                    ids
+                } else {
+                    delete_in_bulk(tx, &other, &matches, &[&id]).await?
+                };
                 walk.visited
                     .extend(ids.into_iter().map(|ref_id| (other.id.clone(), ref_id)));
                 continue;
@@ -689,12 +759,31 @@ pub(super) fn delete_with_references<'b>(
             }
             // the minimum is judged on what the update writes, so a record that starts referring
             // to this one after the read above is checked too
-            if ordered {
+            let locked = if ordered {
                 let lock = "FOR NO KEY UPDATE";
-                lock_referring(tx, &table, &matches, &id, &going, lock).await?;
+                lock_referring(tx, &table, &matches, &id, &going, lock, by_id).await?
+            } else {
+                None
+            };
+            let referring = match &locked {
+                Some(locked) => Referring::Locked(locked),
+                _ if going.is_empty() => Referring::All,
+                _ => Referring::Except(&going),
+            };
+            // (nothing to change when the lock found nothing)
+            if !matches!(referring, Referring::Locked([])) {
+                let ids = [id.clone()];
+                clear_references(
+                    tx,
+                    &other,
+                    field,
+                    options,
+                    &ids,
+                    referring,
+                    &mut walk.changes,
+                )
+                .await?;
             }
-            let ids = [id.clone()];
-            clear_references(tx, &other, field, options, &ids, &going, &mut walk.changes).await?;
             if !going.is_empty() {
                 walk.deferred
                     .entry((other.id.clone(), field.name.clone()))
