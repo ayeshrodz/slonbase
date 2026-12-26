@@ -162,10 +162,17 @@ export function Records({ collection: c, recordId }) {
       if (!c.fields.some((f) => f.type === "file" && f.protected)) return release();
       // the token may have run out while the record was open: renewed before those still
       // waiting go (which they do once the list has drawn them with it)
+      let held = true;
+      const go = () => {
+        if (held) release();
+        held = false;
+      };
+      // (a token that doesn't come holds them no longer than this)
+      setTimeout(go, 5000);
       getFileToken()
         .then(setFileToken)
         .catch(() => {})
-        .finally(() => setTimeout(release, 100));
+        .finally(() => setTimeout(go, 100));
     };
   }, [!!recordId]);
 
