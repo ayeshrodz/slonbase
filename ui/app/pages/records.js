@@ -16,7 +16,8 @@ const OVERSCAN = 15;
 
 // The rows of `count` to draw in the scrolling element `ref`, and the row height: all of them
 // for short pages, else those in view and around, kept as the table scrolls or resizes.
-function useRowWindow(ref, count) {
+// (`shown`: whether the grid is in the page, so that a new one is listened to)
+function useRowWindow(ref, count, shown) {
   const [range, setRange] = useState([0, count]);
   const height = useRef(43);
   useLayoutEffect(() => {
@@ -47,7 +48,7 @@ function useRowWindow(ref, count) {
       el.removeEventListener("scroll", later);
       window.removeEventListener("resize", later);
     };
-  }, [count]);
+  }, [count, shown]);
   return count <= WINDOW_FROM ? { start: 0, end: count, rowHeight: height.current } : { start: range[0], end: Math.min(range[1], count), rowHeight: height.current };
 }
 
@@ -263,7 +264,7 @@ export function Records({ collection: c, recordId }) {
   const total = result ? result.totalItems : 0;
   const pages = result ? Math.max(1, result.totalPages) : 1;
   const wrap = useRef(null);
-  const { start, end, rowHeight } = useRowWindow(wrap, items.length);
+  const { start, end, rowHeight } = useRowWindow(wrap, items.length, !error);
   const span = shown.length + (isView ? 1 : 2);
 
   return html`<div>

@@ -1,7 +1,7 @@
 // The overview: counts, recent traffic and the collections at a glance.
 import { html, useState, useEffect, useStore, navigate, useLoader } from "../lib/core.js";
 import { api, qs, enc, session, BASE } from "../lib/api.js";
-import { app } from "../lib/state.js";
+import { app, retryCollections } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
 import { Button, CollectionGlyph, CopyButton, CountUp, Skeleton, LoadFailed } from "../lib/ui.js";
 import { plural, relativeTime } from "../lib/format.js";
@@ -18,6 +18,7 @@ function greeting() {
 export function Overview() {
   const collections = useStore(app, (s) => s.collections);
   const loaded = useStore(app, (s) => s.collectionsLoaded);
+  const unloaded = useStore(app, (s) => !s.collectionsLoaded && s.collectionsError);
   // the records of every collection, counted in one request
   const counted = useLoader(() => api.get("/api/collections/meta/counts"), [collections.length]);
   const counts = counted.data?.counts || {};
@@ -56,7 +57,7 @@ export function Overview() {
   return html`<div class="page overview enter">
     <section class="hero card">
       <div class="hero-text">
-        <div class="eyebrow"><span class=${"dot " + (issues ? "warn" : "live")}></span> ${issues ? plural(issues, "thing") + " to look at" : "All systems running"} · ${today}</div>
+        <div class="eyebrow"><span class=${"dot " + (issues || loading.error ? "warn" : "live")}></span> ${loading.error ? "Status not loaded" : issues ? plural(issues, "thing") + " to look at" : "All systems running"} · ${today}</div>
         <h1>Overview</h1>
         <p class="muted">${greeting()}${name ? `, ${name}` : ""}. Point the SDK or any HTTP client at:</p>
         <div class="endpoint"><span class="endpoint-method">REST</span><span class="endpoint-url">${apiUrl}</span><${CopyButton} text=${apiUrl} label="Copy the API URL" /></div>
@@ -88,8 +89,8 @@ export function Overview() {
 
     <div class="metrics">
       ${[
-        { label: "Collections", value: loaded ? user.length : undefined, icon: "data", to: "/data", color: "var(--tone-1)" },
-        { label: someEstimated ? "Records (approx.)" : "Records", value: counted.error ? "—" : countsLoaded ? totalRecords : undefined, raw: !!counted.error, icon: "table", to: "/data", color: "var(--tone-2)" },
+        { label: "Collections", value: unloaded ? "—" : loaded ? user.length : undefined, raw: !!unloaded, icon: "data", to: "/data", color: "var(--tone-1)" },
+        { label: someEstimated ? "Records (approx.)" : "Records", value: unloaded || counted.error ? "—" : countsLoaded ? totalRecords : undefined, raw: !!(unloaded || counted.error), icon: "table", to: "/data", color: "var(--tone-2)" },
         { label: "Errors (24h)", value: loading.error ? "—" : errors ?? undefined, raw: !!loading.error, icon: "warning", to: "/logs?filter=" + encodeURIComponent(ERRORS), color: errors ? "var(--danger)" : "var(--tone-3)" },
         { label: "Database round trip", value: loading.error ? "—" : status ? status.database.latencyMs : undefined, suffix: loading.error ? "" : " ms", icon: "server", to: "/health", color: "var(--tone-4)", raw: true },
       ].map(
@@ -108,7 +109,9 @@ export function Overview() {
           <span class="muted small">${loaded ? plural(user.length, "collection") : ""}</span>
           <a class="small" href="#/diagram">Diagram <${Icon} name="arrowRight" size=${13} /></a>
         </div>
-        ${!loaded
+        ${unloaded
+          ? html`<${LoadFailed} error=${unloaded} onRetry=${retryCollections} />`
+          : !loaded
           ? html`<div class="card-body stack">${[0, 1, 2].map(() => html`<${Skeleton} height=${34} />`)}</div>`
           : user.length === 0
           ? html`<div class="empty">

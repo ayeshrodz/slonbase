@@ -939,6 +939,14 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the counts");
     await retry(page, "the record counts", counts, page.locator(".coll-row-count", { hasText: /^\d/ }).first());
   });
+  await open("collections that don't load", async (page) => {
+    const state = await broken(page, /\/api\/collections\?/);
+    await page.reload();
+    await page.waitForSelector(".sidebar");
+    await page.waitForTimeout(500);
+    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the collections");
+    await retry(page, "the collections", state, page.locator(".coll-row").first());
+  });
   await open("a record list that doesn't load", async (page) => {
     const state = await broken(page, "**/api/collections/flaky/records?*");
     await visit(page, "/data/flaky/records");

@@ -2,9 +2,9 @@
 // A card opens the collection (records, schema, rules...), the second level (data.js).
 import { html, useState, useEffect, useStore, navigate, cx } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
-import { app } from "../lib/state.js";
+import { app, retryCollections } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
-import { Button, CollectionGlyph, Skeleton, Empty } from "../lib/ui.js";
+import { Button, CollectionGlyph, Skeleton, Empty, LoadFailed } from "../lib/ui.js";
 import { plural, relativeTime } from "../lib/format.js";
 
 // The groups of collections, in the sidebar and here: the ones made here (and views of them),
@@ -54,6 +54,7 @@ function CollectionCard({ collection: c, count, estimated, index }) {
 export function DataOverview({ onNew }) {
   const collections = useStore(app, (s) => s.collections);
   const loaded = useStore(app, (s) => s.collectionsLoaded);
+  const unloaded = useStore(app, (s) => !s.collectionsLoaded && s.collectionsError);
   const locked = useStore(app, (s) => s.hideControls);
   const [query, setQuery] = useState("");
   const [closed, setClosed] = useState({ system: true });
@@ -90,7 +91,9 @@ export function DataOverview({ onNew }) {
       </div>
       ${!locked && html`<${Button} variant="primary" icon="plus" onClick=${onNew}>New collection</${Button}>`}
     </div>
-    ${!loaded
+    ${unloaded
+      ? html`<${LoadFailed} error=${unloaded} onRetry=${retryCollections} />`
+      : !loaded
       ? html`<div class="coll-grid">${[0, 1, 2, 3].map(() => html`<${Skeleton} height=${118} />`)}</div>`
       : html`
           ${user.length === 0 &&

@@ -38,6 +38,7 @@ export function Thumb({ src, alt }) {
   useEffect(() => {
     if (!src) return;
     let taken = false;
+    let asking = false;
     let timer = null;
     const done = () => {
       if (!taken) return;
@@ -49,6 +50,7 @@ export function Thumb({ src, alt }) {
     const start = () => {
       seen.disconnect();
       taken = true;
+      asking = true;
       timer = setTimeout(done, GIVE_UP);
       setAsked({ src, done });
     };
@@ -63,9 +65,9 @@ export function Thumb({ src, alt }) {
     return () => {
       seen.disconnect();
       waiting.delete(start);
-      // (an image that is left loading goes on holding its connection)
+      // (an image left loading goes on holding its connection, past its turn too)
       const image = place.current;
-      if (taken && image?.tagName === "IMG" && !image.complete) image.removeAttribute("src");
+      if (asking && image?.tagName === "IMG" && !image.complete) image.removeAttribute("src");
       done();
     };
   }, [src]);
