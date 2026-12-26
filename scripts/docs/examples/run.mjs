@@ -2,9 +2,10 @@
 //
 //   node run.mjs <server URL> [page.md ...]
 //
-// The `js` and `sh` blocks between `<!-- tabs -->` comments run in the order of the page, one
-// language after the other, each on the data of seed.mjs made anew. A JavaScript block without an import gets a
-// client `sb` signed in as the user; `$TOKEN` in a shell block is that user's token. A page with
+// The `js`, `py` and `sh` blocks between `<!-- tabs -->` comments run in the order of the page, one
+// language after the other, each on the data of seed.mjs made anew. A JavaScript block without an import, and a
+// Python block that makes no client, gets a client `sb` signed in as the user; `$TOKEN` in a shell block is that
+// user's token. Python blocks run with $PYTHON (or python3), which needs requirements.txt. A page with
 // `<!-- as: superuser -->` signs in as the superuser instead. `<!-- no-run: why -->` before a tab
 // group leaves it out, and is printed.
 import fs from "node:fs";
@@ -35,15 +36,15 @@ for (const page of pages) {
   const [collection, who] = superuser ? ["_superusers", SUPERUSER] : ["users", USER];
   const groups = [...text.matchAll(/(<!-- no-run: ([^>]*?) -->\s*)?<!-- tabs -->([\s\S]*?)<!-- \/tabs -->/g)];
   // a page with tabs and no block to run means the markers or fence languages no longer match
-  if (text.includes("<!-- tabs -->") && !groups.some(([, , , group]) => /^```(js|sh)\b/m.test(group))) {
+  if (text.includes("<!-- tabs -->") && !groups.some(([, , , group]) => /^```(js|py|sh)\b/m.test(group))) {
     failed++;
-    console.error(`FAILED: ${page}: it has tabs, but no js or sh block the runner knows`);
+    console.error(`FAILED: ${page}: it has tabs, but no js, py or sh block the runner knows`);
   }
   // one pass for each language, on fresh data: a page's two forms of a write do the same one
-  for (const language of ["js", "sh"]) {
+  for (const language of ["js", "py", "sh"]) {
     await seed(base);
     const token = await signIn(base, collection, who);
-    const blocks = groups.flatMap(([, , why, group]) => [...group.matchAll(/^```(js|sh)\b[^\n]*\n([\s\S]*?)^```/gm)].map(([, lang, code]) => ({ lang, code, why })));
+    const blocks = groups.flatMap(([, , why, group]) => [...group.matchAll(/^```(js|py|sh)\b[^\n]*\n([\s\S]*?)^```/gm)].map(([, lang, code]) => ({ lang, code, why })));
     for (const { lang, code, why } of blocks.filter((b) => b.lang === language)) {
       if (why) {
         console.log(`not run: ${page}: ${why}`);
@@ -59,6 +60,13 @@ for (const page of pages) {
             : `import Slonbase from "slonbase";\nconst sb = new Slonbase(${JSON.stringify(base)});\nawait sb.collection(${JSON.stringify(collection)}).authWithPassword(${JSON.stringify(who.email)}, ${JSON.stringify(who.password)});\n`;
           fs.writeFileSync(file, `${preamble}${source}\nprocess.exit(0);\n`);
           await run("node", [file], { timeout: 30000 });
+        } else if (lang === "py") {
+          const file = path.join(work, `${ran}.py`);
+          const preamble = source.includes("Slonbase(")
+            ? ""
+            : `from slonbase import Slonbase\nsb = Slonbase(${JSON.stringify(base)})\nsb.collection(${JSON.stringify(collection)}).auth_with_password(${JSON.stringify(who.email)}, ${JSON.stringify(who.password)})\n`;
+          fs.writeFileSync(file, `${preamble}${source}`);
+          await run(process.env.PYTHON || "python3", [file], { timeout: 30000, cwd: work });
         } else {
           // (an answer of 400 and above fails the block)
           const script = `set -euo pipefail\ncurl() { command curl --fail-with-body -sS "$@"; }\n${source}`;

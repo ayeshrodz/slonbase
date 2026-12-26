@@ -4,12 +4,23 @@ Subscribe to a collection or a single record and your app is told about every cr
 delete as it happens. Changes are announced however they are made: by the API, a hook, the SQL
 console or another program writing to the database.
 
+<!-- tabs -->
+
 ```js
 import Slonbase from "slonbase";
 
 const sb = new Slonbase("http://localhost:8090");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("http://localhost:8090")
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+```
+
+<!-- /tabs -->
 
 ![A change, however it is made, is written to PostgreSQL, which tells every slonbase instance, and each sends it to the subscribers whose rules allow it](../assets/diagrams/realtime-light.svg)
 
@@ -34,9 +45,30 @@ await unsubscribe(); // this listener
 await sb.collection("posts").unsubscribe(); // everything on this collection
 ```
 
+```py
+posts = sb.collection("posts")
+
+# every record of the collection
+with posts.subscribe() as events:
+    posts.update("post00000000001", {"views+": 1})
+    for event in events:
+        print(event.action, event.record.title)  # "create", "update" or "delete"
+        break
+
+# one record only
+with posts.subscribe("post00000000001") as events:
+    posts.update("post00000000001", {"views+": 1})
+    for event in events:
+        print(event.record.views)
+        break
+# leaving a `with` block ends its subscription
+```
+
 <!-- /tabs -->
 
-`await` the subscription before you rely on it: until it returns, changes aren't delivered.
+In JavaScript, `await` the subscription before you rely on it: until it returns, changes aren't
+delivered. In Python a subscription is a loop over the events, on once the `with` line has run;
+the loop holds its thread until you leave it.
 
 ## Filtering and expanding events
 
@@ -52,6 +84,18 @@ await sb.collection("posts").subscribe("*", (e) => console.log(e.record.expand?.
   fields: "id,title,expand.author.name",
 });
 await sb.collection("posts").update("post00000000001", { "views+": 1 });
+```
+
+```py
+posts = sb.collection("posts")
+
+with posts.subscribe(
+    filter='status = "live"', expand="author", fields="id,title,expand.author.name"
+) as events:
+    posts.update("post00000000001", {"views+": 1})
+    for event in events:
+        print(event.record.expand.author.name)
+        break
 ```
 
 <!-- /tabs -->
@@ -82,6 +126,24 @@ await sb.collection("posts").subscribe("*", load);
 await load();
 ```
 
+```py
+posts = sb.collection("posts")
+records = []
+
+
+def load():
+    global records
+    records = posts.get_full_list(sort="-created")
+
+
+with posts.subscribe(on_reconnect=load) as events:
+    load()
+    posts.update("post00000000001", {"views+": 1})  # a change, to see it arrive
+    for event in events:
+        load()
+        break  # leave this out to keep following
+```
+
 <!-- /tabs -->
 
 **A record that stops matching the rule, or your subscription's `filter`, sends no event.** It
@@ -91,8 +153,9 @@ also reload now and then.
 
 ## Lost connections
 
-The SDK reconnects by itself, but **events sent while you were away are not sent again**. Load
-your data again after a reconnect. The server also ends a stream when it can't be sure the
+The SDKs reconnect by themselves, but **events sent while you were away are not sent again**.
+Load your data again after a reconnect (in Python, give `subscribe()` an `on_reconnect`
+function). The server also ends a stream when it can't be sure the
 client has received everything.
 
 ## Without the SDK
@@ -168,7 +231,8 @@ whose checks take longer has its stream ended.
 
 Besides record changes, clients can receive messages on topics of your own: subscribe to
 `custom/<name>` (with slonbase's JavaScript SDK, `sb.topic("room-1").subscribe(onMessage)`; with
-PocketBase's, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish from SQL or a
+its Python SDK, `with sb.topic("room-1").subscribe() as messages:`, then loop over `messages`;
+with PocketBase's, `pb.realtime.subscribe("custom/room-1", onMessage)`), and publish from SQL or a
 [hook](../extending.md):
 
 ```sql

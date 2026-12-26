@@ -8,12 +8,23 @@ them in the [dashboard](../dashboard.md); this API does the same, for setup scri
 Every endpoint here needs a superuser. **Never put a superuser's password or token in an app you
 ship**: run this from your own machine or server.
 
+<!-- tabs -->
+
 ```js
 import Slonbase from "slonbase";
 
 const sb = new Slonbase("http://localhost:8090");
 await sb.collection("_superusers").authWithPassword("admin@example.com", "admin-password-1");
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("http://localhost:8090")
+sb.collection("_superusers").auth_with_password("admin@example.com", "admin-password-1")
+```
+
+<!-- /tabs -->
 
 ## List and view collections
 
@@ -23,6 +34,12 @@ await sb.collection("_superusers").authWithPassword("admin@example.com", "admin-
 const page = await sb.collections.getList(1, 30, { sort: "name" });
 const posts = await sb.collections.getOne("posts");
 console.log(posts.fields.map((f) => `${f.name}: ${f.type}`));
+```
+
+```py
+page = sb.collections.get_list(1, 30, sort="name")
+posts = sb.collections.get_one("posts")  # a dict
+print([f"{f['name']}: {f['type']}" for f in posts["fields"]])
 ```
 
 ```sh
@@ -60,6 +77,29 @@ await sb.collections.create({
     { name: "created", type: "autodate", onCreate: true },
   ],
 });
+```
+
+```py
+owns = '@request.auth.id != "" && owner = @request.auth.id'
+users = sb.collections.get_one("users")
+
+sb.collections.create(
+    {
+        "name": "tasks",
+        "type": "base",
+        "listRule": owns,
+        "viewRule": owns,
+        "createRule": owns,
+        "updateRule": owns,
+        "deleteRule": owns,
+        "fields": [
+            {"name": "title", "type": "text", "required": True},
+            {"name": "done", "type": "bool"},
+            {"name": "owner", "type": "relation", "collectionId": users["id"], "maxSelect": 1},
+            {"name": "created", "type": "autodate", "onCreate": True},
+        ],
+    }
+)
 ```
 
 ```sh
@@ -143,6 +183,13 @@ await sb.collections.update("posts", {
 });
 ```
 
+```py
+posts = sb.collections.get_one("posts")
+sb.collections.update(
+    "posts", {"fields": [*posts["fields"], {"name": "summary", "type": "text"}]}
+)
+```
+
 ```sh
 curl -X PATCH http://localhost:8090/api/collections/posts \
   -H "Authorization: $TOKEN" \
@@ -164,6 +211,12 @@ A field keeps its data when it keeps its `id`, so you can rename it safely.
 await sb.collections.create({ name: "scratch", type: "base" });
 await sb.collections.truncate("scratch"); // every record
 await sb.collections.delete("scratch"); // the collection itself
+```
+
+```py
+sb.collections.create({"name": "scratch", "type": "base"})
+sb.collections.truncate("scratch")  # every record
+sb.collections.delete("scratch")  # the collection itself
 ```
 
 <!-- /tabs -->
@@ -188,6 +241,12 @@ Export the definitions from one server and import them into another, in one tran
 ```js
 const all = await sb.collections.getFullList();
 await sb.collections.import(all, false); // true also deletes collections that aren't in the list
+```
+
+```py
+everything = sb.collections.get_full_list()
+# delete_missing=True also deletes collections that aren't in the list
+sb.collections.import_collections(everything, delete_missing=False)
 ```
 
 <!-- /tabs -->

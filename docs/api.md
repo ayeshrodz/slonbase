@@ -8,6 +8,8 @@ or with PocketBase's [JavaScript](https://ganigeorgiev.com/pocketbase/js-sdk) an
 [tested](../compat/) against slonbase in CI; the Dart one is expected to work but isn't tested. The
 [SDK pages](sdks.md) show how to install and use slonbase's own.
 
+<!-- tabs -->
+
 ```js
 import Slonbase from "slonbase";
 
@@ -15,6 +17,16 @@ const sb = new Slonbase("https://app.example.com");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 const posts = await sb.collection("posts").getList(1, 20, { filter: 'status = "live"' });
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("https://app.example.com")
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+posts = sb.collection("posts").get_list(1, 20, filter='status = "live"')
+```
+
+<!-- /tabs -->
 
 ![Your app calls slonbase over HTTP; slonbase checks the API rules and keeps the data in PostgreSQL and the files on disk or S3](assets/diagrams/how-it-works-light.svg)
 

@@ -4,11 +4,21 @@ Users are records of an **auth collection**, such as `users`. Signing in returns
 it in the `Authorization` header and every [API rule](filtering.md#api-rules) sees who is
 asking. The [SDKs](../sdks.md) do that for you.
 
+<!-- tabs -->
+
 ```js
 import Slonbase from "slonbase";
 
 const sb = new Slonbase("http://localhost:8090");
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("http://localhost:8090")
+```
+
+<!-- /tabs -->
 
 ![Signing in returns a token; the app sends it with each request, and the rules see who is asking](../assets/diagrams/sign-in-light.svg)
 
@@ -26,6 +36,18 @@ await sb.collection("users").create({
   name: "Carol",
 });
 await sb.collection("users").requestVerification("carol@example.com");
+```
+
+```py
+sb.collection("users").create(
+    {
+        "email": "carol@example.com",
+        "password": "a-long-password",
+        "passwordConfirm": "a-long-password",
+        "name": "Carol",
+    }
+)
+sb.collection("users").request_verification("carol@example.com")
 ```
 
 ```sh
@@ -48,6 +70,16 @@ console.log(sb.authStore.isValid, sb.authStore.token !== ""); // true true
 console.log(sb.authStore.record.id);
 
 sb.authStore.clear(); // sign out
+```
+
+```py
+auth = sb.collection("users").auth_with_password("ann@example.com", "secret123")
+
+print(auth.record.name)  # "Ann"
+print(sb.auth_store.is_valid, sb.auth_store.token != "")  # True True
+print(sb.auth_store.record.id)
+
+sb.auth_store.clear()  # sign out
 ```
 
 ```sh
@@ -101,8 +133,9 @@ The `400` is the same for a wrong password and for an account that doesn't exist
 ## Keeping the user signed in
 
 The SDK stores the token and the record in `sb.authStore`. In a browser it keeps them in
-`localStorage`, so a reload stays signed in. Refresh the token when your app starts: it proves
-the account still exists and extends the session.
+`localStorage`, so a reload stays signed in. The Python SDK keeps them in `sb.auth_store`, in
+memory. Refresh the token when your app starts: it proves the account still exists and extends
+the session.
 
 <!-- tabs -->
 
@@ -116,6 +149,17 @@ sb.authStore.onChange((token, record) => {
 if (sb.authStore.isValid) {
   await sb.collection("users").authRefresh();
 }
+```
+
+```py
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+
+sb.auth_store.on_change(
+    lambda token, record: print("signed in" if record else "signed out")
+)
+
+if sb.auth_store.is_valid:
+    sb.collection("users").auth_refresh()
 ```
 
 ```sh
@@ -147,13 +191,17 @@ await sb.collection("users").authWithOAuth2({ provider: "google" });
 <!-- /tabs -->
 
 In a mobile app, or where you handle the redirect yourself, send the code the provider gave
-back:
+back. The Python SDK has no popup sign-in, so this is its way:
 
 <!-- no-run: needs a code from a provider -->
 <!-- tabs -->
 
 ```js
 await sb.collection("users").authWithOAuth2Code("google", code, codeVerifier, redirectURL);
+```
+
+```py
+sb.collection("users").auth_with_oauth2_code("google", code, code_verifier, redirect_url)
 ```
 
 <!-- /tabs -->
@@ -198,6 +246,10 @@ The user gets a code by email and types it in. Turn on OTP in the collection's s
 const { otpId } = await sb.collection("users").requestOTP("ann@example.com");
 ```
 
+```py
+otp_id = sb.collection("users").request_otp("ann@example.com")
+```
+
 ```sh
 curl http://localhost:8090/api/collections/users/request-otp \
   -H "Content-Type: application/json" \
@@ -211,6 +263,10 @@ curl http://localhost:8090/api/collections/users/request-otp \
 
 ```js
 await sb.collection("users").authWithOTP(otpId, "12345678");
+```
+
+```py
+sb.collection("users").auth_with_otp(otp_id, "12345678")
 ```
 
 ```sh
@@ -273,6 +329,19 @@ try {
 }
 ```
 
+```py
+from slonbase import SlonbaseError
+
+try:
+    sb.collection("users").auth_with_password("ann@example.com", "secret123")
+except SlonbaseError as error:
+    mfa_id = error.response.get("mfaId")
+    if not mfa_id:
+        raise
+    otp_id = sb.collection("users").request_otp("ann@example.com")
+    sb.collection("users").auth_with_otp(otp_id, code_the_user_types, mfa_id=mfa_id)
+```
+
 <!-- /tabs -->
 
 `mfa.rule` limits MFA to some records. It is read against the record signing in (also as
@@ -311,6 +380,15 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 await sb.collection("users").requestEmailChange("ann@new.example.com");
 ```
 
+```py
+sb.collection("users").request_verification("ann@example.com")
+sb.collection("users").request_password_reset("ann@example.com")
+
+# changing the address needs a signed-in user
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+sb.collection("users").request_email_change("ann@new.example.com")
+```
+
 ```sh
 curl -X POST http://localhost:8090/api/collections/users/request-password-reset \
   -H "Content-Type: application/json" \
@@ -326,6 +404,12 @@ curl -X POST http://localhost:8090/api/collections/users/request-password-reset 
 await sb.collection("users").confirmVerification(token);
 await sb.collection("users").confirmPasswordReset(token, "new-password", "new-password");
 await sb.collection("users").confirmEmailChange(token, "secret123");
+```
+
+```py
+sb.collection("users").confirm_verification(token)
+sb.collection("users").confirm_password_reset(token, "new-password", "new-password")
+sb.collection("users").confirm_email_change(token, "secret123")
 ```
 
 <!-- /tabs -->
@@ -379,6 +463,11 @@ const methods = await sb.collection("users").listAuthMethods();
 console.log(methods.password.enabled, methods.otp.enabled, methods.oauth2.providers);
 ```
 
+```py
+methods = sb.collection("users").list_auth_methods()
+print(methods["password"]["enabled"], methods["otp"]["enabled"], methods["oauth2"]["providers"])
+```
+
 ```sh
 curl http://localhost:8090/api/collections/users/auth-methods
 ```
@@ -412,6 +501,11 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 await sb.collection("users").revokeTokens(sb.authStore.record.id); // signs this client out too
 ```
 
+```py
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+sb.collection("users").revoke_tokens(sb.auth_store.record.id)  # signs this client out too
+```
+
 ```sh
 curl -X POST http://localhost:8090/api/collections/users/records/ann000000000001/revoke-tokens \
   -H "Authorization: $TOKEN"
@@ -435,6 +529,12 @@ refreshed. Keep it on a trusted server.
 await sb.collection("_superusers").authWithPassword("admin@example.com", "admin-password");
 const asAnn = await sb.collection("users").impersonate("ann000000000001", 3600);
 await asAnn.collection("posts").getFullList();
+```
+
+```py
+sb.collection("_superusers").auth_with_password("admin@example.com", "admin-password")
+as_ann = sb.collection("users").impersonate("ann000000000001", 3600)
+as_ann.collection("posts").get_full_list()
 ```
 
 <!-- /tabs -->

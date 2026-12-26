@@ -4,6 +4,8 @@ A `file` field stores uploads with a record. You upload them with the record, an
 from a URL built from the record and the file's name. The examples use the `cover` field of
 `posts`.
 
+<!-- tabs -->
+
 ```js
 import Slonbase from "slonbase";
 
@@ -11,12 +13,22 @@ const sb = new Slonbase("http://localhost:8090");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
 
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("http://localhost:8090")
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+```
+
+<!-- /tabs -->
+
 ![A file is uploaded with its record and served by address; a protected file needs a short-lived file token](../assets/diagrams/files-light.svg)
 
 ## Upload
 
 Send the record as `multipart/form-data` when you [create](records.md#create-a-record) or
-[update](records.md#update-a-record) it. The SDK does this when a value is a `File` or `Blob`.
+[update](records.md#update-a-record) it. The SDKs do this when a value is a file: a `File` or
+`Blob` in JavaScript; a `Path`, an open file or a `FileUpload` in Python.
 
 <!-- tabs -->
 
@@ -26,6 +38,16 @@ const file = new File(["..."], "cover.png");
 
 const post = await sb.collection("posts").update("post00000000001", { cover: file });
 console.log(post.cover); // the stored name, such as "cover_b8k2m1x9qz.png"
+```
+
+```py
+from slonbase import FileUpload
+
+# from disk: file = Path("cover.png")
+file = FileUpload("cover.png", b"...")
+
+post = sb.collection("posts").update("post00000000001", {"cover": file})
+print(post.cover)  # the stored name, such as "cover_b8k2m1x9qz.png"
 ```
 
 ```sh
@@ -66,6 +88,20 @@ const url = sb.files.getURL(post, post.cover);
 const thumb = sb.files.getURL(post, post.cover, { thumb: "100x100" });
 const download = sb.files.getURL(post, post.cover, { download: true });
 console.log(url);
+```
+
+```py
+from slonbase import FileUpload
+
+sb.collection("posts").update("post00000000001", {"cover": FileUpload("cover.png", b"...")})
+post = sb.collection("posts").get_one("post00000000001")
+
+url = sb.files.get_url(post, post.cover)
+thumb = sb.files.get_url(post, post.cover, thumb="100x100")
+download = sb.files.get_url(post, post.cover, download=True)
+print(url)
+
+content = sb.files.download(post, post.cover)  # the file itself, as bytes
 ```
 
 ```sh
@@ -158,6 +194,15 @@ const post = await sb.collection("posts").getOne("post00000000001");
 const url = sb.files.getURL(post, post.cover, { token });
 ```
 
+```py
+from slonbase import FileUpload
+
+sb.collection("posts").update("post00000000001", {"cover": FileUpload("cover.png", b"...")})
+token = sb.files.get_token()
+post = sb.collection("posts").get_one("post00000000001")
+url = sb.files.get_url(post, post.cover, token=token)
+```
+
 ```sh
 curl -X POST http://localhost:8090/api/files/token \
   -H "Authorization: $TOKEN"
@@ -189,6 +234,10 @@ files, and removing a file field from a collection deletes that field's files.
 
 ```js
 await sb.collection("posts").update("post00000000001", { cover: null });
+```
+
+```py
+sb.collection("posts").update("post00000000001", {"cover": None})
 ```
 
 ```sh
