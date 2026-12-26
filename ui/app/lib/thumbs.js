@@ -28,12 +28,15 @@ export function holdThumbs() {
   };
 }
 
+// A thumbnail whose image is asked for when its turn comes, once it is in view. Without `src`
+// (a protected file whose token isn't there yet) it stays a placeholder.
 export function Thumb({ src, alt }) {
   const place = useRef(null);
-  const turn = useRef(null);
+  // the image being shown: the one before stays until a new `src` has its turn
   const [asked, setAsked] = useState(null);
 
   useEffect(() => {
+    if (!src) return;
     let taken = false;
     let timer = null;
     const done = () => {
@@ -44,27 +47,30 @@ export function Thumb({ src, alt }) {
       next();
     };
     const start = () => {
+      seen.disconnect();
       taken = true;
       timer = setTimeout(done, GIVE_UP);
-      setAsked(src);
+      setAsked({ src, done });
     };
-    turn.current = done;
-    // in line once it comes into view
+    // in line while it is in view: one scrolled past makes way for those on screen
     const seen = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      seen.disconnect();
-      waiting.add(start);
-      next();
+      if (entries[entries.length - 1].isIntersecting) {
+        waiting.add(start);
+        next();
+      } else waiting.delete(start);
     });
     seen.observe(place.current);
     return () => {
       seen.disconnect();
       waiting.delete(start);
+      // (an image that is left loading goes on holding its connection)
+      const image = place.current;
+      if (taken && image?.tagName === "IMG" && !image.complete) image.removeAttribute("src");
       done();
     };
   }, [src]);
 
-  return asked === src
-    ? html`<img ref=${place} class="thumb" src=${src} alt=${alt} onLoad=${() => turn.current()} onError=${() => turn.current()} />`
+  return asked
+    ? html`<img ref=${place} class="thumb" src=${asked.src} alt=${alt} onLoad=${asked.done} onError=${asked.done} />`
     : html`<span ref=${place} class="thumb"></span>`;
 }

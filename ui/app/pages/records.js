@@ -88,7 +88,7 @@ export function Cell({ field, record, collections, fileToken }) {
       return html`<span class="thumbs">
         ${list.slice(0, 4).map((name) =>
           hasThumb(name)
-            ? html`<${Thumb} key=${name} src=${fileUrl(record, name, { thumb: "100x100", token: field.protected ? fileToken : "" })} alt=${name} />`
+            ? html`<${Thumb} key=${name} src=${field.protected && !fileToken ? "" : fileUrl(record, name, { thumb: "100x100", token: field.protected ? fileToken : "" })} alt=${name} />`
             : html`<span class="thumb tip" data-tip=${name}><${Icon} name="file" size=${14} /></span>`
         )}
         ${list.length > 4 && html`<span class="chip">+${list.length - 4}</span>`}
@@ -132,7 +132,7 @@ export function Cell({ field, record, collections, fileToken }) {
 
 export function Records({ collection: c, recordId }) {
   // (the open record goes first: thumbnails not asked for yet wait until it is closed)
-  useEffect(() => (recordId ? holdThumbs() : undefined), [recordId]);
+  useEffect(() => (recordId ? holdThumbs() : undefined), [!!recordId]);
   const collections = useStore(app, (s) => s.collections);
   const { query: routeQuery } = useStore(route);
   const columns = columnsOf(c);
@@ -307,7 +307,7 @@ export function Records({ collection: c, recordId }) {
     </div>
 
     ${error
-      ? html`<div class="card"><${Empty} icon="warning" title="Couldn't load the records">${error.message}</${Empty}></div>`
+      ? html`<div class="card"><${Empty} icon="warning" title="Couldn't load the records" action=${html`<${Button} size="sm" icon="refresh" loading=${loading} onClick=${() => setTick((t) => t + 1)}>Try again</${Button}>`}>${error.message}</${Empty}></div>`
       : html`<div class="grid-wrap" ref=${wrap}>
           <table class=${cx("grid", { windowed: items.length > WINDOW_FROM })}>
             <thead>

@@ -231,7 +231,7 @@ function RelationPicker({ field, value, onClose, onPick }) {
         <div class="filter-box" style="flex:none"><${Icon} name="search" size=${15} /><input autofocus placeholder="Search" value=${query} onInput=${(e) => setQuery(e.target.value)} style="font-family:var(--font)" /></div>
         <div class="picker-list">
           ${error
-            ? html`<${LoadFailed} error=${error} onRetry=${() => (setError(null), setAttempt((n) => n + 1))} />`
+            ? html`<${LoadFailed} error=${error} onRetry=${() => (setError(null), setItems(null), setAttempt((n) => n + 1))} />`
             : items === null
             ? [0, 1, 2].map(() => html`<${Skeleton} height=${36} />`)
             : items.length === 0

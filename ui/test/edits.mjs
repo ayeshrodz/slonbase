@@ -925,6 +925,26 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await retry(page, "the settings", state, page.getByLabel("Application name"));
   });
 
+  await open("an overview without its figures", async (page) => {
+    await visit(page, "/data");
+    const status = await broken(page, "**/api/system/status*");
+    await visit(page, "/");
+    await button(page, "Try again").waitFor({ timeout: 3000 }).catch(() => {});
+    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without its status");
+    status.failing = false;
+    const counts = await broken(page, "**/api/collections/meta/counts*");
+    await visit(page, "/data");
+    await visit(page, "/");
+    await page.waitForTimeout(300);
+    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the counts");
+    await retry(page, "the record counts", counts, page.locator(".coll-row-count", { hasText: /^\d/ }).first());
+  });
+  await open("a record list that doesn't load", async (page) => {
+    const state = await broken(page, "**/api/collections/flaky/records?*");
+    await visit(page, "/data/flaky/records");
+    await retry(page, "the record list", state, rows(page).first());
+  });
+
   // ------------------------------------------------------------------ thumbnails
   await call("POST", "/api/collections", { name: "shots", fields: [{ name: "title", type: "text" }, { name: "images", type: "file", maxSelect: 4 }] });
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");

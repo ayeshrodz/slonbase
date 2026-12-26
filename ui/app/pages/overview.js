@@ -18,8 +18,10 @@ function greeting() {
 export function Overview() {
   const collections = useStore(app, (s) => s.collections);
   const loaded = useStore(app, (s) => s.collectionsLoaded);
-  const [counts, setCounts] = useState({});
-  const [estimated, setEstimated] = useState([]);
+  // the records of every collection, counted in one request
+  const counted = useLoader(() => api.get("/api/collections/meta/counts"), [collections.length]);
+  const counts = counted.data?.counts || {};
+  const estimated = counted.data?.estimated || [];
   const [backups, setBackups] = useState(null);
   const loading = useLoader(() => api.get("/api/system/status"), []);
   const status = loading.data ?? null;
@@ -31,22 +33,6 @@ export function Overview() {
   useEffect(() => {
     api.get("/api/backups").then(setBackups).catch(() => setBackups([]));
   }, []);
-
-  // the records of every collection, counted in one request
-  useEffect(() => {
-    let live = true;
-    api
-      .get("/api/collections/meta/counts")
-      .then((r) => {
-        if (!live) return;
-        setCounts(r.counts || {});
-        setEstimated(r.estimated || []);
-      })
-      .catch(() => live && setCounts({}));
-    return () => {
-      live = false;
-    };
-  }, [collections.length]);
 
   const user = collections.filter((c) => !c.system);
   const totalRecords = Object.entries(counts)
@@ -103,9 +89,9 @@ export function Overview() {
     <div class="metrics">
       ${[
         { label: "Collections", value: loaded ? user.length : undefined, icon: "data", to: "/data", color: "var(--tone-1)" },
-        { label: someEstimated ? "Records (approx.)" : "Records", value: countsLoaded ? totalRecords : undefined, icon: "table", to: "/data", color: "var(--tone-2)" },
-        { label: "Errors (24h)", value: errors ?? undefined, icon: "warning", to: "/logs?filter=" + encodeURIComponent(ERRORS), color: errors ? "var(--danger)" : "var(--tone-3)" },
-        { label: "Database round trip", value: status ? status.database.latencyMs : undefined, suffix: " ms", icon: "server", to: "/health", color: "var(--tone-4)", raw: true },
+        { label: someEstimated ? "Records (approx.)" : "Records", value: counted.error ? "—" : countsLoaded ? totalRecords : undefined, raw: !!counted.error, icon: "table", to: "/data", color: "var(--tone-2)" },
+        { label: "Errors (24h)", value: loading.error ? "—" : errors ?? undefined, raw: !!loading.error, icon: "warning", to: "/logs?filter=" + encodeURIComponent(ERRORS), color: errors ? "var(--danger)" : "var(--tone-3)" },
+        { label: "Database round trip", value: loading.error ? "—" : status ? status.database.latencyMs : undefined, suffix: loading.error ? "" : " ms", icon: "server", to: "/health", color: "var(--tone-4)", raw: true },
       ].map(
         (s, i) => html`<a class="card metric" href=${"#" + s.to} style=${{ "--i": i, "--c": s.color }}>
           <span class="metric-icon"><${Icon} name=${s.icon} size=${17} /></span>
@@ -133,6 +119,7 @@ export function Overview() {
             </div>`
           : html`${user.length > 10 &&
             html`<div class="coll-filter"><input class="input" value=${filter} onInput=${(e) => setFilter(e.target.value)} placeholder="Filter collections" aria-label="Filter collections" /></div>`}
+            ${counted.error && html`<${LoadFailed} error=${counted.error} onRetry=${counted.reload} />`}
             <div class="coll-rows" tabindex="0" role="region" aria-label="Collections">
               ${user
                 .filter((c) => !filter.trim() || c.name.toLowerCase().includes(filter.trim().toLowerCase()))
