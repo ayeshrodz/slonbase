@@ -12,10 +12,19 @@ gets shorter.
   scripts/check-structure.py            check against the baseline
   scripts/check-structure.py --report   the figures, and what is over the limits
   scripts/check-structure.py --write    write the baseline again from the code as it is
+
+How pairs are counted: a pair is (module, module it uses), by top-level module, except that a
+submodule with a layer of its own (`records::otp`) counts separately.
+
+Limit: an item that arrives through a glob (`use super::*`) counts where it is imported by
+name, not where it is used; a module that arrives that way is followed.
 """
 import argparse
 import collections
+import fnmatch
+import itertools
 import pathlib
+import posixpath
 import re
 import sys
 
@@ -47,6 +56,13 @@ LAYERS = [
     ("http", "server http_policy guard extract request_body ui setup"),
     ("app, cli", "app cli lib main"),
 ]
+
+# modules LAYERS names that the 2.9.0 plan has yet to create; every other name in it must exist
+PLANNED = {"base", "sql", "schema", "ops"}
+# submodules of these names don't take their parent's layer: each one needs its own entry
+OWN_ENTRY = ["records::auth_*"]
+# attribute keys of serde whose string is the path of a function or module
+SERDE_PATHS = ("default", "with", "serialize_with", "deserialize_with", "skip_serializing_if")
 
 LAYER_OF = {tuple(m.split("::")): i for i, (_, names) in enumerate(LAYERS) for m in names.split()}
 
@@ -149,6 +165,11 @@ def is_test_attribute(body):
     return bool(path) and path[-1] == "test"
 
 
+def is_type_name(token):
+    """`Vec`, `HashMap` or `T`, but not a variable or a `CONSTANT`."""
+    return token[:1].isupper() and (len(token) == 1 or any(c.islower() for c in token))
+
+
 def item_end(tokens, start):
     """The index after the item, statement, field or arm that begins at `start`."""
     i = start
@@ -170,26 +191,66 @@ def item_end(tokens, start):
     keyword = tokens[j] if j < len(tokens) else ""
     only_semicolon = keyword in ("let", "const", "static", "use", "type")
     block_item = keyword in ("fn", "mod", "impl", "trait", "struct", "enum", "union", "macro_rules", "{")
+    angles = 0  # generic arguments open, so that a comma inside them doesn't end a field
     while i < len(tokens):
         token = tokens[i]
+        if token == "<" and (tokens[i - 1] == "::" or is_type_name(tokens[i - 1])):
+            angles += 1
+        elif token == ">" and angles and tokens[i - 1] not in ("-", "="):
+            angles -= 1
         if token in OPENING:
             end = closing(tokens, i)
-            if token == "{" and not only_semicolon and tokens[end + 1 : end + 2] != ["="]:
+            # the block of an `if` with an `else`, or a pattern or receiver, isn't the end
+            goes_on = tokens[end + 1 : end + 2] in (["="], ["else"], ["."], ["?"])
+            if token == "{" and not only_semicolon and not goes_on:
                 return end + 2 if tokens[end + 1 : end + 2] in ([";"], [","]) else end + 1
             i = end + 1
             continue
         if token in CLOSING:
             return i
-        if token == ";" or (token == "," and not only_semicolon and not block_item):
+        if token == ";" or (token == "," and not (only_semicolon or block_item or angles)):
             return i + 1
         i += 1
     return i
 
 
+def path_attribute(tokens):
+    """The file a `#[path = "x.rs"]` among these tokens names."""
+    for i in range(len(tokens) - 2):
+        if tokens[i] == "path" and tokens[i + 1] == "=" and tokens[i + 2].kind == "str":
+            return tokens[i + 2].strip('"')
+    return None
+
+
+def attributes_at_end(tokens):
+    """The tokens of the attributes that `tokens` ends with."""
+    end = len(tokens)
+    while end and tokens[end - 1] == "]":
+        depth, i = 0, end - 1
+        while i >= 0:
+            depth += (tokens[i] in CLOSING) - (tokens[i] in OPENING)
+            if depth == 0:
+                break
+            i -= 1
+        if i < 1 or tokens[i - 1] != "#":
+            break
+        end = i - 1
+    return tokens[end:]
+
+
+def end_of_block(tokens, start):
+    """The index of the `}` that closes the block `start` is in, or the length at the top."""
+    i = start
+    while i < len(tokens) and tokens[i] not in CLOSING:
+        i = closing(tokens, i) + 1 if tokens[i] in OPENING else i + 1
+    return i
+
+
 def without_tests(tokens):
-    """The tokens outside unit tests, and the names of the modules declared only for them
-    (`#[cfg(test)] mod name;`, whose file is a test too)."""
-    kept, test_files, i = [], [], 0
+    """The tokens outside unit tests, the names of the modules declared only for them
+    (`#[cfg(test)] mod name;`, whose file is a test too) and the files such a declaration
+    names with `#[path]`."""
+    kept, test_modules, test_paths, i = [], [], [], 0
     while i < len(tokens):
         inner = tokens[i : i + 2] == ["#", "!"]
         bracket = i + 2 if inner else i + 1
@@ -197,11 +258,19 @@ def without_tests(tokens):
             end = closing(tokens, bracket)
             if is_test_attribute(tokens[bracket + 1 : end]):
                 if inner:
-                    return [], test_files
+                    # the rest of the block it is in, which at the top is the whole file
+                    i = end_of_block(tokens, end + 1)
+                    if i >= len(tokens):
+                        return [], test_modules, test_paths
+                    continue
                 after = item_end(tokens, end + 1)
                 item = tokens[end + 1 : after]
                 if "mod" in item and item[-1:] == [";"]:
-                    test_files.append(str(item[item.index("mod") + 1]))
+                    path = path_attribute(attributes_at_end(kept) + item)
+                    if path:
+                        test_paths.append(path)
+                    else:
+                        test_modules.append(str(item[item.index("mod") + 1]))
                 i = after
                 continue
             kept.extend(tokens[i : end + 1])
@@ -209,25 +278,38 @@ def without_tests(tokens):
             continue
         kept.append(tokens[i])
         i += 1
-    return kept, test_files
+    return kept, test_modules, test_paths
+
+
+def joined(tokens):
+    text = ""
+    for token in tokens:
+        if text and (text[-1] == "," or (text[-1].isalnum() and token[0].isalnum())):
+            text += " "
+        text += token
+    return text
 
 
 def impl_name(header):
-    """The type an `impl` block is for, from the tokens between `impl` and its brace."""
-    depth, names = 0, []
+    """What the functions of an `impl` block are named under, from the tokens between `impl`
+    and its brace: `Type`, or `<Type as Trait>`."""
+    depth, names, start, trait = 0, [], 0, None
     for i, token in enumerate(header):
         if token == "<":
             depth += 1
         elif token == ">" and header[i - 1] != "-":
             depth -= 1
+            if depth == 0 and header[0] == "<" and not start:
+                start = i + 1  # past the generics of the block itself
         elif depth == 0:
             if token == "for":
-                names = []
+                trait, names = joined(header[start:i]), []
             elif token == "where":
                 break
             elif token.kind == "ident" and token not in ("dyn", "mut"):
                 names.append(str(token))
-    return names[-1] if names else "impl"
+    name = names[-1] if names else "impl"
+    return f"<{name} as {trait}>" if trait else name
 
 
 class File:
@@ -241,12 +323,22 @@ class File:
             parts.pop()
         self.module = tuple(parts)
         self.lines = source.count("\n") + (not source.endswith("\n") and bool(source))
-        self.tokens, self.test_files = without_tests(tokenize(source))
+        self.tokens, self.test_modules, self.test_paths = without_tests(tokenize(source))
         written = source.split("\n")
         self.modules = {self.module}
         self.scope_of = []  # the module of each token
         self.functions = []  # (qualified name, lines)
         self._walk(written)
+        self._number_functions()
+
+    def _number_functions(self):
+        """Functions with one name (`cfg` variants) get `#2`, `#3` in the order written."""
+        seen = collections.Counter()
+        functions = []
+        for _, name, lines in sorted(self.functions):
+            seen[name] += 1
+            functions.append((name if seen[name] == 1 else f"{name}#{seen[name]}", lines))
+        self.functions = functions
 
     def _walk(self, written):
         tokens = self.tokens
@@ -266,6 +358,9 @@ class File:
                     opening[brace] = ("impl", impl_name(tokens[i + 1 : brace]), token.line)
             elif token == "fn" and named:
                 self._scope(opening, i, ("fn", str(following), token.line))
+            elif token == "fn" and following == "$" and i + 2 < len(tokens):
+                # in a macro_rules!: the name is what the macro is given
+                self._scope(opening, i, ("fn", f"${tokens[i + 2]}", token.line))
             elif token == "{":
                 scope = opening.get(i)
                 stack.append(scope)
@@ -283,7 +378,7 @@ class File:
                     for t in tokens[start : i + 1]:
                         lines.update(range(t.line, t.end + 1))
                     count = sum(1 for n in lines if written[n - 1].strip())
-                    self.functions.append((name, count))
+                    self.functions.append((start, name, count))
             self.scope_of.append(module)
 
     def _first_token_on(self, line, end):
@@ -349,8 +444,15 @@ class Crate:
     def __init__(self, sources):
         """`sources`: the text of every .rs file, by its path from the repository root."""
         files = [File(path, text) for path, text in sorted(sources.items())]
-        tests = {f.module + (name,) for f in files for name in f.test_files}
-        self.files = [f for f in files if not any(f.module[: len(t)] == t for t in tests)]
+        tests = {f.module + (name,) for f in files for name in f.test_modules}
+        test_files = {
+            posixpath.normpath(posixpath.join(posixpath.dirname(f.path), path))
+            for f in files for path in f.test_paths
+        }
+        self.files = [
+            f for f in files
+            if f.path not in test_files and not any(f.module[: len(t)] == t for t in tests)
+        ]
         self.lines = {f.path: f.lines for f in files}
         self.modules = {()}
         for f in self.files:
@@ -360,24 +462,60 @@ class Crate:
         for module in self.modules:
             if module:
                 self.children[module[:-1]].add(module[-1])
+        self._read_imports()
 
-    def resolve(self, path, module, imported):
+    def _read_imports(self):
+        """What each module imports: names of modules, and globs."""
+        self.imported = collections.defaultdict(dict)  # module -> name -> module
+        self.globs = collections.defaultdict(set)  # module -> modules it takes `*` from
+        self.uses = []  # (file, module, its leaves, the indexes of its tokens)
+        for f in self.files:
+            for i, token in enumerate(f.tokens):
+                if token == "use" and token.kind == "ident" and f.tokens[i + 1 : i + 2] != ["<"]:
+                    leaves = []
+                    end = use_tree(f.tokens, i + 1, [], leaves)
+                    self.uses.append((f, f.scope_of[i], leaves, range(i, end)))
+        # an import may go through another one, in any order
+        for _ in range(3):
+            for _, module, leaves, _ in self.uses:
+                for path, name in leaves:
+                    target = self.resolve(path, module) if path else None
+                    # (only a path that ends at a module, not at an item in one)
+                    whole = target is not None and (
+                        target[-1:] == tuple(path[-1:]) or path[-1] in ("crate", "self", "super")
+                    )
+                    if whole and name is None:
+                        self.globs[module].add(target)
+                    elif whole and target:
+                        self.imported[module][name] = target
+
+    def lookup(self, name, module, seen=()):
+        """The module that `name` means in `module`, if it means one."""
+        if name in self.children.get(module, ()):
+            return module + (name,)
+        if name in self.imported.get(module, {}):
+            return self.imported[module][name]
+        for glob in self.globs.get(module, ()):
+            if glob not in seen:
+                found = self.lookup(name, glob, (*seen, module))
+                if found is not None:
+                    return found
+        return None
+
+    def resolve(self, path, module):
         """The module a path written in `module` leads into, or None for another crate."""
         first, rest = path[0], path[1:]
         if first in ("crate", CRATE):
             target = ()
-        elif first == "self":
+        elif first in ("self", "super"):
             target = module
-        elif first == "super":
-            target = module[:-1]
+            rest = path[1:] if first == "self" else path
             while rest and rest[0] == "super":
                 target, rest = target[:-1], rest[1:]
-        elif first in self.children[module]:
-            target = module + (first,)
-        elif first in imported.get(module, {}):
-            target = imported[module][first]
         else:
-            return None
+            target = self.lookup(first, module)
+            if target is None:
+                return None
         for segment in rest:
             if target + (segment,) not in self.modules:
                 break
@@ -385,57 +523,58 @@ class Crate:
         return target
 
     def references(self):
-        """Every (file, module of the file, module it uses) in the code."""
-        for f in self.files:
-            yield from self._file_references(f)
-
-    def _file_references(self, f):
-        tokens = f.tokens
-        imported = collections.defaultdict(dict)  # module -> name -> module it was imported for
-        in_use = set()
-        uses = []
-        for i, token in enumerate(tokens):
-            if token == "use" and token.kind == "ident" and tokens[i + 1 : i + 2] != ["<"]:
-                leaves = []
-                end = use_tree(tokens, i + 1, [], leaves)
-                in_use.update(range(i, end))
-                uses.append((f.scope_of[i], leaves))
-        # an import may name another one, in any order
-        for _ in range(2):
-            for module, leaves in uses:
-                for path, name in leaves:
-                    target = self.resolve(path, module, imported) if path else None
-                    # (a path that ends at a module, not at an item in one)
-                    if target and name and target[-1] == path[-1]:
-                        imported[module][name] = target
-        for module, leaves in uses:
-            targets = {self.resolve(path, module, imported) for path, _ in leaves if path}
+        """Yields (file, module it uses): once per `use` declaration and module, and once for
+        each other path that leads into one."""
+        in_use = collections.defaultdict(set)
+        for f, module, leaves, indexes in self.uses:
+            in_use[f.path].update(indexes)
+            targets = {self.resolve(path, module) for path, _ in leaves if path}
             for target in targets - {None}:
                 yield f, target
-
-        for i, token in enumerate(tokens):
-            if i in in_use or token.kind != "ident" or tokens[i + 1 : i + 2] != ["::"]:
-                continue
-            # not the middle of a path, nor a method or field
-            if i and tokens[i - 1] in ("::", "."):
-                continue
-            # `pub(in crate::a)` says who sees an item, not what it uses
-            if i and tokens[i - 1] == "in" and tokens[i - 3 : i - 1] == ["pub", "("]:
-                continue
-            path, j = [str(token)], i + 1
-            while tokens[j : j + 1] == ["::"] and j + 1 < len(tokens) and tokens[j + 1].kind == "ident":
-                path.append(str(tokens[j + 1]))
-                j += 2
-            module = f.scope_of[i]
-            target = self.resolve(path, module, imported)
-            if target is None:
-                continue
-            first = path[0]
-            if first in imported[module] and first not in self.children[module]:
-                # the import was counted, unless the path goes on into another layer
-                if unit(target) == unit(imported[module][first]):
+        for f in self.files:
+            for path, module in itertools.chain(code_paths(f, in_use[f.path]), serde_paths(f)):
+                target = self.resolve(path, module)
+                if target is None:
                     continue
-            yield f, target
+                first = path[0]
+                if first in self.imported.get(module, {}) and first not in self.children.get(module, ()):
+                    # the import was counted, unless the path goes on into another layer
+                    if unit(target) == unit(self.imported[module][first]):
+                        continue
+                yield f, target
+
+
+def code_paths(f, in_use):
+    """Every (path, module it is written in) outside `use` declarations."""
+    tokens = f.tokens
+    for i, token in enumerate(tokens):
+        if i in in_use or token.kind != "ident" or tokens[i + 1 : i + 2] != ["::"]:
+            continue
+        # not the middle of a path, nor a method or field
+        if i and tokens[i - 1] in ("::", "."):
+            continue
+        # `pub(in crate::a)` says who sees an item, not what it uses
+        if i and tokens[i - 1] == "in" and tokens[i - 3 : i - 1] == ["pub", "("]:
+            continue
+        path, j = [str(token)], i + 1
+        while tokens[j : j + 1] == ["::"] and j + 1 < len(tokens) and tokens[j + 1].kind == "ident":
+            path.append(str(tokens[j + 1]))
+            j += 2
+        yield path, f.scope_of[i]
+
+
+def serde_paths(f):
+    """The same for the paths serde attributes give as strings."""
+    tokens = f.tokens
+    for i, token in enumerate(tokens):
+        if token != "#" or tokens[i + 1 : i + 2] != ["["]:
+            continue
+        body = tokens[i + 2 : closing(tokens, i + 1)]
+        if "serde" not in body:
+            continue
+        for key, equals, value in zip(body, body[1:], body[2:]):
+            if key in SERDE_PATHS and equals == "=" and value.kind == "str" and "::" in value:
+                yield value.strip('"').split("::"), f.scope_of[i]
 
 
 def unit(module):
@@ -446,10 +585,24 @@ def unit(module):
     return ("lib",) if not module else module[:1]
 
 
-def measure(sources):
+def measure(sources, planned=None):
     """What breaks the rules, as baseline lines, and the figures."""
     crate = Crate(sources)
-    unknown = sorted({m[0] for m in crate.modules if m and unit(m) not in LAYER_OF})
+    planned = PLANNED if planned is None else planned
+    names = {"::".join(m) for m in crate.modules if m}
+    missing = sorted({"::".join(m) for m in LAYER_OF} - names - planned - {"lib", "main"})
+    if missing:
+        raise SystemExit(
+            f"LAYERS names {', '.join(missing)}, which src/ doesn't have: if it moved, change "
+            "LAYERS in scripts/check-structure.py"
+        )
+    unknown = {m[0] for m in crate.modules if m and unit(m) not in LAYER_OF}
+    unknown |= {
+        name for name in names
+        if tuple(name.split("::")) not in LAYER_OF
+        and any(fnmatch.fnmatchcase(name, family) for family in OWN_ENTRY)
+    }
+    unknown = sorted(unknown)
     if unknown:
         raise SystemExit(
             f"no layer for {', '.join(unknown)}: add it to LAYERS in scripts/check-structure.py "

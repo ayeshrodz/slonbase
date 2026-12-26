@@ -12,6 +12,10 @@ spec = importlib.util.spec_from_file_location(
 )
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+# the crates written here have only a few of the modules in LAYERS
+EVERY_LAYER_NAME = {"::".join(m) for m in check.LAYER_OF}
+NOT_YET_CREATED = check.PLANNED
+check.PLANNED = EVERY_LAYER_NAME
 
 # error is in the lowest layer, records in the middle, server near the top
 MODULES = {
@@ -122,6 +126,54 @@ class UpwardImports(unittest.TestCase):
         }
         self.assertEqual(upward(files), [])
 
+    def test_an_inner_test_attribute_skips_only_its_block(self):
+        source = "use crate::server;\nmod t {\n    #![cfg(test)]\n    use crate::records;\n}\nfn f() {}\n"
+        self.assertEqual(upward({"src/error.rs": source}), ["src/error.rs -> server"])
+        self.assertEqual(upward({"src/error.rs": "#![cfg(test)]\nuse crate::server;\n"}), [])
+
+    def test_names_that_come_with_a_glob(self):
+        source = "use crate::records::*;\nfn f() { otp::send(); }\n"
+        self.assertEqual(
+            upward({"src/error.rs": source}), ["src/error.rs -> records", "src/error.rs -> records::otp"]
+        )
+        files = {
+            "src/records/mod.rs": "pub mod files;\npub mod otp;\nuse crate::server;\n",
+            "src/records/files.rs": "use super::*;\nfn f() { server::run(); otp::send(); }\n",
+        }
+        self.assertEqual(upward(files), [
+            "src/records/files.rs -> records::otp",
+            "src/records/files.rs -> server",
+            "src/records/mod.rs -> server",
+        ])
+
+    def test_self_then_super(self):
+        source = "use self::super::otp;\n"
+        self.assertEqual(upward({"src/records/files.rs": source}), ["src/records/files.rs -> records::otp"])
+        source = "fn f() { self::super::super::server::run(); }\n"
+        self.assertEqual(upward({"src/records/files.rs": source}), ["src/records/files.rs -> server"])
+
+    def test_paths_in_serde_attributes(self):
+        for key in ["default", "with", "serialize_with", "skip_serializing_if"]:
+            source = f'struct S {{\n    #[serde(rename = "a", {key} = "crate::server::d")]\n    a: u8,\n}}\n'
+            self.assertEqual(upward({"src/error.rs": source}), ["src/error.rs -> server"], key)
+
+    def test_the_whole_of_a_test_item_is_skipped(self):
+        for source in [
+            "fn f(a: bool) {\n    #[cfg(test)]\n    if a { one() } else if !a { two() } else { crate::server::x() }\n}\n",
+            "struct S {\n    #[cfg(test)]\n    hook: HashMap<String, crate::server::Hook>,\n    a: u8,\n}\n",
+            "struct S {\n    #[cfg(test)]\n    hook: Arc<dyn Fn(u8) -> Result<u8, crate::server::E>>,\n}\n",
+        ]:
+            self.assertEqual(upward({"src/error.rs": source}), [], source)
+
+    def test_a_comparison_in_a_test_field_doesnt_swallow_the_next(self):
+        source = "const S: T = T {\n    #[cfg(test)]\n    a: x < y,\n    b: crate::server::B,\n};\n"
+        self.assertEqual(upward({"src/error.rs": source}), ["src/error.rs -> server"])
+
+    def test_a_test_file_named_by_path(self):
+        for attributes in ['#[cfg(test)]\n#[path = "x.rs"]', '#[path = "x.rs"]\n#[cfg(test)]']:
+            files = {"src/error.rs": f"{attributes}\nmod tests;\n", "src/x.rs": "use crate::server;\n"}
+            self.assertEqual(upward(files), [], attributes)
+
     def test_visibility_is_not_an_import(self):
         self.assertEqual(upward({"src/error.rs": "pub(in crate::server) fn f() {}\n"}), [])
 
@@ -155,7 +207,28 @@ class Lengths(unittest.TestCase):
             "impl fmt::Display for Name {\n" + function("fmt", 101, "    ") + "}\n"
             "mod inner {\n" + function("run", 101, "    ") + "}\n"
         )
-        self.assertEqual(self.long_functions(source), ["Name::fmt", "Server::run", "inner::run"])
+        self.assertEqual(self.long_functions(source), ["<Name as fmt::Display>::fmt", "Server::run", "inner::run"])
+
+    def test_functions_with_the_same_name_have_their_own_lines(self):
+        source = (
+            "impl fmt::Display for Name {\n" + function("fmt", 101, "    ") + "}\n"
+            "impl fmt::Debug for Name {\n" + function("fmt", 101, "    ") + "}\n"
+            "impl From<u8> for Name {\n" + function("from", 101, "    ") + "}\n"
+            "impl From<u16> for Name {\n" + function("from", 101, "    ") + "}\n"
+            "#[cfg(unix)]\n" + function("open", 101) + "#[cfg(windows)]\n" + function("open", 101)
+        )
+        self.assertEqual(self.long_functions(source), [
+            "<Name as From<u16>>::from",
+            "<Name as From<u8>>::from",
+            "<Name as fmt::Debug>::fmt",
+            "<Name as fmt::Display>::fmt",
+            "open",
+            "open#2",
+        ])
+
+    def test_a_function_a_macro_names_is_measured(self):
+        source = "macro_rules! make {\n    ($name:ident) => {\n" + function("$name", 101, "        ") + "    };\n}\n"
+        self.assertEqual(self.long_functions(source), ["$name"])
 
     def test_braces_in_strings_dont_end_a_function(self):
         source = function("a", 101).replace("let x0 = 0;", 'let x0 = ("}}", \'}\');')
@@ -168,6 +241,34 @@ class Lengths(unittest.TestCase):
     def test_long_files_count_every_line(self):
         self.assertEqual(found({"src/error.rs": "// x\n" * 1200}), set())
         self.assertEqual(found({"src/error.rs": "// x\n" * 1201}), {"long-file src/error.rs"})
+
+
+class Layers(unittest.TestCase):
+    def all_modules(self):
+        """A crate with every module of LAYERS that exists today."""
+        sources = {}
+        for name in EVERY_LAYER_NAME - NOT_YET_CREATED - {"lib", "main"}:
+            sources[f"src/{name.replace('::', '/')}.rs"] = ""
+        return sources
+
+    def measure(self, sources):
+        return check.measure(sources, planned=NOT_YET_CREATED)
+
+    def test_every_module_there(self):
+        self.assertEqual(self.measure(self.all_modules())[0], set())
+
+    def test_a_module_that_moved_away_fails(self):
+        for gone, moved_to in [("records/otp", "records/codes"), ("server", "setup")]:
+            sources = self.all_modules()
+            del sources[f"src/{gone}.rs"]
+            sources[f"src/{moved_to}.rs"] = ""
+            with self.assertRaisesRegex(SystemExit, f"LAYERS names {gone.replace('/', '::')},"):
+                self.measure(sources)
+
+    def test_a_new_sign_in_file_under_records_needs_a_layer(self):
+        sources = self.all_modules() | {"src/records/auth_new.rs": ""}
+        with self.assertRaisesRegex(SystemExit, "no layer for records::auth_new"):
+            self.measure(sources)
 
 
 class Baseline(unittest.TestCase):

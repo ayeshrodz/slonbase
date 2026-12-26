@@ -119,6 +119,7 @@ upward src/backups.rs -> extract
 upward src/backups.rs -> guard
 upward src/backups.rs -> hooks
 upward src/collections/api/change_hooks.rs -> hooks
+upward src/collections/api/import.rs -> hooks
 upward src/collections/api/import.rs -> js
 upward src/collections/api/import.rs -> ledger
 upward src/collections/api/import.rs -> roles
@@ -138,6 +139,7 @@ upward src/collections/api/mod.rs -> sql_console
 upward src/collections/api/pipeline.rs -> hooks
 upward src/collections/api/pipeline.rs -> js
 upward src/collections/api/pipeline.rs -> ledger
+upward src/collections/api/write.rs -> hooks
 upward src/collections/api/write.rs -> js
 upward src/collections/constraints.rs -> filter
 upward src/collections/drift.rs -> cluster
@@ -289,6 +291,7 @@ upward src/server.rs -> app
 upward src/services/sql.rs -> sql_console
 upward src/settings/api.rs -> collections
 upward src/settings/api.rs -> filter
+upward src/settings/api.rs -> hooks
 upward src/settings/api.rs -> mail
 upward src/settings/api.rs -> oauth2
 upward src/settings/api.rs -> records
@@ -312,6 +315,7 @@ upward src/settings/store.rs -> cluster
 upward src/settings/store.rs -> collections
 upward src/settings/store.rs -> core
 upward src/settings/store.rs -> events
+upward src/settings/store.rs -> hooks
 upward src/settings/store.rs -> ledger
 upward src/settings/store.rs -> logs
 upward src/settings/store.rs -> realtime
