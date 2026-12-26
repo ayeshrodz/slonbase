@@ -48,14 +48,22 @@ export function useSettings() {
   const [saving, setSaving] = useState(false);
   // counts the discards: keys the inputs that keep their own text (lists), to start them over
   const [version, setVersion] = useState(0);
-  useEffect(() => {
+  const [loadError, setLoadError] = useState(null);
+  const load = () => {
+    setLoadError(null);
+    const before = latest.current;
     api
       .get("/api/settings")
       .then((s) => {
+        // settings stored while this was on its way are newer
+        if (latest.current !== before) return;
         setSaved(s);
         setDraft(clone(s));
       })
-      .catch(toast.error);
+      .catch(setLoadError);
+  };
+  useEffect(() => {
+    load();
     // an accent that was only previewed goes with the page
     return () => applyBranding();
   }, []);
@@ -140,6 +148,8 @@ export function useSettings() {
   // which sections of the draft differ from the saved settings
   const changed = (section) => saved && draft && JSON.stringify(saved[section]) !== JSON.stringify(draft[section]);
   return {
+    loadError,
+    load,
     saved,
     draft,
     set,

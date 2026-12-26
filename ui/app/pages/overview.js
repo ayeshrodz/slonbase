@@ -1,9 +1,9 @@
 // The overview: counts, recent traffic and the collections at a glance.
-import { html, useState, useEffect, useStore, navigate } from "../lib/core.js";
+import { html, useState, useEffect, useStore, navigate, useLoader } from "../lib/core.js";
 import { api, qs, enc, session, BASE } from "../lib/api.js";
-import { app } from "../lib/state.js";
+import { app, retryCollections } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
-import { Button, CollectionGlyph, CopyButton, CountUp, Skeleton } from "../lib/ui.js";
+import { Button, CollectionGlyph, CopyButton, CountUp, Skeleton, LoadFailed } from "../lib/ui.js";
 import { plural, relativeTime } from "../lib/format.js";
 
 // the errors that need looking at, as the Health page counts them: a request the server failed
@@ -18,10 +18,14 @@ function greeting() {
 export function Overview() {
   const collections = useStore(app, (s) => s.collections);
   const loaded = useStore(app, (s) => s.collectionsLoaded);
-  const [counts, setCounts] = useState({});
-  const [estimated, setEstimated] = useState([]);
+  const unloaded = useStore(app, (s) => !s.collectionsLoaded && s.collectionsError);
+  // the records of every collection, counted in one request
+  const counted = useLoader(() => api.get("/api/collections/meta/counts"), [collections.length]);
+  const counts = counted.data?.counts || {};
+  const estimated = counted.data?.estimated || [];
   const [backups, setBackups] = useState(null);
-  const [status, setStatus] = useState(null);
+  const loading = useLoader(() => api.get("/api/system/status"), []);
+  const status = loading.data ?? null;
   const [filter, setFilter] = useState("");
   // request logging off: the request figures would be zeros that mean nothing
   const logsOff = !!status && status.logging && status.logging.enabled === false;
@@ -29,24 +33,7 @@ export function Overview() {
   // the request figures come with the status (the Health page's too), so both agree
   useEffect(() => {
     api.get("/api/backups").then(setBackups).catch(() => setBackups([]));
-    api.get("/api/system/status").then(setStatus).catch(() => {});
   }, []);
-
-  // the records of every collection, counted in one request
-  useEffect(() => {
-    let live = true;
-    api
-      .get("/api/collections/meta/counts")
-      .then((r) => {
-        if (!live) return;
-        setCounts(r.counts || {});
-        setEstimated(r.estimated || []);
-      })
-      .catch(() => live && setCounts({}));
-    return () => {
-      live = false;
-    };
-  }, [collections.length]);
 
   const user = collections.filter((c) => !c.system);
   const totalRecords = Object.entries(counts)
@@ -70,7 +57,7 @@ export function Overview() {
   return html`<div class="page overview enter">
     <section class="hero card">
       <div class="hero-text">
-        <div class="eyebrow"><span class=${"dot " + (issues ? "warn" : "live")}></span> ${issues ? plural(issues, "thing") + " to look at" : "All systems running"} · ${today}</div>
+        <div class="eyebrow"><span class=${"dot " + (issues || loading.error ? "warn" : "live")}></span> ${loading.error ? "Status not loaded" : issues ? plural(issues, "thing") + " to look at" : "All systems running"} · ${today}</div>
         <h1>Overview</h1>
         <p class="muted">${greeting()}${name ? `, ${name}` : ""}. Point the SDK or any HTTP client at:</p>
         <div class="endpoint"><span class="endpoint-method">REST</span><span class="endpoint-url">${apiUrl}</span><${CopyButton} text=${apiUrl} label="Copy the API URL" /></div>
@@ -84,12 +71,14 @@ export function Overview() {
         <div class="row hero-chart-head">
           <div>
             <div class="small muted" title="Requests to the API that the server answered. The dashboard's own calls, its files and successful health checks are not counted.">Requests, last 24 hours</div>
-            <div class="hero-total">${status === null ? html`<${Skeleton} width="80px" height=${30} />` : logsOff ? html`<span class="muted">Not logged</span>` : html`<${CountUp} value=${requests} />`}</div>
+            <div class="hero-total">${loading.error ? html`<span class="muted">—</span>` : status === null ? html`<${Skeleton} width="80px" height=${30} />` : logsOff ? html`<span class="muted">Not logged</span>` : html`<${CountUp} value=${requests} />`}</div>
           </div>
           <span class="spacer"></span>
           <a class="small" href=${logsOff ? "#/settings/logs" : "#/logs"}>${logsOff ? "Turn on logging" : "Open logs"} <${Icon} name="arrowRight" size=${13} /></a>
         </div>
-        ${status === null
+        ${loading.error
+          ? html`<${LoadFailed} error=${loading.error} onRetry=${loading.reload} />`
+          : status === null
           ? html`<${Skeleton} height=${150} />`
           : logsOff
           ? html`<div class="muted small" style="padding:48px 0;text-align:center">Request logging is off, so traffic isn't counted. Keep logs for at least a day in Settings → Logs to see requests here.</div>`
@@ -100,10 +89,10 @@ export function Overview() {
 
     <div class="metrics">
       ${[
-        { label: "Collections", value: loaded ? user.length : undefined, icon: "data", to: "/data", color: "var(--tone-1)" },
-        { label: someEstimated ? "Records (approx.)" : "Records", value: countsLoaded ? totalRecords : undefined, icon: "table", to: "/data", color: "var(--tone-2)" },
-        { label: "Errors (24h)", value: errors ?? undefined, icon: "warning", to: "/logs?filter=" + encodeURIComponent(ERRORS), color: errors ? "var(--danger)" : "var(--tone-3)" },
-        { label: "Database round trip", value: status ? status.database.latencyMs : undefined, suffix: " ms", icon: "server", to: "/health", color: "var(--tone-4)", raw: true },
+        { label: "Collections", value: unloaded ? "—" : loaded ? user.length : undefined, raw: !!unloaded, icon: "data", to: "/data", color: "var(--tone-1)" },
+        { label: someEstimated ? "Records (approx.)" : "Records", value: unloaded || counted.error ? "—" : countsLoaded ? totalRecords : undefined, raw: !!(unloaded || counted.error), icon: "table", to: "/data", color: "var(--tone-2)" },
+        { label: "Errors (24h)", value: loading.error ? "—" : errors ?? undefined, raw: !!loading.error, icon: "warning", to: "/logs?filter=" + encodeURIComponent(ERRORS), color: errors ? "var(--danger)" : "var(--tone-3)" },
+        { label: "Database round trip", value: loading.error ? "—" : status ? status.database.latencyMs : undefined, suffix: loading.error ? "" : " ms", icon: "server", to: "/health", color: "var(--tone-4)", raw: true },
       ].map(
         (s, i) => html`<a class="card metric" href=${"#" + s.to} style=${{ "--i": i, "--c": s.color }}>
           <span class="metric-icon"><${Icon} name=${s.icon} size=${17} /></span>
@@ -120,7 +109,9 @@ export function Overview() {
           <span class="muted small">${loaded ? plural(user.length, "collection") : ""}</span>
           <a class="small" href="#/diagram">Diagram <${Icon} name="arrowRight" size=${13} /></a>
         </div>
-        ${!loaded
+        ${unloaded
+          ? html`<${LoadFailed} error=${unloaded} onRetry=${retryCollections} />`
+          : !loaded
           ? html`<div class="card-body stack">${[0, 1, 2].map(() => html`<${Skeleton} height=${34} />`)}</div>`
           : user.length === 0
           ? html`<div class="empty">
@@ -131,6 +122,7 @@ export function Overview() {
             </div>`
           : html`${user.length > 10 &&
             html`<div class="coll-filter"><input class="input" value=${filter} onInput=${(e) => setFilter(e.target.value)} placeholder="Filter collections" aria-label="Filter collections" /></div>`}
+            ${counted.error && html`<${LoadFailed} error=${counted.error} onRetry=${counted.reload} />`}
             <div class="coll-rows" tabindex="0" role="region" aria-label="Collections">
               ${user
                 .filter((c) => !filter.trim() || c.name.toLowerCase().includes(filter.trim().toLowerCase()))
@@ -160,7 +152,7 @@ export function Overview() {
           <${Check}
             ok=${issues === 0}
             title="Checks"
-            detail=${issues === null ? "…" : issues ? plural(issues, "thing") + " to look at" : "all good"}
+            detail=${loading.error ? "not loaded" : issues === null ? "…" : issues ? plural(issues, "thing") + " to look at" : "all good"}
             href="#/health"
           />
           <${Check}
@@ -169,7 +161,7 @@ export function Overview() {
             detail=${backups === null ? "…" : lastBackup ? relativeTime(lastBackup.modified) : "none yet"}
             href="#/settings/backups"
           />
-          <${Check} ok=${!errors} danger=${!!errors} title="Errors, last 24 hours" detail=${errors ?? "…"} href=${"#/logs?filter=" + encodeURIComponent(ERRORS)} />
+          <${Check} ok=${!errors} danger=${!!errors} title="Errors, last 24 hours" detail=${loading.error ? "not loaded" : errors ?? "…"} href=${"#/logs?filter=" + encodeURIComponent(ERRORS)} />
         </div>
       </section>
     </div>

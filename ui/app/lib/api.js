@@ -148,6 +148,11 @@ export const session = {
   },
 };
 
+// how long a read may take before it is given up, so that nothing shows its placeholder forever
+// (writes have none: an import or a backup takes as long as the data is large)
+const READ_TIMEOUT = 60_000;
+const TOO_SLOW = "The server took too long to answer.";
+
 export async function request(method, path, body, options = {}) {
   const headers = Object.assign({}, options.headers || {});
   if (session.token && !options.noAuth) headers.Authorization = session.token;
@@ -156,10 +161,15 @@ export async function request(method, path, body, options = {}) {
     headers["Content-Type"] = "application/json";
     payload = stringify(body);
   }
+  // (a caller's own signal, to drop a request that was superseded, comes on top of the limit)
+  const limit = method === "GET" ? AbortSignal.timeout(READ_TIMEOUT) : null;
+  const signal = limit && options.signal ? AbortSignal.any?.([options.signal, limit]) ?? options.signal : (options.signal ?? limit);
+  const tooSlow = () => limit?.aborted && !options.signal?.aborted;
   let res;
   try {
-    res = await fetch(path.startsWith("/") ? BASE + path : path, { method, headers, body: payload, signal: options.signal });
+    res = await fetch(path.startsWith("/") ? BASE + path : path, { method, headers, body: payload, signal });
   } catch (err) {
+    if (tooSlow()) throw new ApiError(0, TOO_SLOW);
     if (err.name === "AbortError") throw err;
     throw new ApiError(0, "Can't reach the server.");
   }
@@ -168,6 +178,8 @@ export async function request(method, path, body, options = {}) {
   // (records and their history keep integers JavaScript can't hold exactly)
   const read = /^\/api\/collections\/[^/]+\/records/.test(path) ? parse : JSON.parse;
   const text = await res.text().catch(() => "");
+  // (cut short while the answer was still coming: not an empty answer)
+  if (tooSlow()) throw new ApiError(0, TOO_SLOW);
   let data = text;
   if (type.includes("application/json")) {
     try {

@@ -892,4 +892,100 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     expect(saved.includes('"id":98765432109876543') && saved.includes(`"serial":${big}`), `large integers: the edited record is ${saved}`);
   });
 
+  // ------------------------------------------------------------------ what doesn't load
+  const broken = async (page, pattern) => {
+    const state = { failing: true };
+    await page.route(pattern, (route) => (state.failing && route.request().method() === "GET" ? route.fulfill({ status: 500, json: { message: "It broke.", data: {} } }) : route.fallback()));
+    return state;
+  };
+  const retry = async (page, what, state, shown) => {
+    const again = button(page, "Try again");
+    await again.waitFor({ timeout: 3000 }).catch(() => failures.push(`${what}: no "Try again"`));
+    if (!(await again.count())) return;
+    state.failing = false;
+    await again.click();
+    await shown.waitFor({ timeout: 3000 }).catch(() => failures.push(`${what}: nothing after "Try again"`));
+  };
+
+  const [flaky] = await make("flaky", undefined, [{ title: "once" }]);
+  await open("a record that doesn't load", async (page) => {
+    const state = await broken(page, new RegExp(`/api/collections/flaky/records/${flaky.id}(\\?|$)`));
+    await visit(page, `/data/flaky/records/${flaky.id}`);
+    await retry(page, "a record", state, page.locator(".record-fields"));
+  });
+  await open("an overview without its status", async (page) => {
+    await visit(page, "/data");
+    const state = await broken(page, "**/api/system/status*");
+    await visit(page, "/");
+    await retry(page, "the overview", state, page.locator(".hero-chart .area-chart"));
+  });
+  await open("settings that don't load", async (page) => {
+    const state = await broken(page, "**/api/settings");
+    await visit(page, "/settings/general");
+    await retry(page, "the settings", state, page.getByLabel("Application name"));
+  });
+
+  await open("an overview without its figures", async (page) => {
+    await visit(page, "/data");
+    const status = await broken(page, "**/api/system/status*");
+    await visit(page, "/");
+    await button(page, "Try again").waitFor({ timeout: 3000 }).catch(() => {});
+    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without its status");
+    status.failing = false;
+    const counts = await broken(page, "**/api/collections/meta/counts*");
+    await visit(page, "/data");
+    await visit(page, "/");
+    await page.waitForTimeout(300);
+    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the counts");
+    await retry(page, "the record counts", counts, page.locator(".coll-row-count", { hasText: /^\d/ }).first());
+  });
+  await open("collections that don't load", async (page) => {
+    const state = await broken(page, /\/api\/collections\?/);
+    await page.reload();
+    await page.waitForSelector(".sidebar");
+    await page.waitForTimeout(500);
+    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the collections");
+    await retry(page, "the collections", state, page.locator(".coll-row").first());
+    state.failing = true;
+    await page.evaluate(() => (location.hash = "/data/flaky/records"));
+    await page.reload();
+    await page.waitForSelector(".sidebar");
+    await retry(page, "a link to a collection", state, rows(page).first());
+  });
+  await open("a record list that doesn't load", async (page) => {
+    const state = await broken(page, "**/api/collections/flaky/records?*");
+    await visit(page, "/data/flaky/records");
+    await retry(page, "the record list", state, rows(page).first());
+  });
+
+  // ------------------------------------------------------------------ thumbnails
+  await call("POST", "/api/collections", { name: "shots", fields: [{ name: "title", type: "text" }, { name: "images", type: "file", maxSelect: 4 }] });
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const upload = async (title, files) => {
+    const form = new FormData();
+    form.set("title", title);
+    for (const [name, data, type] of files) form.append("images", new Blob([data], { type }), name);
+    const res = await fetch(base + "/api/collections/shots/records", { method: "POST", headers: { authorization: token }, body: form });
+    if (res.status >= 300) throw new Error(`upload: ${res.status} ${await res.text()}`);
+  };
+  for (const n of [1, 2, 3]) await upload(`photos ${n}`, [1, 2, 3].map((i) => [`p${i}.png`, png, "image/png"]));
+  await upload("drawing", [["d.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>', "image/svg+xml"]]);
+  await open("thumbnails", async (page) => {
+    const files = await hold(page, "**/api/files/**");
+    await visit(page, "/");
+    await page.evaluate(() => (location.hash = "/data/shots/records"));
+    await rows(page).first().waitFor();
+    await page.waitForTimeout(700);
+    expect(files.seen > 0 && files.seen <= 2, `thumbnails: ${files.seen} asked for at once`);
+    expect((await rows(page).filter({ hasText: "drawing" }).locator("img.thumb").count()) === 0, "thumbnails: one is asked of an SVG file");
+    const asked = files.seen;
+    await rows(page).filter({ hasText: "photos 1" }).locator(".col-actions").click();
+    await page.locator(".record-fields").waitFor({ timeout: 3000 }).catch(() => failures.push("thumbnails: the record waits behind them"));
+    files.release();
+    await page.waitForTimeout(500);
+    const list = await page.locator("tbody img.thumb[src]").count();
+    expect(list <= asked, `thumbnails: ${list - asked} more asked for while a record is open`);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelectorAll("tbody img.thumb[src]").length === 9, null, { timeout: 5000 }).catch(() => failures.push("thumbnails: the list doesn't fill after the record is closed"));
+  });
 }

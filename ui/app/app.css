@@ -1997,6 +1997,15 @@ table.grid .col-actions {
   font-size: var(--text-xs);
   color: var(--muted);
 }
+.load-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 0;
+  text-align: center;
+}
+
 .thumbs {
   display: flex;
   gap: 4px;

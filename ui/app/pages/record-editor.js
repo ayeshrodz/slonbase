@@ -1,8 +1,8 @@
 // The record sheet: every field, auth options, and actions.
-import { html, useState, useEffect, useLayoutEffect, useRef, match } from "../lib/core.js";
+import { html, useState, useEffect, useLayoutEffect, useRef, match, useLoader } from "../lib/core.js";
 import { api, enc, qs } from "../lib/api.js";
 import { Icon } from "../lib/icons.js";
-import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Skeleton, Menu, Callout, CopyButton, toast, confirmDialog } from "../lib/ui.js";
+import { Button, IconButton, Field, Input, Switch, Modal, SheetHead, Skeleton, LoadFailed, Menu, Callout, CopyButton, toast, confirmDialog } from "../lib/ui.js";
 import { formatDate, relativeTime, recordLabel } from "../lib/format.js";
 import { FieldInput } from "./field-inputs.js";
 import { stringify } from "../lib/exact.js";
@@ -33,29 +33,16 @@ function changedFields(entry) {
 }
 
 function RecordHistory({ collection: c, recordId, saved }) {
-  const [entries, setEntries] = useState(null);
-  const [error, setError] = useState(null);
-  useEffect(() => {
-    // a later request (after another save) replaces this one: its answer is dropped
-    let current = true;
-    api
-      .get(`/api/collections/${enc(c.name)}/records/${enc(recordId)}/history` + qs({ perPage: 20 }))
-      .then((res) => {
-        if (!current) return;
-        setEntries(res);
-        setError(null);
-      })
-      .catch((err) => current && setError(err));
-    return () => {
-      current = false;
-    };
-  }, [recordId, saved]);
+  const { data: entries, error, reload } = useLoader(
+    () => api.get(`/api/collections/${enc(c.name)}/records/${enc(recordId)}/history` + qs({ perPage: 20 })),
+    [recordId, saved]
+  );
   const who = (actor) => (actor ? `${actor.type === "record" ? "user" : actor.type === "apiKey" ? "API key" : "superuser"} ${actor.id || ""}` : "not signed in");
   const show = (value) => (value === undefined ? "—" : stringify(value));
   return html`<div class="meta-item" style="margin-top:14px">
     <span class="k">History</span>
     ${error
-      ? html`<span class="small muted">${error.message}</span>`
+      ? html`<${LoadFailed} error=${error} onRetry=${reload} />`
       : !entries
       ? html`<${Skeleton} height=${40} />`
       : !entries.items.length
@@ -105,19 +92,16 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
   // whether this editor is still the open one: the end of a request doesn't close another
   const shown = useRef(true);
   useEffect(() => () => (shown.current = false), []);
-  const [loadError, setLoadError] = useState(null);
-
-  useEffect(() => {
-    if (isNew) return;
+  const loaded = useLoader(() => {
+    if (isNew) return null;
     const relations = c.fields.filter((f) => f.type === "relation").map((f) => f.name);
-    api
-      .get(`/api/collections/${enc(c.name)}/records/${enc(recordId)}` + qs({ expand: relations.join(",") }))
-      .then((r) => {
-        setRecord(r);
-        setOriginal(r);
-      })
-      .catch(setLoadError);
+    return api.get(`/api/collections/${enc(c.name)}/records/${enc(recordId)}` + qs({ expand: relations.join(",") }));
   }, [recordId]);
+  useEffect(() => {
+    if (!loaded.data) return;
+    setRecord(loaded.data);
+    setOriginal(loaded.data);
+  }, [loaded.data]);
 
   const set = (name, value) => setRecord((r) => ({ ...r, [name]: value }));
   const fields = c.fields.filter((f) => !(isAuth && AUTH_SPECIAL.includes(f.name)) && f.type !== "password" && f.type !== "autodate");
@@ -301,8 +285,8 @@ export function RecordEditor({ collection: c, recordId, onClose, onSaved, onDele
           ]}
         />`}
       </${SheetHead}>
-      ${loadError
-        ? html`<div class="sheet-body"><${Callout} kind="danger">${loadError.message}</${Callout}></div>`
+      ${loaded.error
+        ? html`<div class="sheet-body"><${LoadFailed} error=${loaded.error} onRetry=${loaded.reload} /></div>`
         : !record
         ? html`<div class="sheet-body stack">${[0, 1, 2, 3].map(() => html`<${Skeleton} height=${58} />`)}</div>`
         : html`<div class="record-layout" inert=${saving}>

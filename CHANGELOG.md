@@ -8,6 +8,15 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard no longer shows a loading placeholder forever: a read is given up after a minute,
+  and the Overview, the record editor and its history, the settings and the relation picker offer
+  **Try again** (#578).
+- A list's thumbnails are asked for two at a time and wait while a record is open, so that the
+  record isn't held up behind them. SVG, AVIF and BMP files show a file icon in lists instead of
+  being sent whole.
+
 ## [2.8.4] - 2026-12-26
 
 **A security fix for quoted filter texts, lists asked for in a request body, and new docs.** The
