@@ -51,9 +51,12 @@ export function useSettings() {
   const [loadError, setLoadError] = useState(null);
   const load = () => {
     setLoadError(null);
+    const before = latest.current;
     api
       .get("/api/settings")
       .then((s) => {
+        // settings stored while this was on its way are newer
+        if (latest.current !== before) return;
         setSaved(s);
         setDraft(clone(s));
       })

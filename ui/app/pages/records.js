@@ -132,8 +132,6 @@ export function Cell({ field, record, collections, fileToken }) {
 }
 
 export function Records({ collection: c, recordId }) {
-  // (the open record goes first: thumbnails not asked for yet wait until it is closed)
-  useEffect(() => (recordId ? holdThumbs() : undefined), [!!recordId]);
   const collections = useStore(app, (s) => s.collections);
   const { query: routeQuery } = useStore(route);
   const columns = columnsOf(c);
@@ -155,6 +153,21 @@ export function Records({ collection: c, recordId }) {
   const [tick, setTick] = useState(0);
   const [fileToken, setFileToken] = useState("");
   const isView = c.type === "view";
+
+  // (the open record goes first: thumbnails not asked for yet wait until it is closed)
+  useEffect(() => {
+    if (!recordId) return;
+    const release = holdThumbs();
+    return () => {
+      if (!c.fields.some((f) => f.type === "file" && f.protected)) return release();
+      // the token may have run out while the record was open: renewed before those still
+      // waiting go (which they do once the list has drawn them with it)
+      getFileToken()
+        .then(setFileToken)
+        .catch(() => {})
+        .finally(() => setTimeout(release, 100));
+    };
+  }, [!!recordId]);
 
   useEffect(() => {
     let alive = true;

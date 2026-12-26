@@ -51,7 +51,15 @@ export function Thumb({ src, alt }) {
       seen.disconnect();
       taken = true;
       asking = true;
-      timer = setTimeout(done, GIVE_UP);
+      timer = setTimeout(() => {
+        // one that stalls is dropped, not only passed over: it holds a connection
+        const image = place.current;
+        if (image?.tagName === "IMG" && !image.complete) {
+          image.removeAttribute("src");
+          setAsked(null);
+        }
+        done();
+      }, GIVE_UP);
       setAsked({ src, done });
     };
     // in line while it is in view: one scrolled past makes way for those on screen
