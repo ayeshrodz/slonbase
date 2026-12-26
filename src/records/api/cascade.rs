@@ -426,7 +426,8 @@ async fn lock_referring(
 /// Whether the records of `other` that refer to `c`, once locked, are all there are until the
 /// delete commits: a new reference to a record of `c` waits for its delete (`lock_of_targets`),
 /// unless `c` is a compressed time series, or an execute hook of `other` may set the relation
-/// after it was checked.
+/// after it was checked. It speaks for writes through the records service: raw SQL takes no
+/// such lock, and can leave a relation naming a record that is gone at any time.
 fn all_locked(core: &Core, c: &Collection, other: &Collection) -> bool {
     !time_series::compressed(c)
         && !core
