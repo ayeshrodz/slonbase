@@ -600,7 +600,11 @@ def measure(sources, planned=None):
     unknown |= {
         name for name in names
         if tuple(name.split("::")) not in LAYER_OF
-        and any(fnmatch.fnmatchcase(name, family) for family in OWN_ENTRY)
+        # (at the family's depth: what is inside one of them takes its layer)
+        and any(
+            name.count("::") == family.count("::") and fnmatch.fnmatchcase(name, family)
+            for family in OWN_ENTRY
+        )
     }
     unknown = sorted(unknown)
     if unknown:

@@ -270,6 +270,12 @@ class Layers(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "no layer for records::auth_new"):
             self.measure(sources)
 
+    def test_what_is_inside_a_sign_in_file_takes_its_layer(self):
+        sources = self.all_modules()
+        sources["src/records/auth_api.rs"] = "mod helpers {}\n"
+        sources["src/records/auth_api/h.rs"] = ""
+        self.assertEqual(self.measure(sources)[0], set())
+
 
 class Baseline(unittest.TestCase):
     def setUp(self):
