@@ -49,9 +49,9 @@ changes, listed in its **Upgrading** section.
   `CREATE ROLE ... PASSWORD` statement the guides gave (the SQL console's login included). If your
   logs record such statements, change those passwords with psql's `\password`, and give slonbase the
   new one. For a project's own role, slonbase keeps the password in the main database: with
-  statement logging off, run `UPDATE _slonbase.projects SET role_password = '<new password>' WHERE
-  name = '<project>';` there too (with an encryption key, it is encrypted at the next start), then
-  restart slonbase.
+  statement logging off and psql's history off (`\set HISTFILE /dev/null`), run `UPDATE
+  _slonbase.projects SET role_password = '<new password>' WHERE name = '<project>';` there too (with
+  an encryption key, it is encrypted at the next start), then restart every slonbase instance.
 
 ### Security
 

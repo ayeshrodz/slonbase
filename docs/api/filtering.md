@@ -282,8 +282,9 @@ Functions and lookups:
   `@collection.members.post = id && @collection.members.user = @request.auth.id` (true when some
   row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
   up to 2 in a filter a client sends). This holds for `!=` too:
-  `@collection.bans.user != @request.auth.id` is true as soon as one ban names another user (and
-  when there are no bans), so a banned user gets in once anyone else is banned;
+  `@collection.bans.user != @request.auth.id` is true as soon as one ban names another user (and,
+  for a signed-in user, when there are no bans), so a banned user gets in once anyone else is
+  banned;
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](data.md#places)). It is null when a
   coordinate is (the point of an empty relation, or of a row a view's outer join didn't find),
