@@ -8,6 +8,55 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Upgrading
+
+- **Rules with a back-relation.** A rule with a name such as `@request.auth.comments_via_user.id`
+  is now refused until it is changed. Such rules are listed in the log at startup and under the
+  warnings in the dashboard; `@collection` looks the records up instead. A second factor's rule
+  (`mfa.rule`) with one now asks for the second factor. If a superuser has none to use,
+  `slonbase superuser otp <email>` prints a one-time password (with one-time passwords on for
+  `_superusers`), and a migration can turn MFA off.
+- **`@request.body.x:length`.** An empty value of a single-value field that holds text, a date, a
+  choice, a relation or a file satisfies no comparison with it. To forbid sending a field, use
+  `@request.body.x:isset = false`; to require a value, `:length > 0` or `!= ""`.
+- **Sign-ins on a busy server.** A request that waits more than 5 seconds for its turn to hash or
+  check a password is answered `503` with `Retry-After`, and counts against no lockout or attempt
+  limit. Clients that sign users in should treat it as "try again".
+- **OAuth2 emails.** Box, Facebook, Linear, VK and Yandex no longer give the account's email, and
+  Notion and GitLab only a verified one. Accounts already linked keep signing in. A first sign-in
+  without an email has to send one in `createData` where `email` is required. To link an existing
+  account, verify it, sign in to it, then sign in with the provider. To check links made before,
+  look through `_externalAuths` for Box, Facebook, GitHub, GitLab, Linear, Notion, VK and Yandex.
+- **GitHub sign-in** needs access to the account's email list for any email: give a GitHub App
+  the "Email addresses" account permission, and include `user:email` if your app passes its own
+  `scopes`.
+- **Projects with their own role.** A server that only accepts passwords in clear text (Neon, or
+  one with the `credcheck` extension's default settings) now refuses to create one; existing ones
+  are not affected. The install script stops on such a `credcheck` server and says what to do.
+- **Database passwords in old logs.** PostgreSQL logs written before this release can hold the
+  password of a project's own role, or of the role the install script made. Change those
+  passwords if the logs record such statements.
+
+### Security
+
+- **A rule that uses a back-relation is refused.** Rules and filters don't support them, but one
+  reached through `@request.auth` was read as empty, so the rule could hold for everyone.
+- **An empty text has no `@request.body.x:length`.** It counted 1, so `:length > 0` accepted an
+  empty value. `false` and `0` are values and still count 1.
+- **Nothing is ordered against `strftime()` of what isn't a time**, and `~` and `!~` don't match
+  it. It was an empty text, so `strftime('%Y', due) < "2000"` held for an empty date. `= ""` still
+  matches it.
+- **An OAuth2 email is used only when it is known to be verified.** It links a sign-in to an
+  existing account. GitLab's needs `confirmed_at`, Notion's `email_verified`, and GitHub's is read
+  from the account's verified email list.
+- **Password hashing has one limit**: at most one bcrypt or Argon2id hash per CPU at a time,
+  one-time passwords included (before, only Argon2id's were limited), so that sign-ins leave CPU
+  time for other requests. A turn more is kept for superusers' sign-ins, and `$app.save` of a
+  password shares the API writes' limit on database connections.
+- **A new database role's password isn't sent in clear text.** A project's own role and the
+  install script's role get the SCRAM-SHA-256 verifier, and the installation guide uses psql's
+  `\password`.
+
 ### Fixed
 
 - A stored backup is synced to disk before it is listed, so a power loss right after can't leave
