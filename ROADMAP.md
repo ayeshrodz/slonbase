@@ -9,27 +9,16 @@ does the same work twice. For a larger change, describe the approach in the issu
 
 ## Open work
 
-**2.8.5: fixes.** The bugs in its
-[milestone](https://github.com/ayeshrodz/slonbase/milestone/5):
-
-- [#575](https://github.com/ayeshrodz/slonbase/issues/575),
-  [#576](https://github.com/ayeshrodz/slonbase/issues/576) and
-  [#577](https://github.com/ayeshrodz/slonbase/issues/577): fewer and cheaper queries for the log
-  pages, record deletes and the dashboard's status request.
-- [#578](https://github.com/ayeshrodz/slonbase/issues/578): dashboard placeholders that stay when a
-  request is slow or fails.
-- [#579](https://github.com/ayeshrodz/slonbase/issues/579): stored backups synced to disk.
-- [#580](https://github.com/ayeshrodz/slonbase/issues/580): partial downloads from S3 servers that
-  ignore ranges.
-
 **2.9.0: the inside of the code.** Smaller modules with clearer boundaries, less repeated code, and
 limits that are fixed today made configurable, with their present values as the defaults. The API,
-configuration and data stay compatible, as [stability](docs/stability.md) promises.
-
-**Later**
+configuration and data stay compatible, as [stability](docs/stability.md) promises. The work is
+laid out in the [2.9.0 plan](docs/plans/2.9.0.md). Its
+[milestone](https://github.com/ayeshrodz/slonbase/milestone/6) also holds:
 
 - [#563](https://github.com/ayeshrodz/slonbase/issues/563): a realtime client that reconnects
   continues where it stopped.
+- [#603](https://github.com/ayeshrodz/slonbase/issues/603): a command to change the password of a
+  project's own database role.
 
 ## Ways to help without a big change
 

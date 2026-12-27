@@ -8,6 +8,20 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.5] - 2026-12-28
+
+**Security fixes for sign-in, API rules and database passwords, and a steadier dashboard.** The
+Logs page and cascaded deletes read less, and stored backups are synced to disk. Read the Upgrading
+and Security sections first: some sign-ins and rules behave differently.
+
+<!-- site-highlights
+OAuth2: An email from a provider is used only when known to be verified. Box, Facebook, Linear, VK and Yandex no longer give one.
+Rules: A rule naming a back-relation is refused, and one saved before has to be changed.
+Sign-ins: Password hashing has one limit, so a burst of sign-ins leaves CPU time for other requests.
+Dashboard: A slow page offers to try again instead of loading forever, and the Logs page reads less.
+Before upgrading: Check rules with back-relations, strftime() or :length, OAuth2 sign-ups that require an email, and database logs that may hold passwords.
+-->
+
 ### Upgrading
 
 - **Rules with a back-relation.** A rule with a name such as `@request.auth.comments_via_user.id`
@@ -74,6 +88,11 @@ changes, listed in its **Upgrading** section.
   uses psql's `\password`. slonbase still saves a project role's password in the main database;
   set an encryption key, so that only the encrypted value is sent
   (see [projects](docs/projects.md)).
+
+### Added
+
+- **Guides for the JavaScript and Python SDKs** (JavaScript 0.4.0, Python 0.3.0), and Python
+  examples beside the JavaScript ones in the API reference.
 
 ### Fixed
 
@@ -4005,7 +4024,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.4...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.5...HEAD
+[2.8.5]: https://github.com/ayeshrodz/slonbase/compare/v2.8.4...v2.8.5
 [2.8.4]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...v2.8.3
 [2.8.2]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...v2.8.2
