@@ -261,6 +261,8 @@ docker compose up -d
 docker compose logs slonbase | grep "setup?token"
 ```
 
+The first start takes a few seconds: if no link is printed yet, run the last line again.
+
 Compose publishes port 8090 on every network interface of the host. On a server that is open to
 the internet, publish it on the loopback address only (`"127.0.0.1:8090:8090"` under `ports:` in
 `compose.yaml`) and put a reverse proxy in front, or close the port in the firewall. Until the

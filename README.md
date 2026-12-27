@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <img alt="A short tour of the slonbase dashboard: the overview, then a collection's records in the live grid" src="docs/assets/demo.webp" width="900">
+  <img alt="A short tour of the slonbase dashboard: signing in, the overview, then a collection's records in the live grid" src="docs/assets/demo.webp" width="900">
 </p>
 
 You define your data in a dashboard, and slonbase gives you the API, accounts, access rules,
@@ -58,6 +58,10 @@ signed package repository and creates your first superuser. It asks for your ema
 dashboard's address and a generated password. If your distribution's own PostgreSQL is older than
 15, as on Ubuntu 22.04, it stops and says so before installing anything.
 
+slonbase then listens on the server itself only. The script shows the SSH tunnel that opens the
+dashboard on your computer, and the [production guide](docs/deployment.md#reverse-proxy) covers HTTPS
+on your own domain.
+
 **With Docker**, together with a PostgreSQL server:
 
 ```sh
@@ -68,14 +72,15 @@ docker compose up -d
 docker compose logs slonbase | grep "setup?token"
 ```
 
-Open the printed link to create your first superuser. The dashboard is then at
+Open the printed link to create your first superuser. If nothing is printed yet, wait a few seconds
+and run the last line again. The dashboard is then at
 `http://localhost:8090/_/` and the API at `http://localhost:8090/api/`.
 
 **Other ways to install**
 
 | Way | Where |
 |---|---|
-| Hosting platforms | [Render](docs/platforms.md#render), [Railway](docs/platforms.md#railway), [Fly.io](docs/platforms.md#flyio), [Coolify](docs/platforms.md#coolify) and [Dokploy](docs/platforms.md#dokploy), each with a database |
+| Hosting platforms | [Render](docs/platforms.md#render), [Railway](docs/platforms.md#railway), [Fly.io](docs/platforms.md#flyio), [Coolify](docs/platforms.md#coolify) and [Dokploy](docs/platforms.md#dokploy), with a PostgreSQL database (on Fly.io you create it separately) |
 | Packages | Signed [apt and dnf repositories](docs/installation.md#3-install-slonbase), for x86_64 and aarch64 |
 | Binaries | On the [releases](https://github.com/ayeshrodz/slonbase/releases) page: static ones for Linux, and experimental ones for [macOS](docs/installation.md#macos) (Apple silicon) and [Windows](docs/installation.md#windows) (x64) |
 | Your own PostgreSQL | Any server from version 15, managed ones included: see [installation](docs/installation.md) |
@@ -143,22 +148,22 @@ The [feature list](docs/features.md) has all of it.
 
 | Records | Schema |
 |---|---|
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/records-dark.png"><img alt="A collection's records in a live grid" src="docs/assets/screenshots/records-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/schema-dark.png"><img alt="The schema editor: a collection's fields" src="docs/assets/screenshots/schema-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/records-dark.webp"><img alt="A collection's records in a live grid" src="docs/assets/screenshots/records-light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/schema-dark.webp"><img alt="The schema editor: a collection's fields" src="docs/assets/screenshots/schema-light.webp"></picture> |
 | **API rules** | **SQL console** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/rules-dark.png"><img alt="A collection's API rules" src="docs/assets/screenshots/rules-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sql-dark.png"><img alt="The SQL console: tables and columns, a highlighted query and its results" src="docs/assets/screenshots/sql-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/rules-dark.webp"><img alt="A collection's API rules" src="docs/assets/screenshots/rules-light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sql-dark.webp"><img alt="The SQL console: tables and columns, a highlighted query and its results" src="docs/assets/screenshots/sql-light.webp"></picture> |
 | **Projects** | **Automations** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/projects-dark.png"><img alt="Every project side by side: requests per minute, errors, latency and data" src="docs/assets/screenshots/projects-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/automation-editor-dark.png"><img alt="An automation being edited: its schedule and its first step" src="docs/assets/screenshots/automation-editor-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/projects-dark.webp"><img alt="Every project side by side: requests per minute, errors, latency and data" src="docs/assets/screenshots/projects-light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/automation-editor-dark.webp"><img alt="An automation being edited: its schedule and its first step" src="docs/assets/screenshots/automation-editor-light.webp"></picture> |
 
 <details>
 <summary>More of the dashboard</summary>
 
 | Overview | Record editor |
 |---|---|
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/overview-dark.png"><img alt="The overview: requests, collections and health" src="docs/assets/screenshots/overview-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/editor-dark.png"><img alt="A record open in the drawer beside the grid" src="docs/assets/screenshots/editor-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/overview-dark.webp"><img alt="The overview: requests, collections and health" src="docs/assets/screenshots/overview-light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/editor-dark.webp"><img alt="A record open in the drawer beside the grid" src="docs/assets/screenshots/editor-light.webp"></picture> |
 | **Logs** | **Email designer** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/logs-dark.png"><img alt="The request logs" src="docs/assets/screenshots/logs-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mail-dark.png"><img alt="The email designer: the layout and each template, with a live preview" src="docs/assets/screenshots/mail-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/logs-dark.webp"><img alt="The request logs" src="docs/assets/screenshots/logs-light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mail-dark.webp"><img alt="The email designer: the layout and each template, with a live preview" src="docs/assets/screenshots/mail-light.webp"></picture> |
 | **Schema diagram** | **Appearance** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/diagram-dark.png"><img alt="The schema diagram: every collection with its fields and relations" src="docs/assets/screenshots/diagram-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/settings-dark.png"><img alt="Appearance settings: colour mode, accents and a preview" src="docs/assets/screenshots/settings-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/diagram-dark.webp"><img alt="The schema diagram: every collection with its fields and relations" src="docs/assets/screenshots/diagram-light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/settings-dark.webp"><img alt="Appearance settings: colour mode, accents and a preview" src="docs/assets/screenshots/settings-light.webp"></picture> |
 
 </details>
 
@@ -191,7 +196,7 @@ Read the [migration guide](docs/migrating-from-pocketbase.md) before you start: 
 ## Performance
 
 The same machine, the same data and the same HTTP requests, each server at its defaults
-([method, raw runs and how to repeat them](bench/README.md)):
+(PostgREST with a pool of 16; [method, raw runs and how to repeat them](bench/README.md)):
 
 <!-- bench:summary-async -->
 | Scenario | slonbase 2.7 req/s | PocketBase 0.40.6 req/s | PostgREST 16.5 req/s | p99 ms (slonbase / PocketBase / PostgREST) |
@@ -209,16 +214,17 @@ The same machine, the same data and the same HTTP requests, each server at its d
 <!-- bench:end -->
 
 These are one machine's numbers; compare within the table, and measure your own workload. Writes use
-PostgreSQL's default durability, which waits for the disk; SQLite's default here doesn't
-([why it matters](docs/deployment.md#postgresql)).
+PostgreSQL's default durability, which waits for the disk at every commit; PocketBase's SQLite
+settings don't ([why it matters](docs/deployment.md#postgresql)).
 
 ## In production
 
-- **Upgrades don't break things.** slonbase follows Semantic Versioning: within a major version, the
-  API, configuration, data, hooks and migrations keep working ([stability](docs/stability.md)). CI
+- **Stable within a major version.** slonbase follows Semantic Versioning: the API, configuration,
+  data, hooks and migrations keep working ([stability](docs/stability.md)). A fix can still change
+  how something behaves, so read the [upgrade notes](docs/installation.md#upgrading) first. CI
   upgrades a database from the first release and from the previous one.
-- **Backups** run on a schedule, to disk or S3, optionally encrypted, and are restored from the
-  dashboard. Take one before every upgrade.
+- **Backups** on demand or on a schedule you set, to disk or S3, optionally encrypted, and restored
+  from the dashboard. Take one before every upgrade.
 - **Monitoring:** a health page, request logs and Prometheus metrics
   ([production guide](docs/deployment.md)).
 - **Scaling:** tested layouts for several instances, PgBouncer and projects on other servers

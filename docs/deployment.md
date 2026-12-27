@@ -132,8 +132,8 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 - **Durability vs. write latency:** with PostgreSQL's default `synchronous_commit = on`, every
   write waits for the WAL to reach the disk. `ALTER DATABASE slonbase SET synchronous_commit = off`
   makes single writes faster still (see the [benchmarks](../bench/README.md)). A crash can then lose
-  the last fraction of a second of commits, but never corrupts data. (Embedded SQLite backends
-  make the same trade-off by default.)
+  the last fraction of a second of commits, but never corrupts data. (PocketBase's
+  SQLite settings make the same trade-off.)
 - **Your data is ordinary tables** in the `slonbase` schema, so you can query them, replicate
   them, and back them up with the usual tools. Change their structure only through slonbase (the
   dashboard or the collections API), so the collection definitions stay in sync.
