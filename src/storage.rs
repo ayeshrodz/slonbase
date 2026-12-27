@@ -339,12 +339,16 @@ impl Storage {
                     if let Some(dir) = target.parent() {
                         tokio::fs::create_dir_all(dir).await?;
                     }
+                    // on disk before it has its name: after a power loss a stored file must not
+                    // be empty or cut short
+                    sync_file(path).await?;
                     if tokio::fs::rename(path, &target).await.is_err() {
                         // another file system: copy, then remove the source
-                        let tmp = target.with_extension("tmp-copy");
-                        tokio::fs::copy(path, &tmp).await?;
-                        tokio::fs::rename(&tmp, &target).await?;
+                        copy_into_place(path, &target).await?;
                         let _ = tokio::fs::remove_file(path).await;
+                    }
+                    if let Some(dir) = target.parent() {
+                        sync_dir(dir).await;
                     }
                     Ok(())
                 }
@@ -652,6 +656,41 @@ pub(crate) fn file_chunks<R: tokio::io::AsyncRead + Unpin + Send>(
     })
 }
 
+/// Makes a file's data durable.
+async fn sync_file(path: &Path) -> std::io::Result<()> {
+    // (opened for writing: Windows doesn't flush a file opened only for reading)
+    let file = tokio::fs::OpenOptions::new().write(true).open(path).await?;
+    file.sync_all().await
+}
+
+/// Makes the names in a directory durable, where the system allows it (best effort).
+async fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(dir) = tokio::fs::File::open(dir).await {
+        let _ = dir.sync_all().await;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Copies `source` to `target` through a temporary file beside it (hidden, so it is never
+/// listed, and with a name of its own), synced before it takes the name.
+async fn copy_into_place(source: &Path, target: &Path) -> Result<()> {
+    let dir = target.parent().context("key has no directory")?;
+    let tmp = dir.join(format!(".tmp-{}", crate::ids::random_id(12)));
+    let result = async {
+        tokio::fs::copy(source, &tmp).await?;
+        sync_file(&tmp).await?;
+        tokio::fs::rename(&tmp, target).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    result
+}
+
 /// Writes `data` to `path` through a temporary file in its directory, renamed once it is synced.
 ///
 /// Whether to rename is decided under the lock of the writes under way, which is let go before
@@ -781,6 +820,62 @@ async fn pause_matching(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn put_file_moves_the_file_into_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::local(dir.path().join("store"));
+        let source = dir.path().join("made.zip");
+        tokio::fs::write(&source, b"backup").await.unwrap();
+        storage.put_file("b.zip", &source).await.unwrap();
+        assert!(!source.exists());
+        let stored = tokio::fs::read(dir.path().join("store/b.zip"))
+            .await
+            .unwrap();
+        assert_eq!(stored, b"backup");
+    }
+
+    /// What `put_file` does across file systems, where a move doesn't work.
+    #[tokio::test]
+    async fn a_copy_takes_its_name_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("made.zip");
+        let target = dir.path().join("store").join("b.zip");
+        tokio::fs::create_dir(target.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&source, b"backup").await.unwrap();
+        tokio::fs::write(&target, b"older").await.unwrap();
+        copy_into_place(&source, &target).await.unwrap();
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"backup");
+        let names: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["b.zip"]);
+    }
+
+    /// A file that can't take its name leaves no temporary copy, which would be listed among
+    /// the backups, and keeps its source.
+    #[tokio::test]
+    async fn put_file_that_fails_leaves_no_copy_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        // a directory with something in it has the name: neither the move nor the copy fits
+        tokio::fs::create_dir_all(root.join("b.zip/inside"))
+            .await
+            .unwrap();
+        let storage = Storage::local(&root);
+        let source = dir.path().join("made.zip");
+        tokio::fs::write(&source, b"backup").await.unwrap();
+        assert!(storage.put_file("b.zip", &source).await.is_err());
+        assert!(source.exists());
+        let names: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["b.zip"]);
+    }
 
     /// The removal of a record's files leaves a write that is under way for it alone: its file is
     /// stored once it ends.

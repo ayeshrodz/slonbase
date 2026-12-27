@@ -1489,6 +1489,18 @@ async fn leftover_scratch_folders_are_removed() {
 
     // the next backup removes them
     let left = crashed(1);
+    // the temporary file of a copy that was cut short, and one that may still be written
+    let copies = [".tmp-cutcopy", ".tmp-newcopy"].map(|name| backups.join(name));
+    for copy in &copies {
+        std::fs::write(copy, b"x").unwrap();
+    }
+    let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&copies[0])
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - week)
+        .unwrap();
     let kept = leave_behind(dir.path(), &[".storage-before-restore-1"]);
     let uploads = leave_behind(&backups, &[".upload-running", ".upload-crashed"]);
     age(&uploads[1]);
@@ -1505,6 +1517,8 @@ async fn leftover_scratch_folders_are_removed() {
     for folder in left.iter().chain([&uploads[1]]) {
         assert!(!folder.exists(), "{}", folder.display());
     }
+    assert!(!copies[0].exists());
+    assert!(copies[1].exists());
     // an upload that may still be running, and the only copy of files a swap may have left
     assert!(uploads[0].exists());
     assert!(kept[0].exists());
