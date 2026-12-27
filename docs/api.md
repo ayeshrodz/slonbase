@@ -72,10 +72,13 @@ field:
 | `403` | Not allowed for this caller, such as a `null` rule |
 | `404` | No such thing, or a rule hides it |
 | `429` | Too many requests: wait, then try again |
+| `503` | The server can't take the request now: wait, then try again |
 
 A `429` says in `Retry-After` how many seconds to wait, when the server knows: a rate limit rule,
 a locked-out sign-in (the whole length of the lockout) and templates sent over their limit. The
-maintenance answer (`503`) has the header too. Pages of another origin can read it.
+maintenance answer (`503`) has the header too, and so has the `503` of a server with more
+passwords to check than it can (see
+[password hashes](security.md#password-hashes)). Pages of another origin can read it.
 
 ## PocketBase compatibility
 

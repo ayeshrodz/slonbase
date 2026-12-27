@@ -341,8 +341,10 @@ bcrypt. (A bcrypt hash of a password longer than 71 bytes stays bcrypt until the
 changed or reset, because bcrypt reads only 72 bytes; see [security](security.md).) Argon2id
 makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB of memory doesn't: with the
 default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
-cost 10 but holds 19 MiB for its duration, and at most one sign-in per CPU hashes at a time, the
-rest wait, so a burst of logins runs at most that many at once, each using the memory its own
+cost 10 but holds 19 MiB for its duration. With either setting at most one hash per CPU is
+computed at a time (and one more for a superuser's sign-in), one-time passwords' included, the
+rest wait, and a request that has waited 5 seconds is answered `503` with `Retry-After`, its password unchecked and not counted as a failed
+sign-in. So a burst of logins runs at most that many at once, each using the memory its own
 hash asks for (one stored by someone else, or written under a higher setting, may ask for up to 256 MiB). `argon2_memory_mib`
 times `argon2_iterations` can't exceed 1024 (256 MiB for 4 passes), the most a hash may ask for
 and still be verified.

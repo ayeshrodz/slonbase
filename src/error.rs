@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use tokio_postgres::error::SqlState;
 
+use crate::passwords::{Busy, Unchecked};
 use crate::superusers::FieldErrors;
 use crate::validation::Errors;
 
@@ -109,6 +110,10 @@ impl ApiError {
     }
 
     pub fn internal(err: anyhow::Error) -> Self {
+        // no turn to hash a password with: not a fault, and nothing was done
+        if let Some(busy) = err.chain().find_map(|e| e.downcast_ref::<Busy>()) {
+            return (*busy).into();
+        }
         let details = format!("{err:#}");
         // a statement `database.statement_timeout` ended: a heavy request, or one that waited
         // for a lock, not a fault of the server's
@@ -214,6 +219,25 @@ impl ApiError {
         );
         error.details = Some(Box::new(details));
         error
+    }
+}
+
+/// A 503: the server has more passwords to check than it can.
+impl From<Busy> for ApiError {
+    fn from(busy: Busy) -> Self {
+        let mut error = Self::unavailable(busy.to_string());
+        error.retryable = true;
+        error.retry_after = u32::try_from(crate::passwords::MAX_WAIT.as_secs()).ok();
+        error
+    }
+}
+
+impl From<Unchecked> for ApiError {
+    fn from(err: Unchecked) -> Self {
+        match err {
+            Unchecked::Busy(busy) => busy.into(),
+            failed @ Unchecked::Failed(_) => Self::internal(failed.into()),
+        }
     }
 }
 

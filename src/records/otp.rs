@@ -21,7 +21,6 @@ use super::auth_hooks::{self, Ctx};
 use super::oauth2_api::{account_written, before_verifying, lock_unverified, rotate_token_key};
 use super::store;
 use super::unit::RecordWrite;
-use super::values;
 use crate::app::App;
 use crate::auth::AuthRecord;
 use crate::collections::model::{Collection, FIELD_TOKEN_KEY, FIELD_VERIFIED};
@@ -32,6 +31,7 @@ use crate::extract::JsonObject;
 use crate::filter::{RequestContext, quote_ident};
 use crate::ids;
 use crate::mail;
+use crate::passwords;
 use crate::validation::Errors;
 
 /// Passwords the address that asked for an OTP may try against it.
@@ -130,6 +130,8 @@ async fn create_otp(
     email: String,
     caller: String,
 ) -> Result<String, ApiError> {
+    // (a known address and an unknown one wait the same for it, and keep it as long)
+    let slot = passwords::code_slot().await?;
     let Some(record) = record else {
         // asked again within the interval, an unknown email gets the same id back, as a known
         // one does: two requests must not tell them apart
@@ -145,7 +147,10 @@ async fn create_otp(
         );
         return Ok(
             match crate::guard::claim_mail(&core, &account, "otp", &id).await {
-                Ok(()) => id,
+                Ok(()) => {
+                    make_no_code(&core, slot, password);
+                    id
+                }
                 Err(sent) => sent,
             },
         );
@@ -179,6 +184,7 @@ async fn create_otp(
     if active.len() as i64 >= MAX_ACTIVE {
         // too many codes: none is made, and the id handed back is one that doesn't exist, as
         // for an unknown email
+        make_no_code(&core, slot, password);
         return Ok(id);
     }
 
@@ -188,10 +194,10 @@ async fn create_otp(
     let token_key = token_key_fingerprint(&record);
     let running = core.detached.enter();
     tokio::spawn(async move {
-        let _running = running;
+        let (_running, _slot) = (running, slot);
         let plain = password.clone();
         let saved = async {
-            let hash = tokio::task::spawn_blocking(move || bcrypt::hash(plain, OTP_COST)).await??;
+            let hash = passwords::hash_otp(plain, OTP_COST).await?;
             let client = core.db().get().await?;
             client
                 .execute(
@@ -218,6 +224,19 @@ async fn create_otp(
         send_otp(&core, &record, &id, &password);
     });
     Ok(otp_id)
+}
+
+/// Spends on a request that makes no code what making one takes, keeping its place as long:
+/// otherwise, with few places left, how soon one came free would tell whether the address has
+/// an account.
+fn make_no_code(core: &Core, slot: passwords::CodeSlot, password: String) {
+    let running = core.detached.enter();
+    tokio::spawn(async move {
+        let _held = (running, slot);
+        if let Err(err) = passwords::hash_otp(password, OTP_COST).await {
+            tracing::warn!(error = %format!("{err:#}"), "failed to hash");
+        }
+    });
 }
 
 /// The address a caller's guesses are counted under (empty when it isn't known).
@@ -301,38 +320,57 @@ pub async fn auth_with_otp(
     }
 
     let caller = caller_of(&core, &ctx);
-    let client = core.db().get().await?;
-    // each guess takes an attempt before it's checked, in the statement that checks the
-    // limits, so guesses sent at the same time can't get past them
-    let row = client
-        .query_opt(
-            "UPDATE _slonbase.otps SET
-                 attempts = attempts + CASE WHEN requester = $5 THEN 0 ELSE 1 END,
-                 callers = jsonb_set(callers, ARRAY[$5::text],
-                                     to_jsonb(COALESCE((callers ->> $5)::int, 0) + 1))
-             WHERE id = $1 AND collection_id = $2
+    // a code that can still be guessed by this caller (parameters as below)
+    let open = "id = $1 AND collection_id = $2
                AND COALESCE((callers ->> $5)::int, 0)
                    < CASE WHEN requester <> $5 THEN $7::int4 ELSE $3::int4 END
                AND (requester = $5 OR attempts < $6)
-               AND created > now() - $4::bigint * interval '1 second'
-             RETURNING record_id, password_hash, sent_to, token_key",
-            &[
-                &otp_id,
-                &c.id,
-                &MAX_ATTEMPTS,
-                &options.duration,
-                &caller,
-                &max_other_attempts(options.length),
-                &MAX_ATTEMPTS_ELSEWHERE,
-            ],
+               AND created > now() - $4::bigint * interval '1 second'";
+    let most_elsewhere = max_other_attempts(options.length);
+    let limits: [&(dyn tokio_postgres::types::ToSql + Sync); 7] = [
+        &otp_id,
+        &c.id,
+        &MAX_ATTEMPTS,
+        &options.duration,
+        &caller,
+        &most_elsewhere,
+        &MAX_ATTEMPTS_ELSEWHERE,
+    ];
+    let client = core.db().get().await?;
+    let hash: String = client
+        .query_opt(
+            &format!("SELECT password_hash FROM _slonbase.otps WHERE {open}"),
+            &limits,
+        )
+        .await?
+        .ok_or_else(invalid)?
+        .get(0);
+    // (no connection while the turn is waited for and held: see `crate::passwords`)
+    drop(client);
+    let turn = passwords::turn(c.is_superusers()).await?;
+    let valid = turn.verify(password.to_string(), hash).await?;
+
+    let client = core.db().get().await?;
+    // each checked guess takes an attempt before its outcome is told, in the statement that
+    // checks the limits, so guesses sent at the same time can't get past them
+    let row = client
+        .query_opt(
+            &format!(
+                "UPDATE _slonbase.otps SET
+                     attempts = attempts + CASE WHEN requester = $5 THEN 0 ELSE 1 END,
+                     callers = jsonb_set(callers, ARRAY[$5::text],
+                                         to_jsonb(COALESCE((callers ->> $5)::int, 0) + 1))
+                 WHERE {open}
+                 RETURNING record_id, sent_to, token_key"
+            ),
+            &limits,
         )
         .await?
         .ok_or_else(invalid)?;
-    let (record_id, hash, sent_to): (String, String, String) = (row.get(0), row.get(1), row.get(2));
-
-    if !values::verify_password(password.to_string(), hash).await {
+    if !valid {
         return Err(invalid());
     }
+    let (record_id, sent_to): (String, String) = (row.get(0), row.get(1));
     let values = store::find_by_id(&client, &c, &record_id)
         .await?
         .ok_or_else(invalid)?;
@@ -345,7 +383,7 @@ pub async fn auth_with_otp(
     };
     // (a password change, a change of address or the end of all sessions since it was sent;
     // a code from before an upgrade has no key and ends with its duration)
-    let made_under: Option<String> = row.get(3);
+    let made_under: Option<String> = row.get(2);
     if made_under.is_some_and(|key| key != token_key_fingerprint(&record)) {
         return Err(invalid());
     }
@@ -410,8 +448,31 @@ async fn use_otp(
     mfa_id: &str,
 ) -> Result<AuthRecord, ApiError> {
     let invalid = || ApiError::bad_request("Invalid or expired OTP.");
-    let client = core.db().get().await?;
+    let sent_to = otp["sentTo"].as_str().unwrap_or_default();
+    let verified = record
+        .values
+        .get(FIELD_VERIFIED)
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let proves_address =
+        !verified && !record.email().is_empty() && record.email().eq_ignore_ascii_case(sent_to);
+    // the one-time password proves who owns the address. A password set before that may be
+    // someone else's, unless it can't sign in by itself: MFA for every record, or it was just
+    // used as the first factor, by whoever now proves the address
+    let mut unknown = None;
+    if proves_address {
+        let options = record.collection.auth_options().expect("auth collection");
+        let kept = options.mfa.enabled
+            && (options.mfa.rule.trim().is_empty() || {
+                let client = core.db().get().await?;
+                passed_password(&client, &record, mfa_id, options.mfa.duration).await?
+            });
+        if !kept {
+            unknown = Some(unknown_password(&record.collection));
+        }
+    }
     // single use, also when two requests race
+    let client = core.db().get().await?;
     if client
         .execute(
             "DELETE FROM _slonbase.otps WHERE id = $1",
@@ -422,27 +483,9 @@ async fn use_otp(
     {
         return Err(invalid());
     }
-    let sent_to = otp["sentTo"].as_str().unwrap_or_default();
-    let verified = record
-        .values
-        .get(FIELD_VERIFIED)
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !verified && !record.email().is_empty() && record.email().eq_ignore_ascii_case(sent_to) {
-        // the one-time password proves who owns the address. A password set before that may
-        // be someone else's, unless it can't sign in by itself: MFA for every record
-        let options = record.collection.auth_options().expect("auth collection");
-        // or it was just used as the first factor, by whoever now proves the address
-        let kept = options.mfa.enabled
-            && (options.mfa.rule.trim().is_empty()
-                || passed_password(&client, &record, mfa_id, options.mfa.duration).await?);
-        let unknown = if kept {
-            None
-        } else {
-            Some(unknown_password(&record.collection).await?)
-        };
-        // (the connection goes back before the write takes its own)
-        drop(client);
+    // (the connection goes back before the write takes its own)
+    drop(client);
+    if proves_address {
         let c = &record.collection;
         let id = record.id();
         let written = RecordWrite::without_failure_report(core)
@@ -530,7 +573,7 @@ pub async fn issue(
     let password =
         ids::generate_from_pattern(&format!("[0-9]{{{length}}}")).expect("valid pattern");
     let plain = password.clone();
-    let hash = tokio::task::spawn_blocking(move || bcrypt::hash(plain, OTP_COST)).await??;
+    let hash = passwords::hash_otp(plain, OTP_COST).await?;
     let id = ids::random_id(ids::DEFAULT_ID_LENGTH);
     let client = core
         .db()

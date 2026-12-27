@@ -214,15 +214,11 @@ pub(super) const METHOD_PASSWORD: &str = "password";
 pub(super) const METHOD_OTP: &str = "otp";
 pub(super) const METHOD_OAUTH2: &str = "oauth2";
 
-/// The hash of a password nobody knows, for [`replace_password`]. Made before the row it is
-/// for gets locked, hashing being slow.
-pub(super) async fn unknown_password(c: &Collection) -> Result<String, ApiError> {
-    let field = c
-        .field(FIELD_PASSWORD)
-        .expect("auth collections have a password");
-    values::hash_password(field, crate::ids::random_secret(24))
-        .await
-        .map_err(ApiError::internal)
+/// A password nobody knows, as it is stored, for [`replace_password`]: random bytes in the form
+/// of a hash. Nothing is computed, so a server busy with sign-ins can't be in the way of a
+/// request that replaces one.
+pub(super) fn unknown_password(c: &Collection) -> String {
+    dummy_hash(c)
 }
 
 /// Gives a record that is being verified a password nobody knows, which also signs it out
@@ -714,12 +710,21 @@ pub async fn auth_with_password(
         move |e| async move {
             // compare against something even when nothing matched, so timing doesn't
             // reveal it
+            // (an account without a password too, whose answer must not come sooner)
             let hash = e
                 .record
                 .as_ref()
                 .map(|r| r.str(FIELD_PASSWORD).to_string())
+                .filter(|hash| !hash.is_empty())
                 .unwrap_or_else(|| dummy_hash(&e.collection));
-            let valid = values::verify_password(e.str("password").to_string(), hash).await;
+            // (a busy server ends the request here: a password that wasn't checked isn't
+            // counted as a wrong one)
+            let password = e.str("password").to_string();
+            let valid = if e.collection.is_superusers() {
+                crate::passwords::verify_superuser(password, hash).await?
+            } else {
+                values::verify_password(password, hash).await?
+            };
             let failed = || ApiError::bad_request("Failed to authenticate.");
             crate::guard::record_sign_in(&e.core, &e.collection.id, &lockout_identity, ip, !valid)
                 .await;
@@ -1007,7 +1012,7 @@ pub async fn confirm_verification(
             let options = e.collection.auth_options().expect("auth collection");
             let unknown = match options.password_auth.enabled {
                 true => None,
-                false => Some(unknown_password(&e.collection).await?),
+                false => Some(unknown_password(&e.collection)),
             };
             let (c, id) = (&e.collection, record.id());
             RecordWrite::without_failure_report(&e.core)
@@ -1316,7 +1321,7 @@ pub async fn confirm_email_change(
     let lockout_identity = crate::guard::account_identity(record.id());
     crate::guard::check_lockout(&core, &c.id, &lockout_identity, ip).await?;
     let hash = record.str(FIELD_PASSWORD).to_string();
-    let valid = values::verify_password(body_str(&body, "password").to_string(), hash).await;
+    let valid = values::verify_password(body_str(&body, "password").to_string(), hash).await?;
     crate::guard::record_sign_in(&core, &c.id, &lockout_identity, ip, !valid).await;
     if !valid {
         errors.invalid("password", "Invalid account password.");

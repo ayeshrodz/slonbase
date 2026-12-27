@@ -655,7 +655,10 @@ pub async fn hash_password(field: &Field, plain: String) -> anyhow::Result<Strin
 }
 
 /// Checks a password against a stored bcrypt or Argon2id hash (off the async threads).
-pub async fn verify_password(plain: String, hash: String) -> bool {
+pub async fn verify_password(
+    plain: String,
+    hash: String,
+) -> Result<bool, crate::passwords::Unchecked> {
     crate::passwords::verify(plain, hash).await
 }
 

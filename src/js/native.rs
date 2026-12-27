@@ -520,7 +520,7 @@ fn run(shared: &Arc<Shared>, name: &str, args: &[Value]) -> Result<Value, ApiErr
             }
             Ok(Value::Bool(handle.block_on(
                 crate::records::values::verify_password(a.str(2), hash),
-            )))
+            )?))
         }
         "authToken" => {
             let record = auth_record(shared, handle, &core, &a.str(0), &a.str(1))?;

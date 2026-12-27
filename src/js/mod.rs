@@ -470,7 +470,13 @@ fn from_envelope(raw: &str) -> Result<Value, ApiError> {
         .and_then(|s| StatusCode::from_u16(s as u16).ok())
         .filter(|s| s.is_client_error() || s.is_server_error())
         .unwrap_or(StatusCode::BAD_REQUEST);
-    let mut error = ApiError::new(status, err["message"].as_str().unwrap_or_default());
+    let message = err["message"].as_str().unwrap_or_default();
+    let mut error = ApiError::new(status, message);
+    // (a busy server's refusal, passed through a handler, still says when to try again)
+    let busy = ApiError::from(crate::passwords::Busy);
+    if status == busy.status && message == busy.message {
+        error = busy;
+    }
     if let Value::Object(data) = &err["data"] {
         error.data = data.clone();
     }
