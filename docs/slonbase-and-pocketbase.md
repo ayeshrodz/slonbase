@@ -1,4 +1,9 @@
-# slonbase and PocketBase: how they differ
+# A PocketBase alternative on PostgreSQL
+
+PocketBase stores its data in SQLite, and its author
+[doesn't plan to add other databases](https://github.com/pocketbase/pocketbase/discussions/14).
+slonbase is for people who like PocketBase's way of working and want PostgreSQL underneath: an
+existing PocketBase app can move over with its data, its JavaScript SDK and most of its hooks.
 
 PocketBase is an open-source backend in a single Go binary, with SQLite inside. It inspired
 slonbase, and slonbase keeps its API shape so that PocketBase's client SDKs, hooks and data carry
@@ -47,6 +52,20 @@ PostgreSQL's planner on lists and filters (see the [benchmarks](benchmarks.md)).
 
 **Choose PocketBase** when you want zero moving parts: one file with SQLite inside, nothing else to
 run, one small app on one small machine, or you extend it in Go.
+
+## Moving an app over
+
+```sh
+slonbase import-pocketbase /path/to/pb_data
+```
+
+This imports collections, records, files, settings and password hashes, so your users keep their
+passwords. Read [migrating from PocketBase](migrating-from-pocketbase.md) first: it covers the
+differences that can matter to an app, and how to try the move on a copy.
+
+Comparing more than these two? See slonbase next to [Supabase](slonbase-vs-supabase.md),
+[Firebase](slonbase-vs-firebase.md), [Appwrite](slonbase-vs-appwrite.md) and
+[PostgREST](slonbase-vs-postgrest.md).
 
 slonbase is an independent project and isn't affiliated with PocketBase, a project by Gani
 Georgiev.

@@ -86,8 +86,10 @@ cat > "$out/packages/index.html" <<EOF
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>slonbase packages: signed apt and dnf repositories</title>
-<meta name="description" content="Signed apt and dnf repositories for slonbase, an open-source backend platform on PostgreSQL: install it on Debian, Ubuntu, Fedora, RHEL, Rocky or Alma and keep it updated with apt upgrade or dnf upgrade.">
+<meta name="description" content="Signed apt and dnf repositories for slonbase: install it on Debian, Ubuntu, Fedora, RHEL, Rocky or Alma, and update it with apt upgrade or dnf upgrade.">
 <link rel="canonical" href="$url/packages/">
+<link rel="icon" href="$url/assets/logo.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"slonbase","item":"$url/"},{"@type":"ListItem","position":2,"name":"Packages","item":"$url/packages/"}]}</script>
 <style>
   :root { color-scheme: light dark; }
   body { font: 15px/1.6 system-ui, sans-serif; max-width: 760px; margin: 48px auto; padding: 0 16px; }
@@ -117,5 +119,20 @@ sudo dnf install slonbase</code></pre>
 </body>
 </html>
 EOF
+# the repositories' own addresses, opened in a browser, lead to that page
+for dir in "$apt" "$rpm"; do
+    cat > "$dir/index.html" <<EOF
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>slonbase packages</title>
+<link rel="canonical" href="$url/packages/">
+<meta http-equiv="refresh" content="0; url=$url/packages/">
+</head>
+<body><p>How to use this repository: <a href="$url/packages/">slonbase packages</a>.</p></body>
+</html>
+EOF
+done
 
 echo "built $out: $(ls "$apt/pool/main" | wc -l) .deb, $(ls "$rpm"/*.rpm | wc -l) .rpm (versions: $versions)"

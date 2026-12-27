@@ -1232,7 +1232,7 @@ footer {
 }
 .foot {
   display: grid;
-  grid-template-columns: 1.6fr 1fr 1fr 1fr;
+  grid-template-columns: 1.6fr repeat(4, 1fr);
   gap: 32px;
 }
 .foot h4 {
