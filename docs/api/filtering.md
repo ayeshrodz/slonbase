@@ -281,7 +281,10 @@ Functions and lookups:
 - `@collection.name[:alias].field` to look at other collections, e.g.
   `@collection.members.post = id && @collection.members.user = @request.auth.id` (true when some
   row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
-  up to 2 in a filter a client sends);
+  up to 2 in a filter a client sends). This holds for `!=` too:
+  `@collection.bans.user != @request.auth.id` is true as soon as one ban names another user (and,
+  for a signed-in user, when there are no bans), so a banned user gets in once anyone else is
+  banned;
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](data.md#places)). It is null when a
   coordinate is (the point of an empty relation, or of a row a view's outer join didn't find),
@@ -302,7 +305,9 @@ Functions and lookups:
   modifiers, e.g. `strftime('%Y-%m', created) = '2026-01'` or
   `strftime('%w', due, '+1 day') = '0'`. The time is a date, a field or a number (a Julian day,
   or Unix time with `'unixepoch'`), and the current time if left out. It returns `''` when the
-  time or a modifier isn't valid.
+  time or a modifier isn't valid: `= ""` matches that, nothing is ordered against it, and `~` and
+  `!~` don't match it (an empty date is still below it,
+  and check constraints take it as an empty text).
 
 A function's arguments are fields and values: a function can't be an argument of another
 function.
