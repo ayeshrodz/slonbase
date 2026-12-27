@@ -141,6 +141,22 @@ a random password, kept in the main database, and dropped with the project. This
 ALTER ROLE slonbase CREATEDB CREATEROLE;
 ```
 
+The statement that creates the role holds only the password's SCRAM-SHA-256 verifier. slonbase
+also saves the password in the main database, as a query parameter. PostgreSQL logs parameters
+when it logs the statement:
+
+- with `log_statement` set to `mod` or `all`;
+- when `log_min_duration_statement`, `log_min_duration_sample` or `log_transaction_sample_rate`
+  picks up the statement;
+- when the statement fails and `log_parameter_max_length_on_error` isn't `0`.
+
+Extensions such as `auto_explain` can log them too. With the
+[encryption key](configuration.md#encrypting-the-settings) set, only the encrypted value is sent.
+
+A server that only accepts passwords in clear text ([Neon](https://neon.com/docs/manage/roles),
+or one with the `credcheck` extension's default settings) refuses the verifier, so a project
+can't have a role of its own there.
+
 ## Databases on other servers
 
 Instead of creating a database on the main installation's server, a project can **connect an

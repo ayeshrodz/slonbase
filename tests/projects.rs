@@ -748,6 +748,13 @@ async fn own_role() {
         ),
     )
     .await;
+    // a server set to hash new passwords with MD5 keeps a SCRAM-SHA-256 verifier as it is sent,
+    // so what the project's role ends up with shows what slonbase sent
+    admin_exec(
+        &tdb.admin_url,
+        &format!("ALTER ROLE {main_role} SET password_encryption = 'md5';"),
+    )
+    .await;
     let main_url = {
         let (scheme, rest) = tdb.url.split_once("://").unwrap();
         let rest = rest.split_once('@').map(|(_, host)| host).unwrap_or(rest);
@@ -798,6 +805,18 @@ async fn own_role() {
         .unwrap();
     assert_eq!(row.get::<_, String>(0), database);
     assert!(!row.get::<_, bool>(1), "PUBLIC can't connect");
+    let stored: String = client
+        .query_one(
+            "SELECT rolpassword FROM pg_authid WHERE rolname = $1",
+            &[&database],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        stored.starts_with("SCRAM-SHA-256$"),
+        "slonbase sends a verifier, not the password"
+    );
     let other = format!("{}_other", tdb.name);
     admin_exec(
         &tdb.admin_url,

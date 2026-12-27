@@ -295,10 +295,27 @@ else
         # written before the role exists, so the password survives whatever fails next
         ( umask 077 && printf 'DB_USER=%s\nDB_NAME=%s\nDB_PASSWORD=%s\n' "$DB_USER" "$DB_NAME" "$DB_PASSWORD" >"$STATE" )
     fi
+    role_created=
     if [ "$role_exists" != 1 ]; then
-        # the SQL goes in on stdin: a password in the command line shows in the process list
-        # (the password is hex only, checked above or made by random_hex, so it needs no quoting)
-        printf "CREATE ROLE \"%s\" LOGIN PASSWORD '%s'\n" "$DB_USER" "$DB_PASSWORD" | pg -d postgres
+        pg -d postgres -c "CREATE ROLE \"$DB_USER\" LOGIN"
+        role_created=yes
+    fi
+    # only for a role without a password: this run's, or that of a run stopped before it set
+    # one. psql hashes the password before it sends it, so the server's log doesn't get it;
+    # setsid leaves psql no terminal, so it reads it from stdin, not from a command line, which
+    # shows in the process list
+    no_password=$(pg -d postgres -c "SELECT rolpassword IS NULL FROM pg_authid WHERE rolname = '$DB_USER'")
+    if [ "$no_password" = t ] && ! errors=$(printf '%s\n%s\n' "$DB_PASSWORD" "$DB_PASSWORD" \
+        | run_as postgres setsid -w psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "\\password \"$DB_USER\"" 2>&1); then
+        [ -z "$role_created" ] || pg -d postgres -c "DROP ROLE \"$DB_USER\""
+        case $errors in
+            *"password type is not a plain text"*)
+                die "this PostgreSQL server refuses a hashed password (the credcheck extension does, unless set otherwise), and this script doesn't send one in clear text. Either allow hashed passwords and run this again:
+    sudo -u postgres psql -c 'ALTER SYSTEM SET credcheck.encrypted_password_allowed = on' -c 'SELECT pg_reload_conf()'
+or make the role and database yourself and run this with SLONBASE_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/dbname" ;;
+        esac
+        errors=$(printf '%s\n' "$errors" | sed -e 's/Enter new password for user "[^"]*": //' -e 's/Enter it again: //' -e '/^$/d')
+        die "the password of the role \"$DB_USER\" couldn't be set: $errors"
     fi
     if [ "$db_exists" != 1 ]; then
         pg -d postgres -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""

@@ -726,27 +726,9 @@ impl Projects {
             }
             let password = crate::ids::random_secret(32);
             client
-                .batch_execute(&format!(
-                    "CREATE ROLE {role} LOGIN PASSWORD {password};
-                     GRANT {role} TO CURRENT_USER;",
-                    role = quote_ident(&database),
-                    password = quote_literal(&password),
-                ))
+                .batch_execute(&create_role_sql(&database, &password))
                 .await
-                .map_err(|err| {
-                    if err.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
-                    {
-                        ApiError::bad_request(
-                            "The database role can't create roles. Grant it the CREATEROLE \
-                             privilege (ALTER ROLE ... CREATEROLE), or create the project \
-                             without a role of its own.",
-                        )
-                    } else {
-                        ApiError::internal(
-                            anyhow::anyhow!(err).context("failed to create the role"),
-                        )
-                    }
-                })?;
+                .map_err(role_error)?;
             Some((database.clone(), password))
         } else {
             None
@@ -1479,6 +1461,47 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// The statements that create a project's own role. The password goes to the server as its
+/// SCRAM-SHA-256 verifier, which the server stores as it is, so a log of the statement doesn't
+/// hold the password.
+fn create_role_sql(role: &str, password: &str) -> String {
+    let verifier = postgres_protocol::password::scram_sha_256(password.as_bytes());
+    format!(
+        "CREATE ROLE {role} LOGIN PASSWORD {verifier};
+         GRANT {role} TO CURRENT_USER;",
+        role = quote_ident(role),
+        verifier = quote_literal(&verifier),
+    )
+}
+
+/// Why the server didn't create a project's role.
+fn role_error(err: tokio_postgres::Error) -> ApiError {
+    use tokio_postgres::error::SqlState;
+    if err.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+        ApiError::bad_request(
+            "The database role can't create roles. Grant it the CREATEROLE privilege (ALTER \
+             ROLE ... CREATEROLE), or create the project without a role of its own.",
+        )
+    } else if err
+        .as_db_error()
+        .is_some_and(|e| wants_plain_password(e.message()))
+    {
+        ApiError::bad_request(
+            "The PostgreSQL server only accepts passwords in clear text, which slonbase doesn't \
+             send. Create the project without a role of its own.",
+        )
+    } else {
+        ApiError::internal(anyhow::anyhow!(err).context("failed to create the role"))
+    }
+}
+
+/// Whether the server's message refuses a password because it came as a verifier: Neon's, and
+/// that of the credcheck extension.
+fn wants_plain_password(message: &str) -> bool {
+    message.contains("only supports being given plaintext passwords")
+        || message.contains("password type is not a plain text")
+}
+
 /// What's left of a deleted project.
 pub struct Deleted {
     /// Where the backup made before deleting is.
@@ -2069,6 +2092,24 @@ pub(crate) async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_role_gets_a_verifier_not_its_password() {
+        let sql = create_role_sql("main_shop", "0123456789abcdef");
+        assert!(!sql.contains("0123456789abcdef"), "{sql}");
+        assert!(sql.contains("PASSWORD 'SCRAM-SHA-256$4096:"), "{sql}");
+    }
+
+    #[test]
+    fn servers_that_want_the_password_itself() {
+        for refusal in [
+            "Neon only supports being given plaintext passwords",
+            "password type is not a plain text",
+        ] {
+            assert!(wants_plain_password(refusal), "{refusal}");
+        }
+        assert!(!wants_plain_password("permission denied to create role"));
+    }
 
     #[test]
     fn names() {

@@ -2345,6 +2345,7 @@ dependencies = [
  "mimalloc",
  "minijinja",
  "percent-encoding",
+ "postgres-protocol",
  "rand",
  "regex",
  "regex-syntax",

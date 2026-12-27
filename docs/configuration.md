@@ -233,7 +233,8 @@ database too; see [logs](#logs).
 
 - **A login of its own** (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`): a connection URL for
   a PostgreSQL login that has only the privileges the console should have (create it as above
-  with `LOGIN PASSWORD '...'`, without the `GRANT ... TO slonbase`). The console's statements,
+  with `LOGIN`, without the `GRANT ... TO slonbase`, and set its password with psql's
+  `\password`). The console's statements,
   and the checks of a view's query (`dry-run-view`, creating or changing a view), then run on
   connections of that login, two at most. A statement can't leave it: unlike `SET ROLE`,
   `RESET ROLE` and `set_config('role', ...)` have nothing to switch back to. This is the setting

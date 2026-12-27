@@ -45,6 +45,17 @@ created the first superuser itself. If you finish the setup in the browser inste
 the folder stays until you run the script again after the wizard has finished, or remove it with
 `sudo rm -rf /var/lib/slonbase-install`.
 
+On a PostgreSQL server that was already there with the `credcheck` extension, which by default
+refuses hashed passwords, the script stops, because it doesn't send its role's password in clear
+text. Allow hashed passwords and run it again:
+
+```sh
+sudo -u postgres psql -c 'ALTER SYSTEM SET credcheck.encrypted_password_allowed = on' \
+                      -c 'SELECT pg_reload_conf()'
+```
+
+or make the role and database yourself, and give their URL in `SLONBASE_DATABASE_URL`.
+
 It asks for the email of the first superuser, then:
 
 1. adds the signed apt or dnf repository and installs the `slonbase` package, so that
@@ -134,9 +145,15 @@ In the file shown by `sudo -u postgres psql -tAc 'SHOW hba_file'`, change `ident
 
 ```sh
 PW=$(openssl rand -hex 24); echo "$PW"      # keep it: it goes into the connection URL
-sudo -u postgres psql -c "CREATE ROLE slonbase LOGIN PASSWORD '$PW'" \
+sudo -u postgres psql -c "CREATE ROLE slonbase LOGIN" \
                       -c "CREATE DATABASE slonbase OWNER slonbase"
+sudo -u postgres psql -c '\password slonbase'   # enter it twice
 ```
+
+`\password` hashes the password before sending it. Written into `CREATE ROLE ... PASSWORD`, it
+would reach the server as typed, and could end up in its log. A server with the `credcheck`
+extension refuses a hashed password ("password type is not a plain text") unless
+`credcheck.encrypted_password_allowed` is `on`.
 
 The role needs to create schemas and tables in its own database; owning the database is enough,
 and it does **not** need to be a PostgreSQL superuser. The connection URL is then
@@ -373,9 +390,12 @@ You need a PostgreSQL 15 or newer first, for example from
 for slonbase:
 
 ```sql
-CREATE ROLE slonbase LOGIN PASSWORD 'a-long-password';
+CREATE ROLE slonbase LOGIN;
 CREATE DATABASE slonbase OWNER slonbase;
+\password slonbase
 ```
+
+(With the `credcheck` extension, see the note on hashed passwords in the Linux step 2 above.)
 
 Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.8.4`):
 
@@ -545,7 +565,7 @@ The apt and dnf repositories are signed with the key published at
 | You see | Usually |
 |---|---|
 | The wizard says it can't connect | The URL is wrong, or PostgreSQL isn't running (`sudo systemctl status postgresql`), or on a Red Hat system the localhost logins still use `ident` (step 1). Test the URL with `psql 'postgres://...'` first. |
-| `password authentication failed for user "slonbase"` | The password in the URL is not the role's. Reset it with `sudo -u postgres psql -c "ALTER ROLE slonbase PASSWORD 'new'"` and enter the new URL. |
+| `password authentication failed for user "slonbase"` | The password in the URL is not the role's. Reset it with `sudo -u postgres psql -c '\password slonbase'` and enter the new URL. |
 | `the database user lacks the CREATE privilege on this database` (or `permission denied for database` or `for schema`) | The role doesn't own the database: `sudo -u postgres psql -c 'ALTER DATABASE slonbase OWNER TO slonbase'`. |
 | `database "slonbase" does not exist` | Step 2 wasn't done, or the name in the URL differs. |
 | `address already in use` | Another program uses port 8090: change `SLONBASE_BIND` in `/etc/default/slonbase`. |
