@@ -1,6 +1,6 @@
 // The overview: counts, recent traffic and the collections at a glance.
 import { html, useState, useEffect, useStore, navigate, useLoader } from "../lib/core.js";
-import { api, qs, enc, session, BASE } from "../lib/api.js";
+import { api, qs, enc, session, BASE, systemStatus } from "../lib/api.js";
 import { app, retryCollections } from "../lib/state.js";
 import { Icon } from "../lib/icons.js";
 import { Button, CollectionGlyph, CopyButton, CountUp, Skeleton, LoadFailed } from "../lib/ui.js";
@@ -24,7 +24,7 @@ export function Overview() {
   const counts = counted.data?.counts || {};
   const estimated = counted.data?.estimated || [];
   const [backups, setBackups] = useState(null);
-  const loading = useLoader(() => api.get("/api/system/status"), []);
+  const loading = useLoader(() => systemStatus(), []);
   const status = loading.data ?? null;
   const [filter, setFilter] = useState("");
   // request logging off: the request figures would be zeros that mean nothing

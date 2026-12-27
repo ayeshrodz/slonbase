@@ -136,7 +136,7 @@ async fn the_errors_check_ignores_refused_requests() {
         json!({ "type": "request", "status": 500 }),
     )
     .await;
-    let (_, body) = request(&app, "GET", "/api/system/status", &headers, None).await;
+    let (_, body) = request(&app, "GET", "/api/system/status?fresh=true", &headers, None).await;
     let check = errors_check(&body).expect("an errors check");
     assert!(
         check["detail"]

@@ -10,6 +10,16 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- A stored backup is synced to disk before it is listed, so a power loss right after can't leave
+  it empty or cut short (#579).
+- On S3, a server or proxy that ignores the `Range` header no longer makes a partial download carry
+  the whole file: the part asked for is cut out of it (#580).
+- The Logs page no longer sorts the whole log to show its newest entries (#575).
+- Open tabs share the status figures read from the log, which are kept for 10 seconds, instead of
+  each reading a day of entries; the Overview and the status bar send one request (#577).
+  `GET /api/system/status?fresh=true` reads them anew, as the Health page's Refresh does.
+- Deleting a record that others refer to reads each referring table once less, unless the
+  table's collection has a create or update execute hook (#576).
 - The dashboard no longer shows a loading placeholder forever: a read is given up after a minute,
   and the Overview, the record editor and its history, the settings and the relation picker offer
   **Try again** (#578).

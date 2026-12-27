@@ -184,7 +184,7 @@ const posts = await sb.collection("posts").getList(1, 20, { filter: 'published =
 
 There is a [Python SDK](https://github.com/slonbase/python-sdk) as well (`pip install slonbase`), and
 the PocketBase JavaScript SDK works too. For Dart, use [PocketBase's Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
-expected to work but isn't tested.
+expected to work but isn't tested. The docs have a page on each of [slonbase's SDKs](https://slonbase.com/docs/sdks/).
 
 ## Already using PocketBase?
 
