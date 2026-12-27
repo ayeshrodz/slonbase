@@ -207,11 +207,11 @@ hashes relies on. Both formats are always verified.
 - **Cost under load.** With the default cost a verification holds 19 MiB for its duration and
   takes about 24 ms on one core of a 4-core test machine, where bcrypt cost 10 takes about 59 ms
   (cost 12, the superusers', about 229 ms): the default Argon2id is cheaper in CPU than the
-  default bcrypt, but not in memory. One hash per CPU is computed at a time, with a turn more
-  kept for superusers' sign-ins, and the others queue. Each takes the memory its own
-  hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
-  the CPU count plus one, times the largest accepted cost, not times 19 MiB, and not times the
-  current `argon2_memory_mib` either: a hash keeps the cost it was written with until it is rewritten.
+  default bcrypt, but not in memory. One hash per CPU (32 at most) is computed at a time, with a
+  turn more kept for superusers' sign-ins, and the others queue. Each takes the memory its own hash
+  asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is the CPU
+  count plus one, times the largest accepted cost, not times 19 MiB, and not times the current
+  `argon2_memory_mib` either: a hash keeps the cost it was written with until it is rewritten.
   A rewrite happens at a sign-in when the hash is bcrypt, or has less memory or fewer passes
   than the setting; it uses the whole current setting, so it can lower one parameter while
   raising another. A hash with at least the setting's memory and passes is never rewritten.

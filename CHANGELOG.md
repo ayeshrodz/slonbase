@@ -20,11 +20,13 @@ changes, listed in its **Upgrading** section.
   log at startup and under the warnings in the dashboard; `@collection` looks the records up
   instead.
 - **`strftime()` without a time.** Rows with an empty or invalid time no longer match `<`, `<=`,
-  `>`, `>=`, `~` or `!~` on its result. To keep the empty ones, add `|| due = ""`.
+  `>`, `>=`, `~` or `!~` on its result (an empty date is still below it). To keep the rows with an
+  empty date, put the comparison in parentheses with that case: `(strftime('%Y', due) < "2000" ||
+  due = "")`.
 - **`@request.body.x:length`.** An empty value of a single-value field that holds text, a date, a
-  choice, a relation or a file satisfies no comparison with it. To forbid sending a field, use
-  `@request.body.x:isset = false`; to require a value, `:length > 0` or `!= ""`. The same holds
-  for an empty text sent under a name that isn't a field.
+  choice, a relation, a file or a password satisfies no comparison with it. To forbid sending a
+  field, use `@request.body.x:isset = false`; to require a value, `:length > 0` or `!= ""`. The
+  same holds for an empty text sent under a name that isn't a field.
 - **Sign-ins on a busy server.** A request that waits more than 5 seconds for its turn to hash or
   check a password is answered `503` with `Retry-After`, and counts neither against the sign-in
   lockout nor against a one-time password's attempts. `request-otp` answers so too when too many
@@ -43,8 +45,13 @@ changes, listed in its **Upgrading** section.
   one with the `credcheck` extension's default settings) now refuses to create one; existing ones
   are not affected. The install script stops on such a `credcheck` server and says what to do.
 - **Database passwords in old logs.** PostgreSQL logs written before this release can hold the
-  password of a project's own role, or of the role the install script made. Change those
-  passwords if the logs record such statements.
+  password of a project's own role, of the role the install script made, or of a role made with the
+  `CREATE ROLE ... PASSWORD` statement the guides gave (the SQL console's login included). If your
+  logs record such statements, change those passwords with psql's `\password`, and give slonbase the
+  new one. For a project's own role, slonbase keeps the password in the main database: with
+  statement logging off, run `UPDATE _slonbase.projects SET role_password = '<new password>' WHERE
+  name = '<project>';` there too (with an encryption key, it is encrypted at the next start), then
+  restart slonbase.
 
 ### Security
 
@@ -52,15 +59,16 @@ changes, listed in its **Upgrading** section.
   names one, also through `@request.auth`, is now refused rather than evaluated.
 - **An empty text has no `@request.body.x:length`.** It counted 1, so `:length > 0` accepted an
   empty value. `false` and `0` are values and still count 1.
-- **Nothing is ordered against `strftime()` of what isn't a time**, and `~` and `!~` don't match
-  it. It was an empty text, so `strftime('%Y', due) < "2000"` held for an empty date. `= ""` still
-  matches it.
+- **Nothing is ordered against `strftime()` of what isn't a time**, and `~` and `!~` don't match it.
+  It was an empty text, so `strftime('%Y', due) < "2000"` held for an empty date. `= ""` still
+  matches it, and an empty date is still below it.
 - **An OAuth2 email is used only when it is known to be verified.** It links a sign-in to an
   existing account. GitLab's needs `confirmed_at`, Notion's `email_verified`, and GitHub's is read
   from the account's verified email list.
-- **Password hashing has one limit**: at most one bcrypt or Argon2id hash per CPU at a time,
-  one-time passwords included, so that sign-ins leave CPU time for other requests. A turn more is kept for superusers' sign-ins, and `$app.save` of a
-  password shares the API writes' limit on database connections.
+- **Password hashing has one limit**: at most one bcrypt or Argon2id hash per CPU (32 at most) at a
+  time, one-time passwords included, so that sign-ins leave CPU time for other requests. A turn more
+  is kept for superusers' sign-ins, and `$app.save` of a password shares the API writes' limit on
+  database connections.
 - **The statement that creates a database role no longer holds its password.** A project's own
   role and the install script's role get the SCRAM-SHA-256 verifier, and the installation guide
   uses psql's `\password`. slonbase still saves a project role's password in the main database;
