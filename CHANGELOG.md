@@ -18,6 +18,8 @@ changes, listed in its **Upgrading** section.
 - Open tabs share the status figures read from the log, which are kept for 10 seconds, instead of
   each reading a day of entries; the Overview and the status bar send one request (#577).
   `GET /api/system/status?fresh=true` reads them anew, as the Health page's Refresh does.
+- Deleting a record that others refer to reads each referring table once less, unless the
+  table's collection has a create or update execute hook (#576).
 
 ## [2.8.4] - 2026-12-26
 
