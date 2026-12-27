@@ -10,6 +10,10 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- A stored backup is synced to disk before it is listed, so a power loss right after can't leave
+  it empty or cut short (#579).
+- On S3, a server or proxy that ignores the `Range` header no longer makes a partial download carry
+  the whole file: the part asked for is cut out of it (#580).
 - The Logs page no longer sorts the whole log to show its newest entries (#575).
 - Open tabs share the status figures read from the log, which are kept for 10 seconds, instead of
   each reading a day of entries; the Overview and the status bar send one request (#577).
