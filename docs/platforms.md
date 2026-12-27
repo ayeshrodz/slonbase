@@ -1,6 +1,7 @@
 # Deploying to a platform
 
-Ready-made setups for hosting platforms, each with slonbase and a PostgreSQL database. They all
+Ready-made setups for hosting platforms, with slonbase and a PostgreSQL database
+(on Fly.io you create the database separately). They all
 use the [image](installation.md#docker) from `ghcr.io/ayeshrodz/slonbase`.
 
 - [Render](#render)

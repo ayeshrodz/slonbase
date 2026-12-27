@@ -55,8 +55,8 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 
 This installs PostgreSQL if the machine has none, creates the database, installs slonbase from its
 signed package repository and creates your first superuser. It asks for your email, then prints the
-dashboard's address and a generated password. If your distribution's own PostgreSQL is older than
-15, as on Ubuntu 22.04, it stops and says so before installing anything.
+dashboard's address and a generated password. If the machine has no PostgreSQL and its distribution
+offers one older than 15, as Ubuntu 22.04 does, it stops before installing anything.
 
 slonbase then listens on the server itself only. The script shows the SSH tunnel that opens the
 dashboard on your computer, and the [production guide](docs/deployment.md#reverse-proxy) covers HTTPS
