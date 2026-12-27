@@ -314,14 +314,16 @@ it's off by default there and no verifier is sent.
   provider's email, else a new one.
 - **Only verified emails are used**, since an email links the provider account to an existing
   record: OIDC/Google need `email_verified`, Discord `verified`, Patreon `is_email_verified`,
-  Kakao `is_email_valid` and `is_email_verified`; GitHub falls back to the verified primary
-  email and Bitbucket asks for the confirmed primary one; Twitch returns only verified emails.
-  Microsoft's `mail` and Spotify's `email` aren't verified, so they're ignored, and X gives
-  none. Gitea and Gitee ask for the verified primary email; LiveChat needs `email_verified`,
-  monday.com `is_verified` and WakaTime `is_email_confirmed`. Box, Linear, mailcow, Notion
-  and Yandex only have addresses their users signed in with, so theirs are used; Strava, Trakt,
-  Instagram, Lark and Planning Center give none. Bitbucket, Box, Linear, monday.com, mailcow
-  and Planning Center accounts that aren't active can't sign in.
+  Kakao `is_email_valid` and `is_email_verified`; GitHub asks for the emails list and takes the
+  public email if it is verified there, else the verified primary one (none if the list may not be
+  read, and the sign-in fails if the request fails otherwise); Bitbucket asks for the
+  confirmed primary one; Twitch returns only verified emails.
+  GitLab needs `confirmed_at` and Notion `email_verified`. Gitea and Gitee ask for the verified
+  primary email; LiveChat needs `email_verified`, monday.com `is_verified` and WakaTime
+  `is_email_confirmed`. A mailcow account's email is its own mailbox. Box, Facebook, Linear,
+  Microsoft, Spotify, VK and Yandex addresses aren't known to be verified, so they're ignored;
+  Strava, Trakt, Instagram, Lark, Planning Center and X give none. Bitbucket, Box, Linear,
+  monday.com, mailcow and Planning Center accounts that aren't active can't sign in.
 - An existing **unverified** record with the provider's email may belong to someone who signed up
   with an address they don't own: unless it's the signed-in record, its password is replaced
   with a random one and its token key rotated (signing out every session) before it's marked
@@ -375,8 +377,8 @@ the unlogged `_slonbase.oauth2_names` table (migration 13), and the sign-in with
 takes it. It's in PostgreSQL rather than memory because the redirect and the sign-in may reach
 different instances. The client secret Apple wants is a signed JWT: see the generator below.
 
-VK came in 1.9: its email comes with the token response rather than its user API, so the
-token response is kept for the user step. `oidc` covers the providers that speak OpenID Connect.
+VK came in 1.9. It sends an address with the token response, which isn't used; the `email`
+scope is still asked for, as PocketBase does. `oidc` covers the providers that speak OpenID Connect.
 
 ### Phase 3: realtime and multi-instance sync
 

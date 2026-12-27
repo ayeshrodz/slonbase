@@ -226,8 +226,32 @@ Connect provider (`oidc`, `oidc2`, `oidc3` with your URLs), with PKCE (except Li
 without a user info URL is read from its validated `id_token`; set `extra.jwksURL` to verify
 its signature, `extra.requireSignature` (`true`) to refuse the provider without it, and
 `extra.issuers` to accept only some issuers. Any provider can set `extra.httpsOnly` (`true`) to
-refuse redirects from `https://` to `http://` on its requests. Only emails the provider has
-verified are used to find existing records. Client secrets are never returned by the API.
+refuse redirects from `https://` to `http://` on its requests. Client secrets are never returned
+by the API.
+
+Only a verified email finds an existing record or becomes a new one's. slonbase doesn't use the
+address from Box, Facebook, Linear, Microsoft, Spotify, VK or Yandex, which aren't known to be
+verified, and Instagram, Lark, Planning Center, Strava, Trakt and X give none, so with these:
+
+- The account has no email from the provider. Where `email` is required, as it is by default,
+  the first sign-in has to send one in `createData`, and the new record isn't verified.
+- To use the provider with an account that already exists, verify the account's email, sign in
+  to it, then call `auth-with-oauth2` with its token. Later sign-ins with the provider find the
+  account by that link.
+- Verifying a record removes the provider links made before, and signs it out: an email
+  verification, a password reset or an OTP sign-in does. So after a record made with
+  `createData.email` is verified, sign in to it another way and link the provider again. A
+  password reset gives it a password if `createData` set none.
+
+GitHub's email is read from the account's email list: the public address if it is verified,
+else the verified primary one. That needs the `user:email` scope, which slonbase asks for, or
+for a GitHub App the "Email addresses" account permission. If your app passes its own `scopes`,
+include `user:email`. Without access to the list, the account has no email, as above. If GitHub
+fails to answer for another reason, such as a rate limit, the sign-in fails.
+
+GitLab's email is used when the account is confirmed, and Notion's when Notion says it is
+verified. A self-hosted GitLab with email confirmation turned off marks every account as
+confirmed: use it as a provider only if you trust the addresses in it.
 
 ### GET /api/oauth2-redirect
 
