@@ -1,7 +1,7 @@
 # A PocketBase alternative on PostgreSQL
 
-PocketBase stores its data in SQLite, and its author
-[doesn't plan to add other databases](https://github.com/pocketbase/pocketbase/discussions/14).
+PocketBase stores its data in SQLite, and there are
+[no plans to support other databases](https://pocketbase.io/faq/).
 slonbase is for people who like PocketBase's way of working and want PostgreSQL underneath: an
 existing PocketBase app can move over with its data, its JavaScript SDK and most of its hooks.
 

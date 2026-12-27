@@ -22,9 +22,9 @@ Supabase with slonbase, and says when the hosted one is the better answer.
 | Hosted service | No | Yes, with a free plan |
 | Your data | Tables in PostgreSQL 15 or newer, yours or managed | Tables in the PostgreSQL that comes with it |
 | Access rules | Rules per collection, in a [filter language](api/filtering.md) | PostgreSQL's row-level security, in SQL |
-| Sign-in | Passwords, OAuth2, one-time codes by email, multi-factor | Those, and also phone, passkeys and SAML |
+| Sign-in | Passwords, OAuth2, one-time codes by email, multi-factor | Those, and also phone, SAML and, as an experiment, passkeys |
 | Realtime | Record changes and topics of your own, over Server-Sent Events | Database changes, broadcast messages and presence, over WebSockets |
-| API | REST | REST and GraphQL |
+| API | REST | REST, and GraphQL once its extension is turned on |
 | Your own code | JavaScript hooks, routes and cron jobs inside the server; or Rust | Edge Functions on Deno, and PostgreSQL functions |
 | Official clients | [SDKs](sdks.md) for JavaScript and Python | JavaScript, Flutter, Swift, Kotlin, Python and C# |
 | License | Apache 2.0 | Apache 2.0 for the main repository; each component has its own open-source license |
@@ -48,8 +48,9 @@ That is quicker to write and read, but it protects the API only. A program that 
 PostgreSQL directly is limited by its database role, not by slonbase's rules.
 
 **The schema.** Supabase serves the tables you already have. slonbase makes its own table for each
-collection, in the `slonbase` schema. You can query those with SQL, and show other tables of the
-same database through a view collection, but slonbase doesn't take over an existing schema.
+collection, in the `slonbase` schema. You can query those with SQL. With the
+[SQL console](configuration.md#sql-console) turned on, a view collection can also show other tables
+of the same database, read-only, but slonbase doesn't take over an existing schema.
 
 ## Which to choose
 
