@@ -16,7 +16,7 @@ one program, and gives you the PostgreSQL tables themselves.
 | | slonbase | Appwrite, self-hosted |
 |---|---|---|
 | What you run | One binary and a PostgreSQL server | [A Docker Compose stack](https://appwrite.io/docs/advanced/self-hosting/installation): the API, console, realtime, workers and schedulers, a database, Redis and more |
-| Server | A process of [tens of megabytes](benchmarks.md#footprint) when idle, and PostgreSQL's own needs | [At least 2 CPU cores, 4 GB of memory and 2 GB of swap](https://appwrite.io/docs/advanced/self-hosting/installation) |
+| Server | A process of [tens of megabytes](benchmarks.md#footprint) when idle, and PostgreSQL's own needs | At least 2 CPU cores, 4 GB of memory and 2 GB of swap ([requirements](https://appwrite.io/docs/advanced/self-hosting/installation)) |
 | Hosted service | No | Yes, with a free plan |
 | Database | PostgreSQL 15 or newer, yours or managed | [PostgreSQL by default](https://appwrite.io/docs/advanced/self-hosting), or MariaDB or MongoDB |
 | SQL on your data | Yes: every collection is a table, and the dashboard has an [SQL console](configuration.md#sql-console) you can turn on | [Through Appwrite's API, not SQL](https://appwrite.io/docs/products/databases); managed databases with SQL are part of its cloud |
@@ -25,7 +25,7 @@ one program, and gives you the PostgreSQL tables themselves.
 | Your own code | JavaScript hooks, routes and cron jobs inside the server; or Rust | [Functions](https://appwrite.io/docs/products/functions/runtimes) in isolated runtimes: Node.js, Python, Go, PHP, Dart and others |
 | Messages | Email, with templates and a designer | Email, SMS and push |
 | Website hosting | No: put the site's files behind a web server or a CDN | Sites deployed from Git, server-rendered ones too |
-| Projects | Many in one installation, each with a database of its own | [Many, in one organization](https://appwrite.io/docs/advanced/self-hosting) |
+| Projects | Many in one installation, each with a database of its own | Many, in [one organization](https://appwrite.io/docs/advanced/self-hosting) |
 | Official clients | [SDKs](sdks.md) for JavaScript and Python | Web, Flutter, Apple, Android, React Native and Unity, and ten server languages |
 | License | Apache 2.0 | BSD 3-Clause |
 
