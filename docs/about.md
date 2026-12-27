@@ -57,5 +57,10 @@ Georgiev; slonbase isn't affiliated with it.
 | Stability | Semantic Versioning; see [stability](stability.md) |
 | Website | <https://slonbase.com> |
 
+To place it next to what you know, see how it compares with
+[PocketBase](slonbase-and-pocketbase.md), [Supabase](slonbase-vs-supabase.md),
+[Firebase](slonbase-vs-firebase.md), [Appwrite](slonbase-vs-appwrite.md) and
+[PostgREST](slonbase-vs-postgrest.md).
+
 Next: the [features](features.md), the [quickstart](quickstart.md) and the
 [benchmarks](benchmarks.md).

@@ -117,6 +117,7 @@ sudo -u postgres psql slonbase -c 'select id, title from slonbase.posts'
 
 ## Next
 
+- [Build a REST and realtime API](realtime-api.md) on a table, and change it from SQL.
 - Build a complete app: the [web app guide](web-app.md).
 - Put a reverse proxy with HTTPS in front: [deployment](deployment.md#reverse-proxy).
 - Add users with an auth collection, and rules to match: the [API guide](api.md).

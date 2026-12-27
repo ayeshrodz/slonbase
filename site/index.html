@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>slonbase: open-source backend platform on PostgreSQL</title>
-<meta name="description" content="Open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, auth with roles, files, hooks and a multi-project dashboard. Self-hosted.">
+<title>slonbase: open-source, self-hosted backend on PostgreSQL</title>
+<meta name="description" content="Self-hosted, open-source backend as a service on PostgreSQL: REST and realtime API, auth, files, hooks and a dashboard for many projects, in one Rust binary.">
 <link rel="canonical" href="https://slonbase.com/">
 <meta name="theme-color" content="#eff2f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
@@ -16,18 +16,19 @@
 <link rel="preload" href="assets/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="slonbase">
-<meta property="og:title" content="slonbase: open-source backend platform on PostgreSQL">
-<meta property="og:description" content="Open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, auth with roles, files, hooks and a multi-project dashboard. Self-hosted.">
+<meta property="og:title" content="slonbase: open-source, self-hosted backend on PostgreSQL">
+<meta property="og:description" content="Self-hosted, open-source backend as a service on PostgreSQL: REST and realtime API, auth, files, hooks and a dashboard for many projects, in one Rust binary.">
 <meta property="og:image" content="https://slonbase.com/assets/social-preview.png">
 <meta property="og:image:alt" content="The slonbase dashboard: a command center for projects, beside the line Your whole backend, built on PostgreSQL.">
 <meta property="og:url" content="https://slonbase.com/">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="slonbase: open-source backend platform on PostgreSQL">
-<meta name="twitter:description" content="Open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, auth with roles, files, hooks and a multi-project dashboard. Self-hosted.">
+<meta name="twitter:title" content="slonbase: open-source, self-hosted backend on PostgreSQL">
+<meta name="twitter:description" content="Self-hosted, open-source backend as a service on PostgreSQL: REST and realtime API, auth, files, hooks and a dashboard for many projects, in one Rust binary.">
 <meta name="twitter:image" content="https://slonbase.com/assets/social-preview.png">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"slonbase","alternateName":"slonbase backend platform","description":"slonbase is an open-source backend platform on PostgreSQL: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real table, and every server you add shares it.","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS, Windows","license":"https://www.apache.org/licenses/LICENSE-2.0","url":"https://slonbase.com/","downloadUrl":"https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.5","installUrl":"https://slonbase.com/docs/installation/","softwareHelp":"https://slonbase.com/docs/","codeRepository":"https://github.com/ayeshrodz/slonbase","programmingLanguage":"Rust","image":"https://slonbase.com/assets/social-preview.png","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Person","name":"Ayesh Rodrigo","url":"https://ayesh.dev/","sameAs":["https://github.com/ayeshrodz"]},"sameAs":["https://github.com/ayeshrodz/slonbase","https://github.com/ayeshrodz/slonbase/pkgs/container/slonbase"],"featureList":["REST and realtime API","Authentication with roles, OAuth2, one-time passwords and MFA","File storage on disk or S3","JavaScript hooks, cron jobs and a Rust library","Admin dashboard with an SQL console","Many isolated projects in one installation","Several instances on one PostgreSQL database","JavaScript SDK","Compatible with the PocketBase SDKs"],"softwareVersion":"2.8.5"}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "slonbase", "url": "https://slonbase.com/", "description": "Open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, auth with roles, files, hooks and a multi-project dashboard. Self-hosted.", "inLanguage": "en"}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is slonbase?","acceptedAnswer":{"@type":"Answer","text":"slonbase is an open-source backend platform on PostgreSQL. One Rust binary gives you a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. Every collection is a real PostgreSQL table, and it is self-hosted under the Apache 2.0 license."}},{"@type":"Question","name":"Is slonbase a PocketBase clone or fork?","acceptedAnswer":{"@type":"Answer","text":"No. slonbase is a separate codebase written from scratch in Rust for PostgreSQL, with its own dashboard and features such as many projects in one installation, roles and API keys, an SQL console and scale-out across instances. PocketBase inspired the idea, and slonbase keeps its API shape on purpose, so the PocketBase SDKs, hooks and data carry over."}},{"@type":"Question","name":"Do I need to install PostgreSQL myself?","acceptedAnswer":{"@type":"Answer","text":"From 2.8.0, slonbase needs PostgreSQL 15 or newer (2.7.3 still runs on 14), which it does not bundle. On Debian, Ubuntu, Fedora and RHEL the one-command installer installs PostgreSQL if the machine has none, creates the database and role, and sets slonbase up. You can also point it at an existing or managed PostgreSQL."}},{"@type":"Question","name":"How does slonbase compare with PocketBase and PostgREST?","acceptedAnswer":{"@type":"Answer","text":"PocketBase is one Go binary with SQLite inside, and PostgREST is a lean REST layer over a PostgreSQL schema. slonbase is a whole backend platform on PostgreSQL. In the public benchmark it served 4.4× as many list requests per second as PocketBase and 1.6× as many as PostgREST. Each comparison page lists what differs and when to choose which."}},{"@type":"Question","name":"Is slonbase ready for production?","acceptedAnswer":{"@type":"Answer","text":"slonbase follows Semantic Versioning with a written stability promise, is tested against PocketBase 0.43 with its JavaScript SDK, is upgraded in place from its first release and from the previous one in continuous integration, and publishes its security reviews. As with any software that holds your data, back up before upgrading and test your own workload."}},{"@type":"Question","name":"How do I move from PocketBase?","acceptedAnswer":{"@type":"Answer","text":"Run slonbase import-pocketbase on your pb_data folder or a backup zip. It brings over collections, records with their password hashes, files and settings, and the PocketBase JavaScript SDK works against slonbase's API. The migration guide lists the few differences."}},{"@type":"Question","name":"Can one slonbase host several apps?","acceptedAnswer":{"@type":"Answer","text":"Yes. Projects are isolated installations inside one slonbase process, each with its own users, collections, settings and database, managed from a command center in the dashboard."}},{"@type":"Question","name":"Can I run several slonbase instances behind a load balancer?","acceptedAnswer":{"@type":"Answer","text":"Yes, with no sticky sessions: tokens, schema, settings, rate limits and realtime are shared through PostgreSQL, and a sign-in on one instance is valid on all. Plan the PostgreSQL connections (each instance and project holds some; PgBouncer in transaction mode works with a direct connection for LISTEN), keep files on S3 or a shared volume, and stop all instances to upgrade. The scaling guide lists the tested layouts and the limits."}},{"@type":"Question","name":"What does it cost, and under which license?","acceptedAnswer":{"@type":"Answer","text":"slonbase is free and open source under the Apache 2.0 license, with no limits on users, projects or instances. You host it yourself, so your costs are your own server and PostgreSQL."}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"slonbase","alternateName":"slonbase backend platform","description":"slonbase is an open-source backend platform on PostgreSQL: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real table, and every server you add shares it.","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS, Windows","license":"https://www.apache.org/licenses/LICENSE-2.0","url":"https://slonbase.com/","downloadUrl":"https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.5","installUrl":"https://slonbase.com/docs/installation/","softwareHelp":"https://slonbase.com/docs/","codeRepository":"https://github.com/ayeshrodz/slonbase","programmingLanguage":"Rust","image":"https://slonbase.com/assets/social-preview.png","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Person","name":"Ayesh Rodrigo","url":"https://ayesh.dev/","sameAs":["https://github.com/ayeshrodz"]},"sameAs":["https://github.com/ayeshrodz/slonbase","https://github.com/ayeshrodz/slonbase/pkgs/container/slonbase"],"featureList":["REST and realtime API","Authentication with roles, OAuth2, one-time passwords and MFA","File storage on disk or S3","JavaScript hooks, cron jobs and a Rust library","Admin dashboard with an SQL console","Many isolated projects in one installation","Several instances on one PostgreSQL database","JavaScript and Python SDKs","Compatible with the PocketBase SDKs"],"softwareVersion":"2.8.5"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "slonbase", "url": "https://slonbase.com/", "description": "Self-hosted, open-source backend as a service on PostgreSQL: REST and realtime API, auth, files, hooks and a dashboard for many projects, in one Rust binary.", "inLanguage": "en"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is slonbase?","acceptedAnswer":{"@type":"Answer","text":"slonbase is an open-source backend platform on PostgreSQL. One Rust binary gives you a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. Every collection is a real PostgreSQL table, and it is self-hosted under the Apache 2.0 license."}},{"@type":"Question","name":"Is slonbase a PocketBase clone or fork?","acceptedAnswer":{"@type":"Answer","text":"No. slonbase is a separate codebase written from scratch in Rust for PostgreSQL, with its own dashboard and features such as many projects in one installation, roles and API keys, an SQL console and scale-out across instances. PocketBase inspired the idea, and slonbase keeps its API shape on purpose, so the PocketBase SDKs, hooks and data carry over."}},{"@type":"Question","name":"Do I need to install PostgreSQL myself?","acceptedAnswer":{"@type":"Answer","text":"From 2.8.0, slonbase needs PostgreSQL 15 or newer (2.7.3 still runs on 14), which it does not bundle. On Debian, Ubuntu, Fedora and RHEL the one-command installer installs PostgreSQL if the machine has none, creates the database and role, and sets slonbase up. You can also point it at an existing or managed PostgreSQL."}},{"@type":"Question","name":"How does slonbase compare with PocketBase and PostgREST?","acceptedAnswer":{"@type":"Answer","text":"PocketBase is one Go binary with SQLite inside, and PostgREST is a lean REST layer over a PostgreSQL schema. slonbase is a whole backend platform on PostgreSQL. In the public benchmark it served 4.4× as many list requests per second as PocketBase and 1.6× as many as PostgREST. Each comparison page lists what differs and when to choose which."}},{"@type":"Question","name":"Is slonbase an alternative to Supabase, Firebase or Appwrite?","acceptedAnswer":{"@type":"Answer","text":"Yes, when you want to host the backend yourself and keep the data in your own PostgreSQL. slonbase covers the same core: a database with an API, sign-in, access rules, files and realtime. It is one program and runs many projects, but it has no hosted service, phone sign-in, push messages or offline sync. The comparison pages say when each of the others is the better choice."}},{"@type":"Question","name":"Is there a hosted version of slonbase?","acceptedAnswer":{"@type":"Answer","text":"No. You run it on your own server or a hosting platform; there are step-by-step guides for Render, Railway, Fly.io, Coolify and Dokploy. To look around first, open the live demo."}},{"@type":"Question","name":"Is slonbase ready for production?","acceptedAnswer":{"@type":"Answer","text":"slonbase follows Semantic Versioning with a written stability promise, is tested against PocketBase 0.43 with its JavaScript SDK, is upgraded in place from its first release and from the previous one in continuous integration, and publishes its security reviews. As with any software that holds your data, back up before upgrading and test your own workload."}},{"@type":"Question","name":"How do I move from PocketBase?","acceptedAnswer":{"@type":"Answer","text":"Run slonbase import-pocketbase on your pb_data folder or a backup zip. It brings over collections, records with their password hashes, files and settings, and the PocketBase JavaScript SDK works against slonbase's API. The migration guide lists the few differences."}},{"@type":"Question","name":"Can one slonbase host several apps?","acceptedAnswer":{"@type":"Answer","text":"Yes. Projects are isolated installations inside one slonbase process, each with its own users, collections, settings and database, managed from a command center in the dashboard."}},{"@type":"Question","name":"Can I run several slonbase instances behind a load balancer?","acceptedAnswer":{"@type":"Answer","text":"Yes, with no sticky sessions: tokens, schema, settings, rate limits and realtime are shared through PostgreSQL, and a sign-in on one instance is valid on all. Plan the PostgreSQL connections (each instance and project holds some; PgBouncer in transaction mode works with a direct connection for LISTEN), keep files on S3 or a shared volume, and stop all instances to upgrade. The scaling guide lists the tested layouts and the limits."}},{"@type":"Question","name":"What does it cost, and under which license?","acceptedAnswer":{"@type":"Answer","text":"slonbase is free and open source under the Apache 2.0 license, with no limits on users, projects or instances. You host it yourself, so your costs are your own server and PostgreSQL."}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"slonbase in 60 seconds","description":"What a backend is, what slonbase puts in one program, how an app talks to it, and how it grows from one server to a fleet.","thumbnailUrl":"https://slonbase.com/assets/commercial-poster.jpg","contentUrl":"https://slonbase.com/assets/commercial.mp4","uploadDate":"2026-12-05T04:35:24+13:00","duration":"PT60S"}</script>
 <style>
 /* IBM Plex Sans and JetBrains Mono (SIL Open Font License), as in the dashboard and the docs */
 @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-display: swap; font-weight: 100 700; font-stretch: 75% 100%; src: url("assets/fonts/ibm-plex-sans-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
@@ -451,6 +452,14 @@ h1 .pg { color: var(--accent); }
 .fc td:last-child { text-align: right; font: 600 14px var(--mono); font-variant-numeric: tabular-nums; }
 .fc tr.best td:last-child { color: color-mix(in srgb, var(--accent), var(--ink) 25%); }
 @media (max-width: 860px) { .foot-cards { grid-template-columns: 1fr; } }
+.vs { margin-top: 40px; }
+.vs h3 { font-size: 18px; letter-spacing: -.01em; margin-bottom: 16px; }
+.vs-links { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.vs-links a { display: block; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; transition: border-color .2s; }
+.vs-links a:hover { border-color: var(--accent); }
+.vs-links b { display: block; font-weight: 600; }
+.vs-links span { display: block; margin-top: 6px; color: var(--muted); font-size: 15px; }
+@media (max-width: 860px) { .vs-links { grid-template-columns: 1fr; } }
 .honest { margin: 22px 0 0; display: flex; gap: 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; color: var(--ink-3); font-size: 15px; }
 .honest svg { flex: none; color: var(--accent); margin-top: 2px; }
 .honest b { color: var(--ink); }
@@ -563,12 +572,13 @@ table.cmp { width: 100%; border-collapse: collapse; min-width: 720px; font-size:
 .story h3 { font-size: 20px; } .story p { color: var(--muted); margin: 6px 0 0; max-width: 560px; }
 
 footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line); background: var(--sidebar); color: var(--muted); font-size: 14.5px; }
-.foot { display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 32px; }
+.foot { display: grid; grid-template-columns: 1.6fr repeat(4, 1fr); gap: 32px; }
 .foot h4 { margin: 0 0 12px; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
 .foot a { display: block; color: var(--muted); padding: 3px 0; }
 .foot a:hover { color: var(--ink); }
 .fineprint { margin: 36px 0 0; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line-2); padding-top: 20px; }
-@media (max-width: 760px) { .foot { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 1000px) { .foot { grid-template-columns: repeat(4, 1fr); } .foot > div:first-child { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .foot > div:first-child { grid-column: auto; } .foot { grid-template-columns: 1fr 1fr; } }
 
 /* FAQ */
 .faq-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 40px 72px; align-items: start; }
@@ -665,7 +675,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
     <nav aria-label="Sections" class="wrap">
       <a href="#features">Platform</a>
       <a href="#tour">Dashboard</a>
-      <a href="#new">New in 2.7</a>
+      <a href="#new">Automations</a>
       <a href="#developers">Developers</a>
       <a href="#performance">Performance</a>
       <a href="#compare">Compare</a>
@@ -685,7 +695,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
     <div class="hero-copy">
       <a class="pill" id="release-pill" data-region="pill" href="https://github.com/ayeshrodz/slonbase/releases/tag/v2.8.5" style="--n:0"><!-- @site:pill --><b>v2.8.5</b><span class="pill-title">Places, vectors, time series and record history</span><span class="arrow" aria-hidden="true">→</span><!-- @site:end --></a>
       <h1 style="--n:1">Your whole backend,<br>built on <span class="pg">PostgreSQL.</span></h1>
-      <p class="lede" style="--n:2">slonbase is an open-source backend platform on PostgreSQL: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real table, and every server you add shares it.</p>
+      <p class="lede" style="--n:2">slonbase is an open-source backend you host yourself: a REST and realtime API, authentication with roles, files, hooks and an admin dashboard for many projects, in one Rust binary. Every collection is a real PostgreSQL table, and every server you add shares it.</p>
       <div class="ctas" style="--n:3">
         <a class="btn primary" href="#install">Get started</a>
         <a class="btn" href="https://demo.slonbase.com/_/">Try the live demo<span aria-hidden="true"> →</span></a>
@@ -765,6 +775,21 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
         <h3>Roles and API keys</h3>
         <p>Owner, Admin, Developer and Viewer roles for the people who run it, and API keys with a role, an expiry and allowed IPs for scripts and CI.</p>
       </div>
+      <div class="cell reveal" style="--i:9">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c4.5-4.6 7-8 7-11a7 7 0 1 0-14 0c0 3 2.5 6.4 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
+        <h3>Vectors, places and time series</h3>
+        <p>Find similar records with pgvector, sort places by what is nearest, store shapes with PostGIS, and split readings by day, week or month, <a href="docs/api/data/">all through the same API</a>.</p>
+      </div>
+      <div class="cell reveal" style="--i:10">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+        <h3>Search, totals and history</h3>
+        <p>Full-text search, counts and sums by group, and an optional history of each record: what changed, when, and who changed it. See <a href="docs/api/records/">the records API</a>.</p>
+      </div>
+      <div class="cell reveal" style="--i:11">
+        <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H7a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h2M15 4h2a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-2"/></svg>
+        <h3>SDKs for JavaScript and Python</h3>
+        <p><a href="docs/sdks/">Two client libraries</a>, with TypeScript types made from your collections and a blocking or asyncio client in Python. PocketBase's JavaScript SDK works too.</p>
+      </div>
     </div>
   </div>
 </section>
@@ -806,7 +831,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 
 <section id="new">
   <div class="wrap">
-    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>New in 2.7</div><h2>Automations without the glue code</h2></div><p class="sub">Steps that run on a schedule or when a record changes and pass their data on: find records, check a condition, send an email template, call a signed webhook or a function of your own. Hooks got limits and guards, and the dashboard got a Data overview and a Health page per instance.</p></div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Automations</div><h2>Automations without the glue code</h2></div><p class="sub">Steps that run on a schedule or when a record changes and pass their data on: find records, check a condition, send an email template, call a signed webhook or a function of your own. Hooks have limits and guards, and the dashboard has a Data overview and a Health page per instance.</p></div>
     <div class="bento">
       <div class="card wide reveal">
         <span class="tag">Automations</span>
@@ -837,7 +862,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
       <div class="card half reveal" style="--i:1">
         <span class="tag">Dashboard</span>
         <h3>A Data overview, and Health per instance</h3>
-        <p>Data opens on every collection, grouped, with its records, fields and who may list it. Health lists each instance sharing the database, with its version, memory and whether it receives the others' changes. macOS and Windows archives are now built too (experimental).</p>
+        <p>Data opens on every collection, grouped, with its records, fields and who may list it. Health lists each instance sharing the database, with its version, memory and whether it receives the others' changes. There are experimental macOS and Windows archives too.</p>
       </div>
     </div>
   </div>
@@ -940,7 +965,7 @@ sb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
           <tr><td>What it is</td><td data-col="slonbase" class="us">A whole backend: API, auth, files, realtime, hooks, dashboard</td><td data-col="PocketBase">A whole backend: API, auth, files, realtime, hooks, dashboard</td><td data-col="PostgREST">A REST layer over a PostgreSQL schema, nothing else attached</td></tr>
           <tr><td>Database</td><td data-col="slonbase" class="us">PostgreSQL 15+ (yours, or managed)</td><td data-col="PocketBase">SQLite, inside the process</td><td data-col="PostgREST">PostgreSQL (yours, or managed)</td></tr>
           <tr><td>Your data</td><td data-col="slonbase" class="us">Real tables: SQL, replicas, <code>pg_dump</code>, BI tools</td><td data-col="PocketBase">A SQLite file</td><td data-col="PostgREST">Real tables, which you design and migrate yourself</td></tr>
-          <tr><td>API and SDKs</td><td data-col="slonbase" class="us">Its own JavaScript SDK, and compatible with PocketBase's</td><td data-col="PocketBase">The PocketBase SDKs</td><td data-col="PostgREST">Its own query syntax and OpenAPI; generic HTTP clients</td></tr>
+          <tr><td>API and SDKs</td><td data-col="slonbase" class="us">Its own for JavaScript and Python, and PocketBase's JavaScript SDK</td><td data-col="PocketBase">The PocketBase SDKs</td><td data-col="PostgREST">Its own query syntax and OpenAPI; generic HTTP clients</td></tr>
           <tr><td>Sign-in and users</td><td data-col="slonbase" class="us"><span class="yes">Built in:</span> passwords, OAuth2, one-time codes, MFA, roles</td><td data-col="PocketBase"><span class="yes">Built in:</span> passwords, OAuth2, one-time codes, MFA</td><td data-col="PostgREST"><span class="no">Verifies JWTs; issuing them and managing users is up to you</span></td></tr>
           <tr><td>Access rules</td><td data-col="slonbase" class="us">Per-collection rules in a filter language</td><td data-col="PocketBase">Per-collection rules in a filter language</td><td data-col="PostgREST">PostgreSQL's row-level security</td></tr>
           <tr><td>Files</td><td data-col="slonbase" class="us"><span class="yes">Disk or S3</span>, thumbnails</td><td data-col="PocketBase"><span class="yes">Disk or S3</span>, thumbnails</td><td data-col="PostgREST"><span class="no">No</span></td></tr>
@@ -964,6 +989,14 @@ sb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
       <div class="cell reveal" style="--i:2">
         <h3>Choose PostgREST when</h3>
         <p>you already manage your PostgreSQL schema and only need a fast REST layer in front of it, with row-level security, and you handle sign-in, files and realtime elsewhere.</p>
+      </div>
+    </div>
+    <div class="vs reveal">
+      <h3>Comparing with something else?</h3>
+      <div class="vs-links">
+        <a href="docs/slonbase-vs-supabase/"><b>slonbase vs Supabase</b><span>Both on PostgreSQL: one program and many projects, or a set of containers with a hosted option.</span></a>
+        <a href="docs/slonbase-vs-firebase/"><b>slonbase vs Firebase</b><span>Your own server and SQL, or a hosted platform with offline data and push messages.</span></a>
+        <a href="docs/slonbase-vs-appwrite/"><b>slonbase vs Appwrite</b><span>Fewer parts and your own tables, or a wider set of products and mobile SDKs.</span></a>
       </div>
     </div>
 
@@ -1016,6 +1049,8 @@ sb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
       <details class="qa reveal"><summary>Is slonbase a PocketBase clone or fork?</summary><p>No. slonbase is a separate codebase written from scratch in Rust for PostgreSQL, with its own dashboard and features such as many projects in one installation, roles and API keys, an SQL console and scale-out across instances. PocketBase inspired the idea, and slonbase keeps its API shape on purpose, so the PocketBase SDKs, hooks and data carry over.</p></details>
       <details class="qa reveal"><summary>Do I need to install PostgreSQL myself?</summary><p>From 2.8.0, slonbase needs PostgreSQL 15 or newer (2.7.3 still runs on 14), which it does not bundle. On Debian, Ubuntu, Fedora and RHEL the one-command installer installs PostgreSQL if the machine has none, creates the database and role, and sets slonbase up. You can also point it at an existing or managed PostgreSQL.</p></details>
       <details class="qa reveal"><summary>How does slonbase compare with PocketBase and PostgREST?</summary><p>PocketBase is one Go binary with SQLite inside, and PostgREST is a lean REST layer over a PostgreSQL schema. slonbase is a whole backend platform on PostgreSQL. <!-- bench:site-faq -->In the public benchmark it served 4.4× as many list requests per second as PocketBase and 1.6× as many as PostgREST.<!-- bench:end --> Each comparison page lists what differs and when to choose which.</p></details>
+      <details class="qa reveal"><summary>Is slonbase an alternative to Supabase, Firebase or Appwrite?</summary><p>Yes, when you want to host the backend yourself and keep the data in your own PostgreSQL. slonbase covers the same core: a database with an API, sign-in, access rules, files and realtime. It is one program and runs many projects, but it has no hosted service, phone sign-in, push messages or offline sync. The comparison pages say when each of the others is the better choice.</p></details>
+      <details class="qa reveal"><summary>Is there a hosted version of slonbase?</summary><p>No. You run it on your own server or a hosting platform; there are step-by-step guides for Render, Railway, Fly.io, Coolify and Dokploy. To look around first, open the live demo.</p></details>
       <details class="qa reveal"><summary>Is slonbase ready for production?</summary><p>slonbase follows Semantic Versioning with a written stability promise, is tested against PocketBase 0.43 with its JavaScript SDK, is upgraded in place from its first release and from the previous one in continuous integration, and publishes its security reviews. As with any software that holds your data, back up before upgrading and test your own workload.</p></details>
       <details class="qa reveal"><summary>How do I move from PocketBase?</summary><p>Run slonbase import-pocketbase on your pb_data folder or a backup zip. It brings over collections, records with their password hashes, files and settings, and the PocketBase JavaScript SDK works against slonbase's API. The migration guide lists the few differences.</p></details>
       <details class="qa reveal"><summary>Can one slonbase host several apps?</summary><p>Yes. Projects are isolated installations inside one slonbase process, each with its own users, collections, settings and database, managed from a command center in the dashboard.</p></details>
@@ -1136,11 +1171,19 @@ slonbase serve</pre>
         <a href="docs/">All docs</a>
       </div>
       <div>
+        <h4>Compare</h4>
+        <a href="docs/slonbase-and-pocketbase/">PocketBase</a>
+        <a href="docs/slonbase-vs-supabase/">Supabase</a>
+        <a href="docs/slonbase-vs-firebase/">Firebase</a>
+        <a href="docs/slonbase-vs-appwrite/">Appwrite</a>
+        <a href="docs/slonbase-vs-postgrest/">PostgREST</a>
+        <a href="docs/benchmarks/">Benchmarks</a>
+      </div>
+      <div>
         <h4>Project</h4>
         <a href="https://github.com/ayeshrodz/slonbase">GitHub</a>
         <a href="https://github.com/ayeshrodz/slonbase/releases">Releases</a>
         <a href="docs/changelog/">Changelog</a>
-        <a href="docs/benchmarks/">Benchmarks</a>
         <a href="https://github.com/ayeshrodz/slonbase/issues">Report an issue</a>
         <a href="docs/privacy/">Privacy</a>
         <a href="#analytics-settings" data-analytics-settings hidden>Analytics settings</a>
@@ -1152,7 +1195,7 @@ slonbase serve</pre>
         <a href="https://github.com/ayeshrodz">@ayeshrodz on GitHub</a>
       </div>
     </div>
-    <p class="fineprint">slonbase is an independent project inspired by PocketBase, and isn't affiliated with it. PocketBase is a project by Gani Georgiev. PostgREST is a project by its contributors. Benchmark figures are from one machine; see <a href="https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md">bench/README.md</a> for the method.</p>
+    <p class="fineprint">slonbase is an independent project inspired by PocketBase, and isn't affiliated with it. PocketBase is a project by Gani Georgiev. PostgREST is a project by its contributors. Supabase, Firebase and Appwrite belong to their owners, and slonbase isn't affiliated with them. Benchmark figures are from one machine; see <a href="https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md">bench/README.md</a> for the method.</p>
   </div>
 </footer>
 

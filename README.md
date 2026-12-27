@@ -186,6 +186,15 @@ There is a [Python SDK](https://github.com/slonbase/python-sdk) as well (`pip in
 the PocketBase JavaScript SDK works too. For Dart, use [PocketBase's Dart SDK](https://ganigeorgiev.com/pocketbase/dart-sdk), which is
 expected to work but isn't tested. The docs have a page on each of [slonbase's SDKs](https://slonbase.com/docs/sdks/).
 
+## How it compares
+
+[PocketBase](https://slonbase.com/docs/slonbase-and-pocketbase/) ·
+[Supabase](https://slonbase.com/docs/slonbase-vs-supabase/) ·
+[Firebase](https://slonbase.com/docs/slonbase-vs-firebase/) ·
+[Appwrite](https://slonbase.com/docs/slonbase-vs-appwrite/) ·
+[PostgREST](https://slonbase.com/docs/slonbase-vs-postgrest/): what each does differently, and when
+it is the better choice.
+
 ## Already using PocketBase?
 
 slonbase is its own platform (an independent codebase, written from scratch in Rust for
