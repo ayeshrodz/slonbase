@@ -907,6 +907,14 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await shown.waitFor({ timeout: 3000 }).catch(() => failures.push(`${what}: nothing after "Try again"`));
   };
 
+  // no placeholder stays; other requests of the page may still be out, so theirs get time to go
+  const settled = (page, without) =>
+    page
+      .locator(".overview .skeleton")
+      .first()
+      .waitFor({ state: "detached", timeout: 3000 })
+      .catch(() => failures.push(`the overview: placeholders are left without ${without}`));
+
   const [flaky] = await make("flaky", undefined, [{ title: "once" }]);
   await open("a record that doesn't load", async (page) => {
     const state = await broken(page, new RegExp(`/api/collections/flaky/records/${flaky.id}(\\?|$)`));
@@ -930,13 +938,13 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     const status = await broken(page, "**/api/system/status*");
     await visit(page, "/");
     await button(page, "Try again").waitFor({ timeout: 3000 }).catch(() => {});
-    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without its status");
+    await settled(page, "its status");
     status.failing = false;
     const counts = await broken(page, "**/api/collections/meta/counts*");
     await visit(page, "/data");
     await visit(page, "/");
     await page.waitForTimeout(300);
-    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the counts");
+    await settled(page, "the counts");
     await retry(page, "the record counts", counts, page.locator(".coll-row-count", { hasText: /^\d/ }).first());
   });
   await open("collections that don't load", async (page) => {
@@ -944,7 +952,7 @@ export async function edits({ browser, base, api, email, password, viewport, fai
     await page.reload();
     await page.waitForSelector(".sidebar");
     await page.waitForTimeout(500);
-    expect((await page.locator(".overview .skeleton").count()) === 0, "the overview: placeholders are left without the collections");
+    await settled(page, "the collections");
     await retry(page, "the collections", state, page.locator(".coll-row").first());
     state.failing = true;
     await page.evaluate(() => (location.hash = "/data/flaky/records"));
