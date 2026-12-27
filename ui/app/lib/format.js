@@ -96,6 +96,11 @@ export function stripHtml(html) {
   return new DOMParser().parseFromString(html || "", "text/html").body.textContent || "";
 }
 
+// the images the server makes a thumbnail of: of another, it would send the whole file
+export function hasThumb(name) {
+  return /\.(jpe?g|png|gif|webp)$/i.test(name || "");
+}
+
 export function isImage(name) {
   return /\.(jpe?g|png|gif|webp|svg|avif|bmp)$/i.test(name || "");
 }

@@ -15,12 +15,15 @@ slonbase speaks plain HTTP. Put it behind a reverse proxy that terminates TLS, k
 on `127.0.0.1` (the default), and set the app URL (`meta.appURL`) to the public address, since
 email links use it.
 
-Two things matter for the proxy:
+Three things matter for the proxy:
 
 - **Realtime** uses Server-Sent Events (`/api/realtime`), which are long-lived responses. The
   proxy must not buffer them, and its read timeout must be longer than slonbase's 30 second
   keep-alive. slonbase sends `X-Accel-Buffering: no`, which nginx honors.
 - **Uploads:** raise the proxy's body size limit to your largest file field.
+- **HTTP/2:** turn it on for browsers (the examples below have it). Over HTTP/1.1 a browser opens
+  six connections to a server, and live updates and images can take them all, so that other
+  requests wait.
 
 slonbase compresses its JSON answers itself (gzip, never the ones that carry tokens;
 see [compression](api.md#compression)), so leave compression off for `/api/` at the
