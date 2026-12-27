@@ -74,6 +74,9 @@ export const remembered = {
   },
 };
 
+// the status request that is out, shared by those who ask meanwhile (see `systemStatus`)
+let statusRequest = null;
+
 // whether the last session ended on its own, not by signing out here
 let ended = false;
 // whether this tab's session is in the storage it shares with the other tabs
@@ -84,6 +87,7 @@ let stored = !!auth;
 function adopt(next) {
   if (!next || !auth || !next.record || !auth.record || auth.record.id !== next.record.id) {
     recent.clear();
+    statusRequest = null;
     fileToken = { value: "", until: 0 };
     accountChanges++;
   }
@@ -194,6 +198,27 @@ export const api = {
   put: (path, body, options) => request("PUT", path, body, options),
   delete: (path, options) => request("DELETE", path, undefined, options),
 };
+
+// GET /api/system/status for the parts of a page that ask at the same moment (the status bar and
+// the Overview): one request, one answer. It has a time limit, so that one that never completes
+// doesn't stand in for every later one.
+export function systemStatus() {
+  if (!statusRequest) {
+    const signal = AbortSignal.timeout(30_000);
+    const mine = api
+      .get("/api/system/status", { signal })
+      .then((status) => {
+        // (an answer whose body stalled and was cancelled comes back empty, not as an error)
+        if (signal.aborted) throw new ApiError(0, "The status request timed out.");
+        return status;
+      })
+      .finally(() => {
+        if (statusRequest === mine) statusRequest = null;
+      });
+    statusRequest = mine;
+  }
+  return statusRequest;
+}
 
 export function qs(params) {
   const search = new URLSearchParams();

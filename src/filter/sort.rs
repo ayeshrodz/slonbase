@@ -45,6 +45,14 @@ impl SortKey {
         self
     }
 
+    /// For a column known never to hold `NULL`: nothing about `NULL`s is written, so that a
+    /// plain index on the column serves the sort.
+    pub(crate) fn never_null(&mut self) {
+        self.nullable = false;
+        self.nulls_first = self.desc;
+        self.explicit_nulls = false;
+    }
+
     /// The item as `ORDER BY` takes it.
     pub fn order_by(&self) -> String {
         if self.random {

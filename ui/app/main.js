@@ -1,6 +1,6 @@
 // The dashboard: auth gate, shell (sidebar navigation, command palette) and routes.
 import { html, render, useState, useEffect, useRef, useLayoutEffect, useStore, route, navigate, match, cx, lazy } from "./lib/core.js";
-import { session, refreshAuth, api, PROJECT, BASE, listProjects, dashboardUrl } from "./lib/api.js";
+import { session, refreshAuth, api, PROJECT, BASE, listProjects, dashboardUrl, systemStatus } from "./lib/api.js";
 import { app, initTheme, setTheme, loadCollections } from "./lib/state.js";
 import { Icon } from "./lib/icons.js";
 import { Toasts, Menu, CollectionGlyph, useAutofocus, Portal, Button } from "./lib/ui.js";
@@ -289,8 +289,7 @@ function StatusBar() {
   useEffect(() => {
     let live = true;
     const load = () =>
-      api
-        .get("/api/system/status")
+      systemStatus()
         .then((st) => live && (setStatus(st), setDown(false)))
         .catch(() => live && setDown(true));
     load();

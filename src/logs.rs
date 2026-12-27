@@ -632,6 +632,24 @@ fn filter_sql(query: &HashMap<String, String>, params: &mut Params) -> Result<St
     to_sql(filter, &scope, params).map_err(bad_filter)
 }
 
+/// What a `sort` of the log orders by.
+fn log_sort(sort: &str, params: &Params) -> Result<(Vec<SortKey>, Params), ApiError> {
+    let request = RequestInfo::new("GET");
+    let scope = Scope {
+        collection: &LOGS,
+        alias: ALIAS,
+        request: &request,
+        allow_hidden: true,
+    };
+    let (mut keys, params) = sort_keys(sort, &scope, params, None).map_err(bad_filter)?;
+    // (a date field may be empty, the log's `created` may not: see `logs_created_idx`)
+    let created = format!(r#"{ALIAS}."created""#);
+    for key in keys.iter_mut().filter(|key| key.sql == created) {
+        key.never_null();
+    }
+    Ok((keys, params))
+}
+
 /// `GET /api/logs` (`page`, `perPage`, `sort`, `filter`, `skipTotal`, `cursor`)
 pub async fn list(
     State(app): State<Arc<App>>,
@@ -653,14 +671,7 @@ pub async fn list(
         .get("sort")
         .cloned()
         .unwrap_or_else(|| "-@rowid".into());
-    let request = RequestInfo::new("GET");
-    let scope = Scope {
-        collection: &LOGS,
-        alias: ALIAS,
-        request: &request,
-        allow_hidden: true,
-    };
-    let (order, mut sort_params) = sort_keys(&sort, &scope, &params, None).map_err(bad_filter)?;
+    let (order, mut sort_params) = log_sort(&sort, &params)?;
     // with `cursor`, a page starts after the entry the last one ended with (see `Keyset`)
     let keyset = match query.get("cursor") {
         Some(raw) => Some(Keyset::new(
@@ -800,6 +811,9 @@ pub async fn truncate(
     auth.require_superuser()?;
     let client = core.db().get().await?;
     client.batch_execute("TRUNCATE _slonbase.logs").await?;
+    // (given back first: a read of the figures, which this waits for, may need a connection)
+    drop(client);
+    core.log_figures.clear().await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -827,6 +841,17 @@ mod tests {
     }
 
     use super::*;
+
+    /// `created` is never empty: its sort is written as `logs_created_idx` is ordered, so a
+    /// page doesn't sort the whole log.
+    #[test]
+    fn sorting_the_log_by_time_matches_its_index() {
+        for (sort, direction) in [("created", "ASC"), ("-created", "DESC")] {
+            let (keys, _) = log_sort(sort, &Params::default()).unwrap();
+            assert_eq!(keys[0].order_by(), format!(r#"t."created" {direction}"#));
+            assert!(!keys[0].nullable);
+        }
+    }
 
     #[test]
     fn the_dashboards_pages_are_told_from_other_referers() {
