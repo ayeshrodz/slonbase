@@ -50,6 +50,9 @@ pub(super) struct TxContext {
     kept: Arc<std::sync::Mutex<Ledger>>,
     /// This is the context of such a handler.
     nested: bool,
+    /// A migration file is being applied or reverted, which may hold what an earlier release
+    /// saved.
+    replay: bool,
     /// `hooks.db_wait_seconds`: the longest a call may take (a hook's transaction only).
     db_wait: Option<std::time::Duration>,
 }
@@ -293,6 +296,7 @@ impl TxContext {
             })),
             kept: Arc::default(),
             nested: false,
+            replay: false,
             db_wait,
         }
     }
@@ -707,10 +711,11 @@ pub(super) fn call_in_tx(
             let core = ctx.core.clone();
             // (rules may name collections saved earlier in the transaction)
             let registry = ctx.registry();
+            let replay = ctx.replay;
             let settings = ctx.run(handle, move |tx, effects| {
                 Box::pin(async move {
                     let (settings, before) =
-                        crate::settings::patch_in(&core, tx, &registry, body).await?;
+                        crate::settings::patch_in(&core, tx, &registry, body, replay).await?;
                     // (published as after a change made through the API, against the settings
                     // as the transaction's first save read them)
                     effects.saved_settings(settings.clone(), before);
@@ -745,6 +750,7 @@ pub(super) fn call_in_tx(
             let single = name == "saveCollection";
             let key = ctx.core.secrets_key_owned();
             let generation = ctx.base_generation();
+            let replay = ctx.replay;
             let (saved, registry) = ctx.run(handle, move |tx, effects| {
                 Box::pin(async move {
                     // (it may build an index on, or rewrite, a large table)
@@ -759,6 +765,7 @@ pub(super) fn call_in_tx(
                         single,
                         key.as_deref(),
                         None,
+                        replay,
                     )
                     .await?;
                     crate::db::restore_statement_timeout(tx, &bound)
@@ -987,7 +994,8 @@ async fn run_one(
         return Ok(false);
     }
 
-    let ctx = TxContext::new(core, tx.clone(), generation, Arc::new(registry), None);
+    let mut ctx = TxContext::new(core, tx.clone(), generation, Arc::new(registry), None);
+    ctx.replay = true;
     let outcome = match runtime.run(name, source, direction, ctx.clone()).await {
         Ok(()) => {
             let file = name.to_string();

@@ -98,7 +98,6 @@ tags.name ?~ "data"       // one of the related tags' names contains data
 | `title`, `views` | a field of the record |
 | `author.name` | a field of a related record, up to several relations deep |
 | `meta.color` | a key inside a JSON field |
-| `comments_via_post.text` | records of `comments` whose `post` points here |
 | `@request.auth.id` | the signed-in user: any field of their record; empty for a guest |
 | `@request.auth.team.owner`, `@request.auth.groups.name ?= "editors"` | relations from the signed-in user |
 | `@request.body.title` | what the request sends (in rules) |
@@ -106,6 +105,12 @@ tags.name ?~ "data"       // one of the related tags' names contains data
 | `@request.method` | `GET`, `POST`, ... |
 | `@request.context` | what the rule is checked for: `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp`, `password`, else `default` |
 | `@collection.members.user` | another collection, to look something up |
+
+Back-relations (`comments_via_post`) work in `expand`, not in filters and rules: a filter that
+names one is an error, and a rule that does can't be saved. Look the records up with
+`@collection` instead: `@collection.comments.post ?= id` for the comments of this record, or
+`@collection.comments.user ?= @request.auth.id` for the signed-in user's (after
+`@request.auth.id != ""`, so that a guest matches nothing).
 
 ## Dates and times
 
@@ -133,6 +138,7 @@ An empty date counts as earlier than every date, hence the `due != ""`.
 | `title:lower = "hello"` | compare in lower case |
 | `tags:each ~ "a"` | every item of a list |
 | `@request.body.role:isset = false` | the request doesn't send `role` (in rules) |
+| `@request.body.title:length > 0` | the request sends something for `title` (in rules): a list counts its items and any other value 1; no comparison holds for an empty text (use `:isset = false` to forbid sending a field) |
 | `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` | [distance](data.md#places) in kilometers |
 | `fts('title,body', 'quick fox') = true` | [full-text search](fields.md#full-text-search) |
 | `jsonContains(meta, '{"tags":["new"]}') = true` | a JSON value holds another |

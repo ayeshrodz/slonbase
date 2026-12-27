@@ -1188,6 +1188,59 @@ fn check_rule(rule: &str, scope: &Scope) -> Result<(), CompileError> {
     check_list_comparisons(&expr, scope)
 }
 
+/// Lets a migration store the rules with back-relations that releases up to 2.8.4 saved and
+/// wrote into migration files: they refuse what they are for. (Each is logged.)
+pub(crate) fn keep_back_relations(errors: &mut Errors, what: &str) {
+    let start = format!("Invalid rule: {}", crate::filter::compile::BACK_RELATION);
+    errors.retain(|field, issue| {
+        let refused = issue.message.starts_with(&start);
+        if refused {
+            tracing::warn!(
+                what,
+                field,
+                "a migration stored a rule that uses a back-relation, which refuses what it \
+                 is for: {}",
+                issue.message
+            );
+        }
+        !refused
+    });
+}
+
+/// The rules of a stored collection that read a back-relation, which refuse what they are for
+/// (releases up to 2.8.4 saved some): by the name the API has for each.
+pub(crate) fn back_relation_rules(c: &Collection, registry: &Registry) -> Vec<&'static str> {
+    let mut request = RequestInfo::new("GET");
+    request.registry = Some(std::sync::Arc::new(registry.clone()));
+    let scope = Scope {
+        collection: c,
+        alias: "t",
+        request: &request,
+        allow_hidden: true,
+    };
+    let auth = c.auth_options();
+    RuleAction::ALL
+        .iter()
+        .map(|&action| (action.json_name(), c.rule(action)))
+        .chain([
+            ("authRule", auth.and_then(|a| a.auth_rule.as_deref())),
+            ("manageRule", auth.and_then(|a| a.manage_rule.as_deref())),
+            ("mfa.rule", auth.map(|a| a.mfa.rule.as_str())),
+            (
+                "history.rule",
+                c.history.as_ref().and_then(|h| h.rule.as_deref()),
+            ),
+        ])
+        .filter(|(_, rule)| {
+            rule.is_some_and(|rule| {
+                !rule.trim().is_empty()
+                    && check_rule(rule, &scope).is_err_and(|e| e.is_back_relation())
+            })
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
 fn validate_history(c: &Collection, scope: &Scope, errors: &mut Errors) {
     let Some(history) = &c.history else {
         return;

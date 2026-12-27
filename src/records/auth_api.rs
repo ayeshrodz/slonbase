@@ -191,7 +191,17 @@ async fn record_matches(
                 ..scope
             };
             let expr = parse(rule).map_err(|e| invalid(e.0))?;
-            compile_protection(&expr, &now, &scope, &mut params).map_err(|e| invalid(e.0))?
+            let bound = params.0.len();
+            match compile_protection(&expr, &now, &scope, &mut params) {
+                Ok(condition) => condition,
+                // an earlier release saved it: it holds, so that the second factor is asked
+                // for rather than nobody signing in
+                Err(e) if e.is_back_relation() => {
+                    params.0.truncate(bound);
+                    "TRUE".into()
+                }
+                Err(e) => return Err(invalid(e.0)),
+            }
         }
     };
     let client = core.db().get().await?;

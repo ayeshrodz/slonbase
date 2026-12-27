@@ -350,6 +350,7 @@ pub(super) async fn import_locked(
         importer == Importer::Save,
         core.secrets_key(),
         reads_as.as_deref(),
+        false,
     )
     .await?;
     tx.commit()

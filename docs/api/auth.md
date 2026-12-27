@@ -379,6 +379,11 @@ request's query, headers and body or with them. So a request value can add the r
 never waive it: `@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for
 the second method even when the header is sent.
 
+A stored `mfa.rule` with a back-relation (`comments_via_user`), which an earlier release could
+save, asks everyone for the second method until you change it. With none to use,
+`slonbase superuser otp <email>` prints a one-time password for a superuser, when one-time
+passwords are on for `_superusers`; otherwise a [migration](../migrations.md) can turn MFA off.
+
 ### Linked accounts
 
 The accounts a user has linked are records of the `_externalAuths` collection. PocketBase's older

@@ -527,6 +527,9 @@ over the related tables, never JOINs, so they can't duplicate rows or skew count
   parameter (a JSON array for multiple relations), and then join like a record's path. A guest,
   or a caller whose collection doesn't have the field, gets null. When a rule is saved there is
   no caller, so the path is compiled against every auth collection that has the field.
+- Back-relations are not supported in filters and rules, and are refused rather than read as a
+  missing value: a rule that uses one can't be saved, and one stored by an earlier release
+  refuses what it is for (a `manageRule` lets nobody manage).
 - The related collections' API rules don't apply (as in PocketBase), but their hidden fields stay
   hidden from non-superusers, and secrets are never reachable.
 - Rules that use paths are validated against the related collections when saved.

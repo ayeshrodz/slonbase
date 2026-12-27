@@ -744,3 +744,76 @@ async fn a_migration_cant_name_a_collection_after_an_index() {
     }
     tdb.drop_db().await;
 }
+
+/// An earlier release saved rules with back-relations, and its migration files have them:
+/// they are applied, and the rules refuse what they are for.
+#[tokio::test]
+async fn migrations_store_rules_with_back_relations() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let migrations = tempfile::tempdir().unwrap();
+    let dir = migrations.path().to_path_buf();
+    write(
+        &dir,
+        "1_notes.js",
+        r#"migrate((app) => {
+  app.save(new Collection({ name: "members", type: "auth" }));
+  app.save(new Collection({ name: "notes", fields: [{ name: "title", type: "text" }],
+    listRule: '@request.auth.notes_via_owner.id = ""' }));
+  const settings = app.settings();
+  settings.realtime.topics = [
+    { name: "news", rule: '@request.auth.notes_via_owner.id = ""' },
+  ];
+  app.save(settings);
+}, (app) => {})"#,
+    );
+    // what automigrate writes when such a rule is mended, reverted and applied again
+    write(
+        &dir,
+        "2_updated_notes.js",
+        r#"migrate((app) => {
+  const notes = app.findCollectionByNameOrId("notes");
+  unmarshal({ "listRule": "" }, notes);
+  return app.save(notes);
+}, (app) => {
+  const notes = app.findCollectionByNameOrId("notes");
+  unmarshal({ "listRule": "@request.auth.notes_via_owner.id = \"\"" }, notes);
+  return app.save(notes);
+})"#,
+    );
+    write(
+        &dir,
+        "3_import.js",
+        r#"migrate((app) => {
+  app.importCollections([{ name: "tags", type: "base",
+    listRule: 'notes_via_tag.id = ""' }], false);
+}, (app) => {})"#,
+    );
+    let configured = dir.clone();
+    let (app, token, _config) = ready_app_configured(&tdb, Default::default(), move |o| {
+        o.migrations_dir = Some(configured);
+    })
+    .await;
+    assert_eq!(history(&app).await.len(), 3);
+    let (status, res) = request(&app, "GET", "/api/collections/tags/records", &[], None).await;
+    assert!(!status.is_success(), "{res}");
+
+    let core = app.core().unwrap();
+    let hooks = tempfile::tempdir().unwrap();
+    migrate::down(&core, &dir, hooks.path(), 2).await.unwrap();
+    let admin = [("authorization", token.as_str())];
+    let (_, notes) = request(&app, "GET", "/api/collections/notes", &admin, None).await;
+    assert_eq!(notes["listRule"], "@request.auth.notes_via_owner.id = \"\"");
+    // the API still refuses to save one
+    let (status, res) = request(
+        &app,
+        "PATCH",
+        "/api/collections/notes",
+        &admin,
+        Some(json!({ "viewRule": "@request.auth.notes_via_owner.id = \"\"" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    tdb.drop_db().await;
+}

@@ -241,13 +241,14 @@ pub(crate) async fn patch_in(
     tx: &deadpool_postgres::Transaction<'_>,
     registry: &crate::collections::store::Registry,
     body: Map<String, Value>,
+    replay: bool,
 ) -> Result<(Settings, Before), ApiError> {
     lock(tx).await.map_err(|e| ApiError::internal(e.into()))?;
     let current = Settings::load(tx, core.secrets_key())
         .await
         .map_err(ApiError::internal)?;
     let before = Before::of(&current);
-    let mut next = prepare_patch(&current, body, registry)?;
+    let mut next = prepare_patch(&current, body, registry, replay)?;
     crate::assets::check_uses(tx, &next).await?;
     next.revision = next
         .save(tx, core.secrets_key(), Some(&current))
@@ -273,7 +274,7 @@ pub(crate) async fn apply_patch(
     let mut before = None;
     let settings = modify(core, |current| {
         before = Some(current.revision);
-        prepare_patch(current, body, &core.registry())
+        prepare_patch(current, body, &core.registry(), false)
     })
     .await?;
     // a save that changed nothing runs the hooks too, as in PocketBase; one that changed
@@ -312,6 +313,7 @@ pub(crate) fn prepare_patch(
     current: &Settings,
     body: Map<String, Value>,
     registry: &crate::collections::store::Registry,
+    replay: bool,
 ) -> Result<Settings, ApiError> {
     let mut merged = serde_json::to_value(current).expect("settings serialize");
     for (section, value) in body {
@@ -339,6 +341,9 @@ pub(crate) fn prepare_patch(
     // other sections from being saved)
     if settings.realtime != current.realtime {
         validate_realtime(&settings.realtime, registry, &mut errors);
+        if replay {
+            crate::collections::validate::keep_back_relations(&mut errors, "settings");
+        }
     }
     // (only when it changes: a larger value saved by an earlier version, which the cleanup
     // limits, doesn't stop other settings from being saved)

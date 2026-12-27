@@ -243,7 +243,7 @@ pub fn collect(core: &Core) -> Vec<Warning> {
     warnings
 }
 
-/// What the last check of the stored templates and automations found, and what it was made
+/// What the last check of the stored rules, templates and automations found, and what it was made
 /// against.
 #[derive(Default)]
 pub struct StoredCheck {
@@ -257,7 +257,7 @@ pub struct StoredCheck {
 /// address may stop resolving).
 const STORED_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The templates and automations that no longer pass the rules they are saved under (a rule
+/// The rules that use a back-relation, and the templates and automations that no longer pass the rules they are saved under (a rule
 /// that became stricter, a collection or field they use that was renamed or removed): they are
 /// found when they run, otherwise. Nothing is changed or switched off. The answer is the last
 /// check's; a new one runs in the background when the settings or the collections changed, or
@@ -282,7 +282,7 @@ pub fn stored(core: &std::sync::Arc<Core>) -> std::sync::Arc<Vec<Warning>> {
     found
 }
 
-/// Starts a check of the stored templates and automations (when none runs); `log` writes what
+/// Starts a check of the stored rules, templates and automations (when none runs); `log` writes what
 /// it finds to the log.
 pub fn check_stored_in_background(core: &std::sync::Arc<Core>, log: bool) {
     {
@@ -309,10 +309,47 @@ pub fn check_stored_in_background(core: &std::sync::Arc<Core>, log: bool) {
     });
 }
 
-/// Checks every stored template and automation as it would be saved now.
+/// Checks every stored template and automation as it would be saved now, and the rules of
+/// the collections for back-relations.
 async fn check_stored(core: &std::sync::Arc<Core>) -> Vec<Warning> {
     let settings = core.settings();
     let mut found = Vec::new();
+    let registry = core.registry();
+    for collection in registry.all() {
+        for rule in crate::collections::validate::back_relation_rules(collection, &registry) {
+            found.push(Warning {
+                code: "backRelationRule",
+                title: "A rule uses a back-relation",
+                link: "#/schema",
+                subject: format!("{}: {rule}", collection.name),
+                message: format!(
+                    "The {rule} of {} uses a back-relation (a name with _via_), which rules \
+                     don't support: what the rule is for is refused. Change the rule, for \
+                     example to look the records up with @collection.",
+                    collection.name
+                ),
+            });
+        }
+    }
+    for topic in &settings.realtime.topics {
+        let rule = topic.rule.as_deref().unwrap_or_default();
+        if crate::topics::check_rule(rule, &registry)
+            .is_some_and(|e| e.starts_with(crate::filter::compile::BACK_RELATION))
+        {
+            found.push(Warning {
+                code: "backRelationRule",
+                title: "A rule uses a back-relation",
+                link: "#/settings/security",
+                subject: format!("realtime topic {}", topic.name),
+                message: format!(
+                    "The rule of the realtime topic {:?} uses a back-relation (a name with \
+                     _via_), which rules don't support: nobody but superusers gets the topic. \
+                     Change the rule, for example to look the records up with @collection.",
+                    topic.name
+                ),
+            });
+        }
+    }
     let what = |errors: &crate::validation::Errors| {
         errors
             .iter()
