@@ -8,16 +8,19 @@ that this reference describes, so anything an SDK does you can also do with a pl
 | Install | `npm install slonbase` | `pip install slonbase` |
 | Runs on | browsers, Node 22.12 or later, Bun, Deno | Python 3.10 or later |
 | Records, batch, upsert | yes | yes |
+| Every record, one after another | `iterate()` | `iterate()` |
 | Search, nearest, totals, history | yes | yes |
 | Sign-in: password, one-time password, OAuth2 code | yes | yes |
-| OAuth2 popup window | yes | no |
+| OAuth2 in one call | a popup window, in browsers | the web browser, for desktop and command line apps |
 | Realtime | callbacks | loops over events, blocking or asyncio |
 | Types of your collections | `npx slonbase types` | no |
-| Server management (projects, team, automations) | `slonbase/admin` | with `send()` |
+| Server management (projects, team, automations) | `slonbase/admin` | `sb.admin` |
 | Source and changelog | [js-sdk](https://github.com/slonbase/js-sdk) | [python-sdk](https://github.com/slonbase/python-sdk) |
 
-These pages describe version 0.3.0 of the JavaScript package and 0.2.0 of the Python one. Before
-1.0, a minor version of an SDK can change its methods: read its changelog before you upgrade.
+These pages describe version 0.4.0 of the JavaScript package and 0.3.0 of the Python one. Upgrade
+from earlier versions: these two fix security problems. Use them with slonbase 2.8.4 or later, as
+on an older server a filter doesn't find a value that has a backslash. Before 1.0, a minor version
+of an SDK can change its methods: read its changelog before you upgrade.
 
 ## The same call in three ways
 

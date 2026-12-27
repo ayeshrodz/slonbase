@@ -93,7 +93,8 @@ const sb = new Slonbase("https://new.example.com");
 ```
 
 What differs is listed in [its README](https://github.com/slonbase/js-sdk#moving-from-pocketbase). An app that already used
-PocketBase's SDK with slonbase keeps its users signed in. For Dart, stay with PocketBase's Dart SDK.
+PocketBase's SDK with slonbase keeps its users signed in with
+`new Slonbase(url, new LocalAuthStore("pocketbase_auth"))`. For Dart, stay with PocketBase's Dart SDK.
 
 For Python, [slonbase's SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`) has PocketBase's method
 names written in snake_case (`getFirstListItem` is `get_first_list_item`). PocketBase has no official Python SDK. See

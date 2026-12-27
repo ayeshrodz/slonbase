@@ -13,13 +13,13 @@ npm install slonbase
 Without a build step, load it from a CDN. In a module script:
 
 ```js
-import Slonbase from "https://cdn.jsdelivr.net/npm/slonbase@0.3.0/+esm";
+import Slonbase from "https://cdn.jsdelivr.net/npm/slonbase@0.4.0/+esm";
 ```
 
 Or with a plain script tag, which defines `Slonbase`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/slonbase@0.3.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/slonbase@0.4.0"></script>
 ```
 
 ## Connect and sign in
@@ -35,9 +35,9 @@ sb.authStore.isValid;
 sb.authStore.clear(); // sign out
 ```
 
-Every later call sends the token. In a browser the sign-in is kept in local storage. On a server,
-make a client for each request, so that one user's sign-in is never another's. A program of your
-own can use an [API key](../api.md#signing-requests) in place of a user:
+Every later call sends the token. In a browser the sign-in is kept in local storage, one for each
+server. On a server, make a client for each request, so that one user's sign-in is never another's.
+A program of your own can use an [API key](../api.md#signing-requests) in place of a user:
 
 ```js
 sb.authStore.save(process.env.SLONBASE_API_KEY);
@@ -56,6 +56,7 @@ const page = await posts.getList(1, 20, {
   expand: "author",
 });
 const all = await posts.getFullList({ sort: "title" });
+for await (const each of posts.iterate()) console.log(each.title); // one after another, for very many
 const first = await posts.getFirstListItem('title = "Hello"'); // a 404 error when there is none
 
 const post = await posts.create({ title: "Hello", status: "draft" });
@@ -64,9 +65,8 @@ await posts.update(post.id, { status: "live" });
 await posts.delete(post.id);
 ```
 
-Put every value that comes from a person through `sb.filter()`, which quotes it. With version 0.3.0
-against slonbase 2.8.4, a backslash before another backslash, a quote, `n`, `t` or `r` is read as
-an escape, so the filter looks for a different text. A value that ends with a backslash is refused.
+Put every value that comes from a person through `sb.filter()`, which quotes it. A value that ends
+with a backslash is refused with a `TypeError`.
 
 Several writes that all apply, or none, once batch requests are turned on in the settings:
 
@@ -126,6 +126,13 @@ A request cancels an earlier one with the same method and path that has no answe
 a search box. That goes for writes such as `create` too, and the server may already have applied
 the cancelled one. Its promise rejects with `err.isAbort` set. To run two side by side, give each
 `{ requestKey: null }`. `upsert`, imports and `slonbase/admin` calls are never cancelled this way.
+
+A read is tried up to two times again when the network fails or the server is busy. Writes are never
+sent twice. There is no time limit unless you set one:
+
+```js
+const sb = new Slonbase("http://localhost:8090", { timeout: 10_000, retries: 0 });
+```
 
 ## TypeScript
 

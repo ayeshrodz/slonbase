@@ -7,7 +7,7 @@ their [role](#roles). Backups and logs follow PocketBase's API; see the dashboar
 PocketBase's SDK methods `sb.backups` and `sb.logs`, which slonbase's SDKs have too.
 
 For slonbase's own services, its JavaScript SDK has a second import, so that apps in a browser
-don't load it. The Python SDK calls them with `sb.send()`:
+don't load it. The Python SDK has them in `sb.admin`:
 
 <!-- tabs -->
 
@@ -21,14 +21,14 @@ const { items } = await ops.jobs.getRuns({ limit: 10 });
 
 ```py
 # sb signed in as a superuser, or with an API key, within its role
-status = sb.send("/api/system/status")
-runs = sb.send("/api/jobs/runs", query={"limit": 10})["items"]
+status = sb.admin.system.get_status()
+runs = sb.admin.jobs.get_runs(limit=10)["items"]
 ```
 
 <!-- /tabs -->
 
 It has `ops.team`, `ops.automations`, `ops.jobs`, `ops.templates`, `ops.branding`,
-`ops.extensions`, `ops.system` and `ops.projects` (JavaScript only). Making and deleting API
+`ops.extensions`, `ops.system` and `ops.projects`, and so has `sb.admin` in Python. Making and deleting API
 keys (`ops.team`) takes a signed-in superuser: an API key can't do it.
 
 ## Roles
