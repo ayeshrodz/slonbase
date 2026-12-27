@@ -619,6 +619,11 @@ after yours in the [changelog](../CHANGELOG.md). These points need a look at you
 - **2.8.4:** a backslash in a quoted filter text is an escape. Check stored rules and filters that
   hold one, custom `id` patterns, and `tcp_user_timeout` in the database URL. Code that expands a
   back-relation over a unique relation field now gets one record, not a list.
+- **2.8.5:** a rule with a back-relation is refused, and one saved before must be changed. Check
+  rules that use `strftime()` or `@request.body.x:length`, clients that sign users in (a busy
+  server answers `503`), and OAuth2 sign-ups where an email is required. GitHub sign-in needs
+  access to the account's email list. If your PostgreSQL logs may hold a role's password, change
+  it as the [changelog](../CHANGELOG.md) says.
 
 **To 2.7.1:** if several instances share one database, stop all of them before you start the new
 version: 2.7.1 adds one migration (it stores what each instance reports on Health), and rolling
