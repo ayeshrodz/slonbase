@@ -3,11 +3,11 @@
 //   node run.mjs <server URL> [page.md ...]
 //
 // The `js`, `py` and `sh` blocks between `<!-- tabs -->` comments run in the order of the page, one
-// language after the other, each on the data of seed.mjs made anew. A JavaScript block without an import, and a
-// Python block that makes no client, gets a client `sb` signed in as the user; `$TOKEN` in a shell block is that
-// user's token. Python blocks run with $PYTHON (or python3), which needs requirements.txt. A page with
-// `<!-- as: superuser -->` signs in as the superuser instead. `<!-- no-run: why -->` before a tab
-// group leaves it out, and is printed.
+// language after the other, each on the data of seed.mjs made anew. A JavaScript block without an
+// import, and a Python block that does not import `Slonbase`, gets a client `sb` signed in as the
+// user; `$TOKEN` in a shell block is that user's token. Python blocks run with $PYTHON (or python3),
+// which needs requirements.txt. A page with `<!-- as: superuser -->` signs in as the superuser
+// instead. `<!-- no-run: why -->` before a tab group leaves it out, and is printed.
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -53,7 +53,8 @@ for (const page of pages) {
         continue;
       }
       ran++;
-      const source = code.replaceAll("http://localhost:8090", base);
+      // (an example's second server, as where collections move to, is this one too)
+      const source = code.replaceAll("http://localhost:8090", base).replaceAll("https://new.example.com", base);
       try {
         if (lang === "js") {
           const file = path.join(work, `${ran}.mjs`);
@@ -64,7 +65,7 @@ for (const page of pages) {
           await run("node", [file], { timeout: 30000 });
         } else if (lang === "py") {
           const file = path.join(work, `${ran}.py`);
-          const preamble = source.includes("Slonbase(")
+          const preamble = /^from slonbase import .*\bSlonbase\b/m.test(source)
             ? ""
             : `from slonbase import Slonbase\nsb = Slonbase(${JSON.stringify(base)})\nsb.collection(${JSON.stringify(collection)}).auth_with_password(${JSON.stringify(who.email)}, ${JSON.stringify(who.password)})\n`;
           fs.writeFileSync(file, `${preamble}${source}`);

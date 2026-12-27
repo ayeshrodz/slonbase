@@ -234,19 +234,26 @@ a relation to it.
 
 ## Move collections between servers
 
-Export the definitions from one server and import them into another, in one transaction.
+Export the definitions from one server and import them into another, in one transaction. Here `sb`
+is signed in to the first, and a second client to the one they move to.
 
 <!-- tabs -->
 
 ```js
 const all = await sb.collections.getFullList();
-await sb.collections.import(all, false); // true also deletes collections that aren't in the list
+
+const target = new Slonbase("https://new.example.com");
+await target.collection("_superusers").authWithPassword("admin@example.com", "admin-password-1");
+await target.collections.import(all, false); // true also deletes collections that aren't in the list
 ```
 
 ```py
 everything = sb.collections.get_full_list()
+
+target = Slonbase("https://new.example.com")
+target.collection("_superusers").auth_with_password("admin@example.com", "admin-password-1")
 # delete_missing=True also deletes collections that aren't in the list
-sb.collections.import_collections(everything, delete_missing=False)
+target.collections.import_collections(everything, delete_missing=False)
 ```
 
 <!-- /tabs -->
