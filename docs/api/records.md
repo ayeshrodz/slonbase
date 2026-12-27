@@ -4,7 +4,9 @@ Every collection gets the same set of endpoints for its records: list and search
 create, update and delete one, and group them. This page uses a `posts` collection with a
 `title`, a `status`, a `views` number, an `author` relation to `users` and a `cover` file.
 
-The examples use [slonbase's JavaScript SDK](../sdks/javascript.md) and `curl`:
+The examples use slonbase's [JavaScript](../sdks/javascript.md) and [Python](../sdks/python.md) SDKs, and `curl`:
+
+<!-- tabs -->
 
 ```js
 import Slonbase from "slonbase";
@@ -12,6 +14,15 @@ import Slonbase from "slonbase";
 const sb = new Slonbase("http://localhost:8090");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("http://localhost:8090")
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+```
+
+<!-- /tabs -->
 
 In the `curl` examples `$TOKEN` is the `token` that
 [signing in](auth.md#sign-in-with-a-password) returns. Leave the `Authorization` header out to call an
@@ -48,6 +59,26 @@ const post = await sb.collection("posts").getFirstListItem(
 );
 ```
 
+```py
+# one page: page 1, 20 records each
+page = sb.collection("posts").get_list(
+    1,
+    20,
+    filter='status = "live" && views > 10',
+    sort="-views,title",
+    expand="author",
+)
+print(page.total_items, page.items[0].expand.author.name)
+
+# every record that matches, fetched in batches
+everything = sb.collection("posts").get_full_list(sort="title")
+
+# the first match, or a 404 error
+post = sb.collection("posts").get_first_list_item(
+    sb.filter("title ~ {:words}", words="realtime")
+)
+```
+
 ```sh
 curl -G http://localhost:8090/api/collections/posts/records \
   -H "Authorization: $TOKEN" \
@@ -60,7 +91,7 @@ curl -G http://localhost:8090/api/collections/posts/records \
 <!-- /tabs -->
 
 Use `sb.filter()` whenever a value comes from a person: it quotes the value, so it can't
-change what the filter means.
+change what the filter means (for Python, see the [limit on backslashes](../sdks/python.md#records)).
 
 ### GET /api/collections/{collection}/records
 
@@ -141,6 +172,21 @@ do {
 } while (cursor);
 ```
 
+```py
+# get_list() has no cursor option, so ask with send(): the page is a dict
+cursor = ""
+while True:
+    page = sb.send(
+        "/api/collections/posts/records",
+        query={"sort": "-created", "perPage": 2, "skipTotal": True, "cursor": cursor},
+    )
+    for post in page["items"]:
+        print(post["title"])
+    cursor = page["cursor"]
+    if not cursor:
+        break
+```
+
 ```sh
 curl "http://localhost:8090/api/collections/posts/records?sort=-created&perPage=2&skipTotal=1&cursor=" \
   -H "Authorization: $TOKEN"
@@ -187,6 +233,10 @@ as before.
 
 ```js
 const post = await sb.collection("posts").getOne("post00000000001", { expand: "author" });
+```
+
+```py
+post = sb.collection("posts").get_one("post00000000001", expand="author")
 ```
 
 ```sh
@@ -252,6 +302,21 @@ const post = await sb.collection("posts").create({
 console.log(post.id);
 ```
 
+```py
+from slonbase import FileUpload
+
+post = sb.collection("posts").create(
+    {
+        "title": "My first post",
+        "status": "draft",
+        "author": sb.auth_store.record.id,
+        # a Path or an open file works too
+        "cover": FileUpload("cover.png", b"..."),
+    }
+)
+print(post.id)
+```
+
 ```sh
 curl http://localhost:8090/api/collections/posts/records \
   -H "Authorization: $TOKEN" \
@@ -308,7 +373,8 @@ A `400` with an empty `data` means the create rule doesn't allow the record.
 
 ### Showing errors in a form
 
-The SDK throws a `SlonbaseError`. `fieldErrors` holds what was wrong with each field.
+The SDKs raise a `SlonbaseError`. `fieldErrors` (`field_errors` in Python) holds what was wrong
+with each field.
 
 <!-- tabs -->
 
@@ -318,6 +384,16 @@ try {
 } catch (err) {
   console.log(err.status, err.fieldErrors.title?.message); // 400 Cannot be blank.
 }
+```
+
+```py
+from slonbase import SlonbaseError
+
+try:
+    sb.collection("posts").create({"title": "", "author": sb.auth_store.record.id})
+except SlonbaseError as error:
+    title = error.field_errors.get("title")
+    print(error.status, title and title.message)  # 400 Cannot be blank.
 ```
 
 <!-- /tabs -->
@@ -333,6 +409,16 @@ await sb.collection("posts").update("post00000000001", {
   status: "live",
   "views+": 1, // adds to what is stored, safe when many clients do it at once
 });
+```
+
+```py
+sb.collection("posts").update(
+    "post00000000001",
+    {
+        "status": "live",
+        "views+": 1,  # adds to what is stored, safe when many clients do it at once
+    },
+)
 ```
 
 ```sh
@@ -364,6 +450,10 @@ record or the update rule doesn't allow it.
 await sb.collection("posts").delete("post00000000004");
 ```
 
+```py
+sb.collection("posts").delete("post00000000004")
+```
+
 ```sh
 curl -X DELETE http://localhost:8090/api/collections/posts/records/post00000000004 \
   -H "Authorization: $TOKEN"
@@ -390,6 +480,13 @@ slonbase only.
 ```js
 await sb.collection("posts").upsert({ id: "post00000000001", title: "Hello again", author: sb.authStore.record.id });
 // by the fields of a unique index instead: upsert(body, { onConflict: ["sku"] })
+```
+
+```py
+sb.collection("posts").upsert(
+    {"id": "post00000000001", "title": "Hello again", "author": sb.auth_store.record.id}
+)
+# by the fields of a unique index instead: upsert(body, on_conflict="sku")
 ```
 
 ```sh
@@ -442,6 +539,14 @@ batch.collection("posts").create({ title: "One", author: sb.authStore.record.id 
 batch.collection("posts").update("post00000000001", { "views+": 1 });
 batch.collection("posts").delete("post00000000003");
 const results = await batch.send(); // [{ status, body }, ...]
+```
+
+```py
+batch = sb.create_batch()
+batch.collection("posts").create({"title": "One", "author": sb.auth_store.record.id})
+batch.collection("posts").update("post00000000001", {"views+": 1})
+batch.collection("posts").delete("post00000000003")
+results = batch.send()  # [{"status": ..., "body": ...}, ...]
 ```
 
 ```sh
@@ -511,6 +616,16 @@ const { items } = await sb.collection("posts").aggregate({
   sort: "-views",
 });
 console.log(items); // [{ status: "live", count: 2, views: 165 }, ...]
+```
+
+```py
+result = sb.collection("posts").aggregate(
+    ["count()", "sum(views) as views"],
+    group_by="status",
+    filter="views >= 0",
+    sort="-views",
+)
+print(result.items)  # [{"status": "live", "count": 2, "views": 165}, ...]
 ```
 
 ```sh
@@ -585,6 +700,12 @@ and who made it. slonbase only.
 await sb.collection("posts").update("post00000000001", { title: "Hello, world" });
 const history = await sb.collection("posts").getHistory("post00000000001");
 console.log(history.items[0].before.title, "->", history.items[0].after.title);
+```
+
+```py
+sb.collection("posts").update("post00000000001", {"title": "Hello, world"})
+history = sb.collection("posts").get_history("post00000000001")
+print(history.items[0].before.title, "->", history.items[0].after.title)
 ```
 
 ```sh

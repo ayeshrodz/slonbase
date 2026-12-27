@@ -97,7 +97,7 @@ const BLURB = {
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy, step by step, with a PostgreSQL database for each.",
   cli: "Every command and option of the slonbase binary, with what to pass on a package install.",
   api: "The slonbase REST and realtime API: collections, records, sign-in, filters and rules, files, batch requests and realtime subscriptions.",
-  "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript and curl.",
+  "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript, Python and curl.",
   "api/filtering": "The filter and API rule language: operators, fields, dates, functions, sorting, expanding relations and choosing fields.",
   "api/auth": "Register and sign in users with a password, OAuth2 or a one-time password, keep them signed in, verify emails, reset passwords and revoke sessions.",
   "api/files": "Upload files with records, show them with URLs and thumbnails, and protect them with file tokens.",

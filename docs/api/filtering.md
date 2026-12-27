@@ -21,6 +21,12 @@ const result = await sb.collection("posts").getList(1, 20, {
 });
 ```
 
+```py
+result = sb.collection("posts").get_list(
+    1, 20, filter='status = "live" && (views > 100 || author.name ~ "bob")'
+)
+```
+
 ```sh
 curl -G http://localhost:8090/api/collections/posts/records \
   -H "Authorization: $TOKEN" \
@@ -30,7 +36,7 @@ curl -G http://localhost:8090/api/collections/posts/records \
 <!-- /tabs -->
 
 **Put people's input through `sb.filter()`.** It quotes each value, so a search box can't
-rewrite your filter:
+rewrite your filter (for Python, see the [limit on backslashes](../sdks/python.md#records)):
 
 <!-- tabs -->
 
@@ -42,6 +48,19 @@ const filter = sb.filter("title ~ {:search} && created > {:since}", {
 });
 const result = await sb.collection("posts").getList(1, 20, { filter });
 console.log(result.totalItems); // 0: the text is only searched for
+```
+
+```py
+from datetime import datetime, timezone
+
+search = 'hello" || id != "'
+query = sb.filter(
+    "title ~ {:search} && created > {:since}",
+    search=search,
+    since=datetime(2026, 1, 1, tzinfo=timezone.utc),
+)
+result = sb.collection("posts").get_list(1, 20, filter=query)
+print(result.total_items)  # 0: the text is only searched for
 ```
 
 <!-- /tabs -->
@@ -131,6 +150,10 @@ JSON keys work too, as do `@random` and, after `fts()`, `@rank`.
 await sb.collection("posts").getList(1, 20, { sort: "-views,author.name" });
 ```
 
+```py
+sb.collection("posts").get_list(1, 20, sort="-views,author.name")
+```
+
 ```sh
 curl "http://localhost:8090/api/collections/posts/records?sort=-views,author.name" \
   -H "Authorization: $TOKEN"
@@ -148,6 +171,11 @@ A relation field holds ids. `expand` puts the records themselves into each resul
 ```js
 const post = await sb.collection("posts").getOne("post00000000001", { expand: "author" });
 console.log(post.expand.author.name); // "Ann"
+```
+
+```py
+post = sb.collection("posts").get_one("post00000000001", expand="author")
+print(post.expand.author.name)  # "Ann"
 ```
 
 ```sh
@@ -176,6 +204,12 @@ const list = await sb.collection("posts").getList(1, 20, {
   expand: "author",
   fields: "id,title,expand.author.name",
 });
+```
+
+```py
+page = sb.collection("posts").get_list(
+    1, 20, expand="author", fields="id,title,expand.author.name"
+)
 ```
 
 ```sh

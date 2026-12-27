@@ -295,7 +295,8 @@ sort=-@rank
 ```
 
 With slonbase's JavaScript SDK, `sb.collection("posts").search("quick fox", { in: ["title", "body"] })`
-lists the matches, the best first.
+lists the matches, the best first; with the Python one,
+`sb.collection("posts").search("quick fox", ["title", "body"])`.
 
 `fts()` names the fields of an index, in any order; only one full-text index can cover a set of
 fields, and it can't have a `WHERE` condition. The words are a string literal, not a field or a
