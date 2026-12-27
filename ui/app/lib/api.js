@@ -224,6 +224,11 @@ export function systemStatus() {
         if (signal.aborted) throw new ApiError(0, "The status request timed out.");
         return status;
       })
+      .catch((error) => {
+        // the limit ran out before an answer came: the server is slow, not out of reach
+        if (signal.aborted) throw new ApiError(0, "The status request timed out.");
+        throw error;
+      })
       .finally(() => {
         if (statusRequest === mine) statusRequest = null;
       });
