@@ -129,7 +129,8 @@ step "B1. setup fails after the role exists"
 ( while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >>/tmp/cmdlines; done ) &
 watcher=$!
 # the watcher must catch a command line that holds a secret, or "none found" means nothing
-sh -c 'sleep 2' canary-secret-value &
+# (the second command keeps the shell from replacing itself with sleep, dropping the argument)
+sh -c 'sleep 2; :' canary-secret-value &
 wait $!
 grep -q 'canary-secret-value' /tmp/cmdlines || { kill "$watcher" 2>/dev/null; fail "the process watcher can't see command lines"; }
 if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&1; then
