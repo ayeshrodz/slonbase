@@ -95,7 +95,9 @@ platform on PostgreSQL: one Rust binary, with the dashboard built in.
 
 - **[slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk)** for browsers, Node, Bun and Deno, with TypeScript types,
   types generated from your collections (`npx slonbase types`) and `slonbase/admin` for managing a server.
+  See the [JavaScript SDK guide](sdks/javascript.md).
 - **[slonbase's Python SDK](https://github.com/slonbase/python-sdk)** (`pip install slonbase`, Python 3.10 or later), with a blocking and an asyncio client.
+  See the [Python SDK guide](sdks/python.md).
 - The **PocketBase JavaScript SDK** works against slonbase's API (tested in CI against PocketBase
   0.43; the Dart SDK uses the same API and is expected to work, but isn't tested), and
   `slonbase import-pocketbase` brings over an existing PocketBase installation, password hashes

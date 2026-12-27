@@ -80,6 +80,7 @@ console.log(record);
 
 Install [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) with `npm install slonbase`. It works in browsers,
 Node 22.12 and later, Bun and Deno. PocketBase's JavaScript SDK works against slonbase too.
+The [SDK pages](sdks.md) cover both of slonbase's clients, Python's included.
 
 Creating a record needs the token of step 3's superuser, so sign in first:
 
