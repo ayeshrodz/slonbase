@@ -52,7 +52,13 @@ async def main():
 asyncio.run(main())
 ```
 
-[Sign-in](../api/auth.md) covers registration, one-time passwords and email links.
+A desktop or command line app can sign someone in with an OAuth2 provider, in their web browser:
+
+```py
+sb.collection("users").auth_with_oauth2("google")
+```
+
+[Sign-in](../api/auth.md) covers registration, OAuth2, one-time passwords and email links.
 
 ## Records
 
@@ -67,6 +73,8 @@ page = posts.get_list(
     expand="author",
 )
 everything = posts.get_full_list(sort="title")
+for each in posts.iterate():  # one after another, for very many
+    print(each.title)
 first = posts.get_first_list_item('title = "Hello"')  # a 404 error when there is none
 
 post = posts.create({"title": "Hello", "status": "draft"})
@@ -76,9 +84,8 @@ posts.delete(post.id)
 ```
 
 A record is a `dict` whose fields can also be read as attributes: `post["title"]` or `post.title`.
-Put every value that comes from a person through `sb.filter()`, which quotes it. With version 0.2.0
-against slonbase 2.8.4, a backslash before another backslash, a quote, `n`, `t` or `r` is read as
-an escape, so the filter looks for a different text. A value that ends with a backslash is refused.
+Put every value that comes from a person through `sb.filter()`, which quotes it. A value that ends
+with a backslash is refused with a `ValueError`.
 
 Several writes that all apply, or none, once batch requests are turned on in the settings:
 
@@ -103,6 +110,7 @@ post = sb.collection("posts").create(
 )
 
 content = sb.files.download(post, post.cover)  # bytes
+sb.files.save(post, post.cover, "copy.txt")  # a part at a time, for large files
 url = sb.files.get_url(post, post.cover)
 ```
 
@@ -139,13 +147,27 @@ except SlonbaseError as error:
     print(error.field_errors)  # by field name
 ```
 
-## Anything else
+A read is tried up to two times again when the network fails or the server is busy, and writes are
+never sent twice. `Slonbase(url, timeout=10, retries=0)` changes the time limit and turns the
+retries off.
 
-`send()` calls any endpoint, with the sign-in, and returns the JSON. Use it for your own routes
-and for server management, such as the [operations API](../api/operations.md), which needs a superuser
-or an API key:
+## Managing a server
+
+`sb.admin` has projects, the team, automations and the rest of what superusers manage. The client
+must be signed in as a superuser or use an API key, whose role says what it may do. Making API keys
+needs a signed-in admin or owner: a key can't make another.
 
 ```py
-status = sb.send("/api/system/status")
-health = sb.send("/api/health", method="GET")
+status = sb.admin.system.get_status()
+runs = sb.admin.jobs.get_runs(limit=10)["items"]
+```
+
+The [operations API](../api/operations.md) lists what a server offers.
+
+## Anything else
+
+`send()` calls any endpoint, with the sign-in, and returns the JSON. Use it for your own routes:
+
+```py
+health = sb.send("/api/health")
 ```

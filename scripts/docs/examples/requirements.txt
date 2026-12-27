@@ -1,9 +1,9 @@
 # The Python SDK the examples run with, and everything it needs, installed with
 # `pip install --require-hashes -r requirements.txt`.
 # The hashes are those of each release's files on PyPI.
-slonbase==0.2.0 \
-    --hash=sha256:1f141b269d0f814abda2bc8f353aa7d3ab59933ec63cf63778e86c9939f3fc37 \
-    --hash=sha256:eeb2a70abb6f0ad0a4c25618d11825bcab6dc2abfc0a3a7a11b52779367ce911
+slonbase==0.3.0 \
+    --hash=sha256:73bf9ccdc42467f534380c6c9750959a36117de81bfee0932c0655f05869cea1 \
+    --hash=sha256:6c102fc200b8582c1617f5e09276047bc2076256db23c976315f7ad937214503
 anyio==4.16.0 \
     --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026 \
     --hash=sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb

@@ -188,10 +188,15 @@ and [many more](#providers)). In the provider's console, set the redirect URL to
 await sb.collection("users").authWithOAuth2({ provider: "google" });
 ```
 
+```py
+# in a desktop or command line app: opens the provider's page in the web browser and signs in
+sb.collection("users").auth_with_oauth2("google")
+```
+
 <!-- /tabs -->
 
-In a mobile app, or where you handle the redirect yourself, send the code the provider gave
-back. The Python SDK has no popup sign-in, so this is its way:
+In a mobile app, or where you handle the redirect yourself, as a web app in Python does, send the
+code the provider gave back:
 
 <!-- no-run: needs a code from a provider -->
 <!-- tabs -->
@@ -233,7 +238,7 @@ verified are used to find existing records. Client secrets are never returned by
 
 ### POST /api/oauth2-redirect
 
-Where the provider sends the browser back to during `authWithOAuth2()`. You only register its
+Where the provider sends the browser back to during `authWithOAuth2()` and `auth_with_oauth2()`. You only register its
 address with the provider.
 
 ## Sign in with a one-time password

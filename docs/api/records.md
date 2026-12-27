@@ -173,16 +173,12 @@ do {
 ```
 
 ```py
-# get_list() has no cursor option, so ask with send(): the page is a dict
 cursor = ""
 while True:
-    page = sb.send(
-        "/api/collections/posts/records",
-        query={"sort": "-created", "perPage": 2, "skipTotal": True, "cursor": cursor},
-    )
-    for post in page["items"]:
-        print(post["title"])
-    cursor = page["cursor"]
+    page = sb.collection("posts").get_list(1, 2, sort="-created", skip_total=True, cursor=cursor)
+    for post in page.items:
+        print(post.title)
+    cursor = page.cursor
     if not cursor:
         break
 ```
@@ -193,6 +189,8 @@ curl "http://localhost:8090/api/collections/posts/records?sort=-created&perPage=
 ```
 
 <!-- /tabs -->
+
+The SDKs' `iterate()` does this for you, one record after another.
 
 Keep the same `sort` and `filter` for every page. A cursor works only for the caller, collection
 and `sort` it was made for, and stops working if the installation's token secret changes. With
