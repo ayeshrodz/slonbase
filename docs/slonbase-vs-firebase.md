@@ -18,11 +18,11 @@ and access rules; they differ on who runs it, how data is stored and how much co
 | Who runs it | You, on any Linux server | Google |
 | Self-hosting | Yes, that is the only way | No: the [Emulator Suite](https://firebase.google.com/docs/emulator-suite) is for development and isn't meant to be used as a self-hosted version |
 | Source | Open source, Apache 2.0 | A proprietary service, with open-source client SDKs |
-| Data | Tables, relations and constraints in PostgreSQL | [Firestore](https://firebase.google.com/docs/firestore): documents in collections. [SQL Connect](https://firebase.google.com/docs/sql-connect): a managed PostgreSQL on Cloud SQL, through GraphQL |
+| Data | Tables, relations and constraints in PostgreSQL | [Firestore](https://firebase.google.com/docs/firestore): documents in collections. Realtime Database: one JSON tree. [SQL Connect](https://firebase.google.com/docs/sql-connect): a managed PostgreSQL on Cloud SQL, through GraphQL |
 | SQL access | Yes, to your own database | With SQL Connect; Firestore isn't an SQL database |
-| Access rules | Rules per collection, in a [filter language](api/filtering.md) | [Security Rules](https://firebase.google.com/docs/rules) for Firestore, Realtime Database and Cloud Storage |
-| Sign-in | Passwords, OAuth2, one-time codes by email, multi-factor | Passwords, email links, OAuth providers, phone, anonymous, multi-factor |
-| Realtime | Subscriptions to a collection or a record, with a filter | Listeners on documents and queries |
+| Access rules | Rules per collection, in a [filter language](api/filtering.md) | [Security Rules](https://firebase.google.com/docs/rules) for Firestore, Realtime Database and Cloud Storage; an `@auth` directive on each SQL Connect operation |
+| Sign-in | Passwords, OAuth2, one-time codes by email, multi-factor | Passwords, email links, OAuth providers, phone and anonymous; multi-factor, SAML and OpenID Connect with the Identity Platform upgrade |
+| Realtime | Subscriptions to a collection or a record, with a filter | Listeners on documents and queries, and [subscriptions to SQL Connect queries](https://firebase.google.com/docs/sql-connect/realtime) |
 | Offline data in the client | No | Yes, [kept in the app by its SDKs](https://firebase.google.com/docs/firestore) |
 | Your own code | JavaScript hooks, routes and cron jobs inside the server | Cloud Functions |
 | Push messages, analytics, crash reports | No | Yes |

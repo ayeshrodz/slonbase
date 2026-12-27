@@ -104,10 +104,24 @@ with several instances behind a load balancer.
 
 ## Before you publish it
 
-- **Close the rules.** An empty rule means everyone. To show people only their own orders, add a
-  relation `owner` to the `users` collection and use
-  `@request.auth.id != "" && owner = @request.auth.id` for list and view: subscribers then get only
-  their own orders too.
+- **Close the rules.** An empty rule means everyone. To show people only their own orders, make
+  an auth collection `users` (a new installation has none), add a relation field `owner` to `orders`
+  that points to it, and use the first rule below for list and view. Subscribers then get only their
+  own orders too, and an order without an owner is shown to superusers only.
+- **Open the other rules with care.** Create, update and delete are still for superusers only. If
+  your users are to write, don't let them choose the owner:
+
+  ```text
+  // list, view and delete
+  @request.auth.id != "" && owner = @request.auth.id
+
+  // create
+  @request.auth.id != "" && @request.body.owner = @request.auth.id
+
+  // update: an order can't be given to someone else
+  @request.auth.id != "" && owner = @request.auth.id && (@request.body.owner:isset = false || @request.body.owner = @request.auth.id)
+  ```
+
 - **Load again after a reconnect.** Events sent while a client was away aren't repeated
   ([keeping a list up to date](api/realtime.md#keeping-a-list-up-to-date)).
 - **Behind a proxy,** turn off response buffering for the API, or events arrive late

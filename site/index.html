@@ -577,7 +577,8 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 .foot a { display: block; color: var(--muted); padding: 3px 0; }
 .foot a:hover { color: var(--ink); }
 .fineprint { margin: 36px 0 0; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line-2); padding-top: 20px; }
-@media (max-width: 760px) { .foot { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 1000px) { .foot { grid-template-columns: repeat(4, 1fr); } .foot > div:first-child { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .foot > div:first-child { grid-column: auto; } .foot { grid-template-columns: 1fr 1fr; } }
 
 /* FAQ */
 .faq-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 40px 72px; align-items: start; }
@@ -777,7 +778,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
       <div class="cell reveal" style="--i:9">
         <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c4.5-4.6 7-8 7-11a7 7 0 1 0-14 0c0 3 2.5 6.4 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
         <h3>Vectors, places and time series</h3>
-        <p>Find similar records with pgvector, sort by what is nearest with PostGIS, and split readings by day, week or month, <a href="docs/api/data/">all through the same API</a>.</p>
+        <p>Find similar records with pgvector, sort places by what is nearest, store shapes with PostGIS, and split readings by day, week or month, <a href="docs/api/data/">all through the same API</a>.</p>
       </div>
       <div class="cell reveal" style="--i:10">
         <svg class="i" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
@@ -830,7 +831,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
 
 <section id="new">
   <div class="wrap">
-    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Automations</div><h2>Automations without the glue code</h2></div><p class="sub">Steps that run on a schedule or when a record changes and pass their data on: find records, check a condition, send an email template, call a signed webhook or a function of your own. Hooks got limits and guards, and the dashboard got a Data overview and a Health page per instance.</p></div>
+    <div class="head reveal"><div><div class="eyebrow"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Automations</div><h2>Automations without the glue code</h2></div><p class="sub">Steps that run on a schedule or when a record changes and pass their data on: find records, check a condition, send an email template, call a signed webhook or a function of your own. Hooks have limits and guards, and the dashboard has a Data overview and a Health page per instance.</p></div>
     <div class="bento">
       <div class="card wide reveal">
         <span class="tag">Automations</span>
@@ -861,7 +862,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
       <div class="card half reveal" style="--i:1">
         <span class="tag">Dashboard</span>
         <h3>A Data overview, and Health per instance</h3>
-        <p>Data opens on every collection, grouped, with its records, fields and who may list it. Health lists each instance sharing the database, with its version, memory and whether it receives the others' changes. macOS and Windows archives are now built too (experimental).</p>
+        <p>Data opens on every collection, grouped, with its records, fields and who may list it. Health lists each instance sharing the database, with its version, memory and whether it receives the others' changes. There are experimental macOS and Windows archives too.</p>
       </div>
     </div>
   </div>

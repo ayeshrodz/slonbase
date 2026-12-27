@@ -22,7 +22,7 @@ Supabase with slonbase, and says when the hosted one is the better answer.
 | Hosted service | No | Yes, with a free plan |
 | Your data | Tables in PostgreSQL 15 or newer, yours or managed | Tables in the PostgreSQL that comes with it |
 | Access rules | Rules per collection, in a [filter language](api/filtering.md) | PostgreSQL's row-level security, in SQL |
-| Sign-in | Passwords, OAuth2, one-time codes by email, multi-factor | Those, and also phone, SAML and, as an experiment, passkeys |
+| Sign-in | Passwords, OAuth2, one-time codes by email, multi-factor | Those, and also magic links, phone, SAML, anonymous users, Web3 wallets and, as an experiment, passkeys |
 | Realtime | Record changes and topics of your own, over Server-Sent Events | Database changes, broadcast messages and presence, over WebSockets |
 | API | REST | REST, and GraphQL once its extension is turned on |
 | Your own code | JavaScript hooks, routes and cron jobs inside the server; or Rust | Edge Functions on Deno, and PostgreSQL functions |
