@@ -120,6 +120,13 @@ def tokenize(source):
     return tokens
 
 
+def string_value(token):
+    """What a string literal holds, or None for another token (escapes stay as written)."""
+    if token.kind not in ("str", "raw_str"):
+        return None
+    return token[token.index('"') + 1 : token.rindex('"')]
+
+
 OPENING = {"(": ")", "[": "]", "{": "}"}
 CLOSING = set(OPENING.values())
 
@@ -202,7 +209,8 @@ def item_end(tokens, start):
             end = closing(tokens, i)
             # the block of an `if` with an `else`, or a pattern or receiver, isn't the end
             goes_on = tokens[end + 1 : end + 2] in (["="], ["else"], ["."], ["?"])
-            if token == "{" and not only_semicolon and not goes_on:
+            # (nor is the one of a constant generic argument: `A<{ N + 1 }>`)
+            if token == "{" and not only_semicolon and not goes_on and not angles:
                 return end + 2 if tokens[end + 1 : end + 2] in ([";"], [","]) else end + 1
             i = end + 1
             continue
@@ -217,8 +225,8 @@ def item_end(tokens, start):
 def path_attribute(tokens):
     """The file a `#[path = "x.rs"]` among these tokens names."""
     for i in range(len(tokens) - 2):
-        if tokens[i] == "path" and tokens[i + 1] == "=" and tokens[i + 2].kind == "str":
-            return tokens[i + 2].strip('"')
+        if tokens[i] == "path" and tokens[i + 1] == "=":
+            return string_value(tokens[i + 2])
     return None
 
 
@@ -246,9 +254,20 @@ def end_of_block(tokens, start):
     return i
 
 
+def inline_modules(tokens):
+    """The inline modules that are open at the end of `tokens`, outermost first."""
+    stack = []
+    for i, token in enumerate(tokens):
+        if token == "{":
+            stack.append(str(tokens[i - 1]) if tokens[max(i - 2, 0) : i - 1] == ["mod"] else None)
+        elif token == "}" and stack:
+            stack.pop()
+    return tuple(name for name in stack if name)
+
+
 def without_tests(tokens):
-    """The tokens outside unit tests, the names of the modules declared only for them
-    (`#[cfg(test)] mod name;`, whose file is a test too) and the files such a declaration
+    """The tokens outside unit tests, the paths in the file of the modules declared only for
+    them (`#[cfg(test)] mod name;`, whose file is a test too) and the files such a declaration
     names with `#[path]`."""
     kept, test_modules, test_paths, i = [], [], [], 0
     while i < len(tokens):
@@ -270,7 +289,8 @@ def without_tests(tokens):
                     if path:
                         test_paths.append(path)
                     else:
-                        test_modules.append(str(item[item.index("mod") + 1]))
+                        name = str(item[item.index("mod") + 1])
+                        test_modules.append((*inline_modules(kept), name))
                 i = after
                 continue
             kept.extend(tokens[i : end + 1])
@@ -388,10 +408,15 @@ class File:
 
     def _body(self, start):
         """The `{` that opens the body of the item at `start`, if it has one."""
-        i = start + 1
+        i, angles = start + 1, 0
         while i < len(self.tokens):
             token = self.tokens[i]
-            if token == "{":
+            if token == "<":
+                angles += 1
+            elif token == ">" and self.tokens[i - 1] not in ("-", "="):
+                angles -= 1
+            # (in generic arguments it is a constant: `A<{ N + 1 }>`)
+            if token == "{" and angles <= 0:
                 return i
             if token == ";" or token in CLOSING:
                 return None
@@ -444,7 +469,7 @@ class Crate:
     def __init__(self, sources):
         """`sources`: the text of every .rs file, by its path from the repository root."""
         files = [File(path, text) for path, text in sorted(sources.items())]
-        tests = {f.module + (name,) for f in files for name in f.test_modules}
+        tests = {f.module + path for f in files for path in f.test_modules}
         test_files = {
             posixpath.normpath(posixpath.join(posixpath.dirname(f.path), path))
             for f in files for path in f.test_paths
@@ -479,11 +504,8 @@ class Crate:
         for _ in range(3):
             for _, module, leaves, _ in self.uses:
                 for path, name in leaves:
-                    target = self.resolve(path, module) if path else None
                     # (only a path that ends at a module, not at an item in one)
-                    whole = target is not None and (
-                        target[-1:] == tuple(path[-1:]) or path[-1] in ("crate", "self", "super")
-                    )
+                    target, whole = self.follow(path, module) if path else (None, False)
                     if whole and name is None:
                         self.globs[module].add(target)
                     elif whole and target:
@@ -504,6 +526,10 @@ class Crate:
 
     def resolve(self, path, module):
         """The module a path written in `module` leads into, or None for another crate."""
+        return self.follow(path, module)[0]
+
+    def follow(self, path, module):
+        """The same, and whether all of the path is that module, not an item in it."""
         first, rest = path[0], path[1:]
         if first in ("crate", CRATE):
             target = ()
@@ -515,12 +541,14 @@ class Crate:
         else:
             target = self.lookup(first, module)
             if target is None:
-                return None
+                return None, False
         for segment in rest:
-            if target + (segment,) not in self.modules:
-                break
-            target += (segment,)
-        return target
+            # (a child, or a module it imports: `pub use crate::server as router`)
+            inside = self.lookup(segment, target)
+            if inside is None:
+                return target, False
+            target = inside
+        return target, True
 
     def references(self):
         """Yields (file, module it uses): once per `use` declaration and module, and once for
@@ -573,8 +601,9 @@ def serde_paths(f):
         if "serde" not in body:
             continue
         for key, equals, value in zip(body, body[1:], body[2:]):
-            if key in SERDE_PATHS and equals == "=" and value.kind == "str" and "::" in value:
-                yield value.strip('"').split("::"), f.scope_of[i]
+            path = string_value(value) if key in SERDE_PATHS and equals == "=" else None
+            if path and "::" in path:
+                yield path.split("::"), f.scope_of[i]
 
 
 def unit(module):

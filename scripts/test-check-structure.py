@@ -174,6 +174,36 @@ class UpwardImports(unittest.TestCase):
             files = {"src/error.rs": f"{attributes}\nmod tests;\n", "src/x.rs": "use crate::server;\n"}
             self.assertEqual(upward(files), [], attributes)
 
+    def test_a_test_module_inside_another_doesnt_hide_one_beside_it(self):
+        self.assertEqual(
+            upward({
+                "src/error.rs": "mod inner { #[cfg(test)] mod support; }\nmod support;\n",
+                "src/error/support.rs": "use crate::server;\n",
+                "src/error/inner/support.rs": "use crate::records;\n",
+            }),
+            ["src/error/support.rs -> server"],
+        )
+
+    def test_a_module_imported_under_another_name(self):
+        source = "use crate::records as r;\nuse r as s;\nfn f() { s::otp::send(); }\n"
+        self.assertEqual(upward({"src/records/files.rs": source}), ["src/records/files.rs -> records::otp"])
+
+    def test_a_module_that_another_exports(self):
+        self.assertEqual(
+            upward({
+                "src/ids.rs": "pub use crate::server as router;\n",
+                "src/error.rs": "use crate::ids::router::Router;\n",
+            }),
+            ["src/error.rs -> server", "src/ids.rs -> server"],
+        )
+
+    def test_raw_strings_in_attributes(self):
+        source = '#[serde(default = r"crate::server::d")]\nstruct A;\n'
+        self.assertEqual(upward({"src/error.rs": source}), ["src/error.rs -> server"])
+        source = '#[cfg(test)]\n#[path = r#"error_checks.rs"#]\nmod checks;\n'
+        files = {"src/error.rs": source, "src/error_checks.rs": "use crate::server;\n"}
+        self.assertEqual(upward(files), [])
+
     def test_visibility_is_not_an_import(self):
         self.assertEqual(upward({"src/error.rs": "pub(in crate::server) fn f() {}\n"}), [])
 
@@ -229,6 +259,13 @@ class Lengths(unittest.TestCase):
     def test_a_function_a_macro_names_is_measured(self):
         source = "macro_rules! make {\n    ($name:ident) => {\n" + function("$name", 101, "        ") + "    };\n}\n"
         self.assertEqual(self.long_functions(source), ["$name"])
+
+    def test_a_constant_in_a_type_isnt_the_body(self):
+        for returned in ("A<2>", "A<{ 1 + 1 }>", "Result<A<{ 1 + 1 }>, fn(u8) -> B<{ 2 }>>"):
+            source = function("a", 101).replace("a()", f"a() -> {returned}")
+            self.assertEqual(found({"src/error.rs": source}), {"long-function src/error.rs a"}, returned)
+        test = "#[test]\n" + function("t", 101).replace("t()", "t() -> A<{ 1 + 1 }>")
+        self.assertEqual(found({"src/error.rs": test}), set())
 
     def test_braces_in_strings_dont_end_a_function(self):
         source = function("a", 101).replace("let x0 = 0;", 'let x0 = ("}}", \'}\');')
