@@ -454,6 +454,8 @@ impl Drop for Slot {
 }
 
 pub struct Hub {
+    /// The database refuses `pg_stat_wal` (see [`check_wal_statistics`]).
+    no_wal_statistics: std::sync::atomic::AtomicBool,
     /// The database the poller last read from (see [`ORIGIN`]).
     origin: Mutex<Arc<str>>,
     clients: Mutex<Clients>,
@@ -535,6 +537,7 @@ impl Default for Hub {
             announce: Default::default(),
             stop_listening: Default::default(),
             origin: Default::default(),
+            no_wal_statistics: Default::default(),
             ping_sent: Default::default(),
             settings_retry: Default::default(),
             ping_seen: Default::default(),
@@ -763,6 +766,18 @@ impl Hub {
         if self.client_count() > 0 {
             tracing::warn!("{why}: disconnecting the realtime clients, so that they reload");
             self.disconnect_all();
+        }
+    }
+
+    /// What tells one database from another, as far as this one says.
+    fn origin_sql(&self) -> &'static str {
+        if self
+            .no_wal_statistics
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            ORIGIN_WITHOUT_STATS
+        } else {
+            ORIGIN
         }
     }
 
@@ -2679,6 +2694,43 @@ const ORIGIN: &str = "concat_ws('/', extract(epoch FROM pg_postmaster_start_time
     (SELECT oid FROM pg_database WHERE datname = current_database()),
     to_regclass('_slonbase.events')::oid)";
 
+/// [`ORIGIN`] for a server that keeps the statistics to itself, or has none.
+const ORIGIN_WITHOUT_STATS: &str = "concat_ws('/', extract(epoch FROM pg_postmaster_start_time()),
+    (SELECT oid FROM pg_database WHERE datname = current_database()),
+    to_regclass('_slonbase.events')::oid)";
+
+/// After a failed read: whether the server refuses the statistics that [`ORIGIN`] asks for.
+/// If so, reads leave them out from now on, and a crash recovery goes unnoticed there.
+async fn check_wal_statistics(core: &Core) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use tokio_postgres::error::SqlState;
+    if core.realtime.no_wal_statistics.load(Relaxed) {
+        return;
+    }
+    let Ok(client) = core.db().get().await else {
+        return;
+    };
+    let Err(err) = client
+        .query_one("SELECT stats_reset FROM pg_stat_wal", &[])
+        .await
+    else {
+        return;
+    };
+    let refused = [
+        SqlState::INSUFFICIENT_PRIVILEGE,
+        SqlState::FEATURE_NOT_SUPPORTED,
+        SqlState::UNDEFINED_TABLE,
+        SqlState::UNDEFINED_FUNCTION,
+    ];
+    if err.code().is_some_and(|code| refused.contains(code)) {
+        core.realtime.no_wal_statistics.store(true, Relaxed);
+        tracing::warn!(
+            error = %err,
+            "pg_stat_wal can't be read: realtime clients aren't told when PostgreSQL has recovered from a crash"
+        );
+    }
+}
+
 /// A read of the events: the snapshot it was made in, the database it was made of, and what is
 /// new since the last one, with the collections that is of.
 struct Read {
@@ -2699,6 +2751,7 @@ struct Read {
 /// read twice.
 async fn events_since(core: &Core, since: &str) -> anyhow::Result<Read> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
+    let origin = core.realtime.origin_sql();
     let row = client
         .query_one(
             &format!(
@@ -2712,7 +2765,7 @@ async fn events_since(core: &Core, since: &str) -> anyhow::Result<Read> {
              SELECT pg_current_snapshot()::text,
                     coalesce((SELECT array_agg(id ORDER BY id) FROM n), '{{}}'),
                     coalesce((SELECT array_agg(DISTINCT collection_id) FROM n), '{{}}'),
-                    {ORIGIN}"
+                    {origin}"
             ),
             &[&since],
         )
@@ -2783,7 +2836,8 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<(Arc<str>, i64)>) {
                     every = POLL_EVERY;
                     // (what was written isn't known, nor where: every total goes)
                     core.counts.changed();
-                    tracing::debug!(error = %format!("{err:#}"), "failed to read new events")
+                    tracing::debug!(error = %format!("{err:#}"), "failed to read new events");
+                    check_wal_statistics(&core).await;
                 }
             }
             drop(core);
@@ -2797,9 +2851,10 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<(Arc<str>, i64)>) {
 /// Where the poller starts: the events from now on.
 async fn first_read(core: &Core) -> anyhow::Result<Read> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
+    let origin = core.realtime.origin_sql();
     let row = client
         .query_one(
-            &format!("SELECT pg_current_snapshot()::text, {ORIGIN}"),
+            &format!("SELECT pg_current_snapshot()::text, {origin}"),
             &[],
         )
         .await?;
