@@ -17,7 +17,8 @@ How pairs are counted: a pair is (module, module it uses), by top-level module, 
 submodule with a layer of its own (`records::otp`) counts separately.
 
 Limit: an item that arrives through a glob (`use super::*`) counts where it is imported by
-name, not where it is used; a module that arrives that way is followed.
+name, not where it is used; a module that arrives that way is followed. A function that has the
+name of a module imported beside it is taken for that module.
 """
 import argparse
 import collections
@@ -196,12 +197,13 @@ def item_end(tokens, start):
         else:
             break
     keyword = tokens[j] if j < len(tokens) else ""
+    compares = keyword in ("if", "while", "for", "match")  # `<` is no generic argument there
     only_semicolon = keyword in ("let", "const", "static", "use", "type")
     block_item = keyword in ("fn", "mod", "impl", "trait", "struct", "enum", "union", "macro_rules", "{")
     angles = 0  # generic arguments open, so that a comma inside them doesn't end a field
     while i < len(tokens):
         token = tokens[i]
-        if token == "<" and (tokens[i - 1] == "::" or is_type_name(tokens[i - 1])):
+        if token == "<" and not compares and (tokens[i - 1] == "::" or is_type_name(tokens[i - 1])):
             angles += 1
         elif token == ">" and angles and tokens[i - 1] not in ("-", "="):
             angles -= 1
@@ -505,7 +507,7 @@ class Crate:
             for _, module, leaves, _ in self.uses:
                 for path, name in leaves:
                     # (only a path that ends at a module, not at an item in one)
-                    target, whole = self.follow(path, module) if path else (None, False)
+                    target, whole, _ = self.follow(path, module) if path else (None, False, [])
                     if whole and name is None:
                         self.globs[module].add(target)
                     elif whole and target:
@@ -529,7 +531,9 @@ class Crate:
         return self.follow(path, module)[0]
 
     def follow(self, path, module):
-        """The same, and whether all of the path is that module, not an item in it."""
+        """The same, whether all of the path is that module, not an item in it, and the modules it
+        goes through that only import the next part (`crate::ids::router` goes through `ids`)."""
+        through = []
         first, rest = path[0], path[1:]
         if first in ("crate", CRATE):
             target = ()
@@ -541,14 +545,25 @@ class Crate:
         else:
             target = self.lookup(first, module)
             if target is None:
-                return None, False
+                return None, False, through
         for segment in rest:
             # (a child, or a module it imports: `pub use crate::server as router`)
             inside = self.lookup(segment, target)
             if inside is None:
-                return target, False
+                return target, False, through
+            if inside != target + (segment,):
+                through.append(target)
             target = inside
-        return target, True
+        return target, True, through
+
+    def used_by(self, path, module):
+        """The modules a path written in `module` uses, one for each part that LAYERS names."""
+        target, _, through = self.follow(path, module)
+        if target is None:
+            return []
+        used = {unit(m): m for m in through}
+        used[unit(target)] = target
+        return list(used.values())
 
     def references(self):
         """Yields (file, module it uses): once per `use` declaration and module, and once for
@@ -556,20 +571,18 @@ class Crate:
         in_use = collections.defaultdict(set)
         for f, module, leaves, indexes in self.uses:
             in_use[f.path].update(indexes)
-            targets = {self.resolve(path, module) for path, _ in leaves if path}
-            for target in targets - {None}:
+            for target in {m for path, _ in leaves if path for m in self.used_by(path, module)}:
                 yield f, target
         for f in self.files:
             for path, module in itertools.chain(code_paths(f, in_use[f.path]), serde_paths(f)):
-                target = self.resolve(path, module)
-                if target is None:
-                    continue
                 first = path[0]
+                counted = None
                 if first in self.imported.get(module, {}) and first not in self.children.get(module, ()):
                     # the import was counted, unless the path goes on into another layer
-                    if unit(target) == unit(self.imported[module][first]):
-                        continue
-                yield f, target
+                    counted = unit(self.imported[module][first])
+                for target in self.used_by(path, module):
+                    if unit(target) != counted:
+                        yield f, target
 
 
 def code_paths(f, in_use):

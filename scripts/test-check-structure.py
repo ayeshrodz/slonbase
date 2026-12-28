@@ -197,6 +197,15 @@ class UpwardImports(unittest.TestCase):
             ["src/error.rs -> server", "src/ids.rs -> server"],
         )
 
+    def test_a_module_that_only_exports_the_next_counts_too(self):
+        exports = {"src/server.rs": "pub use crate::ids;\n", "src/ids.rs": ""}
+        for source in ("use crate::server::ids::Id;\n", "fn f() { crate::server::ids::new(); }\n"):
+            self.assertEqual(upward({**exports, "src/error.rs": source}), ["src/error.rs -> server"])
+
+    def test_a_comparison_before_a_test_block_doesnt_hide_what_follows(self):
+        source = "fn f() {\n    #[cfg(test)]\n    if Level::Debug < l { a(); }\n    crate::server::x();\n}\n"
+        self.assertEqual(upward({"src/error.rs": source}), ["src/error.rs -> server"])
+
     def test_raw_strings_in_attributes(self):
         source = '#[serde(default = r"crate::server::d")]\nstruct A;\n'
         self.assertEqual(upward({"src/error.rs": source}), ["src/error.rs -> server"])
