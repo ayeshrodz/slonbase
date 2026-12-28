@@ -2700,21 +2700,22 @@ const ORIGIN_WITHOUT_STATS: &str = "concat_ws('/', extract(epoch FROM pg_postmas
     to_regclass('_slonbase.events')::oid)";
 
 /// After a failed read: whether the server refuses the statistics that [`ORIGIN`] asks for.
-/// If so, reads leave them out from now on, and a crash recovery goes unnoticed there.
-async fn check_wal_statistics(core: &Core) {
+/// If so, reads leave them out from now on, and a crash recovery goes unnoticed there. Returns
+/// whether that has just been decided.
+async fn check_wal_statistics(core: &Core) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     use tokio_postgres::error::SqlState;
     if core.realtime.no_wal_statistics.load(Relaxed) {
-        return;
+        return false;
     }
     let Ok(client) = core.db().get().await else {
-        return;
+        return false;
     };
     let Err(err) = client
         .query_one("SELECT stats_reset FROM pg_stat_wal", &[])
         .await
     else {
-        return;
+        return false;
     };
     let refused = [
         SqlState::INSUFFICIENT_PRIVILEGE,
@@ -2722,13 +2723,15 @@ async fn check_wal_statistics(core: &Core) {
         SqlState::UNDEFINED_TABLE,
         SqlState::UNDEFINED_FUNCTION,
     ];
-    if err.code().is_some_and(|code| refused.contains(code)) {
-        core.realtime.no_wal_statistics.store(true, Relaxed);
-        tracing::warn!(
-            error = %err,
-            "pg_stat_wal can't be read: realtime clients aren't told when PostgreSQL has recovered from a crash"
-        );
+    if !err.code().is_some_and(|code| refused.contains(code)) {
+        return false;
     }
+    core.realtime.no_wal_statistics.store(true, Relaxed);
+    tracing::warn!(
+        error = %err,
+        "pg_stat_wal can't be read: realtime clients aren't told when PostgreSQL has recovered from a crash"
+    );
+    true
 }
 
 /// A read of the events: the snapshot it was made in, the database it was made of, and what is
@@ -2837,7 +2840,10 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<(Arc<str>, i64)>) {
                     // (what was written isn't known, nor where: every total goes)
                     core.counts.changed();
                     tracing::debug!(error = %format!("{err:#}"), "failed to read new events");
-                    check_wal_statistics(&core).await;
+                    // (read again at once: the first read says from when events count)
+                    if check_wal_statistics(&core).await {
+                        continue;
+                    }
                 }
             }
             drop(core);
