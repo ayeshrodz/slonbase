@@ -21,7 +21,19 @@ fn collection(json: &str) -> Collection {
             value[key] = default.into();
         }
     }
-    completed_for_tests(value)
+    let collection = completed_for_tests(value);
+    // (the API refuses these before they get here, and no statement is made of them)
+    if !collection.is_view() {
+        let indexes = schema::parsed_indexes(&collection).len();
+        assert_eq!(indexes, collection.indexes.len(), "an index: {json}");
+    }
+    let constraints = schema::constraint_definitions(&collection).len();
+    assert_eq!(
+        constraints,
+        collection.constraints.len(),
+        "a constraint: {json}"
+    );
+    collection
 }
 
 fn render(case: &Case) -> Vec<String> {
@@ -55,4 +67,16 @@ fn schema_changes_give_the_stored_statements() {
         || (),
         |(), case| Some(render(case)),
     );
+}
+
+#[test]
+#[should_panic(expected = "an index")]
+fn an_index_that_doesnt_parse_is_refused() {
+    collection(r#"{"indexes": ["CREATE INDX a ON posts (id)"]}"#);
+}
+
+#[test]
+#[should_panic(expected = "a constraint")]
+fn a_constraint_that_doesnt_parse_is_refused() {
+    collection(r#"{"constraints": [{"name": "c", "type": "check", "expression": "nope >"}]}"#);
 }

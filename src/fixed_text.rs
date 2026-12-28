@@ -2,9 +2,9 @@
 //! a difference in a file.
 //!
 //! A file holds cases separated by blank lines. A case is made of comment lines (`#`), input
-//! lines (`name: value`, continued on indented lines) and result lines (`>`), which come last. The test writes the result lines itself: run it with
-//! `UPDATE_FIXED_SQL=1` after adding a case or changing the SQL on purpose, and review the
-//! difference. What a test would ignore is refused.
+//! lines (`name: value`, continued on indented lines) and result lines (`>`), which come last. The
+//! test writes the result lines itself: run it with `UPDATE_FIXED_SQL=1` after adding a case or
+//! changing the SQL on purpose, and review the difference. What a test would ignore is refused.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

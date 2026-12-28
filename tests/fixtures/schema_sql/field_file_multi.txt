@@ -1,4 +1,4 @@
-# A file, several field.
+# A file field with several files.
 # The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
 
 # create

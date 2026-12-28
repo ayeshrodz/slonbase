@@ -323,6 +323,49 @@ filter: published < @request.query.empty
 >     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text))
 > $1 = ""
 
+filter: published <= @request.query.empty
+> (((t."published" IS NULL) AND NOT TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" <= $1::text))
+> $1 = ""
+
+filter: published <= @request.auth.team.opened
+> (((t."published" IS NULL) AND NOT ((SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) IS NULL) AND EXISTS (SELECT 1
+>     FROM (SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) AS __r)) OR (t."published" <= (SELECT __r2."opened" AS v
+>     FROM slonbase."teams" __r2  WHERE __r2."id" = $1::text LIMIT 1)))
+> $1 = "team00000000001"
+
+filter: @request.auth.team.opened >= published
+> (((t."published" IS NULL) AND NOT ((SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) IS NULL) AND EXISTS (SELECT 1
+>     FROM (SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) AS __r)) OR ((SELECT __r2."opened" AS v
+>     FROM slonbase."teams" __r2  WHERE __r2."id" = $1::text LIMIT 1) >= t."published"))
+> $1 = "team00000000001"
+
+filter: strftime('%Y-%m-%d', published) < published
+> (((NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') IS NULL
+>     OR NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') = '')
+>     AND NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') IS NOT NULL
+>     AND NOT (t."published" IS NULL)) OR (NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') COLLATE "C" < to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"')))
+> $1 = "%Y-%m-%d"
+> $2 = "1710498645123"
+> $3 = "YYYY\"-\"MM\"-\"DD"
+> (depends on the time)
+
 filter: @request.query.empty < published
 > ($1::text COLLATE "C" < to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'))
 > $1 = ""

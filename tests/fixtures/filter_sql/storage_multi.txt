@@ -181,7 +181,7 @@ filter: tags ~ null
 filter: tags !~ null
 > FALSE
 
-# any: the same as without, for a single value
+# any item, with = and !=
 
 filter: tags ?= "a"
 > (t."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1

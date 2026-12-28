@@ -26,6 +26,46 @@ create: {"id": "pbc_1", "name": "posts", "fields": [
 > CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
 >     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at","gat"}', '{"d","gd"}')
 
+# every operator and function the case above doesn't have
+create: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "s0", "name": "a", "type": "text"},
+    {"id": "s1", "name": "n", "type": "number"},
+    {"id": "s2", "name": "d", "type": "number", "storage": "decimal", "precision": 10, "scale": 2},
+    {"id": "s3", "name": "flag", "type": "bool"},
+    {"id": "s4", "name": "at", "type": "date"},
+    {"id": "g1", "name": "g1", "type": "text", "generated": "trim(a)"},
+    {"id": "g2", "name": "g2", "type": "number", "generated": "n / 2"},
+    {"id": "g3", "name": "g3", "type": "number", "generated": "n % 2"},
+    {"id": "g4", "name": "g4", "type": "number", "generated": "-n"},
+    {"id": "g5", "name": "g5", "type": "number", "generated": "(n + 1.5) * 2"},
+    {"id": "g6", "name": "g6", "type": "number", "generated": "abs(n)"},
+    {"id": "g7", "name": "g7", "type": "number", "generated": "floor(n)"},
+    {"id": "g8", "name": "g8", "type": "number", "generated": "ceil(n)"},
+    {"id": "g9", "name": "g9", "type": "number", "generated": "round(n)"},
+    {"id": "g10", "name": "g10", "type": "number", "generated": "min(n, d, 3)"},
+    {"id": "g11", "name": "g11", "type": "number", "generated": "max(n, d, 3)"},
+    {"id": "g12", "name": "g12", "type": "number", "generated": "year(at)"},
+    {"id": "g13", "name": "g13", "type": "number", "generated": "month(at)"},
+    {"id": "g14", "name": "g14", "type": "number", "generated": "day(at)"},
+    {"id": "g15", "name": "g15", "type": "number", "generated": "n - d"},
+    {"id": "g16", "name": "g16", "type": "bool", "generated": "a = \"x\""},
+    {"id": "g17", "name": "g17", "type": "bool", "generated": "a != \"x\""},
+    {"id": "g18", "name": "g18", "type": "bool", "generated": "n < 1 || n >= 2"},
+    {"id": "g19", "name": "g19", "type": "bool", "generated": "n <= 1 && true"},
+    {"id": "g20", "name": "g20", "type": "bool", "generated": "flag = false"},
+    {"id": "g21", "name": "g21", "type": "bool", "generated": "at = at"},
+    {"id": "g22", "name": "g22", "type": "number", "generated": "d / 2"},
+    {"id": "g23", "name": "g23", "type": "number", "generated": "d % 2"} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "a" TEXT NOT NULL DEFAULT '', "n" DOUBLE PRECISION NOT NULL DEFAULT 0, "d" NUMERIC(10, 2) NOT NULL DEFAULT 0, "flag" BOOLEAN NOT NULL DEFAULT FALSE, "at" TIMESTAMPTZ, "g1" TEXT GENERATED ALWAYS AS (COALESCE((btrim("a"))::text, '')) STORED NOT NULL, "g2" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE("n" / NULLIF(2::bigint, 0), 0))::double precision, 0)) STORED NOT NULL, "g3" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE(("n")::numeric % NULLIF((2::bigint)::numeric, 0), 0)::double precision)::double precision, 0)) STORED NOT NULL, "g4" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE(((- "n"))::double precision, 0)) STORED NOT NULL, "g5" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((((("n" + 1.5::numeric)) * 2::bigint))::double precision, 0)) STORED NOT NULL, "g6" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((abs("n"))::double precision, 0)) STORED NOT NULL, "g7" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((floor("n"))::double precision, 0)) STORED NOT NULL, "g8" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((ceil("n"))::double precision, 0)) STORED NOT NULL, "g9" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((round("n"))::double precision, 0)) STORED NOT NULL, "g10" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((LEAST("n", "d", 3::bigint))::double precision, 0)) STORED NOT NULL, "g11" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((GREATEST("n", "d", 3::bigint))::double precision, 0)) STORED NOT NULL, "g12" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE(extract(year
+>     FROM ("at") AT TIME ZONE 'UTC'), 0)::bigint)::double precision, 0)) STORED NOT NULL, "g13" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE(extract(month
+>     FROM ("at") AT TIME ZONE 'UTC'), 0)::bigint)::double precision, 0)) STORED NOT NULL, "g14" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE(extract(day
+>     FROM ("at") AT TIME ZONE 'UTC'), 0)::bigint)::double precision, 0)) STORED NOT NULL, "g15" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((("n" - "d"))::double precision, 0)) STORED NOT NULL, "g16" BOOLEAN GENERATED ALWAYS AS (COALESCE(COALESCE("a" = 'x', FALSE), FALSE)) STORED NOT NULL, "g17" BOOLEAN GENERATED ALWAYS AS (COALESCE(COALESCE("a" <> 'x', FALSE), FALSE)) STORED NOT NULL, "g18" BOOLEAN GENERATED ALWAYS AS (COALESCE((COALESCE("n" < 1::bigint, FALSE)
+>     OR COALESCE("n" >= 2::bigint, FALSE)), FALSE)) STORED NOT NULL, "g19" BOOLEAN GENERATED ALWAYS AS (COALESCE((COALESCE("n" <= 1::bigint, FALSE)
+>     AND TRUE), FALSE)) STORED NOT NULL, "g20" BOOLEAN GENERATED ALWAYS AS (COALESCE(COALESCE("flag" = FALSE, FALSE), FALSE)) STORED NOT NULL, "g21" BOOLEAN GENERATED ALWAYS AS (COALESCE(COALESCE("at" = "at", FALSE), FALSE)) STORED NOT NULL, "g22" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE(("d")::numeric / NULLIF(2::bigint, 0), 0))::double precision, 0)) STORED NOT NULL, "g23" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((COALESCE(("d")::numeric % NULLIF((2::bigint)::numeric, 0), 0))::double precision, 0)) STORED NOT NULL, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}', '{"d"}')
+
 # an expression that no longer compiles makes PostgreSQL refuse the statement
 create: {"id": "pbc_1", "name": "posts", "fields": [
     {"id": "t", "name": "g", "type": "text", "generated": "missing"} ] }

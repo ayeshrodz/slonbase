@@ -1,4 +1,4 @@
-# A select, several field.
+# A select field with several values.
 # The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
 
 # create

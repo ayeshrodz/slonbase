@@ -1,4 +1,4 @@
-# A relation, several field.
+# A relation field with several records.
 # The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
 
 # create

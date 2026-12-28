@@ -1,4 +1,4 @@
-# A autodate field.
+# An autodate field.
 # The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
 
 # create

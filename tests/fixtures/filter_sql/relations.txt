@@ -566,6 +566,12 @@ filter: "[]" = editors.name
 
 # what a path cannot do
 
+filter: comments_via_post.author = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_post")
+
+filter: author.posts_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("posts_via_author")
+
 filter: author.nope = 1
 > error: unknown field "nope" in "users"
 

@@ -1,4 +1,4 @@
-# A editor field.
+# An editor field.
 # The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
 
 # create

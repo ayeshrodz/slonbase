@@ -238,6 +238,23 @@ as: client
 filter: @request.auth.note.x = 1
 > FALSE
 
+# back-relations of the signed-in record are refused, whoever asks
+
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+as: client
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+as: guest
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+read: saving
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
 # a guest
 
 as: guest
