@@ -4206,6 +4206,39 @@ async fn a_slow_replay_leaves_the_server_answering() {
     tdb.drop_db().await;
 }
 
+/// What a replay that was given up still does says nothing of what the client has asked for since.
+#[tokio::test]
+async fn a_replay_given_up_leaves_the_next_subscription_alone() {
+    // (longer than a replay may take, so that its check fails after it was given up)
+    let Some((tdb, app, admin, stream, locks, _dir)) = delivery_setup_with(4).await else {
+        return;
+    };
+    drop(stream);
+    let (mut first, _) = reopened(&app, None, &["posts/*"], "").await;
+    post_named(&app, &admin, "seen").await;
+    first.expect().await;
+    let position = first.id.clone().expect("an event id");
+    drop(first);
+    post_named(&app, &admin, "missed").await;
+
+    locks
+        .batch_execute("BEGIN; LOCK TABLE slonbase.members IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let (mut stream, client) = opened(&app).await;
+    let res = resume(&app, None, &client, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    subscribe(&app, None, &client, &["members/*"]).await;
+    // (the check of what was missed, and the one made again for the client alone, time out)
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    locks.batch_execute("ROLLBACK").await.unwrap();
+    let body = json!({ "name": "bob" });
+    let uri = "/api/collections/members/records";
+    as_admin(&app, &admin, "POST", uri, Some(body)).await;
+    assert_eq!(stream.expect().await.0, "members/*");
+    tdb.drop_db().await;
+}
+
 /// A subscription added while the missed events are being checked doesn't get the old ones.
 #[tokio::test]
 async fn a_topic_added_during_a_replay_gets_none_of_it() {
@@ -4299,6 +4332,39 @@ async fn a_position_is_not_taken_once_the_events_table_is_another() {
         return;
     };
     let position = position_after_one(&app, &admin, None).await;
+    another_events_table(&tdb).await;
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    tdb.drop_db().await;
+}
+
+/// After a failover transaction ids may be used again, so what was read before says nothing of
+/// what is new: the streams end, and the clients load their data again.
+#[tokio::test]
+async fn streams_end_when_the_database_is_another() {
+    let Some((tdb, app, _admin, _dir)) = resume_setup().await else {
+        return;
+    };
+    let (mut resumable, _) = reopened(&app, None, &["posts/*"], "").await;
+    let mut plain = Stream::open(&app).await;
+    subscribe(&app, None, &plain.client_id, &["posts/*"]).await;
+    // (the poller has read at least once)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    another_events_table(&tdb).await;
+    let wait = Duration::from_secs(10);
+    let (first, second) = tokio::join!(resumable.ends(wait), plain.ends(wait));
+    assert!(first && second, "{first} {second}");
+
+    // what is subscribed to from then on is of the new one
+    let (_stream, res) = reopened(&app, None, &["posts/*"], "").await;
+    let position = res["lastEventId"].as_str().expect("a position").to_string();
+    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], true, "{res}");
+    tdb.drop_db().await;
+}
+
+/// Puts a copy in the place of the events table, as a dump loaded back does.
+async fn another_events_table(tdb: &TestDb) {
     let pool = tdb.pool();
     let database = pool.get().await.unwrap();
     database
@@ -4310,10 +4376,6 @@ async fn a_position_is_not_taken_once_the_events_table_is_another() {
         )
         .await
         .unwrap();
-    let (_stream, res) = reopened(&app, None, &["posts/*"], &position).await;
-    assert_eq!(res["resumed"], false, "{res}");
-    drop(database);
-    tdb.drop_db().await;
 }
 
 /// More live events than can wait behind a replay: the replay is given up, not the stream.

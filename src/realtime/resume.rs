@@ -52,6 +52,13 @@ impl Position {
     }
 }
 
+/// A snapshot, and the database it was taken in.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Taken {
+    pub(super) snapshot: String,
+    pub(super) database: Database,
+}
+
 /// What a position's `id` seals.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Sealed {
@@ -71,35 +78,41 @@ impl Sealed {
     }
 }
 
-/// Which database the positions are of. After a recovery to an earlier time, or a failover,
-/// transaction ids are used again: on a new timeline, or (a recovery made twice) after a new
-/// start of the server. A dump loaded back keeps both, but makes another events table. `None`
-/// when the database doesn't say: no position is taken then, as nothing says where it is from.
-pub(super) async fn server(core: &Core) -> Option<String> {
-    let read = async {
-        let client = core
-            .db()
-            .get()
-            .await
-            .map_err(crate::db::describe_pool_error)?;
-        let row = client
-            .query_one(
+/// The database something was read from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Database {
+    /// What any connection may ask, read by the statement that reads a snapshot (see [`ORIGIN`]).
+    pub(super) origin: String,
+    /// What positions are bound to, empty when it isn't known (see [`server`]).
+    pub(super) server: String,
+}
+
+/// An expression for a text that changes when the database becomes another one: after a restart
+/// or a failover, or when a dump was loaded back. (Transaction ids may be used again then, so
+/// what a snapshot of the one says isn't true of the other.)
+pub(super) const ORIGIN: &str = "concat_ws('/', extract(epoch FROM pg_postmaster_start_time()),
+    (SELECT oid FROM pg_database WHERE datname = current_database()),
+    to_regclass('_slonbase.events')::oid)";
+
+/// Which database a connection is to, for positions. After a recovery to an earlier time, or a
+/// failover, transaction ids are used again: on a new timeline, or (a recovery made twice) after
+/// a new start of the server. A dump loaded back keeps both, but makes another events table.
+/// Empty when the database doesn't say: no position is taken then, as nothing says where it is
+/// from.
+pub(super) async fn server(client: &tokio_postgres::Client) -> String {
+    client
+        .query_one(
+            &format!(
                 "SELECT (SELECT system_identifier FROM pg_control_system())::text
                         || '/' || left(pg_walfile_name(pg_current_wal_lsn()), 8)
-                        || '/' || extract(epoch FROM pg_postmaster_start_time())::text
-                        || '/' || (SELECT oid FROM pg_database
-                                   WHERE datname = current_database())::text
-                        || '/' || '_slonbase.events'::regclass::oid::text",
-                &[],
-            )
-            .await?;
-        anyhow::Ok(row.get::<_, String>(0))
-    };
-    read.await
-        .inspect_err(|err| {
-            tracing::debug!(error = %format!("{err:#}"), "the database's timeline can't be read")
-        })
-        .ok()
+                        || '/' || {ORIGIN}"
+            ),
+            &[],
+        )
+        .await
+        .map(|row| row.get(0))
+        .inspect_err(|err| tracing::debug!(error = %err, "the database's timeline can't be read"))
+        .unwrap_or_default()
 }
 
 /// Whom a position is for: it is only taken from the account (or guest) it was given to.
@@ -114,11 +127,17 @@ pub(super) fn context(auth: &RequestAuth) -> Vec<u8> {
     .into_bytes()
 }
 
-/// The `id` that stands for a position.
-pub(super) fn seal(core: &Core, auth: &RequestAuth, position: &Position) -> Option<String> {
+/// The `id` that stands for a position in the database `server`: the one its snapshots were read
+/// from, which needn't be the one there is by now.
+pub(super) fn seal(
+    core: &Core,
+    auth: &RequestAuth,
+    position: &Position,
+    server: &str,
+) -> Option<String> {
     let sealed = Sealed {
         at: position.clone(),
-        server: core.realtime.server.read().expect("server lock").clone(),
+        server: server.to_string(),
         issued: chrono::Utc::now().timestamp(),
     };
     sealer(&core.auth_secret(), sealed.issued / KEY_SECONDS)
@@ -128,7 +147,7 @@ pub(super) fn seal(core: &Core, auth: &RequestAuth, position: &Position) -> Opti
 }
 
 /// What an `id` seals, when it was given to this caller; [`Sealed::of`] says whether it can
-/// still be used. (Without a database: what is no position waits for nothing.)
+/// still be used.
 pub(super) fn unseal(core: &Core, auth: &RequestAuth, raw: &str) -> Option<Sealed> {
     let secret = core.auth_secret();
     let hour = chrono::Utc::now().timestamp() / KEY_SECONDS;
@@ -139,19 +158,19 @@ pub(super) fn unseal(core: &Core, auth: &RequestAuth, raw: &str) -> Option<Seale
 }
 
 impl Sealed {
-    /// The position, if it was made in this database not too long ago.
-    pub(super) async fn of(self, core: &Core) -> Option<Position> {
-        let server = server(core).await?;
-        self.usable(&server, chrono::Utc::now().timestamp())
+    /// The position, if it was made in the database `server` not too long ago.
+    pub(super) fn of(self, server: &str) -> Option<Position> {
+        self.usable(server, chrono::Utc::now().timestamp())
     }
 }
 
-/// The events of `collections` committed by `now` that a client at `since` wasn't sent, in
-/// order; `None` when that isn't certainly all of them, or they are too many.
+/// The events of `collections` committed by `now` (in the database `now` says) that a client at
+/// `since` wasn't sent, in order; `None` when that isn't certainly all of them, or they are too
+/// many.
 pub(super) async fn missed(
     core: &Core,
     since: &Position,
-    now: &str,
+    now: &Taken,
     collections: &[String],
     published: &[String],
 ) -> anyhow::Result<Option<Vec<tokio_postgres::Row>>> {
@@ -160,6 +179,10 @@ pub(super) async fn missed(
         .get()
         .await
         .map_err(crate::db::describe_pool_error)?;
+    // (asked of this connection: another may be to a server that was there before)
+    if server(&client).await != now.database.server {
+        return Ok(None);
+    }
     let Position { from, to, event } = since;
     // (as in `events_since`, two index lookups for what `from` hadn't seen)
     let rows = client
@@ -181,7 +204,7 @@ pub(super) async fn missed(
                 from,
                 to,
                 event,
-                &now,
+                &now.snapshot,
                 &(MAX_EVENTS + 1),
                 &crate::topics::EVENTS_COLLECTION,
                 &published,

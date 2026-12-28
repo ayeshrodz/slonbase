@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 
 mod resume;
 
-use resume::Position;
+use resume::{Database, Position, Taken};
 
 use crate::app::App;
 use crate::auth::RequestAuth;
@@ -607,8 +607,8 @@ pub struct Hub {
     /// Held to keep the missed events from being sent once they are ready (tests, see
     /// [`Hub::hold_replaying`]).
     replay_gate: tokio::sync::Mutex<()>,
-    /// The database's server and timeline, for positions (see [`resume::server`]).
-    server: std::sync::RwLock<String>,
+    /// The database the poller last read from (see [`Database::origin`]).
+    origin: Mutex<String>,
     /// The queries delivery may run at once, whatever the events in flight (see
     /// [`Hub::delivery_slot`]).
     delivery_slots: Arc<tokio::sync::Semaphore>,
@@ -664,7 +664,7 @@ impl Default for Hub {
             position_ms: std::sync::atomic::AtomicU64::new(POSITION_EVERY.as_millis() as u64),
             replays: Arc::new(tokio::sync::Semaphore::new(REPLAYS)),
             replay_gate: Default::default(),
-            server: Default::default(),
+            origin: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
             dispatch: Default::default(),
@@ -856,14 +856,17 @@ impl Hub {
         use std::sync::atomic::Ordering::Relaxed;
         let took = took.as_millis() as u64;
         let spent = target.spent.fetch_add(took, Relaxed) + took;
-        if spent > self.check_limit_ms.load(Relaxed) && self.get(&target.client_id).is_some() {
+        if spent > self.check_limit_ms.load(Relaxed)
+            && !target.given_up()
+            && self.get(&target.client_id).is_some()
+        {
             // (not the whole topic: its options may carry credentials)
             tracing::warn!(
                 client_id = %target.client_id,
                 collection = %target.topic.collection,
-                "a client's realtime checks took too long: its stream is ended"
+                "a client's realtime checks took too long: its stream is ended, or not resumed"
             );
-            self.remove(&target.client_id);
+            target.lose(self);
         }
     }
 
@@ -1682,14 +1685,13 @@ async fn subscribe_here(
                 // (taken before the topics are set: what commits from here on is sent)
                 let (now, at) = match topics.is_empty() {
                     true => Default::default(),
-                    false => subscription_snapshot(&e.core).await?,
+                    false => subscription_snapshot(&e.core, resuming).await?,
                 };
                 drop(e.core.realtime.subscribe_gate.lock().await);
                 let authenticated = e.auth.superuser.is_some() || e.auth.record.is_some();
                 let auth = authenticated.then(|| e.auth.clone());
                 if resuming && !topics.is_empty() {
                     let raws: Arc<[String]> = topics.iter().map(|t| t.raw.clone()).collect();
-                    refresh_server(&e.core).await;
                     client.resumable.store(true, SeqCst);
                     // (and no replay under way for a subscription it has since given up)
                     let had_none = client
@@ -1757,7 +1759,12 @@ async fn subscribe_here(
     let mut answer = json!({ "resumed": sent.is_some() });
     // (nothing is on its way that carries a position: this one does until something is)
     if sent.unwrap_or(0) == 0 && !carried {
-        if let Some(position) = resume::seal(&core, &e.auth, &Position::at(&first.now)) {
+        if let Some(position) = resume::seal(
+            &core,
+            &e.auth,
+            &Position::at(&first.now.snapshot),
+            &first.now.database.server,
+        ) {
             answer["lastEventId"] = position.into();
         }
     }
@@ -1772,7 +1779,7 @@ struct FirstSubscription {
     /// [`Client::dropped`] when it subscribed.
     dropped: u64,
     /// What had committed when it subscribed: what it missed ends there.
-    now: String,
+    now: Taken,
 }
 
 /// Keeps a client's live messages back while those it missed are sent. Dropped without
@@ -1839,6 +1846,10 @@ async fn send_missed(
     // (in a task of its own, which is waited for no longer than this: a statement that is
     // dropped runs on, holding the connection the pool hands out next and the replay's turn)
     let deadline = tokio::time::Instant::now() + REPLAY_FOR;
+    let replay = Arc::new(Replay {
+        deadline,
+        failed: AtomicBool::new(false),
+    });
     let ready = tokio::spawn(missed_messages(
         core.clone(),
         auth.clone(),
@@ -1847,8 +1858,8 @@ async fn send_missed(
         Resuming {
             client_id: client_id.to_string(),
             topics: first.topics.clone(),
+            replay,
         },
-        deadline,
     ));
     let Ok(ready) = tokio::time::timeout_at(deadline, ready).await else {
         return Ok(None);
@@ -1890,26 +1901,24 @@ async fn send_missed(
     Ok(Some(sent))
 }
 
-/// The messages of what a client missed, when they are all of it, not too much, and made by
-/// `deadline`.
+/// The messages of what a client missed, when they are all of it, not too much, and made in time
+/// (see [`Replay`]).
 async fn missed_messages(
     core: Arc<Core>,
     auth: RequestAuth,
     last: String,
-    now: String,
+    now: Taken,
     resuming: Resuming,
-    deadline: tokio::time::Instant,
 ) -> Result<Option<Vec<(Target, Message)>>, ApiError> {
     let core = &core;
-    let Some(position) = resume::unseal(core, &auth, &last) else {
+    // (without a database: what can't be used waits for nothing)
+    let since = resume::unseal(core, &auth, &last).and_then(|p| p.of(&now.database.server));
+    let Some(since) = since else {
         return Ok(None);
     };
     // (held by this task, so for as long as it asks the database anything)
     let turn = core.realtime.replays.clone().acquire_owned();
-    let Ok(Ok(_turn)) = tokio::time::timeout_at(deadline, turn).await else {
-        return Ok(None);
-    };
-    let Some(since) = position.of(core).await else {
+    let Ok(Ok(_turn)) = tokio::time::timeout_at(resuming.replay.deadline, turn).await else {
         return Ok(None);
     };
     let registry = core.registry();
@@ -1962,21 +1971,24 @@ async fn missed_messages(
             .realtime
             .get(&resuming.client_id)
             .is_none_or(|client| client.outrun.load(SeqCst));
-        if outrun || tokio::time::Instant::now() >= deadline {
+        if outrun || resuming.replay.given_up() {
             return Ok(None);
         }
         let change = Change::from(&row);
         let position = Position {
             from: since.from.clone(),
-            to: now.clone(),
+            to: now.snapshot.clone(),
             event: change.id,
         };
         let mut messages = change.prepare(core, Some(&resuming)).await;
+        if resuming.replay.given_up() {
+            return Ok(None);
+        }
         bytes += messages.iter().map(|(_, m)| outbox::size(m)).sum::<usize>();
         if missed.len() + messages.len() > resume::MAX_MESSAGES || bytes > resume::MAX_BYTES {
             return Ok(None);
         }
-        place(core, &mut messages, &position);
+        place(core, &mut messages, &position, &now.database.server);
         missed.extend(messages);
     }
     Ok(Some(missed))
@@ -1984,7 +1996,7 @@ async fn missed_messages(
 
 /// Gives each resumable client's last message of an event the event's position: the ones before
 /// it keep none, so that a stream cut between them gets the event again.
-fn place(core: &Core, messages: &mut [(Target, Message)], position: &Position) {
+fn place(core: &Core, messages: &mut [(Target, Message)], position: &Position, server: &str) {
     let mut placed = HashSet::new();
     // (subscribers signed in alike, guests above all, share one)
     let mut sealed: HashMap<Vec<u8>, Option<String>> = HashMap::new();
@@ -1992,7 +2004,7 @@ fn place(core: &Core, messages: &mut [(Target, Message)], position: &Position) {
         if target.client.resumable.load(SeqCst) && placed.insert(target.client_id.clone()) {
             let id = sealed
                 .entry(resume::context(&target.auth))
-                .or_insert_with(|| resume::seal(core, &target.auth, position));
+                .or_insert_with(|| resume::seal(core, &target.auth, position, server));
             if let Some(id) = id {
                 message.id = Id::Position(id.clone());
             }
@@ -2035,12 +2047,20 @@ impl Drop for SubscriptionChange {
     }
 }
 
-/// The snapshot, and as PostgreSQL writes it.
-async fn subscription_snapshot(core: &Core) -> Result<(Snapshot, String), ApiError> {
-    let text = current_snapshot(core).await.map_err(ApiError::internal)?;
-    let snapshot = Snapshot::parse(&text)
-        .ok_or_else(|| ApiError::internal(anyhow::anyhow!("unreadable snapshot {text:?}")))?;
-    Ok((snapshot, text))
+/// The snapshot, and as PostgreSQL writes it; with the database's server when it is for
+/// positions.
+async fn subscription_snapshot(
+    core: &Core,
+    positions: bool,
+) -> Result<(Snapshot, Taken), ApiError> {
+    let known = Database::default();
+    let taken = current_snapshot(core, positions.then_some(&known))
+        .await
+        .map_err(ApiError::internal)?;
+    let snapshot = Snapshot::parse(&taken.snapshot).ok_or_else(|| {
+        ApiError::internal(anyhow::anyhow!("unreadable snapshot {:?}", taken.snapshot))
+    })?;
+    Ok((snapshot, taken))
 }
 
 /// Subscriptions (a list of topic strings) as topics, within the limits.
@@ -2098,6 +2118,22 @@ pub fn send_to_client(core: &Core, client_id: &str, topic: &str, data: String) -
 struct Resuming {
     client_id: String,
     topics: Arc<[String]>,
+    replay: Arc<Replay>,
+}
+
+/// The preparing of what a client missed. It goes on for a while after it was given up on, when
+/// the client may have other subscriptions: nothing it finds then may end the client's stream.
+struct Replay {
+    deadline: tokio::time::Instant,
+    /// Set when something of it can't be sent for certain.
+    failed: AtomicBool,
+}
+
+impl Replay {
+    /// Whether the client isn't sent what it missed, so that there is no use in going on.
+    fn given_up(&self) -> bool {
+        self.failed.load(SeqCst) || tokio::time::Instant::now() >= self.deadline
+    }
 }
 
 #[derive(Clone)]
@@ -2112,6 +2148,24 @@ struct Target {
     /// The milliseconds spent on checks of its client alone for this event, shared by the
     /// client's targets (see [`Hub::charge`]).
     spent: Arc<std::sync::atomic::AtomicU64>,
+    /// The replay the event is of, when it isn't a new one.
+    replay: Option<Arc<Replay>>,
+}
+
+impl Target {
+    /// Its client may have missed the event: a replay fails, and the client is told so; any other
+    /// stream ends, so that the client loads its data again.
+    fn lose(&self, hub: &Hub) {
+        match &self.replay {
+            Some(replay) => replay.failed.store(true, SeqCst),
+            None => hub.remove(&self.client_id),
+        }
+    }
+
+    /// Whether the event is of a replay nobody waits for any more.
+    fn given_up(&self) -> bool {
+        self.replay.as_ref().is_some_and(|replay| replay.given_up())
+    }
 }
 
 /// A connection for a step of the delivery.
@@ -2218,7 +2272,7 @@ async fn prepare_published(
                                     tracing::error!(topic = %name, error = %format!("{err:#}"), "a topic rule failed");
                                     // (not "no": the subscriber may have missed the message)
                                     if unavailable(&err) {
-                                        core.realtime.remove(&target.client_id);
+                                        target.lose(&core.realtime);
                                     }
                                     false
                                 })
@@ -2318,6 +2372,7 @@ async fn targets(
                     topic: topic.clone(),
                     account_read: false,
                     spent: spent.clone(),
+                    replay: only.map(|resuming| resuming.replay.clone()),
                 });
             }
         }
@@ -2421,9 +2476,12 @@ async fn check_chunk(
         Err(err) => err,
     };
     tracing::error!(error = %format!("{err:#}"), "realtime access check failed");
-    let remove = |target: &Target| core.realtime.remove(&target.client_id);
+    let lose = |target: &Target| target.lose(&core.realtime);
+    if targets.iter().any(Target::given_up) {
+        return vec![None; targets.len()];
+    }
     if unreachable_database(&err) {
-        targets.iter().for_each(remove);
+        targets.iter().for_each(lose);
         return vec![None; targets.len()];
     }
     // (the clients at once, taking their turns at the database, see `Hub::delivery_slot`; the
@@ -2436,11 +2494,15 @@ async fn check_chunk(
         };
         let mut results = Vec::with_capacity(own.len());
         for target in own {
+            if target.given_up() {
+                results.push(None);
+                continue;
+            }
             results.push(match check(std::slice::from_ref(target)).await {
                 Ok(found) => found.first().copied().flatten(),
                 Err(err) => {
                     if unavailable(&err) {
-                        remove(target);
+                        lose(target);
                     }
                     None
                 }
@@ -2578,11 +2640,11 @@ fn credential_ended(core: &Core) -> impl Fn(&Target) -> bool {
 }
 
 /// Sends prepared messages to their clients, with `position` for those that resume.
-fn send(core: &Core, mut messages: Vec<(Target, Message)>, position: &Position) {
+fn send(core: &Core, mut messages: Vec<(Target, Message)>, position: &Position, server: &str) {
     // (looked at again here: the checks may have waited, or been made again, long enough for a
     // token to expire or a key to be deleted)
     let ended = credential_ended(core);
-    place(core, &mut messages, position);
+    place(core, &mut messages, position, server);
     for (target, message) in messages {
         if ended(&target) {
             core.realtime.remove(&target.client_id);
@@ -2840,7 +2902,7 @@ async fn render_all(
             for member in group {
                 member.spent.fetch_add(outcome.spent, Relaxed);
                 if outcome.lost {
-                    core.realtime.remove(&member.target.client_id);
+                    member.target.lose(&core.realtime);
                 }
                 if let (true, Some(key)) = (outcome.refused, &member.expand) {
                     remember_refusal(c, &member.target, key);
@@ -3047,6 +3109,8 @@ struct Batch {
     from: String,
     to: String,
     ids: Vec<i64>,
+    /// Where they and the snapshots were read.
+    database: Arc<Database>,
 }
 
 /// Starts the task delivering events: it reads them in batches, and checks and renders several
@@ -3056,13 +3120,21 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
     let (sender, mut receiver) = mpsc::channel::<Batch>(256);
     tokio::spawn(async move {
         let mut marked = tokio::time::Instant::now();
-        while let Some(mut batch) = receiver.recv().await {
+        let mut next: Option<Batch> = None;
+        while let Some(mut batch) = match next.take() {
+            Some(batch) => Some(batch),
+            None => receiver.recv().await,
+        } {
             // (whole batches: a position says that all of its events up to one have been sent)
             while batch.ids.len() < EVENT_BATCH {
                 match receiver.try_recv() {
-                    Ok(next) => {
-                        batch.ids.extend(next.ids);
-                        batch.to = next.to;
+                    Ok(more) if more.database == batch.database => {
+                        batch.ids.extend(more.ids);
+                        batch.to = more.to;
+                    }
+                    Ok(more) => {
+                        next = Some(more);
+                        break;
                     }
                     Err(_) => break,
                 }
@@ -3075,9 +3147,13 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
             }
             let gate = core.realtime.delivery_gate.clone();
             let _open = gate.lock().await;
+            // (read from a database that is no longer the one: those it was for are gone)
+            if *core.realtime.origin.lock().expect("origin lock") != batch.database.origin {
+                continue;
+            }
             let mut delivered = Ok(());
             for ids in batch.ids.chunks(EVENT_BATCH) {
-                delivered = deliver_events(&core, ids, &batch.from, &batch.to).await;
+                delivered = deliver_events(&core, ids, &batch).await;
                 if delivered.is_err() {
                     break;
                 }
@@ -3087,9 +3163,7 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
                 core.realtime
                     .disconnect_after_loss("events couldn't be read");
             } else if batch.ids.is_empty() || marked.elapsed() >= core.realtime.position_every() {
-                // (the database may have started again since the last time)
-                refresh_server(&core).await;
-                mark(&core, &batch.to);
+                mark(&core, &batch.to, &batch.database.server);
                 marked = tokio::time::Instant::now();
             }
         }
@@ -3097,15 +3171,9 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
     sender
 }
 
-/// Notes which database positions are of (see [`resume::server`]).
-async fn refresh_server(core: &Core) {
-    if let Some(server) = resume::server(core).await {
-        *core.realtime.server.write().expect("server lock") = server;
-    }
-}
-
-/// Tells the resumable clients that they have had everything committed by `snapshot`.
-fn mark(core: &Core, snapshot: &str) {
+/// Tells the resumable clients that they have had everything committed by `snapshot`, taken in the
+/// database `server`.
+fn mark(core: &Core, snapshot: &str, server: &str) {
     let clients: Vec<(String, Arc<Client>)> = {
         let clients = core.realtime.clients.lock().expect("hub lock");
         clients
@@ -3124,7 +3192,7 @@ fn mark(core: &Core, snapshot: &str) {
             }
             subscriptions.auth.clone().unwrap_or_default()
         };
-        let Some(position) = resume::seal(core, &auth, &position) else {
+        let Some(position) = resume::seal(core, &auth, &position, server) else {
             continue;
         };
         let mark = Message {
@@ -3177,7 +3245,8 @@ impl Change {
     }
 }
 
-async fn deliver_events(core: &Arc<Core>, ids: &[i64], from: &str, to: &str) -> anyhow::Result<()> {
+/// Delivers the events `ids` of a batch.
+async fn deliver_events(core: &Arc<Core>, ids: &[i64], batch: &Batch) -> anyhow::Result<()> {
     use futures_util::StreamExt;
     if ids.is_empty() {
         return Ok(());
@@ -3215,11 +3284,11 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64], from: &str, to: &str) -> 
         .buffered(EVENTS_IN_FLIGHT);
     while let Some((event, messages)) = prepared.next().await {
         let position = Position {
-            from: from.to_string(),
-            to: to.to_string(),
+            from: batch.from.clone(),
+            to: batch.to.clone(),
             event,
         };
-        send(core, messages, &position);
+        send(core, messages, &position, &batch.database.server);
     }
     Ok(())
 }
@@ -3247,12 +3316,19 @@ const ANNOUNCE_EVERY: Duration = Duration::from_millis(5);
 /// next snapshot is taken by the same statement, so nothing committed in between is missed or
 /// read twice.
 ///
-/// With them, the ids of the collections they're of.
-async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i64>, Vec<String>)> {
+/// With them, the ids of the collections they're of. The snapshot comes with the database it was
+/// taken in, which was `known` the last time: when it is another one, the events say nothing.
+async fn events_since(
+    core: &Core,
+    since: &str,
+    known: &Database,
+    again: bool,
+) -> anyhow::Result<(Taken, Vec<i64>, Vec<String>)> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
     let row = client
         .query_one(
-            "WITH n AS (
+            &format!(
+                "WITH n AS (
                  SELECT e.id, e.collection_id FROM _slonbase.events e
                  WHERE e.xid >= pg_snapshot_xmax($1::text::pg_snapshot)
                  UNION
@@ -3260,12 +3336,35 @@ async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i
                  WHERE e.xid = ANY(ARRAY(SELECT pg_snapshot_xip($1::text::pg_snapshot)))
              )
              SELECT pg_current_snapshot()::text,
-                    coalesce((SELECT array_agg(id ORDER BY id) FROM n), '{}'),
-                    coalesce((SELECT array_agg(DISTINCT collection_id) FROM n), '{}')",
+                    {},
+                    coalesce((SELECT array_agg(id ORDER BY id) FROM n), '{{}}'),
+                    coalesce((SELECT array_agg(DISTINCT collection_id) FROM n), '{{}}')",
+                resume::ORIGIN
+            ),
             &[&since],
         )
         .await?;
-    Ok((row.get(0), row.get(1), row.get(2)))
+    let taken = Taken {
+        snapshot: row.get(0),
+        database: database(&client, row.get(1), known, again).await,
+    };
+    Ok((taken, row.get(2), row.get(3)))
+}
+
+/// The database of `origin`, as `known` or asked of the connection that said so (which is to that
+/// one for as long as it is open). One that didn't say its server is asked `again` only now and
+/// then: it may never, and logs an error each time.
+async fn database(
+    client: &tokio_postgres::Client,
+    origin: String,
+    known: &Database,
+    again: bool,
+) -> Database {
+    if origin == known.origin && (!known.server.is_empty() || !again) {
+        return known.clone();
+    }
+    let server = resume::server(client).await;
+    Database { origin, server }
 }
 
 /// Reads new events whenever woken, and otherwise every [`POLL_EVERY`], backing off to
@@ -3274,21 +3373,47 @@ async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i
 fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<Batch>) {
     tokio::spawn(async move {
         let mut since: Option<String> = None;
+        let mut known: Arc<Database> = Default::default();
+        let mut asked_at = tokio::time::Instant::now();
         let mut read_at = tokio::time::Instant::now();
         let mut every = POLL_EVERY;
         let mut sent_at = tokio::time::Instant::now();
         loop {
             let Some(core) = core.upgrade() else { return };
             let wake = core.realtime.poll.clone();
+            let again = asked_at.elapsed() >= POSITION_EVERY;
+            if again {
+                asked_at = tokio::time::Instant::now();
+            }
             let result = match &since {
                 // from now on: what happened before is older than any subscription
-                None => current_snapshot(&core)
+                None => current_snapshot(&core, Some(&known))
                     .await
-                    .map(|s| (s, Vec::new(), Vec::new())),
-                Some(since) => events_since(&core, since).await,
+                    .map(|taken| (taken, Vec::new(), Vec::new())),
+                Some(since) => events_since(&core, since, &known, again).await,
             };
             match result {
-                Ok((next, ids, collections)) => {
+                Ok((taken, ids, collections)) => {
+                    let Taken { snapshot, database } = taken;
+                    let next = snapshot;
+                    let another = database.origin != known.origin;
+                    if *known != database {
+                        known = Arc::new(database);
+                    }
+                    if another {
+                        *core.realtime.origin.lock().expect("origin lock") = known.origin.clone();
+                    }
+                    if another && since.is_some() {
+                        // (`since` says nothing of this one, so neither do the events. Whoever
+                        // subscribes after its streams have ended is sent what commits after
+                        // `next`, which is what the next read asks for)
+                        core.realtime
+                            .disconnect_after_loss("the database has started again, or is another");
+                        core.counts.changed();
+                        read_at = tokio::time::Instant::now();
+                        since = Some(next);
+                        continue;
+                    }
                     // (after longer than events are kept, some are gone unread: nothing says
                     // which, so every stream ends)
                     if since.is_some() && read_at.elapsed() >= READ_GAP_MAX {
@@ -3316,6 +3441,7 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<Batch>) {
                                     from,
                                     to: next,
                                     ids,
+                                    database: known.clone(),
                                 })
                                 .await;
                         }
@@ -3337,12 +3463,20 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<Batch>) {
     });
 }
 
-async fn current_snapshot(core: &Core) -> anyhow::Result<String> {
+/// The current snapshot, and where it was taken: in the database that was `known` the last time,
+/// if that matters.
+async fn current_snapshot(core: &Core, known: Option<&Database>) -> anyhow::Result<Taken> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
-    Ok(client
-        .query_one("SELECT pg_current_snapshot()::text", &[])
-        .await?
-        .get(0))
+    let sql = format!("SELECT pg_current_snapshot()::text, {}", resume::ORIGIN);
+    let row = client.query_one(&sql, &[]).await?;
+    let database = match known {
+        Some(known) => database(&client, row.get(1), known, true).await,
+        None => Database::default(),
+    };
+    Ok(Taken {
+        snapshot: row.get(0),
+        database,
+    })
 }
 
 /// Tells the other instances (if there are any) that this one wrote, at most once per
