@@ -1,0 +1,164 @@
+# Vector columns: compared as text, which tells whether there is one.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: embedding = "[1,2,3]"
+> (coalesce((t."embedding")::text, '') = $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding != "[1,2,3]"
+> (coalesce((t."embedding")::text, '') IS DISTINCT FROM $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding < "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" < $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding <= "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" <= $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding > "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" > $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding >= "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" >= $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding ~ "[1,2,3]"
+> (coalesce((t."embedding")::text, '') ILIKE $1::text ESCAPE '\')
+> $1 = "%[1,2,3]%"
+
+filter: embedding !~ "[1,2,3]"
+> (coalesce((t."embedding")::text, '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%[1,2,3]%"
+
+# the value on the left
+
+filter: "[1,2,3]" = embedding
+> ($1::text = coalesce((t."embedding")::text, ''))
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" != embedding
+> ($1::text IS DISTINCT FROM coalesce((t."embedding")::text, ''))
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" < embedding
+> ($1::text COLLATE "C" < coalesce((t."embedding")::text, ''))
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" <= embedding
+> ($1::text COLLATE "C" <= coalesce((t."embedding")::text, ''))
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" > embedding
+> ($1::text COLLATE "C" > coalesce((t."embedding")::text, ''))
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" >= embedding
+> ($1::text COLLATE "C" >= coalesce((t."embedding")::text, ''))
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" ~ embedding
+> ($1::text ILIKE ('%' || coalesce((t."embedding")::text, '') || '%') ESCAPE '\')
+> $1 = "[1,2,3]"
+
+filter: "[1,2,3]" !~ embedding
+> ($1::text NOT ILIKE ('%' || coalesce((t."embedding")::text, '') || '%') ESCAPE '\')
+> $1 = "[1,2,3]"
+
+# with an empty value and with null
+
+filter: embedding = ""
+> (coalesce((t."embedding")::text, '') = $1::text)
+> $1 = ""
+
+filter: embedding != ""
+> (coalesce((t."embedding")::text, '') IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: embedding < ""
+> (coalesce((t."embedding")::text, '') COLLATE "C" < $1::text)
+> $1 = ""
+
+filter: embedding <= ""
+> (coalesce((t."embedding")::text, '') COLLATE "C" <= $1::text)
+> $1 = ""
+
+filter: embedding > ""
+> (coalesce((t."embedding")::text, '') COLLATE "C" > $1::text)
+> $1 = ""
+
+filter: embedding >= ""
+> (coalesce((t."embedding")::text, '') COLLATE "C" >= $1::text)
+> $1 = ""
+
+filter: embedding ~ ""
+> (coalesce((t."embedding")::text, '') ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: embedding !~ ""
+> (coalesce((t."embedding")::text, '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: embedding = null
+> (coalesce((t."embedding")::text, '') = '')
+
+filter: embedding != null
+> NOT (coalesce((t."embedding")::text, '') = '')
+
+filter: embedding < null
+> FALSE
+
+filter: embedding <= null
+> FALSE
+
+filter: embedding > null
+> FALSE
+
+filter: embedding >= null
+> FALSE
+
+filter: embedding ~ null
+> FALSE
+
+filter: embedding !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: embedding ?= "[1,2,3]"
+> (coalesce((t."embedding")::text, '') = $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding ?!= "[1,2,3]"
+> (coalesce((t."embedding")::text, '') IS DISTINCT FROM $1::text)
+> $1 = "[1,2,3]"
+
+# any, with the other operators
+
+filter: embedding ?> "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" > $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding ?>= "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" >= $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding ?< "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" < $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding ?<= "[1,2,3]"
+> (coalesce((t."embedding")::text, '') COLLATE "C" <= $1::text)
+> $1 = "[1,2,3]"
+
+filter: embedding ?~ "[1,2,3]"
+> (coalesce((t."embedding")::text, '') ILIKE $1::text ESCAPE '\')
+> $1 = "%[1,2,3]%"
+
+filter: embedding ?!~ "[1,2,3]"
+> (coalesce((t."embedding")::text, '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%[1,2,3]%"

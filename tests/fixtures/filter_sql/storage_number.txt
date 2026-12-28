@@ -1,0 +1,236 @@
+# Double precision columns.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: views = 10
+> (t."views" = ($1::text)::double precision)
+> $1 = "10"
+
+filter: views != 10
+> (t."views" IS DISTINCT FROM ($1::text)::double precision)
+> $1 = "10"
+
+filter: views < 10
+> (t."views" < ($1::text)::double precision)
+> $1 = "10"
+
+filter: views <= 10
+> (t."views" <= ($1::text)::double precision)
+> $1 = "10"
+
+filter: views > 10
+> (t."views" > ($1::text)::double precision)
+> $1 = "10"
+
+filter: views >= 10
+> (t."views" >= ($1::text)::double precision)
+> $1 = "10"
+
+filter: views ~ 10
+> ((t."views")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%10%"
+
+filter: views !~ 10
+> ((t."views")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%10%"
+
+# the value on the left
+
+filter: 10 = views
+> (($1::text)::double precision = t."views")
+> $1 = "10"
+
+filter: 10 != views
+> (($1::text)::double precision IS DISTINCT FROM t."views")
+> $1 = "10"
+
+filter: 10 < views
+> (($1::text)::double precision < t."views")
+> $1 = "10"
+
+filter: 10 <= views
+> (($1::text)::double precision <= t."views")
+> $1 = "10"
+
+filter: 10 > views
+> (($1::text)::double precision > t."views")
+> $1 = "10"
+
+filter: 10 >= views
+> (($1::text)::double precision >= t."views")
+> $1 = "10"
+
+filter: 10 ~ views
+> ($1::text ILIKE ('%' || (t."views")::text || '%') ESCAPE '\')
+> $1 = "10"
+
+filter: 10 !~ views
+> ($1::text NOT ILIKE ('%' || (t."views")::text || '%') ESCAPE '\')
+> $1 = "10"
+
+# with an empty value and with null
+
+filter: views = ""
+> ((t."views")::text = $1::text)
+> $1 = ""
+
+filter: views != ""
+> ((t."views")::text IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: views < ""
+> (t."views" IS NOT NULL)
+
+filter: views <= ""
+> (t."views" IS NOT NULL)
+
+filter: views > ""
+> FALSE
+
+filter: views >= ""
+> FALSE
+
+filter: views ~ ""
+> ((t."views")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: views !~ ""
+> ((t."views")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: views = null
+> FALSE
+
+filter: views != null
+> NOT FALSE
+
+filter: views < null
+> FALSE
+
+filter: views <= null
+> FALSE
+
+filter: views > null
+> FALSE
+
+filter: views >= null
+> FALSE
+
+filter: views ~ null
+> FALSE
+
+filter: views !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: views ?= 10
+> (t."views" = ($1::text)::double precision)
+> $1 = "10"
+
+filter: views ?!= 10
+> (t."views" IS DISTINCT FROM ($1::text)::double precision)
+> $1 = "10"
+
+# texts that are and are not numbers, bools, other columns
+
+filter: views = "10"
+> (t."views" = ($1::text)::double precision)
+> $1 = "10"
+
+filter: views = "ten"
+> ((t."views")::text = $1::text)
+> $1 = "ten"
+
+filter: views != "ten"
+> ((t."views")::text IS DISTINCT FROM $1::text)
+> $1 = "ten"
+
+filter: views < "ten"
+> (t."views" IS NOT NULL)
+
+filter: views > "ten"
+> FALSE
+
+filter: "ten" < views
+> FALSE
+
+filter: "ten" >= views
+> (t."views" IS NOT NULL)
+
+filter: views <= "true"
+> (t."views" IS NOT NULL)
+
+filter: views = true
+> (t."views" = ($1::text)::double precision)
+> $1 = "1"
+
+filter: views = total
+> ((t."views")::text::numeric = t."total")
+
+filter: views < price
+> ((t."views")::text::numeric < t."price")
+
+filter: views = title
+> ((t."views")::text = t."title")
+
+filter: views > title
+> ((t."views")::text COLLATE "C" > t."title")
+
+filter: views = active
+> ((t."views")::text = (t."active")::text)
+
+filter: views = published
+> ((t."views")::text = COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ''))
+
+filter: views ~ views
+> ((t."views")::text ILIKE ('%' || (t."views")::text || '%') ESCAPE '\')
+
+filter: views = 1e3
+> parse error: unexpected token after the end of the expression
+
+filter: views > -1.5
+> (t."views" > ($1::text)::double precision)
+> $1 = "-1.5"
+
+filter: 1 < 2
+> (($1::text)::double precision < ($2::text)::double precision)
+> $1 = "1"
+> $2 = "2"
+
+filter: "2" = 2
+> ($1::text = $2::text)
+> $1 = "2"
+> $2 = "2"
+
+filter: "x" = 2
+> ($1::text = $2::text)
+> $1 = "x"
+> $2 = "2"
+
+# any, with the other operators
+
+filter: views ?> 10
+> (t."views" > ($1::text)::double precision)
+> $1 = "10"
+
+filter: views ?>= 10
+> (t."views" >= ($1::text)::double precision)
+> $1 = "10"
+
+filter: views ?< 10
+> (t."views" < ($1::text)::double precision)
+> $1 = "10"
+
+filter: views ?<= 10
+> (t."views" <= ($1::text)::double precision)
+> $1 = "10"
+
+filter: views ?~ 10
+> ((t."views")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%10%"
+
+filter: views ?!~ 10
+> ((t."views")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%10%"

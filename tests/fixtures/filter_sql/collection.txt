@@ -1,0 +1,951 @@
+# @collection lookups: rows of another collection, joined.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# one lookup, shared by what names it; an alias makes another
+
+filter: @collection.teams.name = "Core"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" = $1::text))
+> $1 = "Core"
+
+filter: @collection.teams.name = "Core" && @collection.teams.size > 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."name" = $1::text) AND (__c1."size" > ($2::text)::double precision)))
+> $1 = "Core"
+> $2 = "1"
+
+filter: @collection.teams:a.name = title && @collection.teams:b.name = body
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     LEFT JOIN slonbase."teams" __c2 ON TRUE WHERE ((__c1."name" = t."title")
+>     AND (__c2."name" = t."body")))
+
+filter: @collection.teams.owner = @request.auth.id
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."owner" = $1::text))
+> $1 = "user00000000001"
+
+filter: @collection.posts.title = title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."posts" __c1 ON TRUE
+>     WHERE (__c1."title" = t."title"))
+
+filter: @collection.pbc_teams.name = "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" = $1::text))
+> $1 = "a"
+
+filter: @collection.teams.name = "a" || title = "b"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."name" = $1::text) OR (t."title" = $2::text)))
+> $1 = "a"
+> $2 = "b"
+
+filter: @collection.teams.name = "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" = $1::text))
+> $1 = "a"
+
+filter: @collection.teams.size = 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" = ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.opened = @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."opened" = ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.name != "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" IS DISTINCT FROM $1::text))
+> $1 = "a"
+
+filter: @collection.teams.size != 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" IS DISTINCT FROM ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.opened != @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."opened" IS DISTINCT FROM ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.name < "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" COLLATE "C" < $1::text))
+> $1 = "a"
+
+filter: @collection.teams.size < 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" < ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.opened < @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (((__c1."opened" IS NULL) AND __c1."id" IS NOT NULL)
+>     OR (__c1."opened" < ($1::text)::timestamptz)))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.name <= "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" COLLATE "C" <= $1::text))
+> $1 = "a"
+
+filter: @collection.teams.size <= 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" <= ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.opened <= @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (((__c1."opened" IS NULL) AND __c1."id" IS NOT NULL)
+>     OR (__c1."opened" <= ($1::text)::timestamptz)))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.name > "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" COLLATE "C" > $1::text))
+> $1 = "a"
+
+filter: @collection.teams.size > 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" > ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.opened > @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."opened" > ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.name >= "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" COLLATE "C" >= $1::text))
+> $1 = "a"
+
+filter: @collection.teams.size >= 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" >= ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.opened >= @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."opened" >= ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.name ~ "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+filter: @collection.teams.size ~ 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."size")::text ILIKE $1::text ESCAPE '\'))
+> $1 = "%1%"
+
+filter: @collection.teams.opened ~ @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
+>     WHEN __c1."id" IS NOT NULL THEN COALESCE(to_char(__c1."opened" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') END) ILIKE $1::text ESCAPE '\'))
+> $1 = "%2024-03-15 10:30:45.123Z%"
+> (depends on the time)
+
+filter: @collection.teams.name !~ "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" NOT ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+filter: @collection.teams.size !~ 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."size")::text NOT ILIKE $1::text ESCAPE '\'))
+> $1 = "%1%"
+
+filter: @collection.teams.opened !~ @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
+>     WHEN __c1."id" IS NOT NULL THEN COALESCE(to_char(__c1."opened" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') END) NOT ILIKE $1::text ESCAPE '\'))
+> $1 = "%2024-03-15 10:30:45.123Z%"
+> (depends on the time)
+
+# what is read, with nothing: a lookup without a row is not an empty value
+
+filter: @collection.teams.name = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" = $1::text))
+> $1 = ""
+
+filter: @collection.teams.name != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."name" IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.name != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT (__c1."name" = '')))
+
+filter: @collection.teams.code = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."code" = $1::text))
+> $1 = ""
+
+filter: @collection.teams.code != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."code" IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.code != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT (__c1."code" = '')))
+
+filter: @collection.teams.size = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."size")::text = $1::text))
+> $1 = ""
+
+filter: @collection.teams.size != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND ((__c1."size")::text IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.size != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT FALSE))
+
+filter: @collection.teams.budget = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."budget" = (NULL::numeric)))
+
+filter: @collection.teams.budget != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."budget" IS DISTINCT FROM (NULL::numeric))))
+
+filter: @collection.teams.budget != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT FALSE))
+
+filter: @collection.teams.open = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."open" = FALSE))
+
+filter: @collection.teams.open != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."open" IS DISTINCT FROM FALSE)))
+
+filter: @collection.teams.open != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT FALSE))
+
+filter: @collection.teams.opened = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."opened" IS NULL))
+
+filter: @collection.teams.opened != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT (__c1."opened" IS NULL))
+
+filter: @collection.teams.opened != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT (__c1."opened" IS NULL))
+
+filter: @collection.teams.meta = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."meta" #>> '{}') = $1::text))
+> $1 = ""
+
+filter: @collection.teams.meta != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."meta" #>> '{}') IS DISTINCT FROM $1::text))
+> $1 = ""
+
+filter: @collection.teams.meta != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((__c1."meta" #>> '{}') IS NULL OR (__c1."meta" #>> '{}') = ''))
+
+filter: @collection.teams.meta.a = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."meta" #>> '{"a"}'::text[]) = $1::text))
+> $1 = ""
+
+filter: @collection.teams.meta.a != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."meta" #>> '{"a"}'::text[]) IS DISTINCT FROM $1::text))
+> $1 = ""
+
+filter: @collection.teams.meta.a != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((__c1."meta" #>> '{"a"}'::text[]) IS NULL OR (__c1."meta" #>> '{"a"}'::text[]) = ''))
+
+filter: @collection.teams.location = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."location" #>> '{}') = $1::text))
+> $1 = ""
+
+filter: @collection.teams.location != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND ((__c1."location" #>> '{}') IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.location != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT ((__c1."location" #>> '{}') IS NULL
+>     OR (__c1."location" #>> '{}') = '')))
+
+filter: @collection.teams.location.lon = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((((__c1."location" ->> 'lon')::double precision))::text = $1::text))
+> $1 = ""
+
+filter: @collection.teams.location.lon != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL
+>     AND ((((__c1."location" ->> 'lon')::double precision))::text IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.location.lon != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT FALSE))
+
+filter: @collection.teams.embedding = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (coalesce((__c1."embedding")::text, '') = $1::text))
+> $1 = ""
+
+filter: @collection.teams.embedding != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (coalesce((__c1."embedding")::text, '') IS DISTINCT
+>     FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.embedding != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT (coalesce((__c1."embedding")::text, '') = '')))
+
+filter: @collection.teams.area = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (coalesce((__c1."area")::text, '') = $1::text))
+> $1 = ""
+
+filter: @collection.teams.area != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (coalesce((__c1."area")::text, '') IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.area != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT (coalesce((__c1."area")::text, '') = '')))
+
+filter: @collection.teams.owner = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."owner" = $1::text))
+> $1 = ""
+
+filter: @collection.teams.owner != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."owner" IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.owner != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT (__c1."owner" = '')))
+
+filter: @collection.teams.members = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."members", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."members", '[]'::jsonb) END) AS __e2(v)
+>     WHERE ((__e2.v = $1::text)) IS NOT TRUE))
+> $1 = ""
+
+filter: @collection.teams.members != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."members", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."members", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))
+> $1 = ""
+
+filter: @collection.teams.members != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."members", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."members", '[]'::jsonb) END) AS __e2(v)
+>     WHERE (NOT (__e2.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.tags = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v)
+>     WHERE ((__e2.v = $1::text)) IS NOT TRUE))
+> $1 = ""
+
+filter: @collection.teams.tags != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))
+> $1 = ""
+
+filter: @collection.teams.tags != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE (NOT (__e2.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.owner.name = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((SELECT __r2."name" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL OR (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = __c1."owner" LIMIT 1) = ''))
+
+filter: @collection.teams.owner.name != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT __r2."name" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL OR (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = __c1."owner" LIMIT 1) = ''))
+
+filter: @collection.teams.owner.name != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT __r2."name" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL OR (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = __c1."owner" LIMIT 1) = ''))
+
+filter: @collection.teams.owner.age = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((SELECT __r2."age" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL))
+
+filter: @collection.teams.owner.age != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT __r2."age" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL))
+
+filter: @collection.teams.owner.age != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT __r2."age" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL))
+
+filter: @collection.teams.owner.home = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) = $1::text))
+> $1 = ""
+
+filter: @collection.teams.owner.home != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (EXISTS (SELECT 1 FROM (SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) AS __r) AND ((SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = __c1."owner" LIMIT 1) IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+filter: @collection.teams.owner.home != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (EXISTS (SELECT 1 FROM (SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) AS __r) AND NOT ((SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL
+>     OR (SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) = '')))
+
+filter: @collection.teams.owner.home.lat = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((SELECT ((__r2."home" ->> 'lat')::double precision) AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL))
+
+filter: @collection.teams.owner.home.lat != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT ((__r2."home" ->> 'lat')::double precision) AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL))
+
+filter: @collection.teams.owner.home.lat != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT ((__r2."home" ->> 'lat')::double precision) AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL))
+
+filter: @collection.teams.owner.prefs = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((SELECT (__r2."prefs" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) = $1::text))
+> $1 = ""
+
+filter: @collection.teams.owner.prefs != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((SELECT (__r2."prefs" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS DISTINCT FROM $1::text))
+> $1 = ""
+
+filter: @collection.teams.owner.prefs != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT ((SELECT (__r2."prefs" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS NULL OR (SELECT (__r2."prefs" #>> '{}') AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = __c1."owner" LIMIT 1) = ''))
+
+filter: @collection.teams.owner.tags = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i3.v AS v
+>     FROM slonbase."users" __r2 CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r2."tags") = 0 THEN '[""]'::jsonb ELSE __r2."tags" END) AS __i3(v)
+>     WHERE __r2."id" = __c1."owner") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i3.v AS v FROM slonbase."users" __r2
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r2."tags") = 0 THEN '[""]'::jsonb ELSE __r2."tags" END) AS __i3(v)
+>     WHERE __r2."id" = __c1."owner")) AS __e4(v, there) WHERE ((__e4.v IS NULL
+>     OR __e4.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.owner.tags != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i3.v AS v
+>     FROM slonbase."users" __r2 CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r2."tags") = 0 THEN '[""]'::jsonb ELSE __r2."tags" END) AS __i3(v)
+>     WHERE __r2."id" = __c1."owner") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i3.v AS v FROM slonbase."users" __r2
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r2."tags") = 0 THEN '[""]'::jsonb ELSE __r2."tags" END) AS __i3(v)
+>     WHERE __r2."id" = __c1."owner")) AS __e4(v, there) WHERE (NOT (__e4.v IS NULL
+>     OR __e4.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.owner.tags != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i3.v AS v
+>     FROM slonbase."users" __r2 CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r2."tags") = 0 THEN '[""]'::jsonb ELSE __r2."tags" END) AS __i3(v)
+>     WHERE __r2."id" = __c1."owner") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i3.v AS v FROM slonbase."users" __r2
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r2."tags") = 0 THEN '[""]'::jsonb ELSE __r2."tags" END) AS __i3(v)
+>     WHERE __r2."id" = __c1."owner")) AS __e4(v, there) WHERE (NOT (__e4.v IS NULL
+>     OR __e4.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.members.name = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE ((__e3.v IS NULL OR __e3.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.members.name != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE (NOT (__e3.v IS NULL OR __e3.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.members.name != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE (NOT (__e3.v IS NULL OR __e3.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.members.home = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE ((__e3.v = $1::text)) IS NOT TRUE))
+> $1 = ""
+
+filter: @collection.teams.members.home != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE ((__e3.v IS DISTINCT FROM $1::text)) IS NOT TRUE)))
+> $1 = ""
+
+filter: @collection.teams.members.home != null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE (NOT (__e3.v IS NULL OR __e3.v = '')) IS NOT TRUE)))
+
+# != against a column, a value and a list of the request
+
+filter: @collection.teams.name != title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(__c1."name", '') IS DISTINCT FROM COALESCE(t."title", '')))
+
+filter: title != @collection.teams.name
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(t."title", '') IS DISTINCT FROM COALESCE(__c1."name", '')))
+
+filter: @collection.teams.size != views
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."size" IS DISTINCT FROM t."views"))
+
+filter: @collection.teams.location != place
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."id" IS NOT NULL OR COALESCE((t."place" #>> '{}'), '') <> '')
+>     AND ((__c1."location" #>> '{}') IS DISTINCT FROM (t."place" #>> '{}'))))
+
+filter: @collection.teams.location != meta
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."id" IS NOT NULL OR COALESCE((t."meta" #>> '{}'), '') <> '')
+>     AND ((__c1."location" #>> '{}') IS DISTINCT FROM (t."meta" #>> '{}'))))
+
+filter: @collection.teams.owner.home != place
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((EXISTS (SELECT 1 FROM (SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) AS __r) OR COALESCE((t."place" #>> '{}'), '') <> '')
+>     AND ((SELECT (__r2."home" #>> '{}') AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) IS DISTINCT FROM (t."place" #>> '{}'))))
+
+filter: @collection.teams.members.home != place
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."id" IS NOT NULL OR COALESCE((t."place" #>> '{}'), '') <> '')
+>     AND NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT (__r2."home" #>> '{}') AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(__c1."members")))) AS __e3(v, there)
+>     WHERE ((__e3.v IS DISTINCT FROM (t."place" #>> '{}'))) IS NOT TRUE)))
+
+filter: @collection.teams.location != "x"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."location" #>> '{}') IS DISTINCT FROM $1::text))
+> $1 = "x"
+
+filter: @collection.teams.opened != published
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."opened" IS DISTINCT FROM t."published"))
+
+filter: @collection.teams.name != @request.query.q
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" IS DISTINCT FROM $1::text))
+> $1 = "news"
+
+filter: @collection.teams.name != @request.query.missing
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND NOT (__c1."name" = '')))
+
+filter: @collection.teams.meta.a != meta.a
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE ((__c1."meta" #>> '{"a"}'::text[]) IS DISTINCT FROM (t."meta" #>> '{"a"}'::text[])))
+
+filter: @collection.teams.owner.name != title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE((SELECT __r2."name" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1), '') IS DISTINCT FROM COALESCE(t."title", '')))
+
+filter: @collection.teams.created < @now
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."created" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @collection.teams.opened < published
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (((__c1."opened" IS NULL) AND NOT (t."published" IS NULL) AND __c1."id" IS NOT NULL)
+>     OR (__c1."opened" < t."published")))
+
+filter: published < @collection.teams.opened
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (((t."published" IS NULL) AND NOT (__c1."opened" IS NULL) AND __c1."id" IS NOT NULL)
+>     OR (t."published" < __c1."opened")))
+
+# lists of a lookup
+
+filter: @collection.teams.tags = "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v)
+>     WHERE ((__e2.v = $1::text)) IS NOT TRUE))
+> $1 = "a"
+
+filter: @collection.teams.tags ?= "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(__c1."tags") = 0 THEN '[""]'::jsonb
+>     ELSE __c1."tags" END) AS __e2(v) WHERE (__e2.v = $1::text))))
+> $1 = "a"
+> $2 = "a"
+
+filter: @collection.teams.tags != "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))
+> $1 = "a"
+
+filter: @collection.teams.tags ~ "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__c1."tags") = 0 THEN '[""]'::jsonb ELSE __c1."tags" END) AS __e2(v)
+>     WHERE (__e2.v ILIKE $1::text ESCAPE '\'))))
+> $1 = "%a%"
+
+filter: @collection.teams.tags > "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__c1."tags") = 0 THEN '[""]'::jsonb ELSE __c1."tags" END) AS __e2(v)
+>     WHERE ((__e2.v COLLATE "C" > $1::text)) IS NOT TRUE)))
+> $1 = "a"
+
+filter: @collection.teams.tags = "[]"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (jsonb_array_length(__c1."tags") = 0))
+
+filter: @collection.teams.tags:each = "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v)
+>     WHERE ((__e2.v = $1::text)) IS NOT TRUE))
+> $1 = "a"
+
+filter: @collection.teams.tags = @request.body.tags
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND (__c1."tags" = ($1::text)::jsonb)))
+> $1 = "[\"a\",\"b\"]"
+
+filter: @collection.teams.tags != @request.body.tags
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND (__c1."tags" IS DISTINCT FROM ($1::text)::jsonb)))
+> $1 = "[\"a\",\"b\"]"
+
+filter: @collection.teams.tags ?= @request.body.tags
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(__c1."tags") AS __a(v)
+>     JOIN jsonb_array_elements_text(($1::text)::jsonb) AS __b(v) ON __a.v = __b.v)))
+> $1 = "[\"a\",\"b\"]"
+
+filter: @collection.teams.tags ~ @request.body.tags
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND FALSE))
+> $1 = "[\"a\",\"b\"]"
+
+filter: @collection.teams.members = @request.body.editors
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."members" IS NOT NULL AND (__c1."members" = ($1::text)::jsonb)))
+> $1 = "[\"user00000000001\",\"user00000000002\"]"
+
+filter: @collection.teams.members ?= @request.auth.id
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."members" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__c1."members") = 0 THEN '[""]'::jsonb
+>     ELSE __c1."members" END) AS __e2(v) WHERE (__e2.v = $1::text))))
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+
+filter: @collection.teams.tags = null
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v = '')) IS NOT TRUE))
+
+filter: @collection.teams.tags < ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."tags" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__c1."tags") = 0 THEN '[""]'::jsonb ELSE __c1."tags" END) AS __e2(v)
+>     WHERE ((__e2.v COLLATE "C" < $1::text)) IS NOT TRUE)))
+> $1 = ""
+
+# lengths
+
+filter: @collection.teams.tags:length = 0
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (jsonb_array_length(__c1."tags") = ($1::text)::double precision))
+> $1 = "0"
+
+filter: @collection.teams.tags:length != 0
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(jsonb_array_length(__c1."tags"), 0) IS DISTINCT
+>     FROM ($1::text)::double precision))
+> $1 = "0"
+
+filter: @collection.teams.tags:length != views
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(jsonb_array_length(__c1."tags"), 0) IS DISTINCT FROM t."views"))
+
+filter: @collection.teams.name:length = 0
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL
+>     AND (COALESCE(char_length(__c1."name"), 0) = ($1::text)::double precision)))
+> $1 = "0"
+
+filter: @collection.teams.name:length > 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL
+>     AND (COALESCE(char_length(__c1."name"), 0) > ($1::text)::double precision)))
+> $1 = "1"
+
+filter: @collection.teams.name:length != 1
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(char_length(__c1."name"), 0) IS DISTINCT FROM ($1::text)::double precision))
+> $1 = "1"
+
+filter: @collection.teams.meta.a:length = 0
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL
+>     AND (COALESCE(char_length((__c1."meta" #>> '{"a"}'::text[])), 0) = ($1::text)::double precision)))
+> $1 = "0"
+
+filter: @collection.teams.meta.a:length < 2
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL
+>     AND (COALESCE(char_length((__c1."meta" #>> '{"a"}'::text[])), 0) < ($1::text)::double precision)))
+> $1 = "2"
+
+filter: @collection.teams.owner.name:length = 0
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (EXISTS (SELECT 1 FROM (SELECT __r2."name" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1) AS __r)
+>     AND (COALESCE(char_length((SELECT __r2."name" AS v FROM slonbase."users" __r2
+>      WHERE __r2."id" = __c1."owner" LIMIT 1)), 0) = ($1::text)::double precision)))
+> $1 = "0"
+
+filter: @collection.teams.name:lower = ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (lower(__c1."name") = $1::text))
+> $1 = ""
+
+filter: @collection.teams.name:lower != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (lower(__c1."name") IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+# functions of a lookup
+
+filter: geoDistance(@collection.teams.location.lon, @collection.teams.location.lat, 1, 2) < 5
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
+>     WHEN num_nulls(((__c1."location" ->> 'lon')::double precision), ((__c1."location" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((__c1."location" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((__c1."location" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((__c1."location" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision))
+> $1 = "1"
+> $2 = "2"
+> $3 = "5"
+
+filter: geoDistance(@collection.teams.location.lon, @collection.teams.location.lat, 1, 2) != 5
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
+>     WHEN num_nulls(((__c1."location" ->> 'lon')::double precision), ((__c1."location" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((__c1."location" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((__c1."location" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((__c1."location" ->> 'lon')::double precision)) / 2), 2)))) END) IS DISTINCT
+>     FROM ($3::text)::double precision))
+> $1 = "1"
+> $2 = "2"
+> $3 = "5"
+
+filter: strftime("%Y", @collection.teams.opened) != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (CASE WHEN (__c1."opened") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (__c1."opened") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (__c1."opened") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (__c1."opened") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(__c1."opened" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END IS DISTINCT
+>     FROM $4::text)))
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "YYYY"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%Y", @collection.teams.open) != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."id" IS NOT NULL AND (coalesce(_slonbase.strftime($1::text, (CASE
+>     WHEN __c1."open" THEN '1'
+>     WHEN NOT __c1."open" THEN '0' END), ARRAY[]::text[], ($2::text)::bigint), '') IS DISTINCT
+>     FROM $3::text)))
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = ""
+> (depends on the time)
+
+# limits and mistakes
+
+filter: @collection.a.x = 1
+> error: unknown collection "a"
+
+filter: @collection.teams = 1
+> error: @collection.teams needs a field
+
+filter: @collection.teams. = 1
+> parse error: invalid identifier "@collection.teams."
+
+filter: @collection..name = 1
+> parse error: invalid identifier "@collection..name"
+
+filter: @collection.teams.nope = 1
+> error: unknown field "nope"
+
+filter: @collection.teams:a.id != "" && @collection.teams:b.id != "" && @collection.teams:c.id != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     LEFT JOIN slonbase."teams" __c2 ON TRUE LEFT JOIN slonbase."teams" __c3 ON TRUE
+>     WHERE (((__c1."id" IS NOT NULL AND (__c1."id" IS DISTINCT FROM $1::text))
+>     AND (__c2."id" IS NOT NULL AND (__c2."id" IS DISTINCT FROM $2::text)))
+>     AND (__c3."id" IS NOT NULL AND (__c3."id" IS DISTINCT FROM $3::text))))
+> $1 = ""
+> $2 = ""
+> $3 = ""
+
+filter: @collection.teams:a.id != "" && @collection.teams:b.id != "" && @collection.teams:c.id != "" && @collection.teams:d.id != "" && @collection.teams:e.id != "" && @collection.teams:f.id != "" && @collection.teams:g.id != ""
+> error: at most 6 @collection lookups are allowed
+
+# a client gets the list rule of the collection, and fewer lookups
+
+as: client
+filter: @collection.teams.name = title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" = t."title"))
+
+as: client
+filter: @collection.comments.post ?= id
+> EXISTS (SELECT 1 FROM (SELECT 1) __one
+>     LEFT JOIN slonbase."comments" __c1 ON ((SELECT __r2."active" AS v FROM slonbase."posts" __r2
+>      WHERE __r2."id" = __c1."post" LIMIT 1) = TRUE) WHERE (__c1."post" = t."id"))
+
+as: client
+filter: @collection.categories.title = title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."categories" __c1 ON FALSE
+>     WHERE (__c1."title" = t."title"))
+
+as: client
+filter: @collection.users.email = @request.auth.email
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."users" __c1 ON ($1::text IS DISTINCT
+>     FROM $2::text) WHERE ((CASE WHEN __c1."emailVisibility" OR __c1."id" = $3::text
+>     OR ((TRUE = TRUE) AND ((SELECT __r3."owner" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" = __c1."team" LIMIT 1) = $4::text)) THEN __c1."email" ELSE '' END) = $5::text))
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "user00000000001"
+> $4 = "user00000000001"
+> $5 = "ann@example.com"
+
+as: client
+filter: @collection.teams.secret = "a"
+> error: unknown field "secret"
+
+as: client
+filter: @collection.teams:a.id != "" && @collection.teams:b.id != "" && @collection.teams:c.id != ""
+> error: at most 2 @collection lookups are allowed
+
+# without the other collections, only the rule's own can be looked up
+
+request: {"registry": null}
+filter: @collection.posts.title = title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."posts" __c1 ON TRUE
+>     WHERE (__c1."title" = t."title"))
+
+request: {"registry": null}
+filter: @collection.teams.name = title
+> error: unknown collection "teams"

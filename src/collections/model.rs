@@ -1131,6 +1131,75 @@ pub fn default_id_field() -> Field {
     }
 }
 
+/// A collection of the fixture files of tests, which leave out what every collection has: the
+/// id field, and the system fields of an auth collection.
+#[cfg(test)]
+pub(crate) fn completed_for_tests(mut value: Value) -> Collection {
+    let given: Vec<Value> = value["fields"].as_array().cloned().unwrap_or_default();
+    let mut fields = vec![default_id_field()];
+    if value["type"] == "auth" {
+        fields.extend(default_auth_fields().into_iter().map(|mut f| {
+            f.id = format!("_{}", f.name);
+            f
+        }));
+    }
+    let mut fields: Vec<Value> = fields
+        .into_iter()
+        .filter(|f| !given.iter().any(|g| g["name"] == f.name.as_str()))
+        .map(|f| serde_json::to_value(f).expect("a field"))
+        .collect();
+    fields.extend(given);
+    value["fields"] = fields.into();
+    let collection: Collection =
+        serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{value}: {e}"));
+    let read = serde_json::to_value(&collection).expect("a collection");
+    refuse_unread(&value, &read, "");
+    collection
+}
+
+/// Panics for a key of `given` that reading it dropped: a misspelt one would pass unnoticed.
+#[cfg(test)]
+fn refuse_unread(given: &Value, read: &Value, path: &str) {
+    match (given, read) {
+        (Value::Object(given), Value::Object(read)) => {
+            for (key, value) in given {
+                let path = format!("{path}.{key}");
+                match read.get(key) {
+                    Some(read) => refuse_unread(value, read, &path),
+                    None => panic!("unknown key, or a default that is left out: {path}"),
+                }
+            }
+        }
+        (Value::Array(given), Value::Array(read)) => {
+            for (i, (given, read)) in given.iter().zip(read).enumerate() {
+                refuse_unread(given, read, &format!("{path}[{i}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod completed_tests {
+    use serde_json::json;
+
+    use super::completed_for_tests;
+
+    #[test]
+    #[should_panic(expected = "materialised")]
+    fn an_unknown_collection_key_is_refused() {
+        completed_for_tests(json!({ "name": "a", "type": "view", "materialised": true }));
+    }
+
+    #[test]
+    #[should_panic(expected = "caseInsensitve")]
+    fn an_unknown_field_key_is_refused() {
+        completed_for_tests(json!({ "name": "a", "fields": [
+            { "id": "f", "name": "x", "type": "text", "caseInsensitve": true }
+        ] }));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,731 @@
+# The functions of filters.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# geoDistance, with the box an index serves
+
+filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < 25
+> (((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
+>     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> $1 = "23.32"
+> $2 = "42.69"
+> $3 = "25"
+> $4 = "23.014120955982076"
+> $5 = "42.46516931639413"
+> $6 = "23.625879044017925"
+> $7 = "42.914830683605864"
+
+filter: geoDistance(place.lon, place.lat, 23.32, 42.69) <= "25"
+> (((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) <= ($3::text)::double precision)
+>     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> $1 = "23.32"
+> $2 = "42.69"
+> $3 = "25"
+> $4 = "23.014120955982076"
+> $5 = "42.46516931639413"
+> $6 = "23.625879044017925"
+> $7 = "42.914830683605864"
+
+filter: 25 > geoDistance(23.32, 42.69, place.lon, place.lat)
+> ((($3::text)::double precision > (CASE
+>     WHEN num_nulls(($1::text)::double precision, ($2::text)::double precision, ((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision)) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(((t."place" ->> 'lat')::double precision) - ($2::text)::double precision) / 2), 2) + cos(radians(($2::text)::double precision)) * cos(radians(((t."place" ->> 'lat')::double precision))) * power(sin(radians(((t."place" ->> 'lon')::double precision) - ($1::text)::double precision) / 2), 2)))) END))
+>     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> $1 = "23.32"
+> $2 = "42.69"
+> $3 = "25"
+> $4 = "23.014120955982076"
+> $5 = "42.46516931639413"
+> $6 = "23.625879044017925"
+> $7 = "42.914830683605864"
+
+filter: 25 >= geoDistance(place.lon, place.lat, 23.32, 42.69)
+> ((($3::text)::double precision >= (CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END))
+>     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> $1 = "23.32"
+> $2 = "42.69"
+> $3 = "25"
+> $4 = "23.014120955982076"
+> $5 = "42.46516931639413"
+> $6 = "23.625879044017925"
+> $7 = "42.914830683605864"
+
+filter: geoDistance(place.lon, place.lat, 23.32, 42.69) > 25
+> ((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) > ($3::text)::double precision)
+> $1 = "23.32"
+> $2 = "42.69"
+> $3 = "25"
+
+filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < -1
+> ((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
+> $1 = "23.32"
+> $2 = "42.69"
+> $3 = "-1"
+
+filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < views
+> ((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < t."views")
+> $1 = "23.32"
+> $2 = "42.69"
+
+filter: geoDistance(place.lon, place.lat, views, 2) < 1
+> ((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), t."views", ($1::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($1::text)::double precision)) * power(sin(radians(t."views" - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($2::text)::double precision)
+> $1 = "2"
+> $2 = "1"
+
+filter: geoDistance(place.lon, place.lon, 1, 2) < 1
+> ((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lon')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lon')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
+> $1 = "1"
+> $2 = "2"
+> $3 = "1"
+
+filter: geoDistance(meta.lon, meta.lat, 1, 2) < 1
+> ((CASE
+>     WHEN num_nulls(_slonbase.to_num((t."meta" #>> '{"lon"}'::text[])), _slonbase.to_num((t."meta" #>> '{"lat"}'::text[])), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - _slonbase.to_num((t."meta" #>> '{"lat"}'::text[]))) / 2), 2) + cos(radians(_slonbase.to_num((t."meta" #>> '{"lat"}'::text[])))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - _slonbase.to_num((t."meta" #>> '{"lon"}'::text[]))) / 2), 2)))) END) < ($3::text)::double precision)
+> $1 = "1"
+> $2 = "2"
+> $3 = "1"
+
+filter: geoDistance(author.home.lon, author.home.lat, "1", total) < 1
+> ((CASE WHEN num_nulls((SELECT ((__r1."home" ->> 'lon')::double precision) AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1), (SELECT ((__r2."home" ->> 'lat')::double precision) AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" = t."author" LIMIT 1), ($1::text)::double precision, (t."total")::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians((t."total")::double precision - (SELECT ((__r2."home" ->> 'lat')::double precision) AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" = t."author" LIMIT 1)) / 2), 2) + cos(radians((SELECT ((__r2."home" ->> 'lat')::double precision) AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" = t."author" LIMIT 1))) * cos(radians((t."total")::double precision)) * power(sin(radians(($1::text)::double precision - (SELECT ((__r1."home" ->> 'lon')::double precision) AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) / 2), 2)))) END) < ($2::text)::double precision)
+> $1 = "1"
+> $2 = "1"
+
+filter: geoDistance(editors.home.lon, 0, 0, 0) < 1
+> error: geoDistance() arguments must be numbers
+
+filter: geoDistance(title, 0, 0, 0) < 1
+> error: geoDistance() arguments must be numbers
+
+filter: geoDistance("x", 0, 0, 0) < 1
+> error: geoDistance() arguments must be numbers
+
+filter: geoDistance(1, 2) < 1
+> error: geoDistance() takes 4 arguments: lonA, latA, lonB, latB
+
+# full-text search
+
+filter: fts("title,body", "quick fox") = true
+> ((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text))
+> $1 = "quick fox"
+
+filter: fts("body, TITLE", "x") != true
+> (((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text)) IS NOT TRUE)
+> $1 = "x"
+
+filter: fts("title,body", "x") = false
+> (((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text)) IS NOT TRUE)
+> $1 = "x"
+
+filter: true = fts("title,body", "x")
+> ((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text))
+> $1 = "x"
+
+filter: fts("title,body", "x") = "yes"
+> ((((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text)))::text = $2::text)
+> $1 = "x"
+> $2 = "yes"
+
+filter: fts("title,body", "x") ?= true
+> (((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text)) = TRUE)
+> $1 = "x"
+
+filter: fts("title,body", "x") > true
+> (((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text)) > TRUE)
+> $1 = "x"
+
+filter: fts("title", "x") = true
+> error: fts() needs a full-text index on the fields "title"
+
+filter: fts(title, "x") = true
+> error: fts() takes 2 arguments: the fields, like 'title,body', and the words
+
+# JSON
+
+filter: jsonContains(meta, '{"a":1}') = true
+> (t."meta" @> ($1::text)::jsonb)
+> $1 = "{\"a\":1}"
+
+filter: jsonContains(meta.a.b, "1") = false
+> (((t."meta" #> '{"a","b"}'::text[]) @> ($1::text)::jsonb) IS NOT TRUE)
+> $1 = "1"
+
+filter: jsonContains(tags, '["a"]') = true
+> (t."tags" @> ($1::text)::jsonb)
+> $1 = "[\"a\"]"
+
+filter: jsonContains(meta, true) != false
+> (t."meta" @> ($1::text)::jsonb)
+> $1 = "true"
+
+filter: jsonContains(meta, '"\u0000"') = true
+> error: jsonContains() can't take the character U+0000
+
+filter: jsonContains(meta, "{") = true
+> error: jsonContains(): "{" is not JSON
+
+filter: jsonContains(title, "1") = true
+> error: jsonContains() takes a JSON or multi-valued field, or a path in a JSON field
+
+filter: jsonContains(meta, title) = true
+> error: jsonContains() takes its value as a JSON literal
+
+filter: jsonContains(meta) = true
+> error: jsonContains() takes 2 arguments: a field and a JSON value
+
+filter: jsonContains("x", "1") = true
+> error: jsonContains() takes a JSON or multi-valued field, or a path in a JSON field
+
+filter: jsonContains(tags.a, "1") = true
+> error: jsonContains() takes a JSON or multi-valued field, or a path in a JSON field
+
+filter: jsonContains(secret, "1") = true
+> error: jsonContains() takes a JSON or multi-valued field, or a path in a JSON field
+
+filter: jsonPath(meta, "$.a ? (@ > 1)") = true
+> (t."meta" @? ($1::text)::jsonpath)
+> $1 = "$.a ? (@ > 1)"
+
+filter: jsonPath(meta.a, "$") = false
+> (((t."meta" #> '{"a"}'::text[]) @? ($1::text)::jsonpath) IS NOT TRUE)
+> $1 = "$"
+
+filter: jsonPath(meta, 1) = true
+> error: jsonPath() takes 2 arguments: a field and a path string
+
+filter: jsonType(meta) = "object"
+> (coalesce(jsonb_typeof(t."meta"), 'null') = $1::text)
+> $1 = "object"
+
+filter: jsonType(meta.a) = ""
+> (coalesce(jsonb_typeof((t."meta" #> '{"a"}'::text[])), '') = $1::text)
+> $1 = ""
+
+filter: jsonType(tags) != "array"
+> (coalesce(jsonb_typeof(t."tags"), 'null') IS DISTINCT FROM $1::text)
+> $1 = "array"
+
+filter: jsonType(meta) = null
+> (coalesce(jsonb_typeof(t."meta"), 'null') = '')
+
+filter: jsonType(meta, 1) = "a"
+> error: jsonType() takes 1 argument: a field
+
+# vectors and geographies
+
+filter: vectorDistance(embedding, "[1,2,3]") < 0.5
+> ((t."embedding" <=> ($1::text)::vector) < ($2::text)::double precision)
+> $1 = "[1,2,3]"
+> $2 = "0.5"
+
+filter: vectorDistance(embedding, "[1,2]") < 1
+> error: expected 3 numbers
+
+filter: vectorDistance(title, "[1]") < 1
+> error: "title" is not a vector field
+
+filter: vectorDistance(embedding) < 1
+> error: vectorDistance() takes a vector field and a list of numbers as text
+
+filter: geoWithin(area, '{"type":"Point","coordinates":[1,2]}') = true
+> (ST_CoveredBy(t."area", ($1::text)::geometry::geography) = TRUE)
+> $1 = "{\"type\":\"Point\",\"coordinates\":[1,2]}"
+
+filter: geoIntersects(area, '{"type":"Point","coordinates":[1,2]}') != true
+> (ST_Intersects(t."area", ($1::text)::geometry::geography) IS DISTINCT FROM TRUE)
+> $1 = "{\"type\":\"Point\",\"coordinates\":[1,2]}"
+
+filter: geoDWithin(area, '{"type":"Point","coordinates":[1,2]}', 100) = true
+> (ST_DWithin(t."area", ($1::text)::geometry::geography, ($2::text)::double precision) = TRUE)
+> $1 = "{\"type\":\"Point\",\"coordinates\":[1,2]}"
+> $2 = "100"
+
+filter: geoDWithin(area, '{"type":"Point","coordinates":[1,2]}', -1) = true
+> error: geoDWithin() takes a geography field and GeoJSON as text, and meters
+
+filter: geoWithin(title, "{}") = true
+> error: "title" is not a geography field
+
+filter: geoWithin(area, "x") = true
+> error: geoWithin() takes a geography field and GeoJSON as text
+
+filter: geoWithin(area) = true
+> error: geoWithin() takes a geography field and GeoJSON as text
+
+filter: nope() = 1
+> error: unknown function nope()
+
+# strftime of a date compiles to to_char() where it can
+
+filter: strftime("%Y-%m-%d", published) = "2024-01-01"
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $4::text)
+> $1 = "%Y-%m-%d"
+> $2 = "1710498645123"
+> $3 = "YYYY\"-\"MM\"-\"DD"
+> $4 = "2024-01-01"
+> (depends on the time)
+
+filter: strftime("%H:%M:%S %f %j %%", published) != ""
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END IS DISTINCT
+>     FROM $4::text)
+> $1 = "%H:%M:%S %f %j %%"
+> $2 = "1710498645123"
+> $3 = "HH24\":\"MI\":\"SS\" \"SS.MS\" \"DDD\" %\""
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%F %T %R %G-%V-%u %I %p", published) = ""
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $4::text)
+> $1 = "%F %T %R %G-%V-%u %I %p"
+> $2 = "1710498645123"
+> $3 = "YYYY-MM-DD\" \"HH24:MI:SS\" \"HH24:MI\" \"IYYY\"-\"IW\"-\"ID\" \"HH12\" \"AM"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%e|%k|%l|%P|%g|%s|%w|%U|%W", published) = ""
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN lpad(to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), 'FMDD'), 2, ' ') || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text) || lpad(to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), 'FMHH24'), 2, ' ') || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $4::text) || lpad(to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), 'FMHH12'), 2, ' ') || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $5::text) || lower(to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), 'AM')) || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $6::text) || right(to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), 'IYYY'), 2) || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $7::text) || floor(extract(epoch
+>     FROM date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))::bigint::text || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $8::text) || extract(dow
+>     FROM date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))::int::text || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $9::text) || lpad(((extract(doy
+>     FROM date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))::int + 6 - extract(dow
+>     FROM date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))::int) / 7)::text, 2, '0') || to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $10::text) || lpad(((extract(doy
+>     FROM date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))::int + 6 - (extract(dow
+>     FROM date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))::int + 6) % 7) / 7)::text, 2, '0')
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $11::text)
+> $1 = "%e|%k|%l|%P|%g|%s|%w|%U|%W"
+> $2 = "1710498645123"
+> $3 = "\"|\""
+> $4 = "\"|\""
+> $5 = "\"|\""
+> $6 = "\"|\""
+> $7 = "\"|\""
+> $8 = "\"|\""
+> $9 = "\"|\""
+> $10 = "\"|\""
+> $11 = ""
+> (depends on the time)
+
+filter: strftime("a\"b", published) = ""
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $4::text)
+> $1 = "a\"b"
+> $2 = "1710498645123"
+> $3 = "\"a\\\"b\""
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("", published) = ""
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN ''
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $3::text)
+> $1 = ""
+> $2 = "1710498645123"
+> $3 = ""
+> (depends on the time)
+
+filter: strftime("%Y", published, "+1 days", "start of month", "weekday 0") = "2024"
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN CASE
+>     WHEN (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days') >= '0002-01-01'
+>     AND (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days') < '10000-01-01' THEN CASE
+>     WHEN date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) >= '0002-01-01'
+>     AND date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) < '10000-01-01' THEN CASE
+>     WHEN (date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) + (((0 - extract(dow
+>     FROM date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')))::int) + 7) % 7) * interval '1 day') >= '0002-01-01'
+>     AND (date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) + (((0 - extract(dow
+>     FROM date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')))::int) + 7) % 7) * interval '1 day') < '10000-01-01' THEN to_char((date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) + (((0 - extract(dow
+>     FROM date_trunc('month', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')))::int) + 7) % 7) * interval '1 day'), $6::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END END = $7::text)
+> $1 = "%Y"
+> $2 = "+1 days"
+> $3 = "start of month"
+> $4 = "weekday 0"
+> $5 = "1710498645123"
+> $6 = "YYYY"
+> $7 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", published, "+1 months", "-2 years", "+3 hours") = "2024"
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN CASE
+>     WHEN (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) >= '0002-01-01'
+>     AND (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) < '10000-01-01' THEN CASE
+>     WHEN (date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))) + interval '-24 months' + ((date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) - date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))))) >= '0002-01-01'
+>     AND (date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))) + interval '-24 months' + ((date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) - date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))))) < '10000-01-01' THEN CASE
+>     WHEN ((date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))) + interval '-24 months' + ((date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) - date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))))) + interval '3 hours') >= '0002-01-01'
+>     AND ((date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))) + interval '-24 months' + ((date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) - date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))))) + interval '3 hours') < '10000-01-01' THEN to_char(((date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))) + interval '-24 months' + ((date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')))) - date_trunc('month', (date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) + interval '1 months' + (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') - date_trunc('month', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))))))) + interval '3 hours'), $6::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END END = $7::text)
+> $1 = "%Y"
+> $2 = "+1 months"
+> $3 = "-2 years"
+> $4 = "+3 hours"
+> $5 = "1710498645123"
+> $6 = "YYYY"
+> $7 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", published, "+1 minutes", "+1 seconds", "utc") = "2024"
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN CASE
+>     WHEN (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 minutes') >= '0002-01-01'
+>     AND (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 minutes') < '10000-01-01' THEN CASE
+>     WHEN ((date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 minutes') + interval '1 seconds') >= '0002-01-01'
+>     AND ((date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 minutes') + interval '1 seconds') < '10000-01-01' THEN to_char(((date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 minutes') + interval '1 seconds'), $6::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END END = $7::text)
+> $1 = "%Y"
+> $2 = "+1 minutes"
+> $3 = "+1 seconds"
+> $4 = "utc"
+> $5 = "1710498645123"
+> $6 = "YYYY"
+> $7 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", published, "start of year", "start of day", "localtime") = "2024"
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN CASE
+>     WHEN date_trunc('year', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) >= '0002-01-01'
+>     AND date_trunc('year', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC')) < '10000-01-01' THEN CASE
+>     WHEN date_trunc('day', date_trunc('year', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))) >= '0002-01-01'
+>     AND date_trunc('day', date_trunc('year', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))) < '10000-01-01' THEN to_char(date_trunc('day', date_trunc('year', date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'))), $6::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text]::text[], ($5::text)::bigint), '') END END = $7::text)
+> $1 = "%Y"
+> $2 = "start of year"
+> $3 = "start of day"
+> $4 = "localtime"
+> $5 = "1710498645123"
+> $6 = "YYYY"
+> $7 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", published, "+999999999 days") = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text]::text[], ($3::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "+999999999 days"
+> $3 = "1710498645123"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%Y", published, "weekday 9") = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text]::text[], ($3::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "weekday 9"
+> $3 = "1710498645123"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%Y", published, "unixepoch") = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text]::text[], ($3::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "unixepoch"
+> $3 = "1710498645123"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%Y", published, "auto", "auto", "auto", "auto") = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text, $4::text, $5::text]::text[], ($6::text)::bigint), '') = $7::text)
+> $1 = "%Y"
+> $2 = "auto"
+> $3 = "auto"
+> $4 = "auto"
+> $5 = "auto"
+> $6 = "1710498645123"
+> $7 = ""
+> (depends on the time)
+
+filter: strftime("%J", published) = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') = $3::text)
+> $1 = "%J"
+> $2 = "1710498645123"
+> $3 = ""
+> (depends on the time)
+
+filter: strftime("%Y", title) = "2024"
+> (coalesce(_slonbase.strftime($1::text, t."title", ARRAY[]::text[], ($2::text)::bigint), '') = $3::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", views) = "2024"
+> (coalesce(_slonbase.strftime($1::text, (t."views")::text, ARRAY[]::text[], ($2::text)::bigint), '') = $3::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", active) = "2024"
+> (coalesce(_slonbase.strftime($1::text, (CASE WHEN t."active" THEN '1'
+>     WHEN NOT t."active" THEN '0' END), ARRAY[]::text[], ($2::text)::bigint), '') = $3::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", true) = "1970"
+> (coalesce(_slonbase.strftime($1::text, $3::text, ARRAY[]::text[], ($2::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "1"
+> $4 = "1970"
+> (depends on the time)
+
+filter: strftime("%Y", false) = "1970"
+> (coalesce(_slonbase.strftime($1::text, $3::text, ARRAY[]::text[], ($2::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "0"
+> $4 = "1970"
+> (depends on the time)
+
+filter: strftime("%Y", 0) = "1970"
+> (coalesce(_slonbase.strftime($1::text, $3::text, ARRAY[]::text[], ($2::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "0"
+> $4 = "1970"
+> (depends on the time)
+
+filter: strftime("%Y", "now") = "2024"
+> (coalesce(_slonbase.strftime($1::text, $3::text, ARRAY[]::text[], ($2::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "now"
+> $4 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y") = "2024"
+> (coalesce(_slonbase.strftime($1::text, $3::text, ARRAY[]::text[], ($2::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "now"
+> $4 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", null) = ""
+> TRUE
+> $1 = "%Y"
+> $2 = "1710498645123"
+> (depends on the time)
+
+filter: strftime("%Y", meta.at) = ""
+> (coalesce(_slonbase.strftime($1::text, (t."meta" #>> '{"at"}'::text[]), ARRAY[]::text[], ($2::text)::bigint), '') = $3::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = ""
+> (depends on the time)
+
+filter: strftime("%Y", tags) = "2024"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT /* times */ coalesce(_slonbase.strftime($1::text, __s.v, ARRAY[]::text[], ($2::text)::bigint), '') AS v
+>     FROM jsonb_array_elements_text(t."tags") AS __s(v)) AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT /* times */ coalesce(_slonbase.strftime($1::text, __s.v, ARRAY[]::text[], ($2::text)::bigint), '') AS v
+>     FROM jsonb_array_elements_text(t."tags") AS __s(v))) AS __e1(v, there)
+>     WHERE ((__e1.v = $3::text)) IS NOT TRUE)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", editors.joined) ?= "2024"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT /* times */ CASE WHEN (__s.v) IS NULL THEN ''
+>     ELSE CASE WHEN date_trunc('milliseconds', (__s.v) AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (__s.v) AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (__s.v) AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(__s.v AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END AS v
+>     FROM (SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __s) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT /* times */ CASE
+>     WHEN (__s.v) IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (__s.v) AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (__s.v) AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (__s.v) AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(__s.v AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END AS v
+>     FROM (SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __s)) AS __e2(v, there)
+>     WHERE (__e2.v = $4::text))
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "YYYY"
+> $4 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", author.joined) = "2024"
+> (CASE WHEN ((SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', ((SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', ((SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', ((SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char((SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $4::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "YYYY"
+> $4 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", @request.body.tags) ?= "2024"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT /* times */ coalesce(_slonbase.strftime($1::text, __s.v, ARRAY[]::text[], ($2::text)::bigint), '') AS v
+>     FROM jsonb_array_elements_text(($3::text)::jsonb) AS __s(v)) AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT /* times */ coalesce(_slonbase.strftime($1::text, __s.v, ARRAY[]::text[], ($2::text)::bigint), '') AS v
+>     FROM jsonb_array_elements_text(($3::text)::jsonb) AS __s(v))) AS __e1(v, there)
+>     WHERE (__e1.v = $4::text))
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "[\"a\",\"b\"]"
+> $4 = "2024"
+> (depends on the time)
+
+filter: strftime("%Y", title) = @request.query.q
+> (coalesce(_slonbase.strftime($1::text, t."title", ARRAY[]::text[], ($2::text)::bigint), '') = $3::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "news"
+> (depends on the time)
+
+filter: strftime(title) = ""
+> error: strftime() takes a format string first
+
+filter: strftime("%Y", published, 1) = ""
+> error: strftime() modifiers must be strings
+
+filter: strftime("%Y", strftime("%Y")) = ""
+> parse error: a function can't be an argument of a function
+
+filter: strftime("%Y", created, "1", "2", "3", "4", "5", "6", "7", "8", "9") = ""
+> parse error: too many function arguments
+
+read: protection
+filter: strftime("%Y", null) = ""
+> ((TRUE)
+>     OR ((coalesce(_slonbase.strftime($3::text, NULL::text, ARRAY[]::text[], ($4::text)::bigint), '') = $5::text)))
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "%Y"
+> $4 = "1710498645123"
+> $5 = ""
+> (depends on the time)
+
+# mistakes in what is compared
+
+filter: views = 1e999
+> parse error: unexpected token after the end of the expression
+
+filter: title:a:b = 1
+> error: only one modifier is allowed (title:a:b)
+
+filter: nope:lower = 1
+> error: unknown field "nope"
+
+filter: editors.name = tags
+> error: both operands can't be multi-valued
+
+filter: tags = editors.name
+> error: both operands can't be multi-valued
+
+filter: strftime("%Y", tags) = editors.name
+> error: both operands can't be multi-valued
+
+filter: strftime("%u%j%d", published) = ""
+> (CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END = $4::text)
+> $1 = "%u%j%d"
+> $2 = "1710498645123"
+> $3 = "ID\"\"DDD\"\"DD"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%Y", published, "+1 days", "start of day") < "2025"
+> (NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN CASE
+>     WHEN (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days') >= '0002-01-01'
+>     AND (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days') < '10000-01-01' THEN CASE
+>     WHEN date_trunc('day', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) >= '0002-01-01'
+>     AND date_trunc('day', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')) < '10000-01-01' THEN to_char(date_trunc('day', (date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') + interval '1 days')), $5::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text]::text[], ($4::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text]::text[], ($4::text)::bigint), '') END
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text, $3::text]::text[], ($4::text)::bigint), '') END END, '') COLLATE "C" < $6::text)
+> $1 = "%Y"
+> $2 = "+1 days"
+> $3 = "start of day"
+> $4 = "1710498645123"
+> $5 = "YYYY"
+> $6 = "2025"
+> (depends on the time)
+
+filter: strftime("%Y", published, "+ days") = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text]::text[], ($3::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "+ days"
+> $3 = "1710498645123"
+> $4 = ""
+> (depends on the time)
+
+filter: strftime("%Y", published, "+1 fortnights") = ""
+> (coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[$2::text]::text[], ($3::text)::bigint), '') = $4::text)
+> $1 = "%Y"
+> $2 = "+1 fortnights"
+> $3 = "1710498645123"
+> $4 = ""
+> (depends on the time)
+
+filter: jsonContains(nope, "1") = true
+> error: jsonContains() takes a JSON or multi-valued field, or a path in a JSON field
+
+filter: true = "x"
+> ($1::text = $2::text)
+> $1 = "true"
+> $2 = "x"
+
+filter: 1 = "x"
+> ($1::text = $2::text)
+> $1 = "1"
+> $2 = "x"

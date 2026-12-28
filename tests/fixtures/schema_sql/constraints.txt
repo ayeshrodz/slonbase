@@ -1,0 +1,184 @@
+# Check and exclude constraints.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# every form
+create: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}, {"name": "compound", "type": "check", "expression": "(room != \"\" || open = true) && (kind = \"x\" || kind = \"\")"}, {"name": "literals", "type": "check", "expression": "room != \"it's\" && price >= 1.5 && total < 9007199254740993 && from < to && from != \"\""}, {"name": "numbers", "type": "exclude", "equal": ["room", "open", "total"], "overlap": ["start", "end"]}, {"name": "dates", "type": "exclude", "equal": ["room"], "overlap": ["from", "to"]}, {"name": "only_overlap", "type": "exclude", "overlap": ["price", "total"]}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "start" DOUBLE PRECISION NOT NULL DEFAULT 0, "end" DOUBLE PRECISION NOT NULL DEFAULT 0, "from" TIMESTAMPTZ, "to" TIMESTAMPTZ, "room" TEXT NOT NULL DEFAULT '', "kind" TEXT NOT NULL DEFAULT '', "open" BOOLEAN NOT NULL DEFAULT FALSE, "price" NUMERIC(8, 2) NOT NULL DEFAULT 0, "total" BIGINT NOT NULL DEFAULT 0, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "ends_later" CHECK (("end" > "start"))
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "compound" CHECK (((("room" IS DISTINCT
+>     FROM ''::text) OR ("open" = TRUE)) AND (("kind" = 'x'::text) OR ("kind" = ''::text))))
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "literals" CHECK (((((("room" IS DISTINCT
+>     FROM 'it''s'::text) AND ("price" >= ('1.5'::text)::numeric))
+>     AND ("total" < ('9007199254740992'::text)::bigint)) AND ("from" < "to"))
+>     AND NOT ("from" IS NULL)))
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "numbers" EXCLUDE USING gist ("room" WITH =, "open" WITH =, "total" WITH =, numrange("start"::numeric, "end"::numeric) WITH &&)
+>     WHERE ("room" <> '')
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "dates" EXCLUDE USING gist ("room" WITH =, tstzrange("from", "to") WITH &&)
+>     WHERE ("room" <> '' AND "from" IS NOT NULL AND "to" IS NOT NULL)
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "only_overlap" EXCLUDE USING gist (numrange("price"::numeric, "total"::numeric) WITH &&)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"from","to"}', '{"price"}')
+
+# add
+old: {"id": "pbc_1", "name": "posts", "constraints": [], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+new: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "ends_later" CHECK (("end" > "start"))
+
+# remove
+old: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+new: {"id": "pbc_1", "name": "posts", "constraints": [], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> ALTER TABLE slonbase."posts" DROP CONSTRAINT IF EXISTS "ends_later"
+
+# change
+old: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+new: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end >= start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> ALTER TABLE slonbase."posts" DROP CONSTRAINT IF EXISTS "ends_later"
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "ends_later" CHECK (("end" >= "start"))
+
+# unchanged when the collection is renamed
+old: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+new: {"id": "pbc_1", "name": "bookings", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> ALTER TABLE slonbase."posts" RENAME TO "bookings"
+
+# a column they read is renamed
+old: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+new: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "until > start"}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "until", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> ALTER TABLE slonbase."posts" DROP CONSTRAINT IF EXISTS "ends_later"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "end" TO "_tmp_b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_b" TO "until"
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "ends_later" CHECK (("until" > "start"))
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"end":"until"}'), after = _slonbase.history_fields(after, '{"end":"until"}')
+>     WHERE collection_id = 'pbc_1'
+
+# the columns they read exchange names
+old: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}, {"name": "numbers", "type": "exclude", "equal": ["room", "open", "total"], "overlap": ["start", "end"]}], "fields": [
+    {"id": "a", "name": "start", "type": "number"},
+    {"id": "b", "name": "end", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+new: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "ends_later", "type": "check", "expression": "end > start"}, {"name": "numbers", "type": "exclude", "equal": ["room", "open", "total"], "overlap": ["start", "end"]}], "fields": [
+    {"id": "a", "name": "end", "type": "number"},
+    {"id": "b", "name": "start", "type": "number"},
+    {"id": "c", "name": "from", "type": "date"},
+    {"id": "d", "name": "to", "type": "date"},
+    {"id": "e", "name": "room", "type": "text"},
+    {"id": "g", "name": "kind", "type": "select", "values": ["x"], "maxSelect": 1},
+    {"id": "h", "name": "open", "type": "bool"},
+    {"id": "i", "name": "price", "type": "number", "storage": "decimal", "precision": 8, "scale": 2},
+    {"id": "j", "name": "total", "type": "number", "storage": "bigint"} ] }
+> ALTER TABLE slonbase."posts" DROP CONSTRAINT IF EXISTS "ends_later"
+> ALTER TABLE slonbase."posts" DROP CONSTRAINT IF EXISTS "numbers"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "start" TO "_tmp_a"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "end" TO "_tmp_b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_a" TO "end"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_b" TO "start"
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "ends_later" CHECK (("end" > "start"))
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "numbers" EXCLUDE USING gist ("room" WITH =, "open" WITH =, "total" WITH =, numrange("start"::numeric, "end"::numeric) WITH &&)
+>     WHERE ("room" <> '')
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"start":"end","end":"start"}'), after = _slonbase.history_fields(after, '{"start":"end","end":"start"}')
+>     WHERE collection_id = 'pbc_1'

@@ -75,6 +75,8 @@ pub mod extensions;
 pub mod extract;
 #[doc(hidden)]
 pub mod filter;
+#[cfg(test)]
+mod fixed_text;
 #[doc(hidden)]
 pub mod fleet;
 #[doc(hidden)]

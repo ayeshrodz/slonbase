@@ -1,0 +1,227 @@
+# The :lower, :length, :each and :isset modifiers.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# :lower
+
+filter: title:lower = "hi"
+> (lower(t."title") = $1::text)
+> $1 = "hi"
+
+filter: title:lower ~ "h"
+> (lower(t."title") ILIKE $1::text ESCAPE '\')
+> $1 = "%h%"
+
+filter: meta.color:lower = "red"
+> (lower((t."meta" #>> '{"color"}'::text[])) = $1::text)
+> $1 = "red"
+
+filter: @request.query.q:lower = "news"
+> ($1::text = $2::text)
+> $1 = "news"
+> $2 = "news"
+
+filter: @request.body.title:lower = title
+> ($1::text = t."title")
+> $1 = "hello"
+
+filter: title = @request.query.missing:lower
+> (t."title" = '')
+
+filter: @request.query.num:lower > 1
+> ($1::text COLLATE "C" > $2::text)
+> $1 = "5"
+> $2 = "1"
+
+filter: views:lower = "1"
+> error: the :lower modifier is not supported here
+
+filter: published:lower = ""
+> error: the :lower modifier is not supported here
+
+filter: active:lower = "true"
+> error: the :lower modifier is not supported here
+
+filter: tags:lower = "a"
+> error: the :lower modifier is not supported for "tags"
+
+filter: author.name:lower = "ann"
+> (lower((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) = $1::text)
+> $1 = "ann"
+
+filter: editors.name:lower = "ann"
+> error: modifiers are not supported on multi-valued relation paths
+
+filter: @request.auth.name:lower = "ann"
+> ($1::text = $2::text)
+> $1 = "ann"
+> $2 = "ann"
+
+filter: true:lower = "a"
+> error: unknown field "true"
+
+# :length
+
+filter: title:length > 3
+> (COALESCE(char_length(t."title"), 0) > ($1::text)::double precision)
+> $1 = "3"
+
+filter: meta.color:length = 0
+> (COALESCE(char_length((t."meta" #>> '{"color"}'::text[])), 0) = ($1::text)::double precision)
+> $1 = "0"
+
+filter: tags:length = 0
+> (jsonb_array_length(t."tags") = ($1::text)::double precision)
+> $1 = "0"
+
+filter: tags:length != 0
+> (jsonb_array_length(t."tags") IS DISTINCT FROM ($1::text)::double precision)
+> $1 = "0"
+
+filter: tags:length > title:length
+> (jsonb_array_length(t."tags") > COALESCE(char_length(t."title"), 0))
+
+filter: author.name:length > 1
+> (COALESCE(char_length((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)), 0) > ($1::text)::double precision)
+> $1 = "1"
+
+filter: author.tags:length = 1
+> error: modifiers are not supported on multi-valued relation paths
+
+filter: editors.name:length = 1
+> error: modifiers are not supported on multi-valued relation paths
+
+filter: views:length = 1
+> error: the :length modifier is not supported here
+
+filter: @request.query.q:length = 1
+> error: the :length modifier can only be used with @request.body
+
+filter: @request.auth.name:length = 1
+> error: the :length modifier can only be used with @request.body
+
+# :each
+
+filter: tags:each = "a"
+> (t."tags" @> jsonb_build_array($2::text) AND NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE ((__e1.v = $1::text)) IS NOT TRUE))
+> $1 = "a"
+> $2 = "a"
+
+filter: tags:each ?= "a"
+> (t."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE (__e1.v = $1::text)))
+> $1 = "a"
+> $2 = "a"
+
+filter: tags:each ~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+filter: tags:each !~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+filter: tags:each != "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v IS DISTINCT FROM $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags:each > "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" > $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags:each:lower = "a"
+> error: only one modifier is allowed (tags:each:lower)
+
+filter: title:each = "a"
+> error: the :each modifier requires a multi-valued field ("title")
+
+filter: views:each = 1
+> error: the :each modifier requires a multi-valued field ("views")
+
+filter: author.name:each = "a"
+> error: the :each modifier is not supported here
+
+filter: editors.name:each ~ "a"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+# :isset is for the body, :changed is not supported
+
+filter: @request.body.title:isset = true
+> (TRUE = TRUE)
+
+filter: @request.body.missing:isset = false
+> (FALSE = FALSE)
+
+filter: @request.query.q:isset = true
+> error: the :isset modifier can only be used with @request.body
+
+filter: title:isset = true
+> error: the :isset modifier is not supported here
+
+filter: @request.body.title:changed = false
+> error: the :changed modifier is not supported here
+
+filter: @request.body.title:length > 1
+> (($1::text)::double precision > ($2::text)::double precision)
+> $1 = "1"
+> $2 = "1"
+
+filter: @request.body.tags:length = 2
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "2"
+> $2 = "2"
+
+filter: @request.body.none:length = 0
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "0"
+> $2 = "0"
+
+filter: @request.body.nothing:length = 0
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "0"
+> $2 = "0"
+
+filter: @request.body.role:length = 0
+> FALSE
+
+filter: @request.body.views:length = 1
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "1"
+> $2 = "1"
+
+filter: @request.body.meta:length = 1
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "1"
+> $2 = "1"
+
+filter: @request.body.missing:length = 0
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "0"
+> $2 = "0"
+
+filter: @request.body.title:lower = "hello"
+> ($1::text = $2::text)
+> $1 = "hello"
+> $2 = "hello"
+
+filter: @request.body.title:each = "a"
+> error: the :each modifier is not supported here

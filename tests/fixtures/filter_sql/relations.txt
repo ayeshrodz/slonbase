@@ -1,0 +1,805 @@
+# Relation paths: correlated subqueries over the related tables.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# one relation, to each kind of column
+
+filter: author.name = "Ann"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "Ann"
+
+filter: author.name != "Ann"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS DISTINCT FROM $1::text)
+> $1 = "Ann"
+
+filter: author.name ~ "An"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) ILIKE $1::text ESCAPE '\')
+> $1 = "%An%"
+
+filter: author.name = ""
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS NULL OR (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1  WHERE __r1."id" = t."author" LIMIT 1) = '')
+
+filter: author.name != ""
+> NOT ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS NULL OR (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1  WHERE __r1."id" = t."author" LIMIT 1) = '')
+
+filter: author.name = null
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS NULL OR (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1  WHERE __r1."id" = t."author" LIMIT 1) = '')
+
+filter: author.age > 18
+> ((SELECT __r1."age" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) > ($1::text)::double precision)
+> $1 = "18"
+
+filter: author.wallet = 5
+> ((SELECT __r1."wallet" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = ($1::text)::bigint)
+> $1 = "5"
+
+filter: author.verified = true
+> ((SELECT __r1."verified" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = TRUE)
+
+filter: author.joined < @now
+> ((((SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS NULL) AND EXISTS (SELECT 1
+>     FROM (SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) AS __r)) OR ((SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1  WHERE __r1."id" = t."author" LIMIT 1) < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: author.joined > @now
+> ((SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) > ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: author.tags = "a"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author")) AS __e3(v, there) WHERE ((__e3.v = $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: author.tags ?= "a"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author")) AS __e3(v, there) WHERE (__e3.v = $1::text))
+> $1 = "a"
+
+filter: author.tags = ""
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author")) AS __e3(v, there) WHERE ((__e3.v IS NULL
+>     OR __e3.v = '')) IS NOT TRUE)
+
+filter: author.tags = "[]"
+> EXISTS (SELECT 1 FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author") AS __x WHERE v = '')
+
+filter: author.tags ~ "a"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author")) AS __e3(v, there) WHERE (__e3.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+filter: author.tags !~ "a"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" = t."author")) AS __e3(v, there)
+>     WHERE ((__e3.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+filter: author.prefs = "x"
+> ((SELECT (__r1."prefs" #>> '{}') AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "x"
+
+filter: author.prefs.level > 1
+> (_slonbase.to_num((SELECT (__r1."prefs" #>> '{"level"}'::text[]) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) > ($1::text)::double precision)
+> $1 = "1"
+
+filter: author.prefs.a.b = 1
+> (_slonbase.to_num((SELECT (__r1."prefs" #>> '{"a","b"}'::text[]) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1)) = ($1::text)::double precision)
+> $1 = "1"
+
+filter: author.home.lon > 1
+> ((SELECT ((__r1."home" ->> 'lon')::double precision) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) > ($1::text)::double precision)
+> $1 = "1"
+
+filter: author.home.lat = 0
+> ((SELECT ((__r1."home" ->> 'lat')::double precision) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = ($1::text)::double precision)
+> $1 = "0"
+
+filter: author.home = ""
+> ((SELECT (__r1."home" #>> '{}') AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = ""
+
+filter: author.nickname = "annie"
+> ((SELECT __r1."nickname" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "annie"
+
+filter: author.nickname > "b"
+> ((SELECT __r1."nickname" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) > $1::text)
+> $1 = "b"
+
+filter: author.team.opened >= published
+> (((t."published" IS NULL) AND EXISTS (SELECT 1 FROM (SELECT __r2."opened" AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) AS __r)) OR ((SELECT __r2."opened" AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) >= t."published"))
+
+filter: author.team.budget > price
+> ((SELECT __r2."budget" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) > t."price")
+
+filter: author.team.embedding = ""
+> ((SELECT coalesce((__r2."embedding")::text, '') AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) IS NULL
+>     OR (SELECT coalesce((__r2."embedding")::text, '') AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) = '')
+
+filter: author.team.area != ""
+> NOT ((SELECT coalesce((__r2."area")::text, '') AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) IS NULL OR (SELECT coalesce((__r2."area")::text, '') AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) = '')
+
+filter: author.id = "user00000000001"
+> ((SELECT __r1."id" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "user00000000001"
+
+filter: title = author.name
+> (t."title" = COALESCE((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1), ''))
+
+filter: author.name = editors.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE ((COALESCE((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1), '') = COALESCE(__e3.v, ''))) IS NOT TRUE)
+
+filter: author.age = views
+> ((SELECT __r1."age" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS NOT DISTINCT FROM t."views")
+
+# several hops
+
+filter: author.team.name = "Core"
+> ((SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "Core"
+
+filter: author.team.owner.team.name = "Core"
+> ((SELECT __r4."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     JOIN slonbase."users" __r3 ON __r3."id" = __r2."owner"
+>     JOIN slonbase."teams" __r4 ON __r4."id" = __r3."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "Core"
+
+filter: category.parent.parent.title = "root"
+> ((SELECT __r3."title" AS v FROM slonbase."categories" __r1
+>     JOIN slonbase."categories" __r2 ON __r2."id" = __r1."parent"
+>     JOIN slonbase."categories" __r3 ON __r3."id" = __r2."parent"
+>     WHERE __r1."id" = t."category" LIMIT 1) = $1::text)
+> $1 = "root"
+
+filter: category.parent.parent.parent.parent.parent.title = "six"
+> ((SELECT __r6."title" AS v FROM slonbase."categories" __r1
+>     JOIN slonbase."categories" __r2 ON __r2."id" = __r1."parent"
+>     JOIN slonbase."categories" __r3 ON __r3."id" = __r2."parent"
+>     JOIN slonbase."categories" __r4 ON __r4."id" = __r3."parent"
+>     JOIN slonbase."categories" __r5 ON __r5."id" = __r4."parent"
+>     JOIN slonbase."categories" __r6 ON __r6."id" = __r5."parent"
+>     WHERE __r1."id" = t."category" LIMIT 1) = $1::text)
+> $1 = "six"
+
+filter: category.parent.parent.parent.parent.parent.parent.title = "seven"
+> error: relation paths are limited to 6 levels
+
+# through a relation with several records: every one of them, or any with ?
+
+filter: editors.name = "Ann"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v = $1::text)) IS NOT TRUE)
+> $1 = "Ann"
+
+filter: editors.name ?= "Ann"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v = $1::text))
+> $1 = "Ann"
+
+filter: editors.name != "Ann"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v IS DISTINCT FROM $1::text)) IS NOT TRUE)
+> $1 = "Ann"
+
+filter: editors.name ~ "A"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%A%"
+
+filter: editors.name !~ "A"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%A%"
+
+filter: editors.age > 18
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."age" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."age" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v > ($1::text)::double precision)) IS NOT TRUE)
+> $1 = "18"
+
+filter: editors.name = null
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v IS NULL OR __e2.v = '')) IS NOT TRUE)
+
+filter: editors.name != null
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (NOT (__e2.v IS NULL OR __e2.v = '')) IS NOT TRUE)
+
+filter: editors.name = ""
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v IS NULL OR __e2.v = '')) IS NOT TRUE)
+
+filter: editors.id = "user00000000001"
+> (t."editors" @> jsonb_build_array($2::text) AND NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT __r1."id" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."id" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v = $1::text)) IS NOT TRUE))
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+
+filter: editors.id ?= "user00000000001"
+> (t."editors" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT __r1."id" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."id" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v = $1::text)))
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+
+filter: editors.name ?= "Ann" && editors.age > 1
+> (EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v = $1::text)) AND NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT __r3."age" AS v FROM slonbase."users" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."age" AS v FROM slonbase."users" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there)
+>     WHERE ((__e4.v > ($2::text)::double precision)) IS NOT TRUE))
+> $1 = "Ann"
+> $2 = "1"
+
+filter: editors.tags ?= "a"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE (__e3.v = $1::text))
+> $1 = "a"
+
+filter: editors.tags = "a"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE ((__e3.v = $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: editors.tags = "[]"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE ((__e3.v = $1::text)) IS NOT TRUE)
+> $1 = "[]"
+
+filter: editors.tags != "[]"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __i2.v AS v FROM slonbase."users" __r1
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r1."tags") = 0 THEN '[""]'::jsonb ELSE __r1."tags" END) AS __i2(v)
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE ((__e3.v IS DISTINCT FROM $1::text)) IS NOT TRUE)
+> $1 = "[]"
+
+filter: editors.team.name ?= "Core"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE (__e3.v = $1::text))
+> $1 = "Core"
+
+filter: editors.groups.name ?= "Core"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" IN (SELECT jsonb_array_elements_text(__r1."groups"))
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" IN (SELECT jsonb_array_elements_text(__r1."groups"))
+>     WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e3(v, there)
+>     WHERE (__e3.v = $1::text))
+> $1 = "Core"
+
+filter: author.groups.name ?= "Core"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" IN (SELECT jsonb_array_elements_text(__r1."groups"))
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" IN (SELECT jsonb_array_elements_text(__r1."groups"))
+>     WHERE __r1."id" = t."author")) AS __e3(v, there) WHERE (__e3.v = $1::text))
+> $1 = "Core"
+
+filter: author.groups.name = "[]"
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" IN (SELECT jsonb_array_elements_text(__r1."groups"))
+>     WHERE __r1."id" = t."author") AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" IN (SELECT jsonb_array_elements_text(__r1."groups"))
+>     WHERE __r1."id" = t."author")) AS __e3(v, there) WHERE ((__e3.v = $1::text)) IS NOT TRUE)
+> $1 = "[]"
+
+filter: editors.joined < @now
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((((__e2.v IS NULL) AND __e2.there) OR (__e2.v < ($1::text)::timestamptz))) IS NOT TRUE)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: editors.joined ?> published
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (((t."published" IS NULL) AND NOT (__e2.v IS NULL) AND __e2.there)
+>     OR (__e2.v > t."published")))
+
+filter: editors.joined = ""
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."joined" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v IS NULL)) IS NOT TRUE)
+
+filter: editors.nickname ?= "ann"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."nickname" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."nickname" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v = $1::text))
+> $1 = "ann"
+
+filter: editors.nickname ?> "b"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."nickname" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."nickname" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v > $1::text))
+> $1 = "b"
+
+filter: editors.prefs.level ?= 1
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT (__r1."prefs" #>> '{"level"}'::text[]) AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT (__r1."prefs" #>> '{"level"}'::text[]) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (_slonbase.to_num(__e2.v) = ($1::text)::double precision))
+> $1 = "1"
+
+filter: editors.home.lon ?> 1
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT ((__r1."home" ->> 'lon')::double precision) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT ((__r1."home" ->> 'lon')::double precision) AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v > ($1::text)::double precision))
+> $1 = "1"
+
+filter: editors.verified = active
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."verified" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."verified" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v IS NOT DISTINCT FROM t."active")) IS NOT TRUE)
+
+filter: editors.age = tags
+> error: both operands can't be multi-valued
+
+filter: editors.name = author.groups.name
+> error: both operands can't be multi-valued
+
+filter: title = editors.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((t."title" = COALESCE(__e2.v, ''))) IS NOT TRUE)
+
+filter: "[]" = editors.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (($1::text = __e2.v)) IS NOT TRUE)
+> $1 = "[]"
+
+# what a path cannot do
+
+filter: comments_via_post.author = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_post")
+
+filter: author.posts_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("posts_via_author")
+
+filter: author.nope = 1
+> error: unknown field "nope" in "users"
+
+filter: author.nope.x = 1
+> error: unknown field "nope" in "users"
+
+filter: author.team.nope = 1
+> error: unknown field "nope" in "teams"
+
+filter: title.name = 1
+> error: "title" has no nested fields
+
+filter: author.name.x = 1
+> error: "name" has no nested fields
+
+filter: author.home.alt = 1
+> error: "home" only has lon and lat
+
+filter: author.prefs.bad-key = 1
+> parse error: unexpected character '-'
+
+filter: author.pin = ""
+> error: unknown field "pin" in "users"
+
+filter: author.note = "x"
+> ((SELECT __r1."note" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "x"
+
+filter: lost.name = 1
+> error: the related collection of "lost" doesn't exist
+
+filter: category.parent.nope = 1
+> error: unknown field "nope" in "categories"
+
+filter: editors.name:lower = "a"
+> error: modifiers are not supported on multi-valued relation paths
+
+# a client gets the list rule of each collection on the way, and no hidden fields
+
+as: client
+filter: author.name = "Ann"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1  WHERE (__r1."id" = t."author")
+>     AND (($1::text IS DISTINCT FROM $2::text)) LIMIT 1) = $3::text)
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "Ann"
+
+as: client
+filter: author.team.name = "Core"
+> ((SELECT __r3."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r3 ON __r3."id" = __r1."team" WHERE (__r1."id" = t."author")
+>     AND (($1::text IS DISTINCT FROM $2::text)) LIMIT 1) = $3::text)
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "Core"
+
+as: client
+filter: editors.team.name ?= "Core"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r3."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r3 ON __r3."id" = __r1."team"
+>     WHERE (__r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AND (($1::text IS DISTINCT
+>     FROM $2::text))) AS __x UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r3 ON __r3."id" = __r1."team"
+>     WHERE (__r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AND (($1::text IS DISTINCT
+>     FROM $2::text)))) AS __e4(v, there) WHERE (__e4.v = $3::text))
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "Core"
+
+as: client
+filter: category.title = "x"
+> ((SELECT __r1."title" AS v FROM slonbase."categories" __r1  WHERE (__r1."id" = t."category")
+>     AND (FALSE) LIMIT 1) = $1::text)
+> $1 = "x"
+
+as: client
+filter: category.parent.title = "x"
+> ((SELECT __r2."title" AS v FROM slonbase."categories" __r1
+>     JOIN slonbase."categories" __r2 ON (__r2."id" = __r1."parent") AND (FALSE)
+>     WHERE (__r1."id" = t."category") AND (FALSE) LIMIT 1) = $1::text)
+> $1 = "x"
+
+as: client
+filter: author.note = "x"
+> error: unknown field "note" in "users"
+
+as: client
+filter: author.email = "a@b.co"
+> ((SELECT (CASE WHEN __r1."emailVisibility" OR __r1."id" = $3::text OR ((TRUE = TRUE)
+>     AND ((SELECT __r3."owner" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" = __r1."team" LIMIT 1) = $4::text)) THEN __r1."email" ELSE '' END) AS v
+>     FROM slonbase."users" __r1  WHERE (__r1."id" = t."author") AND (($1::text IS DISTINCT
+>     FROM $2::text)) LIMIT 1) = $5::text)
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "user00000000001"
+> $4 = "user00000000001"
+> $5 = "a@b.co"
+
+as: client
+filter: editors.email ?~ "a"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT (CASE WHEN __r1."emailVisibility"
+>     OR __r1."id" = $3::text OR ((TRUE = TRUE) AND ((SELECT __r3."owner" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" = __r1."team" LIMIT 1) = $4::text)) THEN __r1."email" ELSE '' END) AS v
+>     FROM slonbase."users" __r1  WHERE (__r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))
+>     AND (($1::text IS DISTINCT FROM $2::text))) AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT (CASE WHEN __r1."emailVisibility" OR __r1."id" = $3::text
+>     OR ((TRUE = TRUE) AND ((SELECT __r3."owner" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" = __r1."team" LIMIT 1) = $4::text)) THEN __r1."email" ELSE '' END) AS v
+>     FROM slonbase."users" __r1  WHERE (__r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))
+>     AND (($1::text IS DISTINCT FROM $2::text)))) AS __e5(v, there)
+>     WHERE (__e5.v ILIKE $5::text ESCAPE '\'))
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "user00000000001"
+> $4 = "user00000000001"
+> $5 = "%a%"
+
+as: client
+filter: author.team.owner.email != ""
+> NOT ((SELECT (CASE WHEN __r4."emailVisibility" OR __r4."id" = $5::text OR ((TRUE = TRUE)
+>     AND ((SELECT __r6."owner" AS v FROM slonbase."teams" __r6
+>      WHERE __r6."id" = __r4."team" LIMIT 1) = $6::text)) THEN __r4."email" ELSE '' END) AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r3 ON __r3."id" = __r1."team"
+>     JOIN slonbase."users" __r4 ON (__r4."id" = __r3."owner") AND (($3::text IS DISTINCT
+>     FROM $4::text)) WHERE (__r1."id" = t."author") AND (($1::text IS DISTINCT
+>     FROM $2::text)) LIMIT 1) IS NULL OR (SELECT (CASE WHEN __r4."emailVisibility"
+>     OR __r4."id" = $5::text OR ((TRUE = TRUE) AND ((SELECT __r6."owner" AS v
+>     FROM slonbase."teams" __r6
+>      WHERE __r6."id" = __r4."team" LIMIT 1) = $6::text)) THEN __r4."email" ELSE '' END) AS v
+>     FROM slonbase."users" __r1 JOIN slonbase."teams" __r3 ON __r3."id" = __r1."team"
+>     JOIN slonbase."users" __r4 ON (__r4."id" = __r3."owner") AND (($3::text IS DISTINCT
+>     FROM $4::text)) WHERE (__r1."id" = t."author") AND (($1::text IS DISTINCT
+>     FROM $2::text)) LIMIT 1) = '')
+> $1 = "user00000000001"
+> $2 = ""
+> $3 = "user00000000001"
+> $4 = ""
+> $5 = "user00000000001"
+> $6 = "user00000000001"
+
+as: guest
+filter: author.email = "a@b.co"
+> ((SELECT (CASE WHEN __r1."emailVisibility" OR (FALSE AND ((SELECT __r3."owner" AS v
+>     FROM slonbase."teams" __r3  WHERE __r3."id" = __r1."team" LIMIT 1) IS NULL
+>     OR (SELECT __r3."owner" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" = __r1."team" LIMIT 1) = '')) THEN __r1."email" ELSE '' END) AS v
+>     FROM slonbase."users" __r1  WHERE (__r1."id" = t."author") AND (NOT TRUE) LIMIT 1) = $1::text)
+> $1 = "a@b.co"
+
+as: superuser
+filter: author.note = "x" && author.email = "a@b.co"
+> (((SELECT __r1."note" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text) AND ((SELECT __r2."email" AS v
+>     FROM slonbase."users" __r2  WHERE __r2."id" = t."author" LIMIT 1) = $2::text))
+> $1 = "x"
+> $2 = "a@b.co"
+
+# relations of the collection itself
+
+on: comments
+filter: post.author.name = author.name
+> (COALESCE((SELECT __r2."name" AS v FROM slonbase."posts" __r1
+>     JOIN slonbase."users" __r2 ON __r2."id" = __r1."author"
+>     WHERE __r1."id" = t."post" LIMIT 1), '') = COALESCE((SELECT __r3."name" AS v
+>     FROM slonbase."users" __r3  WHERE __r3."id" = t."author" LIMIT 1), ''))
+
+on: comments
+filter: post.published < seen
+> ((((SELECT __r1."published" AS v FROM slonbase."posts" __r1
+>      WHERE __r1."id" = t."post" LIMIT 1) IS NULL) AND NOT (t."seen" IS NULL) AND EXISTS (SELECT 1
+>     FROM (SELECT __r1."published" AS v FROM slonbase."posts" __r1
+>      WHERE __r1."id" = t."post" LIMIT 1) AS __r)) OR ((SELECT __r1."published" AS v
+>     FROM slonbase."posts" __r1  WHERE __r1."id" = t."post" LIMIT 1) < t."seen"))
+
+on: comments
+as: client
+filter: post.title != ""
+> NOT ((SELECT __r1."title" AS v FROM slonbase."posts" __r1
+>      WHERE __r1."id" = t."post" LIMIT 1) IS NULL OR (SELECT __r1."title" AS v
+>     FROM slonbase."posts" __r1  WHERE __r1."id" = t."post" LIMIT 1) = '')
+
+on: categories
+filter: parent.parent.title = title
+> (COALESCE((SELECT __r2."title" AS v FROM slonbase."categories" __r1
+>     JOIN slonbase."categories" __r2 ON __r2."id" = __r1."parent"
+>     WHERE __r1."id" = t."parent" LIMIT 1), '') = t."title")
+
+# dates every related record has stay a range
+
+filter: author.created < @now
+> ((SELECT __r1."created" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) < ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: editors.created < @now
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."created" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."created" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE ((__e2.v < ($1::text)::timestamptz)) IS NOT TRUE)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: editors.created ?< published
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."created" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."created" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v < t."published"))
+
+# a relation on the way to a collection that is gone, and keys a JSON path cannot have
+
+filter: author.team.gone.name = 1
+> error: the related collection of "gone" doesn't exist
+
+filter: author.prefs.@b = 1
+> error: invalid JSON path
+
+filter: meta.@b = 1
+> error: invalid JSON path "meta.@b"
+
+filter: author.team.meta.a.@b = 1
+> error: invalid JSON path

@@ -1,0 +1,181 @@
+# Numeric columns.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: price = 1.50
+> (t."price" = ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price != 1.50
+> (t."price" IS DISTINCT FROM ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price < 1.50
+> (t."price" < ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price <= 1.50
+> (t."price" <= ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price > 1.50
+> (t."price" > ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price >= 1.50
+> (t."price" >= ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price ~ 1.50
+> ((t."price")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%1.5%"
+
+filter: price !~ 1.50
+> ((t."price")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%1.5%"
+
+# the value on the left
+
+filter: 1.50 = price
+> (($1::text)::numeric = t."price")
+> $1 = "1.5"
+
+filter: 1.50 != price
+> (($1::text)::numeric IS DISTINCT FROM t."price")
+> $1 = "1.5"
+
+filter: 1.50 < price
+> (($1::text)::numeric < t."price")
+> $1 = "1.5"
+
+filter: 1.50 <= price
+> (($1::text)::numeric <= t."price")
+> $1 = "1.5"
+
+filter: 1.50 > price
+> (($1::text)::numeric > t."price")
+> $1 = "1.5"
+
+filter: 1.50 >= price
+> (($1::text)::numeric >= t."price")
+> $1 = "1.5"
+
+filter: 1.50 ~ price
+> ($1::text ILIKE ('%' || (t."price")::text || '%') ESCAPE '\')
+> $1 = "1.5"
+
+filter: 1.50 !~ price
+> ($1::text NOT ILIKE ('%' || (t."price")::text || '%') ESCAPE '\')
+> $1 = "1.5"
+
+# with an empty value and with null
+
+filter: price = ""
+> (t."price" = (NULL::numeric))
+
+filter: price != ""
+> (t."price" IS DISTINCT FROM (NULL::numeric))
+
+filter: price < ""
+> (t."price" < (NULL::numeric))
+
+filter: price <= ""
+> (t."price" <= (NULL::numeric))
+
+filter: price > ""
+> (t."price" > (NULL::numeric))
+
+filter: price >= ""
+> (t."price" >= (NULL::numeric))
+
+filter: price ~ ""
+> ((t."price")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: price !~ ""
+> ((t."price")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: price = null
+> FALSE
+
+filter: price != null
+> NOT FALSE
+
+filter: price < null
+> FALSE
+
+filter: price <= null
+> FALSE
+
+filter: price > null
+> FALSE
+
+filter: price >= null
+> FALSE
+
+filter: price ~ null
+> FALSE
+
+filter: price !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: price ?= 1.50
+> (t."price" = ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price ?!= 1.50
+> (t."price" IS DISTINCT FROM ($1::text)::numeric)
+> $1 = "1.5"
+
+# texts, other columns
+
+filter: price = "0.1"
+> (t."price" = ($1::text)::numeric)
+> $1 = "0.1"
+
+filter: price >= "1e1001"
+> (t."price" >= (NULL::numeric))
+
+filter: price = total
+> (t."price" = t."total")
+
+filter: price = meta.n
+> (t."price" = (CASE WHEN length((t."meta" #>> '{"n"}'::text[])) <= 1000
+>     AND ((t."meta" #>> '{"n"}'::text[])) ~ '^\s*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?\s*$' THEN ((t."meta" #>> '{"n"}'::text[]))::numeric END))
+
+filter: price > views
+> (t."price" > (t."views")::text::numeric)
+
+filter: price = false
+> (t."price" = ($1::text)::bigint)
+> $1 = "0"
+
+# any, with the other operators
+
+filter: price ?> 1.50
+> (t."price" > ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price ?>= 1.50
+> (t."price" >= ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price ?< 1.50
+> (t."price" < ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price ?<= 1.50
+> (t."price" <= ($1::text)::numeric)
+> $1 = "1.5"
+
+filter: price ?~ 1.50
+> ((t."price")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%1.5%"
+
+filter: price ?!~ 1.50
+> ((t."price")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%1.5%"

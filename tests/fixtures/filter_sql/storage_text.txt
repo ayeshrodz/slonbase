@@ -1,0 +1,276 @@
+# Text columns (text, editor, email, url, single select, file and relation).
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: title = "Hi"
+> (t."title" = $1::text)
+> $1 = "Hi"
+
+filter: title != "Hi"
+> (t."title" IS DISTINCT FROM $1::text)
+> $1 = "Hi"
+
+filter: title < "Hi"
+> (t."title" COLLATE "C" < $1::text)
+> $1 = "Hi"
+
+filter: title <= "Hi"
+> (t."title" COLLATE "C" <= $1::text)
+> $1 = "Hi"
+
+filter: title > "Hi"
+> (t."title" COLLATE "C" > $1::text)
+> $1 = "Hi"
+
+filter: title >= "Hi"
+> (t."title" COLLATE "C" >= $1::text)
+> $1 = "Hi"
+
+filter: title ~ "Hi"
+> (t."title" ILIKE $1::text ESCAPE '\')
+> $1 = "%Hi%"
+
+filter: title !~ "Hi"
+> (t."title" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%Hi%"
+
+# the value on the left
+
+filter: "Hi" = title
+> ($1::text = t."title")
+> $1 = "Hi"
+
+filter: "Hi" != title
+> ($1::text IS DISTINCT FROM t."title")
+> $1 = "Hi"
+
+filter: "Hi" < title
+> ($1::text COLLATE "C" < t."title")
+> $1 = "Hi"
+
+filter: "Hi" <= title
+> ($1::text COLLATE "C" <= t."title")
+> $1 = "Hi"
+
+filter: "Hi" > title
+> ($1::text COLLATE "C" > t."title")
+> $1 = "Hi"
+
+filter: "Hi" >= title
+> ($1::text COLLATE "C" >= t."title")
+> $1 = "Hi"
+
+filter: "Hi" ~ title
+> ($1::text ILIKE ('%' || t."title" || '%') ESCAPE '\')
+> $1 = "Hi"
+
+filter: "Hi" !~ title
+> ($1::text NOT ILIKE ('%' || t."title" || '%') ESCAPE '\')
+> $1 = "Hi"
+
+# with an empty value and with null
+
+filter: title = ""
+> (t."title" = $1::text)
+> $1 = ""
+
+filter: title != ""
+> (t."title" IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: title < ""
+> (t."title" COLLATE "C" < $1::text)
+> $1 = ""
+
+filter: title <= ""
+> (t."title" COLLATE "C" <= $1::text)
+> $1 = ""
+
+filter: title > ""
+> (t."title" COLLATE "C" > $1::text)
+> $1 = ""
+
+filter: title >= ""
+> (t."title" COLLATE "C" >= $1::text)
+> $1 = ""
+
+filter: title ~ ""
+> (t."title" ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: title !~ ""
+> (t."title" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: title = null
+> (t."title" = '')
+
+filter: title != null
+> NOT (t."title" = '')
+
+filter: title < null
+> FALSE
+
+filter: title <= null
+> FALSE
+
+filter: title > null
+> FALSE
+
+filter: title >= null
+> FALSE
+
+filter: title ~ null
+> FALSE
+
+filter: title !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: title ?= "Hi"
+> (t."title" = $1::text)
+> $1 = "Hi"
+
+filter: title ?!= "Hi"
+> (t."title" IS DISTINCT FROM $1::text)
+> $1 = "Hi"
+
+# another column, a number, a bool, a pattern, quoting
+
+filter: title = body
+> (t."title" = t."body")
+
+filter: title != body
+> (t."title" IS DISTINCT FROM t."body")
+
+filter: title < link
+> (t."title" COLLATE "C" < t."link")
+
+filter: title ~ contact
+> (t."title" ILIKE ('%' || t."contact" || '%') ESCAPE '\')
+
+filter: title = 5
+> (t."title" = $1::text)
+> $1 = "5"
+
+filter: title > 5
+> (t."title" COLLATE "C" > $1::text)
+> $1 = "5"
+
+filter: title = true
+> (t."title" = $1::text)
+> $1 = "true"
+
+filter: title ~ "a%"
+> (t."title" ILIKE $1::text ESCAPE '\')
+> $1 = "a%"
+
+filter: title ~ "50_\\"
+> (t."title" ILIKE $1::text ESCAPE '\')
+> $1 = "%50\\_\\\\%"
+
+filter: title !~ "a%\\"
+> (t."title" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "a%\\\\"
+
+filter: title = "O'Brien"
+> (t."title" = $1::text)
+> $1 = "O'Brien"
+
+filter: contact = "a@b.co"
+> (t."contact" = $1::text)
+> $1 = "a@b.co"
+
+filter: link ~ "https"
+> (t."link" ILIKE $1::text ESCAPE '\')
+> $1 = "%https%"
+
+filter: body ~ "<p>"
+> (t."body" ILIKE $1::text ESCAPE '\')
+> $1 = "%<p>%"
+
+filter: kind = "a"
+> (t."kind" = $1::text)
+> $1 = "a"
+
+filter: kind != "a"
+> (t."kind" IS DISTINCT FROM $1::text)
+> $1 = "a"
+
+filter: cover != ""
+> (t."cover" IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: author = "user00000000001"
+> (t."author" = $1::text)
+> $1 = "user00000000001"
+
+filter: author = ""
+> (t."author" = $1::text)
+> $1 = ""
+
+filter: "a" = "a"
+> ($1::text = $2::text)
+> $1 = "a"
+> $2 = "a"
+
+filter: "a" = "b"
+> ($1::text = $2::text)
+> $1 = "a"
+> $2 = "b"
+
+filter: 1 = 1.0
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "1"
+> $2 = "1"
+
+filter: true = "true"
+> (TRUE = TRUE)
+
+filter: 1 < "2"
+> ($1::text COLLATE "C" < $2::text)
+> $1 = "1"
+> $2 = "2"
+
+filter: null = null
+> TRUE
+
+filter: null != null
+> FALSE
+
+filter: null = ""
+> TRUE
+
+filter: null > 1
+> FALSE
+
+filter: "" != null
+> NOT TRUE
+
+# any, with the other operators
+
+filter: title ?> "Hi"
+> (t."title" COLLATE "C" > $1::text)
+> $1 = "Hi"
+
+filter: title ?>= "Hi"
+> (t."title" COLLATE "C" >= $1::text)
+> $1 = "Hi"
+
+filter: title ?< "Hi"
+> (t."title" COLLATE "C" < $1::text)
+> $1 = "Hi"
+
+filter: title ?<= "Hi"
+> (t."title" COLLATE "C" <= $1::text)
+> $1 = "Hi"
+
+filter: title ?~ "Hi"
+> (t."title" ILIKE $1::text ESCAPE '\')
+> $1 = "%Hi%"
+
+filter: title ?!~ "Hi"
+> (t."title" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%Hi%"

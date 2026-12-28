@@ -1,0 +1,847 @@
+# @request.* values.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# method and context
+
+filter: @request.method = "GET"
+> ($1::text = $2::text)
+> $1 = "GET"
+> $2 = "GET"
+
+filter: @request.context = "default"
+> ($1::text = $2::text)
+> $1 = "default"
+> $2 = "default"
+
+filter: @request.context != title
+> ($1::text IS DISTINCT FROM t."title")
+> $1 = "default"
+
+request: {"context": "batch", "method": "PATCH"}
+filter: @request.context = "batch" && @request.method = title
+> (($1::text = $2::text) AND ($3::text = t."title"))
+> $1 = "batch"
+> $2 = "batch"
+> $3 = "PATCH"
+
+# query and headers, sent, empty and not sent
+
+filter: title = @request.query.q
+> (t."title" = $1::text)
+> $1 = "news"
+
+filter: views = @request.query.num
+> (t."views" = ($1::text)::double precision)
+> $1 = "5"
+
+filter: views > @request.query.num
+> (t."views" > ($1::text)::double precision)
+> $1 = "5"
+
+filter: total < @request.query.num
+> (t."total" < ($1::text)::bigint)
+> $1 = "5"
+
+filter: views > @request.query.q
+> FALSE
+
+filter: views > @request.query.empty
+> FALSE
+
+filter: @request.query.empty < total
+> FALSE
+
+filter: active >= @request.query.empty
+> FALSE
+
+filter: views > @request.query.missing
+> FALSE
+
+filter: title > @request.query.empty
+> (t."title" COLLATE "C" > $1::text)
+> $1 = ""
+
+filter: @request.headers.x_token = "abc"
+> ($1::text = $2::text)
+> $1 = "abc"
+> $2 = "abc"
+
+filter: @request.headers.X_Token != title
+> ($1::text IS DISTINCT FROM t."title")
+> $1 = "abc"
+
+filter: @request.query.missing = ""
+> TRUE
+
+filter: @request.query.missing != title
+> NOT (t."title" = '')
+
+filter: @request.query.missing ~ "a"
+> FALSE
+
+filter: title ~ @request.query.missing
+> FALSE
+
+filter: @request.query.missing = null
+> TRUE
+
+filter: @request.query.empty = meta.size
+> ($1::text = (t."meta" #>> '{"size"}'::text[]))
+> $1 = ""
+
+filter: @request.nope = 1
+> error: unknown request field @request.nope
+
+filter: @request.method.x = 1
+> error: unknown request field @request.method.x
+
+# a number of the request against a column, in either place
+
+filter: @request.query.num < views
+> (($1::text)::double precision < t."views")
+> $1 = "5"
+
+filter: meta.size > @request.query.num
+> ((t."meta" #>> '{"size"}'::text[]) COLLATE "C" > $1::text)
+> $1 = "5"
+
+filter: views > meta.size
+> (t."views" > _slonbase.to_num((t."meta" #>> '{"size"}'::text[])))
+
+filter: strftime("%Y", published) < views
+> (NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') COLLATE "C" < (t."views")::text)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "YYYY"
+> (depends on the time)
+
+filter: views < @request.auth.age
+> (t."views" < ($1::text)::double precision)
+> $1 = "30"
+
+filter: @request.auth.wallet > total
+> (($1::text)::bigint > t."total")
+> $1 = "9007199254740993"
+
+filter: @request.body.views >= views
+> (($1::text)::double precision >= t."views")
+> $1 = "10"
+
+# the signed-in record
+
+filter: @request.auth.id != ""
+> ($1::text IS DISTINCT FROM $2::text)
+> $1 = "user00000000001"
+> $2 = ""
+
+filter: author = @request.auth.id
+> (t."author" = $1::text)
+> $1 = "user00000000001"
+
+filter: @request.auth.collectionId = "pbc_users"
+> ($1::text = $2::text)
+> $1 = "pbc_users"
+> $2 = "pbc_users"
+
+filter: @request.auth.collectionName = "users"
+> ($1::text = $2::text)
+> $1 = "users"
+> $2 = "users"
+
+filter: @request.auth.verified = true
+> (TRUE = TRUE)
+
+filter: @request.auth.age > 18
+> (($1::text)::double precision > ($2::text)::double precision)
+> $1 = "30"
+> $2 = "18"
+
+filter: @request.auth.name = title
+> ($1::text = t."title")
+> $1 = "Ann"
+
+filter: @request.auth.missing = null
+> TRUE
+
+filter: @request.auth.note = "x"
+> ($1::text = $2::text)
+> $1 = "hidden from clients"
+> $2 = "x"
+
+filter: title ?= @request.auth.tags
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE (t."title" = __e1.v))
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.auth.groups ?= "team00000000001"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE (__e1.v = $2::text))
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+> $2 = "team00000000001"
+
+filter: @request.auth.home.lon > 1
+> (($1::text)::double precision > ($2::text)::double precision)
+> $1 = "23.32"
+> $2 = "1"
+
+filter: @request.auth.home.lat = place.lat
+> (($1::text)::double precision = ((t."place" ->> 'lat')::double precision))
+> $1 = "42.69"
+
+filter: @request.auth.home.alt = 1
+> error: "home" only has lon and lat
+
+filter: @request.auth.prefs.level = 3
+> (($1::text)::double precision = ($2::text)::double precision)
+> $1 = "3"
+> $2 = "3"
+
+filter: @request.auth.prefs.dark = true
+> (TRUE = TRUE)
+
+filter: @request.auth.prefs.list ?= "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE (__e1.v = $2::text))
+> $1 = "[\"a\",\"1\"]"
+> $2 = "a"
+
+filter: @request.auth.prefs.nothing = null
+> TRUE
+
+filter: @request.auth.prefs = "x"
+> ($1::text = $2::text)
+> $1 = "{\"level\":3,\"dark\":true,\"list\":[\"a\",1],\"nothing\":null}"
+> $2 = "x"
+
+filter: @request.auth.name.x = 1
+> error: "name" has no nested fields
+
+filter: @request.auth.missing.x = 1
+> FALSE
+
+filter: @request.auth.note.x = 1
+> error: "note" has no nested fields
+
+# a client does not see its hidden fields either
+
+as: client
+filter: @request.auth.note = "x"
+> FALSE
+
+as: client
+filter: @request.auth.note.x = 1
+> FALSE
+
+# back-relations of the signed-in record are refused, whoever asks
+
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+as: client
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+as: guest
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+as: guest-rule
+read: saving
+filter: @request.auth.comments_via_author.id = "x"
+> error: back-relations are not supported in rules and filters ("comments_via_author")
+
+# a guest
+
+as: guest
+filter: @request.auth.id = ""
+> TRUE
+
+as: guest
+filter: @request.auth.id != ""
+> NOT TRUE
+
+as: guest
+filter: author = @request.auth.id
+> (t."author" = '')
+
+as: guest
+filter: @request.auth.id > "a"
+> FALSE
+
+as: guest
+filter: @request.auth.team.name = "a"
+> FALSE
+
+as: guest
+filter: @request.auth.team.name = ""
+> TRUE
+
+# paths from the signed-in record
+
+filter: @request.auth.team.name = "Core"
+> ((SELECT __r2."name" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "team00000000001"
+> $2 = "Core"
+
+filter: @request.auth.team.size >= 2
+> (COALESCE(((SELECT __r2."size" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1))::text, '') <> '' AND ((SELECT __r2."size" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) >= ($2::text)::double precision))
+> $1 = "team00000000001"
+> $2 = "2"
+
+filter: @request.auth.team.owner = @request.auth.id
+> ((SELECT __r2."owner" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "team00000000001"
+> $2 = "user00000000001"
+
+filter: @request.auth.groups.name ?= "Core"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e3(v, there)
+>     WHERE (__e3.v = $2::text))
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+> $2 = "Core"
+
+filter: @request.auth.groups.name = title
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e3(v, there)
+>     WHERE ((COALESCE(__e3.v, '') = t."title")) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: title = @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e3(v, there)
+>     WHERE ((t."title" = COALESCE(__e3.v, ''))) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: @request.auth.groups.id ?= "team00000000001"
+> (($1::text)::jsonb @> jsonb_build_array($3::text) AND EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT __r2."id" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."id" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e3(v, there)
+>     WHERE (__e3.v = $2::text)))
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+> $2 = "team00000000001"
+> $3 = "team00000000001"
+
+filter: @request.auth.team.members.name ?= title
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r4."name" AS v FROM slonbase."teams" __r3
+>     JOIN slonbase."users" __r4 ON __r4."id" IN (SELECT jsonb_array_elements_text(__r3."members"))
+>     WHERE __r3."id" = $1::text) AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT __r4."name" AS v FROM slonbase."teams" __r3
+>     JOIN slonbase."users" __r4 ON __r4."id" IN (SELECT jsonb_array_elements_text(__r3."members"))
+>     WHERE __r3."id" = $1::text)) AS __e5(v, there) WHERE (COALESCE(__e5.v, '') = t."title"))
+> $1 = "team00000000001"
+
+filter: @request.auth.team.location.lat > 0
+> (COALESCE(((SELECT ((__r2."location" ->> 'lat')::double precision) AS v
+>     FROM slonbase."teams" __r2  WHERE __r2."id" = $1::text LIMIT 1))::text, '') <> ''
+>     AND ((SELECT ((__r2."location" ->> 'lat')::double precision) AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) > ($2::text)::double precision))
+> $1 = "team00000000001"
+> $2 = "0"
+
+# the body
+
+filter: title = @request.body.title
+> (t."title" = $1::text)
+> $1 = "Hello"
+
+filter: @request.body.title = "Hello"
+> ($1::text = $2::text)
+> $1 = "Hello"
+> $2 = "Hello"
+
+filter: views = @request.body.views
+> (t."views" = ($1::text)::double precision)
+> $1 = "10"
+
+filter: total = @request.body.total
+> (t."total" = ($1::text)::bigint)
+> $1 = "9007199254740993"
+
+filter: @request.body.total > total
+> (COALESCE((($1::text)::bigint)::text, '') <> '' AND (($1::text)::bigint > t."total"))
+> $1 = "9007199254740993"
+
+filter: price = @request.body.price
+> (t."price" = ($1::text)::numeric)
+> $1 = "1.50"
+
+filter: price = @request.body.total
+> (t."price" = ($1::text)::bigint)
+> $1 = "9007199254740993"
+
+filter: @request.body.active = true
+> (TRUE = TRUE)
+
+filter: @request.body.meta.color = "red"
+> ($1::text = $2::text)
+> $1 = "red"
+> $2 = "red"
+
+filter: @request.body.meta.none = null
+> TRUE
+
+filter: @request.body.tags = "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE ((__e1.v = $2::text)) IS NOT TRUE)
+> $1 = "[\"a\",\"b\"]"
+> $2 = "a"
+
+filter: @request.body.tags ?= "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE (__e1.v = $2::text))
+> $1 = "[\"a\",\"b\"]"
+> $2 = "a"
+
+filter: @request.body.tags ~ "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE (__e1.v ILIKE $2::text ESCAPE '\'))
+> $1 = "[\"a\",\"b\"]"
+> $2 = "%a%"
+
+filter: @request.body.tags !~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $2::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "[\"a\",\"b\"]"
+> $2 = "%a%"
+
+filter: @request.body.tags = "[]"
+> FALSE
+
+filter: @request.body.none = "[]"
+> TRUE
+
+filter: @request.body.none = ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(($1::text)::jsonb) = 0 THEN '[""]'::jsonb
+>     ELSE ($1::text)::jsonb END) AS __e1(v) WHERE ((__e1.v = $2::text)) IS NOT TRUE)
+> $1 = "[]"
+> $2 = ""
+
+filter: @request.body.tags.0 = "a"
+> FALSE
+
+filter: @request.body.role = ""
+> ($1::text = $2::text)
+> $1 = ""
+> $2 = ""
+
+filter: @request.body.nothing = null
+> TRUE
+
+filter: @request.body.missing = ""
+> TRUE
+
+filter: @request.body.author = @request.auth.id
+> ($1::text = $2::text)
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+
+filter: @request.body.missing != title
+> NOT (t."title" = '')
+
+# an exact field takes what is sent as the number it is stored as
+
+request: {"body": {"total": true, "price": "abc"}}
+filter: total = @request.body.total && price < @request.body.price
+> ((t."total" = ($1::text)::bigint) AND (COALESCE(((NULL::numeric))::text, '') <> ''
+>     AND (t."price" < (NULL::numeric))))
+> $1 = "1"
+
+request: {"body": {"total": [1], "price": ""}}
+filter: total = @request.body.total && price = @request.body.price
+> ((t."total" = (NULL::numeric)) AND (t."price" = ($1::text)::numeric))
+> $1 = "0.00"
+
+# lists of the request against lists
+
+filter: @request.body.tags = tags
+> (($1::text)::jsonb = t."tags")
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.body.tags != tags
+> (($1::text)::jsonb IS DISTINCT FROM t."tags")
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.body.tags ?= tags
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(($1::text)::jsonb) AS __a(v)
+>     JOIN jsonb_array_elements_text(t."tags") AS __b(v) ON __a.v = __b.v)
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.body.tags ?!= tags
+> FALSE
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.body.tags ~ tags
+> FALSE
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.body.tags > tags
+> FALSE
+> $1 = "[\"a\",\"b\"]"
+
+filter: @request.body.editors.name = @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($2::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($2::text)::jsonb)))) AS __e5(v, there)
+>     WHERE (__e4.v IS NOT NULL AND __e5.v IS NOT NULL
+>     AND (COALESCE(__e4.v, '') = COALESCE(__e5.v, ''))) IS NOT TRUE)
+> $1 = "[\"user00000000001\",\"user00000000002\"]"
+> $2 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: @request.body.tags ?= editors.name
+> FALSE
+
+filter: @request.body.tags = tags:each
+> FALSE
+
+filter: @request.body.tags:each = tags:each
+> error: the :each modifier is not supported here
+
+filter: tags:each = @request.body.tags
+> FALSE
+
+filter: editors.name = @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE (__e4.v IS NOT NULL AND __e5.v IS NOT NULL
+>     AND (COALESCE(__e4.v, '') = COALESCE(__e5.v, ''))) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.name ?= @request.auth.groups.name
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE __e4.v IS NOT NULL AND __e5.v IS NOT NULL
+>     AND (COALESCE(__e4.v, '') = COALESCE(__e5.v, '')))
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.name != @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE ((COALESCE(__e4.v, '') IS DISTINCT FROM COALESCE(__e5.v, ''))) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.name ~ @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE (__e4.v IS NOT NULL AND __e5.v IS NOT NULL
+>     AND (__e4.v ILIKE ('%' || __e5.v || '%') ESCAPE '\')) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.name !~ @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE ((__e4.v NOT ILIKE ('%' || __e5.v || '%') ESCAPE '\')) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.age > @request.auth.groups.size
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."age" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."age" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."size" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."size" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE ((COALESCE((__e5.v)::text, '') <> '' AND (__e4.v > __e5.v))) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.name > @request.auth.groups.size
+> FALSE
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: editors.name ?< @request.auth.groups.name
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE (__e4.v COLLATE "C" < __e5.v))
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: @request.auth.groups.id = @request.body.tags
+> FALSE
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: @request.auth.groups.tags = tags
+> FALSE
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: @request.auth.groups.tags ?= tags
+> FALSE
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+filter: @request.auth.team.members = editors
+> ((SELECT COALESCE(jsonb_agg(v) FILTER (WHERE v <> ''), '[]'::jsonb) FROM (SELECT __i4.v AS v
+>     FROM slonbase."teams" __r3 CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r3."members") = 0 THEN '[""]'::jsonb
+>     ELSE __r3."members" END) AS __i4(v) WHERE __r3."id" = $1::text) AS __x) = t."editors"
+>     AND (SELECT COALESCE(jsonb_agg(v) FILTER (WHERE v <> ''), '[]'::jsonb) FROM (SELECT __i4.v AS v
+>     FROM slonbase."teams" __r3 CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r3."members") = 0 THEN '[""]'::jsonb
+>     ELSE __r3."members" END) AS __i4(v) WHERE __r3."id" = $1::text) AS __x) <> '[]'::jsonb)
+> $1 = "team00000000001"
+
+filter: @request.auth.team.members != editors
+> ((SELECT COALESCE(jsonb_agg(v) FILTER (WHERE v <> ''), '[]'::jsonb) FROM (SELECT __i4.v AS v
+>     FROM slonbase."teams" __r3 CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r3."members") = 0 THEN '[""]'::jsonb
+>     ELSE __r3."members" END) AS __i4(v) WHERE __r3."id" = $1::text) AS __x) IS DISTINCT
+>     FROM t."editors")
+> $1 = "team00000000001"
+
+filter: @request.auth.team.members ?= editors
+> EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text((SELECT COALESCE(jsonb_agg(v) FILTER (WHERE v <> ''), '[]'::jsonb)
+>     FROM (SELECT __i4.v AS v FROM slonbase."teams" __r3
+>     CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(__r3."members") = 0 THEN '[""]'::jsonb
+>     ELSE __r3."members" END) AS __i4(v) WHERE __r3."id" = $1::text) AS __x)) AS __a(v)
+>     JOIN jsonb_array_elements_text(t."editors") AS __b(v) ON __a.v = __b.v)
+> $1 = "team00000000001"
+
+filter: @request.auth.tags = tags
+> (($1::text)::jsonb = t."tags")
+> $1 = "[\"a\",\"b\"]"
+
+# where holding protects, or a check is saved, lists in pairs keep their empty items
+
+read: protection
+filter: editors.name = @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE ((COALESCE(__e4.v, '') = COALESCE(__e5.v, ''))) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+read: saving
+filter: editors.name = @request.auth.groups.name
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e4(v, there), (SELECT v, TRUE
+>     FROM (SELECT __r3."name" AS v FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r3."name" AS v
+>     FROM slonbase."teams" __r3
+>      WHERE __r3."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e5(v, there)
+>     WHERE (__e4.v IS NOT NULL AND __e5.v IS NOT NULL
+>     AND (COALESCE(__e4.v, '') = COALESCE(__e5.v, ''))) IS NOT TRUE)
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+
+# relations the body sends
+
+filter: @request.body.author.name = "Ann"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "user00000000001"
+> $2 = "Ann"
+
+filter: @request.body.editors.name ?= "Ann"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e2(v, there)
+>     WHERE (__e2.v = $2::text))
+> $1 = "[\"user00000000001\",\"user00000000002\"]"
+> $2 = "Ann"
+
+filter: @request.body.editors.name = title
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e2(v, there)
+>     WHERE ((COALESCE(__e2.v, '') = t."title")) IS NOT TRUE)
+> $1 = "[\"user00000000001\",\"user00000000002\"]"
+
+filter: @request.body.category.title = null
+> TRUE
+
+filter: @request.body.author.team.name = "Core"
+> ((SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "user00000000001"
+> $2 = "Core"
+
+filter: @request.body.missing.name = "a"
+> FALSE
+
+filter: @request.body.title.x = 1
+> FALSE
+
+filter: @request.body.author.nope = 1
+> FALSE
+
+filter: @request.body.author.name:lower = "a"
+> FALSE
+
+filter: @request.body.lost.name = 1
+> FALSE
+
+request: {"body": {}}
+filter: @request.body.author.name = "Ann"
+> FALSE
+
+request: {"body": {}}
+filter: @request.body.editors.name ?= title
+> (t."title" = '')
+
+read: saving
+filter: @request.body.author.nope = 1
+> error: unknown field "nope" in "users"
+
+read: saving
+filter: @request.body.author.name:length = 1
+> error: the :length modifier can't be used on @request.body.author.name
+
+read: protection
+filter: @request.body.author.nope = 1
+> ((TRUE) OR (FALSE))
+
+as: client
+filter: @request.body.secret.x = 1
+> FALSE
+
+# two lists of items are compared in pairs
+
+filter: @request.body.editors.name = tags:each
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e2(v, there), jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[null]'::jsonb ELSE t."tags" END) AS __e3(v)
+>     WHERE (__e2.v IS NOT NULL AND __e3.v IS NOT NULL
+>     AND (COALESCE(__e2.v, '') = COALESCE(__e3.v, ''))) IS NOT TRUE)
+> $1 = "[\"user00000000001\",\"user00000000002\"]"
+
+filter: @request.body.editors.name ?= tags:each
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(($1::text)::jsonb)))) AS __e2(v, there), jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[null]'::jsonb ELSE t."tags" END) AS __e3(v)
+>     WHERE __e2.v IS NOT NULL AND __e3.v IS NOT NULL
+>     AND (COALESCE(__e2.v, '') = COALESCE(__e3.v, '')))
+> $1 = "[\"user00000000001\",\"user00000000002\"]"
+
+filter: strftime("%Y", @request.body.tags) = tags:each
+> NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE
+>     FROM (SELECT /* times */ coalesce(_slonbase.strftime($1::text, __s.v, ARRAY[]::text[], ($2::text)::bigint), '') AS v
+>     FROM jsonb_array_elements_text(($3::text)::jsonb) AS __s(v)) AS __x UNION ALL SELECT NULL, FALSE
+>     WHERE NOT EXISTS (SELECT /* times */ coalesce(_slonbase.strftime($1::text, __s.v, ARRAY[]::text[], ($2::text)::bigint), '') AS v
+>     FROM jsonb_array_elements_text(($3::text)::jsonb) AS __s(v))) AS __e1(v, there), jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[null]'::jsonb ELSE t."tags" END) AS __e2(v)
+>     WHERE (__e1.v IS NOT NULL AND __e2.v IS NOT NULL
+>     AND (COALESCE(__e1.v, '') = COALESCE(__e2.v, ''))) IS NOT TRUE)
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "[\"a\",\"b\"]"
+> (depends on the time)
+
+filter: @request.body.editors.name = @request.body.tags
+> FALSE
+> $1 = "[\"user00000000001\",\"user00000000002\"]"

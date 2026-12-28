@@ -3,6 +3,8 @@
 pub mod api;
 pub mod constraints;
 mod drift;
+#[cfg(test)]
+mod fixed_statements;
 pub mod generated;
 pub mod indexes;
 pub mod lock;

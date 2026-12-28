@@ -1,0 +1,88 @@
+# Creating, renaming, dropping and leaving collections as they are.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# a collection without fields of its own
+create: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}')
+
+# a name that needs quoting
+create: {"id": "pbc_o'1", "name": "Po\"sts", "fields": [
+    {"id": "a", "name": "we\"ird", "type": "text"} ] }
+> CREATE TABLE slonbase."Po""sts" ("id" TEXT PRIMARY KEY, "we""ird" TEXT NOT NULL DEFAULT '', _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_o'1" ON slonbase."Po""sts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."Po""sts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_o''1', '{}', '{}')
+
+# an auth collection
+create: {"id": "pbc_1", "name": "users", "type": "auth", "fields": [
+    {"id": "a", "name": "name", "type": "text"} ] }
+> CREATE TABLE slonbase."users" ("id" TEXT PRIMARY KEY, "password" TEXT NOT NULL DEFAULT '', "tokenKey" TEXT NOT NULL DEFAULT '', "email" TEXT NOT NULL DEFAULT '', "emailVisibility" BOOLEAN NOT NULL DEFAULT FALSE, "verified" BOOLEAN NOT NULL DEFAULT FALSE, "name" TEXT NOT NULL DEFAULT '', _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."users" (_seq)
+> CREATE UNIQUE INDEX "_tokenkey_pbc_1" ON slonbase."users" ("tokenKey")
+> CREATE UNIQUE INDEX "_email_pbc_1" ON slonbase."users" (lower("email" COLLATE "C"))
+>     WHERE "email" <> ''
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."users" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{"password","tokenKey"}', '{}')
+
+# an auth collection that keeps its history
+create: {"id": "pbc_1", "name": "users", "type": "auth", "history": {}, "fields": [ ] }
+> CREATE TABLE slonbase."users" ("id" TEXT PRIMARY KEY, "password" TEXT NOT NULL DEFAULT '', "tokenKey" TEXT NOT NULL DEFAULT '', "email" TEXT NOT NULL DEFAULT '', "emailVisibility" BOOLEAN NOT NULL DEFAULT FALSE, "verified" BOOLEAN NOT NULL DEFAULT FALSE, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."users" (_seq)
+> CREATE UNIQUE INDEX "_tokenkey_pbc_1" ON slonbase."users" ("tokenKey")
+> CREATE UNIQUE INDEX "_email_pbc_1" ON slonbase."users" (lower("email" COLLATE "C"))
+>     WHERE "email" <> ''
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."users" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{"password","tokenKey"}', '{}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."users" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{"password","tokenKey"}', '{}', '{}')
+
+# drop a table
+drop: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+> DROP TABLE slonbase."posts"
+
+# unchanged
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+> (no statements)
+
+# rules alone
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+new: {"id": "pbc_1", "name": "posts", "listRule": "", "viewRule": "title != \"\"", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+> (no statements)
+
+# rename
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+new: {"id": "pbc_1", "name": "articles", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "views", "type": "number"} ] }
+> ALTER TABLE slonbase."posts" RENAME TO "articles"
+
+# an auth collection renamed
+old: {"id": "pbc_1", "name": "users", "type": "auth", "fields": [ ] }
+new: {"id": "pbc_1", "name": "members", "type": "auth", "fields": [ ] }
+> ALTER TABLE slonbase."users" RENAME TO "members"
+
+# a system secret column
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "k", "name": "tokenKey", "type": "text", "system": true} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "tokenKey"
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}')
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"tokenKey":null}'), after = _slonbase.history_fields(after, '{"tokenKey":null}')
+>     WHERE collection_id = 'pbc_1'

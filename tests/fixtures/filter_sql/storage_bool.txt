@@ -1,0 +1,187 @@
+# Boolean columns.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: active = true
+> (t."active" = TRUE)
+
+filter: active != true
+> (t."active" IS DISTINCT FROM TRUE)
+
+filter: active < true
+> (t."active" < TRUE)
+
+filter: active <= true
+> (t."active" <= TRUE)
+
+filter: active > true
+> (t."active" > TRUE)
+
+filter: active >= true
+> (t."active" >= TRUE)
+
+filter: active ~ true
+> ((t."active")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%true%"
+
+filter: active !~ true
+> ((t."active")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%true%"
+
+# the value on the left
+
+filter: true = active
+> (TRUE = t."active")
+
+filter: true != active
+> (TRUE IS DISTINCT FROM t."active")
+
+filter: true < active
+> (TRUE < t."active")
+
+filter: true <= active
+> (TRUE <= t."active")
+
+filter: true > active
+> (TRUE > t."active")
+
+filter: true >= active
+> (TRUE >= t."active")
+
+filter: true ~ active
+> ($1::text ILIKE ('%' || (t."active")::text || '%') ESCAPE '\')
+> $1 = "true"
+
+filter: true !~ active
+> ($1::text NOT ILIKE ('%' || (t."active")::text || '%') ESCAPE '\')
+> $1 = "true"
+
+# with an empty value and with null
+
+filter: active = ""
+> (t."active" = FALSE)
+
+filter: active != ""
+> (t."active" IS DISTINCT FROM FALSE)
+
+filter: active < ""
+> (t."active" IS NOT NULL)
+
+filter: active <= ""
+> (t."active" IS NOT NULL)
+
+filter: active > ""
+> FALSE
+
+filter: active >= ""
+> FALSE
+
+filter: active ~ ""
+> ((t."active")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: active !~ ""
+> ((t."active")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: active = null
+> FALSE
+
+filter: active != null
+> NOT FALSE
+
+filter: active < null
+> FALSE
+
+filter: active <= null
+> FALSE
+
+filter: active > null
+> FALSE
+
+filter: active >= null
+> FALSE
+
+filter: active ~ null
+> FALSE
+
+filter: active !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: active ?= true
+> (t."active" = TRUE)
+
+filter: active ?!= true
+> (t."active" IS DISTINCT FROM TRUE)
+
+# what reads as a bool
+
+filter: active = false
+> (t."active" = FALSE)
+
+filter: active = 1
+> (t."active" = TRUE)
+
+filter: active = 0
+> (t."active" = FALSE)
+
+filter: active = 2
+> ((t."active")::text = $1::text)
+> $1 = "2"
+
+filter: active = "1"
+> (t."active" = TRUE)
+
+filter: active = "0"
+> (t."active" = FALSE)
+
+filter: active = "TRUE"
+> (t."active" = TRUE)
+
+filter: active = "no"
+> ((t."active")::text = $1::text)
+> $1 = "no"
+
+filter: active < "no"
+> (t."active" IS NOT NULL)
+
+filter: active > "no"
+> FALSE
+
+filter: active != "no"
+> ((t."active")::text IS DISTINCT FROM $1::text)
+> $1 = "no"
+
+filter: active = published
+> ((t."active")::text = COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ''))
+
+filter: active = views
+> ((t."active")::text = (t."views")::text)
+
+filter: active = title
+> ((t."active")::text = t."title")
+
+# any, with the other operators
+
+filter: active ?> true
+> (t."active" > TRUE)
+
+filter: active ?>= true
+> (t."active" >= TRUE)
+
+filter: active ?< true
+> (t."active" < TRUE)
+
+filter: active ?<= true
+> (t."active" <= TRUE)
+
+filter: active ?~ true
+> ((t."active")::text ILIKE $1::text ESCAPE '\')
+> $1 = "%true%"
+
+filter: active ?!~ true
+> ((t."active")::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%true%"

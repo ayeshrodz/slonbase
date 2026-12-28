@@ -1,0 +1,186 @@
+# Timestamp columns that may be empty. An empty date is below every date.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: published = "2024-01-01"
+> (t."published" = ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published != "2024-01-01"
+> (t."published" IS DISTINCT FROM ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published < "2024-01-01"
+> (((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published <= "2024-01-01"
+> (((t."published" IS NULL)) OR (t."published" <= ($1::text)::timestamptz))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published > "2024-01-01"
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published >= "2024-01-01"
+> (t."published" >= ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published ~ "2024-01-01"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\')
+> $1 = "%2024-01-01%"
+
+filter: published !~ "2024-01-01"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%2024-01-01%"
+
+# the value on the left
+
+filter: "2024-01-01" = published
+> (($1::text)::timestamptz = t."published")
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: "2024-01-01" != published
+> (($1::text)::timestamptz IS DISTINCT FROM t."published")
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: "2024-01-01" < published
+> (($1::text)::timestamptz < t."published")
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: "2024-01-01" <= published
+> (($1::text)::timestamptz <= t."published")
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: "2024-01-01" > published
+> (((t."published" IS NULL)) OR (($1::text)::timestamptz > t."published"))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: "2024-01-01" >= published
+> (((t."published" IS NULL)) OR (($1::text)::timestamptz >= t."published"))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: "2024-01-01" ~ published
+> ($1::text ILIKE ('%' || COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') || '%') ESCAPE '\')
+> $1 = "2024-01-01"
+
+filter: "2024-01-01" !~ published
+> ($1::text NOT ILIKE ('%' || COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') || '%') ESCAPE '\')
+> $1 = "2024-01-01"
+
+# with an empty value and with null
+
+filter: published = ""
+> (t."published" IS NULL)
+
+filter: published != ""
+> NOT (t."published" IS NULL)
+
+filter: published < ""
+> (((t."published" IS NULL) AND NOT TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text))
+> $1 = ""
+
+filter: published <= ""
+> (((t."published" IS NULL))
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" <= $1::text))
+> $1 = ""
+
+filter: published > ""
+> ((TRUE AND NOT (t."published" IS NULL))
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" > $1::text))
+> $1 = ""
+
+filter: published >= ""
+> ((TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" >= $1::text))
+> $1 = ""
+
+filter: published ~ ""
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: published !~ ""
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: published = null
+> (t."published" IS NULL)
+
+filter: published != null
+> NOT (t."published" IS NULL)
+
+filter: published < null
+> FALSE
+
+filter: published <= null
+> FALSE
+
+filter: published > null
+> FALSE
+
+filter: published >= null
+> FALSE
+
+filter: published ~ null
+> FALSE
+
+filter: published !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: published ?= "2024-01-01"
+> (t."published" = ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published ?!= "2024-01-01"
+> (t."published" IS DISTINCT FROM ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+# texts that are not dates, numbers, bools
+
+filter: published = "soon"
+> (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') = $1::text)
+> $1 = "soon"
+
+filter: published < "soon"
+> (((t."published" IS NULL))
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text))
+> $1 = "soon"
+
+filter: published = 2024
+> (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') = $1::text)
+> $1 = "2024"
+
+filter: published < true
+> (((t."published" IS NULL))
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text))
+> $1 = "true"
+
+# any, with the other operators
+
+filter: published ?> "2024-01-01"
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published ?>= "2024-01-01"
+> (t."published" >= ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published ?< "2024-01-01"
+> (((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published ?<= "2024-01-01"
+> (((t."published" IS NULL)) OR (t."published" <= ($1::text)::timestamptz))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published ?~ "2024-01-01"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\')
+> $1 = "%2024-01-01%"
+
+filter: published ?!~ "2024-01-01"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%2024-01-01%"

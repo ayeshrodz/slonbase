@@ -1,0 +1,412 @@
+# Dates and time macros.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every macro, at 2024-03-15T10:30:45.123Z
+
+filter: published > @now
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published > @yesterday
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-14T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published > @tomorrow
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-16T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published > @todayStart
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-15T00:00:00+00:00"
+> (depends on the time)
+
+filter: published > @todayEnd
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-15T23:59:59.999+00:00"
+> (depends on the time)
+
+filter: published > @monthStart
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-01T00:00:00+00:00"
+> (depends on the time)
+
+filter: published > @monthEnd
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-31T23:59:59.999+00:00"
+> (depends on the time)
+
+filter: published > @yearStart
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+> (depends on the time)
+
+filter: published > @yearEnd
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-12-31T23:59:59.999+00:00"
+> (depends on the time)
+
+filter: views > @second
+> (t."views" > ($1::text)::double precision)
+> $1 = "45"
+> (depends on the time)
+
+filter: views > @minute
+> (t."views" > ($1::text)::double precision)
+> $1 = "30"
+> (depends on the time)
+
+filter: views > @hour
+> (t."views" > ($1::text)::double precision)
+> $1 = "10"
+> (depends on the time)
+
+filter: views > @weekday
+> (t."views" > ($1::text)::double precision)
+> $1 = "5"
+> (depends on the time)
+
+filter: views > @day
+> (t."views" > ($1::text)::double precision)
+> $1 = "15"
+> (depends on the time)
+
+filter: views > @month
+> (t."views" > ($1::text)::double precision)
+> $1 = "3"
+> (depends on the time)
+
+filter: views > @year
+> (t."views" > ($1::text)::double precision)
+> $1 = "2024"
+> (depends on the time)
+
+request: {"now": "2024-12-31T23:59:59.999Z"}
+filter: published <= @monthEnd || published <= @yearEnd
+> ((((t."published" IS NULL)) OR (t."published" <= ($1::text)::timestamptz))
+>     OR (((t."published" IS NULL)) OR (t."published" <= ($2::text)::timestamptz)))
+> $1 = "2024-12-31T23:59:59.999+00:00"
+> $2 = "2024-12-31T23:59:59.999+00:00"
+> (depends on the time)
+
+# a macro on the left, two macros, macros beside texts
+
+filter: @now > published
+> (((t."published" IS NULL)) OR (($1::text)::timestamptz > t."published"))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @now = @now
+> (($1::text)::timestamptz = ($2::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @year = "2024"
+> ($1::text = $2::text)
+> $1 = "2024"
+> $2 = "2024"
+> (depends on the time)
+
+filter: title = @year
+> (t."title" = $1::text)
+> $1 = "2024"
+> (depends on the time)
+
+filter: title = @now
+> (t."title" = $1::text)
+> $1 = "2024-03-15 10:30:45.123Z"
+> (depends on the time)
+
+filter: published = @todayStart
+> (t."published" = ($1::text)::timestamptz)
+> $1 = "2024-03-15T00:00:00+00:00"
+> (depends on the time)
+
+filter: published != @todayStart
+> (t."published" IS DISTINCT FROM ($1::text)::timestamptz)
+> $1 = "2024-03-15T00:00:00+00:00"
+> (depends on the time)
+
+filter: @now ~ "2024"
+> ($1::text ILIKE $2::text ESCAPE '\')
+> $1 = "2024-03-15 10:30:45.123Z"
+> $2 = "%2024%"
+> (depends on the time)
+
+filter: title ~ @year
+> (t."title" ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+> (depends on the time)
+
+filter: @unknown = 1
+> error: unknown macro @unknown
+
+filter: @now:lower = 1
+> error: modifiers can't be used with @now
+
+# an empty date is below every date
+
+filter: published < @now
+> (((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published <= @now
+> (((t."published" IS NULL)) OR (t."published" <= ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: @now > published
+> (((t."published" IS NULL)) OR (($1::text)::timestamptz > t."published"))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published > @now
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published >= @now
+> (t."published" >= ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published < updated
+> (((t."published" IS NULL) AND NOT (t."updated" IS NULL)) OR (t."published" < t."updated"))
+
+filter: published <= updated
+> (((t."published" IS NULL)) OR (t."published" <= t."updated"))
+
+filter: updated > published
+> (((t."published" IS NULL) AND NOT (t."updated" IS NULL)) OR (t."updated" > t."published"))
+
+filter: published >= updated
+> (t."published" >= t."updated")
+
+filter: "2024-01-01" > published
+> (((t."published" IS NULL)) OR (($1::text)::timestamptz > t."published"))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published > "2024-01-01"
+> (t."published" > ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+# dates every record has stay a range
+
+filter: created < @now
+> (t."created" < ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: updated <= @now
+> (t."updated" <= ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: touched < @now
+> (((t."touched" IS NULL)) OR (t."touched" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: created < published
+> (t."created" < t."published")
+
+filter: published < created
+> (((t."published" IS NULL) AND NOT (t."created" IS NULL)) OR (t."published" < t."created"))
+
+# a date the filter asks to be there stays a range, in its own conjunction only
+
+filter: published != "" && published < @now
+> (NOT (t."published" IS NULL) AND (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published < @now && null != published
+> ((t."published" < ($1::text)::timestamptz) AND NOT (t."published" IS NULL))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published != "" && (views > 1 && published < @now)
+> (NOT (t."published" IS NULL) AND ((t."views" > ($1::text)::double precision)
+>     AND (t."published" < ($2::text)::timestamptz)))
+> $1 = "1"
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: (published != "" || views > 1) && published < @now
+> ((NOT (t."published" IS NULL) OR (t."views" > ($1::text)::double precision))
+>     AND (((t."published" IS NULL)) OR (t."published" < ($2::text)::timestamptz)))
+> $1 = "1"
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published ?!= "" && published < @now
+> (NOT (t."published" IS NULL) AND (((t."published" IS NULL))
+>     OR (t."published" < ($1::text)::timestamptz)))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: title != "" && published < @now
+> ((t."title" IS DISTINCT FROM $1::text) AND (((t."published" IS NULL))
+>     OR (t."published" < ($2::text)::timestamptz)))
+> $1 = ""
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published != "x" && published < @now
+> ((to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') IS DISTINCT
+>     FROM $1::text) AND (((t."published" IS NULL)) OR (t."published" < ($2::text)::timestamptz)))
+> $1 = "x"
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+# the time of a time series is always there
+
+on: events
+filter: at < @now
+> (t."at" < ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+on: events
+filter: ended < at
+> (((t."ended" IS NULL) AND NOT (t."at" IS NULL)) OR (t."ended" < t."at"))
+
+# ~ reads a date as the API writes it
+
+filter: published ~ "2024"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+filter: published !~ "2024"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+filter: "2024" ~ published
+> ($1::text ILIKE ('%' || COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') || '%') ESCAPE '\')
+> $1 = "2024"
+
+filter: published ~ updated
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE ('%' || COALESCE(to_char(t."updated" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') || '%') ESCAPE '\')
+
+filter: published:lower ~ "2024"
+> error: the :lower modifier is not supported here
+
+filter: author.joined ~ "2024"
+> ((SELECT COALESCE(to_char(__r1."joined" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') AS v
+>     FROM slonbase."users" __r1  WHERE __r1."id" = t."author" LIMIT 1) ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+filter: @collection.teams.opened ~ "2024"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
+>     WHEN __c1."id" IS NOT NULL THEN COALESCE(to_char(__c1."opened" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') END) ILIKE $1::text ESCAPE '\'))
+> $1 = "%2024%"
+
+filter: strftime("%Y", published) ~ "2024"
+> (NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') ILIKE $4::text ESCAPE '\')
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "YYYY"
+> $4 = "%2024%"
+> (depends on the time)
+
+# dates of the request are no limit when empty
+
+filter: published < @request.query.empty
+> (((t."published" IS NULL) AND NOT TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text))
+> $1 = ""
+
+filter: published <= @request.query.empty
+> (((t."published" IS NULL) AND NOT TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" <= $1::text))
+> $1 = ""
+
+filter: published <= @request.auth.team.opened
+> (((t."published" IS NULL) AND NOT ((SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) IS NULL) AND EXISTS (SELECT 1
+>     FROM (SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) AS __r)) OR (t."published" <= (SELECT __r2."opened" AS v
+>     FROM slonbase."teams" __r2  WHERE __r2."id" = $1::text LIMIT 1)))
+> $1 = "team00000000001"
+
+filter: @request.auth.team.opened >= published
+> (((t."published" IS NULL) AND NOT ((SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) IS NULL) AND EXISTS (SELECT 1
+>     FROM (SELECT __r2."opened" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) AS __r)) OR ((SELECT __r2."opened" AS v
+>     FROM slonbase."teams" __r2  WHERE __r2."id" = $1::text LIMIT 1) >= t."published"))
+> $1 = "team00000000001"
+
+filter: strftime('%Y-%m-%d', published) < published
+> (((NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') IS NULL
+>     OR NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') = '')
+>     AND NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') IS NOT NULL
+>     AND NOT (t."published" IS NULL)) OR (NULLIF(CASE WHEN (t."published") IS NULL THEN '' ELSE CASE
+>     WHEN date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') >= '0002-01-01'
+>     AND date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC') < '10000-01-01' THEN to_char(date_trunc('milliseconds', (t."published") AT TIME ZONE 'UTC'), $3::text)
+>     ELSE coalesce(_slonbase.strftime($1::text, to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), ARRAY[]::text[], ($2::text)::bigint), '') END END, '') COLLATE "C" < to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"')))
+> $1 = "%Y-%m-%d"
+> $2 = "1710498645123"
+> $3 = "YYYY\"-\"MM\"-\"DD"
+> (depends on the time)
+
+filter: @request.query.empty < published
+> ($1::text COLLATE "C" < to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'))
+> $1 = ""
+
+filter: published > @request.query.q
+> (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" > $1::text)
+> $1 = "news"
+
+filter: @request.body.published < published
+> (($1::text)::timestamptz < t."published")
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published < @request.body.published
+> (((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published >= @request.body.published
+> (t."published" >= ($1::text)::timestamptz)
+> $1 = "2024-01-01T00:00:00+00:00"
+
+filter: published != 5 && published < @now
+> ((to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') IS DISTINCT
+>     FROM $1::text) AND (((t."published" IS NULL)) OR (t."published" < ($2::text)::timestamptz)))
+> $1 = "5"
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: views = @now
+> ((t."views")::text = $1::text)
+> $1 = "2024-03-15 10:30:45.123Z"
+> (depends on the time)
+
+filter: total = @now
+> (t."total" = (NULL::numeric))
+> (depends on the time)
+
+filter: price > @todayStart
+> (t."price" > (NULL::numeric))
+> (depends on the time)
+
+filter: active = @now
+> ((t."active")::text = $1::text)
+> $1 = "2024-03-15 10:30:45.123Z"
+> (depends on the time)

@@ -1,0 +1,707 @@
+# How a job, a check constraint, a rule being saved and a protecting rule are read.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# read: job
+
+read: job
+filter: title = "a"
+> (t."title" = $1::text)
+> $1 = "a"
+
+read: job
+filter: title = ""
+> (t."title" = $1::text)
+> $1 = ""
+
+read: job
+filter: title = null
+> (t."title" = '')
+
+read: job
+filter: published = ""
+> (t."published" IS NULL)
+
+read: job
+filter: published < @now
+> (t."published" < ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+read: job
+filter: published ~ "2024"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+read: job
+filter: views > 1
+> (t."views" > ($1::text)::double precision)
+> $1 = "1"
+
+read: job
+filter: meta.a = "x"
+> ((t."meta" #>> '{"a"}'::text[]) = $1::text)
+> $1 = "x"
+
+read: job
+filter: author.name = "a"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "a"
+
+read: job
+filter: author.name != title
+> (COALESCE((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1), '') IS DISTINCT FROM COALESCE(t."title", ''))
+
+read: job
+filter: title > @request.query.empty
+> (t."title" COLLATE "C" > $1::text)
+> $1 = ""
+
+read: job
+filter: views > @request.query.empty
+> FALSE
+
+read: job
+filter: views > null
+> FALSE
+
+read: job
+filter: title ~ null
+> FALSE
+
+read: job
+filter: title !~ null
+> FALSE
+
+read: job
+filter: null <= null
+> FALSE
+
+read: job
+filter: null < null
+> FALSE
+
+read: job
+filter: title = @request.query.missing
+> (t."title" = '')
+
+read: job
+filter: tags = "[]"
+> (jsonb_array_length(t."tags") = 0)
+
+read: job
+filter: tags ~ "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+read: job
+filter: tags !~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+read: job
+filter: tags = editors
+> error: both operands can't be multi-valued
+
+read: job
+filter: views < "ten"
+> (t."views" IS NOT NULL)
+
+read: job
+filter: @collection.teams.name != title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(__c1."name", '') IS DISTINCT FROM COALESCE(t."title", '')))
+
+read: job
+filter: @collection.teams.tags != "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))
+> $1 = "a"
+
+read: job
+filter: published < @request.query.empty
+> (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text)
+> $1 = ""
+
+read: job
+filter: geoDistance(place.lon, place.lat, null, 2) < 1
+> error: geoDistance() arguments must be numbers
+
+read: job
+filter: @request.body.author.name = "a"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "user00000000001"
+> $2 = "a"
+
+read: job
+filter: @request.body.tags = tags
+> (($1::text)::jsonb = t."tags")
+> $1 = "[\"a\",\"b\"]"
+
+# read: check
+
+read: check
+filter: title = "a"
+> (t."title" = $1::text)
+> $1 = "a"
+
+read: check
+filter: title = ""
+> (t."title" = $1::text)
+> $1 = ""
+
+read: check
+filter: title = null
+> (t."title" = '')
+
+read: check
+filter: published = ""
+> (t."published" IS NULL)
+
+read: check
+filter: published < @now
+> (t."published" < ($1::text)::timestamptz)
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+read: check
+filter: published ~ "2024"
+> (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+read: check
+filter: views > 1
+> (t."views" > ($1::text)::double precision)
+> $1 = "1"
+
+read: check
+filter: meta.a = "x"
+> ((t."meta" #>> '{"a"}'::text[]) = $1::text)
+> $1 = "x"
+
+read: check
+filter: author.name = "a"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "a"
+
+read: check
+filter: author.name != title
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS DISTINCT FROM t."title")
+
+read: check
+filter: title > @request.query.empty
+> (t."title" COLLATE "C" > $1::text)
+> $1 = ""
+
+read: check
+filter: views > @request.query.empty
+> FALSE
+
+read: check
+filter: views > null
+> FALSE
+
+read: check
+filter: title ~ null
+> FALSE
+
+read: check
+filter: title !~ null
+> FALSE
+
+read: check
+filter: null <= null
+> FALSE
+
+read: check
+filter: null < null
+> FALSE
+
+read: check
+filter: title = @request.query.missing
+> (t."title" = '')
+
+read: check
+filter: tags = "[]"
+> (jsonb_array_length(t."tags") = 0)
+
+read: check
+filter: tags ~ "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+read: check
+filter: tags !~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+read: check
+filter: tags = editors
+> error: both operands can't be multi-valued
+
+read: check
+filter: views < "ten"
+> (t."views" IS NOT NULL)
+
+read: check
+filter: @collection.teams.name != title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" IS DISTINCT FROM t."title"))
+
+read: check
+filter: @collection.teams.tags != "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))
+> $1 = "a"
+
+read: check
+filter: published < @request.query.empty
+> (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text)
+> $1 = ""
+
+read: check
+filter: geoDistance(place.lon, place.lat, null, 2) < 1
+> error: geoDistance() arguments must be numbers
+
+read: check
+filter: @request.body.author.name = "a"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "user00000000001"
+> $2 = "a"
+
+read: check
+filter: @request.body.tags = tags
+> (($1::text)::jsonb = t."tags")
+> $1 = "[\"a\",\"b\"]"
+
+# read: saving
+
+read: saving
+filter: title = "a"
+> (t."title" = $1::text)
+> $1 = "a"
+
+read: saving
+filter: title = ""
+> (t."title" = $1::text)
+> $1 = ""
+
+read: saving
+filter: title = null
+> (t."title" = '')
+
+read: saving
+filter: published = ""
+> (t."published" IS NULL)
+
+read: saving
+filter: published < @now
+> (((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+read: saving
+filter: published ~ "2024"
+> (COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+read: saving
+filter: views > 1
+> (t."views" > ($1::text)::double precision)
+> $1 = "1"
+
+read: saving
+filter: meta.a = "x"
+> ((t."meta" #>> '{"a"}'::text[]) = $1::text)
+> $1 = "x"
+
+read: saving
+filter: author.name = "a"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "a"
+
+read: saving
+filter: author.name != title
+> (COALESCE((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1), '') IS DISTINCT FROM COALESCE(t."title", ''))
+
+read: saving
+filter: title > @request.query.empty
+> (t."title" COLLATE "C" > $1::text)
+> $1 = ""
+
+read: saving
+filter: views > @request.query.empty
+> FALSE
+
+read: saving
+filter: views > null
+> FALSE
+
+read: saving
+filter: title ~ null
+> FALSE
+
+read: saving
+filter: title !~ null
+> FALSE
+
+read: saving
+filter: null <= null
+> FALSE
+
+read: saving
+filter: null < null
+> FALSE
+
+read: saving
+filter: title = @request.query.missing
+> (t."title" = '')
+
+read: saving
+filter: tags = "[]"
+> (jsonb_array_length(t."tags") = 0)
+
+read: saving
+filter: tags ~ "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+read: saving
+filter: tags !~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+read: saving
+filter: tags = editors
+> error: both operands can't be multi-valued
+
+read: saving
+filter: views < "ten"
+> (t."views" IS NOT NULL)
+
+read: saving
+filter: @collection.teams.name != title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(__c1."name", '') IS DISTINCT FROM COALESCE(t."title", '')))
+
+read: saving
+filter: @collection.teams.tags != "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))
+> $1 = "a"
+
+read: saving
+filter: published < @request.query.empty
+> (((t."published" IS NULL) AND NOT TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text))
+> $1 = ""
+
+read: saving
+filter: geoDistance(place.lon, place.lat, null, 2) < 1
+> error: geoDistance() arguments must be numbers
+
+read: saving
+filter: @request.body.author.name = "a"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = $1::text LIMIT 1) = $2::text)
+> $1 = "user00000000001"
+> $2 = "a"
+
+read: saving
+filter: @request.body.tags = tags
+> (($1::text)::jsonb = t."tags")
+> $1 = "[\"a\",\"b\"]"
+
+# read: protection
+
+read: protection
+filter: title = "a"
+> (((t."title" = $1::text)) OR ((t."title" = $2::text)))
+> $1 = "a"
+> $2 = "a"
+
+read: protection
+filter: title = ""
+> (((t."title" = $1::text)) OR ((t."title" = $2::text)))
+> $1 = ""
+> $2 = ""
+
+read: protection
+filter: title = null
+> (((t."title" = '')) OR ((t."title" = '')))
+
+read: protection
+filter: published = ""
+> (((t."published" IS NULL))
+>     OR ((to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') = $1::text)))
+> $1 = ""
+
+read: protection
+filter: published < @now
+> (((((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz)))
+>     OR ((t."published" < ($2::text)::timestamptz)))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> $2 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+read: protection
+filter: published ~ "2024"
+> (((COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '') ILIKE $1::text ESCAPE '\'))
+>     OR ((to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') ILIKE $2::text ESCAPE '\')))
+> $1 = "%2024%"
+> $2 = "%2024%"
+
+read: protection
+filter: views > 1
+> (((t."views" > ($1::text)::double precision)) OR ((t."views" > ($2::text)::double precision)))
+> $1 = "1"
+> $2 = "1"
+
+read: protection
+filter: meta.a = "x"
+> ((((t."meta" #>> '{"a"}'::text[]) = $1::text)) OR (((t."meta" #>> '{"a"}'::text[]) = $2::text)))
+> $1 = "x"
+> $2 = "x"
+
+read: protection
+filter: author.name = "a"
+> ((((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)) OR (((SELECT __r1."name" AS v
+>     FROM slonbase."users" __r1  WHERE __r1."id" = t."author" LIMIT 1) = $2::text)))
+> $1 = "a"
+> $2 = "a"
+
+read: protection
+filter: author.name != title
+> (((COALESCE((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1), '') IS DISTINCT FROM COALESCE(t."title", '')))
+>     OR (((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) IS DISTINCT FROM t."title")))
+
+read: protection
+filter: title > @request.query.empty
+> (((t."title" COLLATE "C" > $1::text)) OR ((t."title" COLLATE "C" > $2::text)))
+> $1 = ""
+> $2 = ""
+
+read: protection
+filter: views > @request.query.empty
+> ((FALSE) OR (((t."views")::text COLLATE "C" > $1::text)))
+> $1 = ""
+
+read: protection
+filter: views > null
+> ((FALSE) OR (((t."views")::text COLLATE "C" > $1::text)))
+> $1 = ""
+
+read: protection
+filter: title ~ null
+> ((FALSE) OR ((t."title" ILIKE $1::text ESCAPE '\')))
+> $1 = "%"
+
+read: protection
+filter: title !~ null
+> ((FALSE) OR (((t."title" ILIKE $1::text ESCAPE '\') IS NOT TRUE)))
+> $1 = "%"
+
+read: protection
+filter: null <= null
+> ((FALSE) OR (TRUE))
+
+read: protection
+filter: null < null
+> ((FALSE) OR (FALSE))
+
+read: protection
+filter: title = @request.query.missing
+> (((t."title" = '')) OR ((t."title" = '')))
+
+read: protection
+filter: tags = "[]"
+> (((jsonb_array_length(t."tags") = 0)) OR ((t."tags" @> jsonb_build_array($2::text)
+>     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v = $1::text)) IS NOT TRUE))))
+> $1 = "[]"
+> $2 = "[]"
+
+read: protection
+filter: tags ~ "a"
+> ((EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))) OR (NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE ((__e1.v ILIKE $2::text ESCAPE '\')) IS NOT TRUE)))
+> $1 = "%a%"
+> $2 = "%a%"
+
+read: protection
+filter: tags !~ "a"
+> ((NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)) OR (NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v)
+>     WHERE (((__e1.v ILIKE $2::text ESCAPE '\') IS NOT TRUE)) IS NOT TRUE)))
+> $1 = "%a%"
+> $2 = "%a%"
+
+read: protection
+filter: tags = editors
+> error: both operands can't be multi-valued
+
+read: protection
+filter: views < "ten"
+> (((t."views" IS NOT NULL)) OR (((t."views")::text COLLATE "C" < $1::text)))
+> $1 = "ten"
+
+read: protection
+filter: @collection.teams.name != title
+> ((EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (COALESCE(__c1."name", '') IS DISTINCT FROM COALESCE(t."title", ''))))
+>     OR (EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (__c1."name" IS DISTINCT FROM t."title"))))
+
+read: protection
+filter: @collection.teams.tags != "a"
+> ((EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(COALESCE(__c1."tags", '[]'::jsonb)) = 0 THEN '[""]'::jsonb
+>     ELSE COALESCE(__c1."tags", '[]'::jsonb) END) AS __e2(v) WHERE ((__e2.v IS DISTINCT
+>     FROM $1::text)) IS NOT TRUE))) OR (EXISTS (SELECT 1 FROM (SELECT 1) __one
+>     LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(__c1."tags") = 0 THEN '[""]'::jsonb
+>     ELSE __c1."tags" END) AS __e2(v) WHERE ((__e2.v IS DISTINCT FROM $2::text)) IS NOT TRUE))))
+> $1 = "a"
+> $2 = "a"
+
+read: protection
+filter: published < @request.query.empty
+> (((((t."published" IS NULL) AND NOT TRUE)
+>     OR (to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $1::text)))
+>     OR ((to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"') COLLATE "C" < $2::text)))
+> $1 = ""
+> $2 = ""
+
+read: protection
+filter: geoDistance(place.lon, place.lat, null, 2) < 1
+> error: geoDistance() arguments must be numbers
+
+read: protection
+filter: @request.body.author.name = "a"
+> ((((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = $1::text LIMIT 1) = $2::text)) OR (FALSE))
+> $1 = "user00000000001"
+> $2 = "a"
+
+read: protection
+filter: @request.body.tags = tags
+> (((($1::text)::jsonb = t."tags")) OR (NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v = '')) IS NOT TRUE)))
+> $1 = "[\"a\",\"b\"]"
+
+# protection holds by either reading, and drops the older one where it fails
+
+read: protection
+filter: @request.auth.team.name != ""
+> ((NOT ((SELECT __r2."name" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $1::text LIMIT 1) IS NULL OR (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2  WHERE __r2."id" = $1::text LIMIT 1) = ''))
+>     OR (((SELECT __r2."name" AS v FROM slonbase."teams" __r2
+>      WHERE __r2."id" = $2::text LIMIT 1) IS DISTINCT FROM $3::text)))
+> $1 = "team00000000001"
+> $2 = "team00000000001"
+> $3 = ""
+
+read: protection
+filter: @request.body.title > 1
+> ((($1::text COLLATE "C" > $2::text)) OR (($3::text COLLATE "C" > $4::text)))
+> $1 = "Hello"
+> $2 = "1"
+> $3 = ""
+> $4 = "1"
+
+read: protection
+filter: nope = 1
+> error: unknown field "nope"
+
+read: protection
+filter: @request.body.tags = @request.auth.groups.name
+> ((TRUE) OR (NOT EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($2::text)::jsonb))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r2."name" AS v
+>     FROM slonbase."teams" __r2
+>      WHERE __r2."id" IN (SELECT jsonb_array_elements_text(($2::text)::jsonb)))) AS __e3(v, there)
+>     WHERE ((__e3.v IS NULL OR __e3.v = '')) IS NOT TRUE)))
+> $1 = "[\"team00000000001\",\"team00000000002\"]"
+> $2 = "[\"team00000000001\",\"team00000000002\"]"
+
+# what only releases up to 2.8.1 compare: a missing value that is not = or !=
+
+read: protection
+filter: tags > null
+> ((FALSE) OR (NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" > $1::text)) IS NOT TRUE)))
+> $1 = ""
+
+read: protection
+filter: tags ~ null
+> ((FALSE) OR (NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v ILIKE $1::text ESCAPE '\')) IS NOT TRUE)))
+> $1 = "%%"
+
+read: protection
+filter: null ~ "a"
+> ((FALSE) OR (($1::text ILIKE $2::text ESCAPE '\')))
+> $1 = ""
+> $2 = "%a%"
+
+read: protection
+filter: strftime("%Y", null) != ""
+> ((NOT TRUE)
+>     OR ((coalesce(_slonbase.strftime($3::text, NULL::text, ARRAY[]::text[], ($4::text)::bigint), '') IS DISTINCT
+>     FROM $5::text)))
+> $1 = "%Y"
+> $2 = "1710498645123"
+> $3 = "%Y"
+> $4 = "1710498645123"
+> $5 = ""
+> (depends on the time)
+
+read: protection
+filter: author.name > null
+> ((FALSE) OR (((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) COLLATE "C" > $1::text)))
+> $1 = ""

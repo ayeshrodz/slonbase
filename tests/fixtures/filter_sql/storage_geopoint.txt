@@ -1,0 +1,253 @@
+# geoPoint columns: JSON compared whole, or its lon and lat.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: place = "x"
+> ((t."place" #>> '{}') = $1::text)
+> $1 = "x"
+
+filter: place != "x"
+> ((t."place" #>> '{}') IS DISTINCT FROM $1::text)
+> $1 = "x"
+
+filter: place < "x"
+> ((t."place" #>> '{}') COLLATE "C" < $1::text)
+> $1 = "x"
+
+filter: place <= "x"
+> ((t."place" #>> '{}') COLLATE "C" <= $1::text)
+> $1 = "x"
+
+filter: place > "x"
+> ((t."place" #>> '{}') COLLATE "C" > $1::text)
+> $1 = "x"
+
+filter: place >= "x"
+> ((t."place" #>> '{}') COLLATE "C" >= $1::text)
+> $1 = "x"
+
+filter: place ~ "x"
+> ((t."place" #>> '{}') ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: place !~ "x"
+> ((t."place" #>> '{}') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+# the value on the left
+
+filter: "x" = place
+> ($1::text = (t."place" #>> '{}'))
+> $1 = "x"
+
+filter: "x" != place
+> ($1::text IS DISTINCT FROM (t."place" #>> '{}'))
+> $1 = "x"
+
+filter: "x" < place
+> ($1::text COLLATE "C" < (t."place" #>> '{}'))
+> $1 = "x"
+
+filter: "x" <= place
+> ($1::text COLLATE "C" <= (t."place" #>> '{}'))
+> $1 = "x"
+
+filter: "x" > place
+> ($1::text COLLATE "C" > (t."place" #>> '{}'))
+> $1 = "x"
+
+filter: "x" >= place
+> ($1::text COLLATE "C" >= (t."place" #>> '{}'))
+> $1 = "x"
+
+filter: "x" ~ place
+> ($1::text ILIKE ('%' || (t."place" #>> '{}') || '%') ESCAPE '\')
+> $1 = "x"
+
+filter: "x" !~ place
+> ($1::text NOT ILIKE ('%' || (t."place" #>> '{}') || '%') ESCAPE '\')
+> $1 = "x"
+
+# with an empty value and with null
+
+filter: place = ""
+> ((t."place" #>> '{}') = $1::text)
+> $1 = ""
+
+filter: place != ""
+> ((t."place" #>> '{}') IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: place < ""
+> ((t."place" #>> '{}') COLLATE "C" < $1::text)
+> $1 = ""
+
+filter: place <= ""
+> ((t."place" #>> '{}') COLLATE "C" <= $1::text)
+> $1 = ""
+
+filter: place > ""
+> ((t."place" #>> '{}') COLLATE "C" > $1::text)
+> $1 = ""
+
+filter: place >= ""
+> ((t."place" #>> '{}') COLLATE "C" >= $1::text)
+> $1 = ""
+
+filter: place ~ ""
+> ((t."place" #>> '{}') ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: place !~ ""
+> ((t."place" #>> '{}') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: place = null
+> ((t."place" #>> '{}') IS NULL OR (t."place" #>> '{}') = '')
+
+filter: place != null
+> NOT ((t."place" #>> '{}') IS NULL OR (t."place" #>> '{}') = '')
+
+filter: place < null
+> FALSE
+
+filter: place <= null
+> FALSE
+
+filter: place > null
+> FALSE
+
+filter: place >= null
+> FALSE
+
+filter: place ~ null
+> FALSE
+
+filter: place !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: place ?= "x"
+> ((t."place" #>> '{}') = $1::text)
+> $1 = "x"
+
+filter: place ?!= "x"
+> ((t."place" #>> '{}') IS DISTINCT FROM $1::text)
+> $1 = "x"
+
+# lon and lat
+
+filter: place.lon = 23.3
+> (((t."place" ->> 'lon')::double precision) = ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon != 23.3
+> (((t."place" ->> 'lon')::double precision) IS DISTINCT FROM ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon < 23.3
+> (((t."place" ->> 'lon')::double precision) < ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon <= 23.3
+> (((t."place" ->> 'lon')::double precision) <= ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon > 23.3
+> (((t."place" ->> 'lon')::double precision) > ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon >= 23.3
+> (((t."place" ->> 'lon')::double precision) >= ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ~ 23.3
+> ((((t."place" ->> 'lon')::double precision))::text ILIKE $1::text ESCAPE '\')
+> $1 = "%23.3%"
+
+filter: place.lon !~ 23.3
+> ((((t."place" ->> 'lon')::double precision))::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%23.3%"
+
+filter: place.lat = 0
+> (((t."place" ->> 'lat')::double precision) = ($1::text)::double precision)
+> $1 = "0"
+
+filter: place.lat = ""
+> ((((t."place" ->> 'lat')::double precision))::text = $1::text)
+> $1 = ""
+
+filter: place.lon = place.lat
+> (((t."place" ->> 'lon')::double precision) = ((t."place" ->> 'lat')::double precision))
+
+filter: place.alt = 1
+> error: "place" only has lon and lat
+
+filter: place.lon.x = 1
+> error: "place" only has lon and lat
+
+filter: title.x = 1
+> error: "title" has no nested fields
+
+filter: views.x = 1
+> error: "views" has no nested fields
+
+# any, with the other operators
+
+filter: place ?> "x"
+> ((t."place" #>> '{}') COLLATE "C" > $1::text)
+> $1 = "x"
+
+filter: place ?>= "x"
+> ((t."place" #>> '{}') COLLATE "C" >= $1::text)
+> $1 = "x"
+
+filter: place ?< "x"
+> ((t."place" #>> '{}') COLLATE "C" < $1::text)
+> $1 = "x"
+
+filter: place ?<= "x"
+> ((t."place" #>> '{}') COLLATE "C" <= $1::text)
+> $1 = "x"
+
+filter: place ?~ "x"
+> ((t."place" #>> '{}') ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: place ?!~ "x"
+> ((t."place" #>> '{}') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: place.lon ?= 23.3
+> (((t."place" ->> 'lon')::double precision) = ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ?!= 23.3
+> (((t."place" ->> 'lon')::double precision) IS DISTINCT FROM ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ?> 23.3
+> (((t."place" ->> 'lon')::double precision) > ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ?>= 23.3
+> (((t."place" ->> 'lon')::double precision) >= ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ?< 23.3
+> (((t."place" ->> 'lon')::double precision) < ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ?<= 23.3
+> (((t."place" ->> 'lon')::double precision) <= ($1::text)::double precision)
+> $1 = "23.3"
+
+filter: place.lon ?~ 23.3
+> ((((t."place" ->> 'lon')::double precision))::text ILIKE $1::text ESCAPE '\')
+> $1 = "%23.3%"
+
+filter: place.lon ?!~ 23.3
+> ((((t."place" ->> 'lon')::double precision))::text NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%23.3%"
