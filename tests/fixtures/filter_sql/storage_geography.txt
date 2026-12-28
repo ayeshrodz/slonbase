@@ -1,0 +1,164 @@
+# Geography columns: compared as text.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: area = "x"
+> (coalesce((t."area")::text, '') = $1::text)
+> $1 = "x"
+
+filter: area != "x"
+> (coalesce((t."area")::text, '') IS DISTINCT FROM $1::text)
+> $1 = "x"
+
+filter: area < "x"
+> (coalesce((t."area")::text, '') COLLATE "C" < $1::text)
+> $1 = "x"
+
+filter: area <= "x"
+> (coalesce((t."area")::text, '') COLLATE "C" <= $1::text)
+> $1 = "x"
+
+filter: area > "x"
+> (coalesce((t."area")::text, '') COLLATE "C" > $1::text)
+> $1 = "x"
+
+filter: area >= "x"
+> (coalesce((t."area")::text, '') COLLATE "C" >= $1::text)
+> $1 = "x"
+
+filter: area ~ "x"
+> (coalesce((t."area")::text, '') ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: area !~ "x"
+> (coalesce((t."area")::text, '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+# the value on the left
+
+filter: "x" = area
+> ($1::text = coalesce((t."area")::text, ''))
+> $1 = "x"
+
+filter: "x" != area
+> ($1::text IS DISTINCT FROM coalesce((t."area")::text, ''))
+> $1 = "x"
+
+filter: "x" < area
+> ($1::text COLLATE "C" < coalesce((t."area")::text, ''))
+> $1 = "x"
+
+filter: "x" <= area
+> ($1::text COLLATE "C" <= coalesce((t."area")::text, ''))
+> $1 = "x"
+
+filter: "x" > area
+> ($1::text COLLATE "C" > coalesce((t."area")::text, ''))
+> $1 = "x"
+
+filter: "x" >= area
+> ($1::text COLLATE "C" >= coalesce((t."area")::text, ''))
+> $1 = "x"
+
+filter: "x" ~ area
+> ($1::text ILIKE ('%' || coalesce((t."area")::text, '') || '%') ESCAPE '\')
+> $1 = "x"
+
+filter: "x" !~ area
+> ($1::text NOT ILIKE ('%' || coalesce((t."area")::text, '') || '%') ESCAPE '\')
+> $1 = "x"
+
+# with an empty value and with null
+
+filter: area = ""
+> (coalesce((t."area")::text, '') = $1::text)
+> $1 = ""
+
+filter: area != ""
+> (coalesce((t."area")::text, '') IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: area < ""
+> (coalesce((t."area")::text, '') COLLATE "C" < $1::text)
+> $1 = ""
+
+filter: area <= ""
+> (coalesce((t."area")::text, '') COLLATE "C" <= $1::text)
+> $1 = ""
+
+filter: area > ""
+> (coalesce((t."area")::text, '') COLLATE "C" > $1::text)
+> $1 = ""
+
+filter: area >= ""
+> (coalesce((t."area")::text, '') COLLATE "C" >= $1::text)
+> $1 = ""
+
+filter: area ~ ""
+> (coalesce((t."area")::text, '') ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: area !~ ""
+> (coalesce((t."area")::text, '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: area = null
+> (coalesce((t."area")::text, '') = '')
+
+filter: area != null
+> NOT (coalesce((t."area")::text, '') = '')
+
+filter: area < null
+> FALSE
+
+filter: area <= null
+> FALSE
+
+filter: area > null
+> FALSE
+
+filter: area >= null
+> FALSE
+
+filter: area ~ null
+> FALSE
+
+filter: area !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: area ?= "x"
+> (coalesce((t."area")::text, '') = $1::text)
+> $1 = "x"
+
+filter: area ?!= "x"
+> (coalesce((t."area")::text, '') IS DISTINCT FROM $1::text)
+> $1 = "x"
+
+# any, with the other operators
+
+filter: area ?> "x"
+> (coalesce((t."area")::text, '') COLLATE "C" > $1::text)
+> $1 = "x"
+
+filter: area ?>= "x"
+> (coalesce((t."area")::text, '') COLLATE "C" >= $1::text)
+> $1 = "x"
+
+filter: area ?< "x"
+> (coalesce((t."area")::text, '') COLLATE "C" < $1::text)
+> $1 = "x"
+
+filter: area ?<= "x"
+> (coalesce((t."area")::text, '') COLLATE "C" <= $1::text)
+> $1 = "x"
+
+filter: area ?~ "x"
+> (coalesce((t."area")::text, '') ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: area ?!~ "x"
+> (coalesce((t."area")::text, '') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"

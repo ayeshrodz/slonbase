@@ -1,0 +1,50 @@
+# A file field.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# create
+create: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "x" TEXT NOT NULL DEFAULT '', _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}')
+
+# add
+old: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1} ] }
+> ALTER TABLE slonbase."posts" ADD COLUMN "x" TEXT NOT NULL DEFAULT ''
+
+# remove
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "x"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"x":null}'), after = _slonbase.history_fields(after, '{"x":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# rename
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "y", "type": "file", "maxSelect": 1} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "x" TO "_tmp_f"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_f" TO "y"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"x":"y"}'), after = _slonbase.history_fields(after, '{"x":"y"}')
+>     WHERE collection_id = 'pbc_1'
+
+# several files
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 4} ] }
+> ALTER TABLE slonbase."posts" ALTER COLUMN "x" DROP DEFAULT, ALTER COLUMN "x" TYPE JSONB USING (CASE
+>     WHEN "x" = '' THEN '[]'::jsonb
+>     ELSE jsonb_build_array("x") END), ALTER COLUMN "x" SET DEFAULT '[]'
+
+# options: the column stays as it is
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "file", "maxSelect": 1, "protected": true, "thumbs": ["10x10"], "maxSize": 100} ] }
+> (no statements)

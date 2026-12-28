@@ -1,0 +1,371 @@
+# Sorts: the ORDER BY items, and where NULLs come for those that can be NULL.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# each kind of column, both ways
+
+sort: id
+> order by t."id" ASC
+> order by t._seq ASC
+
+sort: -id
+> order by t."id" DESC
+> order by t._seq ASC
+
+sort: title
+> order by t."title" ASC
+> order by t._seq ASC
+
+sort: -title
+> order by t."title" DESC
+> order by t._seq ASC
+
+sort: code
+> order by t."code" ASC
+> order by t._seq ASC
+
+sort: -code
+> order by t."code" DESC
+> order by t._seq ASC
+
+sort: views
+> order by t."views" ASC
+> order by t._seq ASC
+
+sort: -views
+> order by t."views" DESC
+> order by t._seq ASC
+
+sort: total
+> order by t."total" ASC
+> order by t._seq ASC
+
+sort: -total
+> order by t."total" DESC
+> order by t._seq ASC
+
+sort: price
+> order by t."price" ASC
+> order by t._seq ASC
+
+sort: -price
+> order by t."price" DESC
+> order by t._seq ASC
+
+sort: active
+> order by t."active" ASC
+> order by t._seq ASC
+
+sort: -active
+> order by t."active" DESC
+> order by t._seq ASC
+
+sort: published
+> order by t."published" ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: -published
+> order by t."published" DESC NULLS LAST  [nullable, NULLs last]
+> order by t._seq ASC
+
+sort: created
+> order by t."created" ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: -created
+> order by t."created" DESC NULLS LAST  [nullable, NULLs last]
+> order by t._seq ASC
+
+sort: kind
+> order by t."kind" ASC
+> order by t._seq ASC
+
+sort: -kind
+> order by t."kind" DESC
+> order by t._seq ASC
+
+sort: tags
+> order by t."tags" ASC
+> order by t._seq ASC
+
+sort: -tags
+> order by t."tags" DESC
+> order by t._seq ASC
+
+sort: meta
+> order by t."meta" ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: -meta
+> order by t."meta" DESC NULLS LAST  [nullable, NULLs last]
+> order by t._seq ASC
+
+sort: place
+> order by t."place" ASC NULLS FIRST
+> order by t._seq ASC
+
+sort: -place
+> order by t."place" DESC NULLS LAST
+> order by t._seq ASC
+
+# paths
+
+sort: meta.a
+> order by (t."meta" #> '{"a"}'::text[]) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: -meta.a.b
+> order by (t."meta" #> '{"a","b"}'::text[]) DESC NULLS LAST  [nullable, NULLs last]
+> order by t._seq ASC
+
+sort: place.lon
+> order by ((t."place" ->> 'lon')::double precision) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: author.name
+> order by (SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: -author.age
+> order by (SELECT __r1."age" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) DESC NULLS LAST  [nullable, NULLs last]
+> order by t._seq ASC
+
+sort: author.joined
+> order by (SELECT __r1."joined" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: author.team.name
+> order by (SELECT __r2."name" AS v FROM slonbase."users" __r1
+>     JOIN slonbase."teams" __r2 ON __r2."id" = __r1."team"
+>     WHERE __r1."id" = t."author" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: category.parent.title
+> order by (SELECT __r2."title" AS v FROM slonbase."categories" __r1
+>     JOIN slonbase."categories" __r2 ON __r2."id" = __r1."parent"
+>     WHERE __r1."id" = t."category" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: author.prefs.level
+> order by (SELECT (__r1."prefs" #> '{"level"}'::text[]) AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+sort: author.nickname
+> order by (SELECT __r1."nickname" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+as: client
+sort: author.name
+> order by (SELECT __r1."name" AS v FROM slonbase."users" __r1  WHERE (__r1."id" = t."author")
+>     AND (($1::text IS DISTINCT FROM $2::text)) LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+> $1 = "user00000000001"
+> $2 = ""
+
+as: client
+sort: category.title
+> order by (SELECT __r1."title" AS v FROM slonbase."categories" __r1
+>      WHERE (__r1."id" = t."category") AND (FALSE) LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+
+# several, the rows order, random
+
+sort:
+> order by t._seq ASC
+
+sort: -created,+title
+> order by t."created" DESC NULLS LAST  [nullable, NULLs last]
+> order by t."title" ASC
+> order by t._seq ASC
+
+sort: @rowid
+> order by t._seq ASC
+
+sort: -@rowid
+> order by t._seq DESC
+
+sort: @random
+> order by random()
+> order by t._seq ASC
+
+sort: -created,@random
+> order by t."created" DESC NULLS LAST  [nullable, NULLs last]
+> order by random()
+> order by t._seq ASC
+
+sort: title, views ,, -id
+> order by t."title" ASC
+> order by t."views" ASC
+> order by t."id" DESC
+> order by t._seq ASC
+
+sort: title,title,title,title,title,title,title,title,title
+> error: too many sort fields (the limit is 8)
+
+# nearest
+
+sort: @nearest(embedding,[1,2,3])
+> order by t."embedding" <=> '[1,2,3]'::vector ASC  [nullable, NULLs last]
+
+sort: -@nearest(embedding,[1,2,3]),title
+> order by t."embedding" <=> '[1,2,3]'::vector DESC NULLS LAST  [nullable, NULLs last]
+> order by t."title" ASC
+
+sort: @nearest(place,[23.32,42.69])
+> order by (_slonbase.to_num(t."place" ->> 'lon') = 0
+>     AND _slonbase.to_num(t."place" ->> 'lat') = 0) IS NOT FALSE ASC
+> order by (CASE
+>     WHEN num_nulls(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat'), (23.32)::double precision, (42.69)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians((42.69)::double precision - _slonbase.to_num(t."place" ->> 'lat')) / 2), 2) + cos(radians(_slonbase.to_num(t."place" ->> 'lat'))) * cos(radians((42.69)::double precision)) * power(sin(radians((23.32)::double precision - _slonbase.to_num(t."place" ->> 'lon')) / 2), 2)))) END) ASC  [nullable, NULLs last]
+
+sort: -@nearest(place,[23.32,42.69])
+> order by (_slonbase.to_num(t."place" ->> 'lon') = 0
+>     AND _slonbase.to_num(t."place" ->> 'lat') = 0) IS NOT FALSE ASC
+> order by (CASE
+>     WHEN num_nulls(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat'), (23.32)::double precision, (42.69)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians((42.69)::double precision - _slonbase.to_num(t."place" ->> 'lat')) / 2), 2) + cos(radians(_slonbase.to_num(t."place" ->> 'lat'))) * cos(radians((42.69)::double precision)) * power(sin(radians((23.32)::double precision - _slonbase.to_num(t."place" ->> 'lon')) / 2), 2)))) END) DESC NULLS LAST  [nullable, NULLs last]
+
+sort: @nearest(area,[23.32,42.69])
+> order by t."area" <-> ST_SetSRID(ST_MakePoint(23.32, 42.69), 4326)::geography ASC  [nullable, NULLs last]
+
+sort: @nearest(place,[999,0])
+> error: expected a place such as [23.32,42.69]
+
+sort: @nearest(title,[1,2])
+> error: @nearest takes a vector, geoPoint or geography field, not "title"
+
+sort: @nearest(nope,[1])
+> error: "nope" is not a field
+
+sort: @nearest(embedding)
+> error: @nearest takes a field and a list
+
+# by rank, over the fts() of the filter
+
+filter: fts("title,body", "fox") = true
+sort: @rank
+> ((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text))
+> order by (ts_rank_cd(setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B'), websearch_to_tsquery('english'::regconfig, $2::text))) ASC
+> order by t._seq ASC
+> $1 = "fox"
+> $2 = "fox"
+
+filter: fts("title,body", "fox") = true && fts("body,title", "dog") = true && views > 1
+sort: -@rank,title
+> ((((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $1::text))
+>     AND ((setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B')) @@ websearch_to_tsquery('english'::regconfig, $2::text)))
+>     AND (t."views" > ($3::text)::double precision))
+> order by (ts_rank_cd(setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B'), websearch_to_tsquery('english'::regconfig, $4::text)) + ts_rank_cd(setweight(to_tsvector('english'::regconfig, coalesce(t."title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce(t."body", '')), 'B'), websearch_to_tsquery('english'::regconfig, $5::text))) DESC
+> order by t."title" ASC
+> order by t._seq ASC
+> $1 = "fox"
+> $2 = "dog"
+> $3 = "1"
+> $4 = "fox"
+> $5 = "dog"
+
+filter: title = "a"
+sort: @rank
+> error: sorting by @rank needs an fts() in the filter
+
+sort: -@rank
+> error: sorting by @rank needs an fts() in the filter
+
+# a sort adds its own parameters after the filter's
+
+as: client
+filter: title = "a"
+sort: author.name
+> (t."title" = $1::text)
+> order by (SELECT __r1."name" AS v FROM slonbase."users" __r1  WHERE (__r1."id" = t."author")
+>     AND (($2::text IS DISTINCT FROM $3::text)) LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC
+> $1 = "a"
+> $2 = "user00000000001"
+> $3 = ""
+
+# what cannot be sorted by
+
+sort: embedding
+> error: sort by @nearest(embedding,[...]), not by the field "embedding"
+
+sort: area
+> error: sort by @nearest(area,[...]), not by the field "area"
+
+sort: nope
+> error: unknown sort field "nope"
+
+sort: pin
+> error: unknown sort field "pin"
+
+sort: editors.name
+> error: can't sort by "editors.name", which has multiple values
+
+sort: author.tags
+> error: can't sort by "author.tags", which has multiple values
+
+sort: tags.x
+> error: "tags" has no nested fields
+
+sort: title.x
+> error: "title" has no nested fields
+
+sort: @nope
+> error: unknown sort field "@nope"
+
+as: client
+sort: secret
+> error: unknown sort field "secret"
+
+as: superuser
+sort: secret
+> order by t."secret" ASC
+> order by t._seq ASC
+
+as: client
+sort: author.note
+> error: unknown field "note" in "users"
+
+# other collections: emails, views, time series
+
+on: users
+as: client
+sort: email
+> order by (CASE WHEN t."emailVisibility" THEN t."email" END) ASC  [nullable, NULLs last]
+> order by t._seq ASC
+
+on: users
+as: superuser
+sort: -email
+> order by t."email" DESC
+> order by t._seq ASC
+
+on: stats
+sort: title,published,views
+> order by t."title" ASC  [nullable, NULLs last]
+> order by t."published" ASC NULLS FIRST  [nullable, NULLs first]
+> order by t."views" ASC  [nullable, NULLs last]
+> order by t."id" ASC
+
+on: stats
+sort: -published,created
+> order by t."published" DESC NULLS LAST  [nullable, NULLs last]
+> order by t."created" ASC NULLS FIRST  [nullable, NULLs first]
+> order by t."id" ASC
+
+on: events
+sort: at
+> order by t."at" ASC  [nullable, NULLs last]
+> order by t._seq ASC
+
+on: events
+sort: -ended,-@rowid
+> order by t."ended" DESC NULLS LAST  [nullable, NULLs last]
+> order by t._seq DESC
+
+sort: author.prefs
+> order by (SELECT __r1."prefs" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) ASC NULLS FIRST  [nullable, NULLs first]
+> order by t._seq ASC

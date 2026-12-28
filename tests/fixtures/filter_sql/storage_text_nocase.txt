@@ -1,0 +1,179 @@
+# Text that ignores case: ordered by its own collation, matched by the default one.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: code = "Ab"
+> (t."code" = $1::text)
+> $1 = "Ab"
+
+filter: code != "Ab"
+> (t."code" IS DISTINCT FROM $1::text)
+> $1 = "Ab"
+
+filter: code < "Ab"
+> (t."code" < $1::text)
+> $1 = "Ab"
+
+filter: code <= "Ab"
+> (t."code" <= $1::text)
+> $1 = "Ab"
+
+filter: code > "Ab"
+> (t."code" > $1::text)
+> $1 = "Ab"
+
+filter: code >= "Ab"
+> (t."code" >= $1::text)
+> $1 = "Ab"
+
+filter: code ~ "Ab"
+> ((t."code") COLLATE "default" ILIKE $1::text ESCAPE '\')
+> $1 = "%Ab%"
+
+filter: code !~ "Ab"
+> ((t."code") COLLATE "default" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%Ab%"
+
+# the value on the left
+
+filter: "Ab" = code
+> ($1::text = t."code")
+> $1 = "Ab"
+
+filter: "Ab" != code
+> ($1::text IS DISTINCT FROM t."code")
+> $1 = "Ab"
+
+filter: "Ab" < code
+> ($1::text < t."code")
+> $1 = "Ab"
+
+filter: "Ab" <= code
+> ($1::text <= t."code")
+> $1 = "Ab"
+
+filter: "Ab" > code
+> ($1::text > t."code")
+> $1 = "Ab"
+
+filter: "Ab" >= code
+> ($1::text >= t."code")
+> $1 = "Ab"
+
+filter: "Ab" ~ code
+> (($1::text) COLLATE "default" ILIKE ('%' || t."code" || '%') ESCAPE '\')
+> $1 = "Ab"
+
+filter: "Ab" !~ code
+> (($1::text) COLLATE "default" NOT ILIKE ('%' || t."code" || '%') ESCAPE '\')
+> $1 = "Ab"
+
+# with an empty value and with null
+
+filter: code = ""
+> (t."code" = $1::text)
+> $1 = ""
+
+filter: code != ""
+> (t."code" IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: code < ""
+> (t."code" < $1::text)
+> $1 = ""
+
+filter: code <= ""
+> (t."code" <= $1::text)
+> $1 = ""
+
+filter: code > ""
+> (t."code" > $1::text)
+> $1 = ""
+
+filter: code >= ""
+> (t."code" >= $1::text)
+> $1 = ""
+
+filter: code ~ ""
+> ((t."code") COLLATE "default" ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: code !~ ""
+> ((t."code") COLLATE "default" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: code = null
+> (t."code" = '')
+
+filter: code != null
+> NOT (t."code" = '')
+
+filter: code < null
+> FALSE
+
+filter: code <= null
+> FALSE
+
+filter: code > null
+> FALSE
+
+filter: code >= null
+> FALSE
+
+filter: code ~ null
+> FALSE
+
+filter: code !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: code ?= "Ab"
+> (t."code" = $1::text)
+> $1 = "Ab"
+
+filter: code ?!= "Ab"
+> (t."code" IS DISTINCT FROM $1::text)
+> $1 = "Ab"
+
+# beside another column
+
+filter: code = title
+> (t."code" = t."title")
+
+filter: code < title
+> (t."code" < t."title")
+
+filter: title ~ code
+> ((t."title") COLLATE "default" ILIKE ('%' || t."code" || '%') ESCAPE '\')
+
+filter: code:lower = "ab"
+> (lower(t."code") = $1::text)
+> $1 = "ab"
+
+# any, with the other operators
+
+filter: code ?> "Ab"
+> (t."code" > $1::text)
+> $1 = "Ab"
+
+filter: code ?>= "Ab"
+> (t."code" >= $1::text)
+> $1 = "Ab"
+
+filter: code ?< "Ab"
+> (t."code" < $1::text)
+> $1 = "Ab"
+
+filter: code ?<= "Ab"
+> (t."code" <= $1::text)
+> $1 = "Ab"
+
+filter: code ?~ "Ab"
+> ((t."code") COLLATE "default" ILIKE $1::text ESCAPE '\')
+> $1 = "%Ab%"
+
+filter: code ?!~ "Ab"
+> ((t."code") COLLATE "default" NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%Ab%"

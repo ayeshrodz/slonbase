@@ -1,5 +1,7 @@
 //! DDL for collection tables, which live in the `slonbase` schema.
 
+use chrono::{DateTime, Utc};
+
 use super::indexes::{Expression, Index, Pred};
 use super::model::{
     CASE_COLLATION, Collection, FIELD_EMAIL, FIELD_TOKEN_KEY, Field, FieldKind, Storage,
@@ -284,6 +286,11 @@ pub(super) fn add_constraint(table: &str, name: &str, definition: &str) -> Strin
 }
 
 pub fn create(c: &Collection) -> Vec<String> {
+    create_at(c, Utc::now())
+}
+
+/// [`create`] as of `now`, which says the periods a time series gets partitions for.
+pub(super) fn create_at(c: &Collection, now: DateTime<Utc>) -> Vec<String> {
     if c.is_view() {
         return super::view::create(c);
     }
@@ -328,7 +335,7 @@ pub fn create(c: &Collection) -> Vec<String> {
         ));
     }
     if let Some(options) = &c.time_series {
-        statements.extend(time_series::partitions(c, options));
+        statements.extend(time_series::partitions(c, options, now));
     }
     statements.extend(parsed_indexes(c).iter().map(|i| i.to_postgres_sql(&table)));
     statements.extend(

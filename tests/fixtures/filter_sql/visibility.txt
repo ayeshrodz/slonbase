@@ -1,0 +1,292 @@
+# What a client filter and a superuser or rule may read.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+as: client
+filter: secret = "a"
+> error: unknown field "secret"
+
+as: superuser
+filter: secret = "a"
+> (t."secret" = $1::text)
+> $1 = "a"
+
+as: client
+filter: secret:lower = "a"
+> error: unknown field "secret"
+
+as: superuser
+filter: secret:lower = "a"
+> (lower(t."secret") = $1::text)
+> $1 = "a"
+
+as: client
+filter: author.note = "a"
+> error: unknown field "note" in "users"
+
+as: superuser
+filter: author.note = "a"
+> ((SELECT __r1."note" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "a"
+
+as: client
+filter: editors.note ?= "a"
+> error: unknown field "note" in "users"
+
+as: superuser
+filter: editors.note ?= "a"
+> EXISTS (SELECT 1 FROM (SELECT v, TRUE FROM (SELECT __r1."note" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors"))) AS __x
+>     UNION ALL SELECT NULL, FALSE WHERE NOT EXISTS (SELECT __r1."note" AS v
+>     FROM slonbase."users" __r1
+>      WHERE __r1."id" IN (SELECT jsonb_array_elements_text(t."editors")))) AS __e2(v, there)
+>     WHERE (__e2.v = $1::text))
+> $1 = "a"
+
+as: client
+filter: @collection.users.note = "a"
+> error: unknown field "note"
+
+as: superuser
+filter: @collection.users.note = "a"
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."users" __c1 ON TRUE
+>     WHERE (__c1."note" = $1::text))
+> $1 = "a"
+
+as: client
+filter: pin = ""
+> error: unknown field "pin"
+
+as: superuser
+filter: pin = ""
+> error: unknown field "pin"
+
+as: client
+filter: nope = 1
+> error: unknown field "nope"
+
+as: superuser
+filter: nope = 1
+> error: unknown field "nope"
+
+as: client
+filter: @request.auth.note = "a"
+> FALSE
+
+as: superuser
+filter: @request.auth.note = "a"
+> ($1::text = $2::text)
+> $1 = "hidden from clients"
+> $2 = "a"
+
+as: client
+filter: fts("secret", "a") = true
+> error: fts() needs a full-text index on the fields "secret"
+
+as: superuser
+filter: fts("secret", "a") = true
+> ((setweight(to_tsvector('simple'::regconfig, coalesce(t."secret", '')), 'A')) @@ websearch_to_tsquery('simple'::regconfig, $1::text))
+> $1 = "a"
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ like_regex \"x\")") = true
+> error: jsonPath() can't use like_regex in a request's filter
+
+as: superuser
+filter: jsonPath(meta, "$.a ? (@ like_regex \"x\")") = true
+> (t."meta" @? ($1::text)::jsonpath)
+> $1 = "$.a ? (@ like_regex \"x\")"
+
+# an auth collection hides emails from clients unless they may see them
+
+on: users
+as: client
+filter: email = "a@b.co"
+> ((CASE WHEN t."emailVisibility" OR t."id" = $1::text OR ((TRUE = TRUE)
+>     AND ((SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = $2::text)) THEN t."email" ELSE '' END) = $3::text)
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+> $3 = "a@b.co"
+
+on: users
+as: client
+filter: email != ""
+> ((CASE WHEN t."emailVisibility" OR t."id" = $1::text OR ((TRUE = TRUE)
+>     AND ((SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = $2::text)) THEN t."email" ELSE '' END) IS DISTINCT
+>     FROM $3::text)
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+> $3 = ""
+
+on: users
+as: client
+filter: email ~ "a"
+> ((CASE WHEN t."emailVisibility" OR t."id" = $1::text OR ((TRUE = TRUE)
+>     AND ((SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = $2::text)) THEN t."email"
+>     ELSE '' END) ILIKE $3::text ESCAPE '\')
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+> $3 = "%a%"
+
+on: users
+as: client
+filter: email = @request.auth.email
+> ((CASE WHEN t."emailVisibility" OR t."id" = $1::text OR ((TRUE = TRUE)
+>     AND ((SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = $2::text)) THEN t."email" ELSE '' END) = $3::text)
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+> $3 = "ann@example.com"
+
+on: users
+as: guest
+filter: email = "a@b.co"
+> ((CASE WHEN t."emailVisibility" OR (FALSE AND ((SELECT __r1."owner" AS v
+>     FROM slonbase."teams" __r1  WHERE __r1."id" = t."team" LIMIT 1) IS NULL
+>     OR (SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = '')) THEN t."email" ELSE '' END) = $1::text)
+> $1 = "a@b.co"
+
+on: users
+as: guest
+filter: email != ""
+> ((CASE WHEN t."emailVisibility" OR (FALSE AND ((SELECT __r1."owner" AS v
+>     FROM slonbase."teams" __r1  WHERE __r1."id" = t."team" LIMIT 1) IS NULL
+>     OR (SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = '')) THEN t."email" ELSE '' END) IS DISTINCT
+>     FROM $1::text)
+> $1 = ""
+
+on: users
+as: guest
+filter: email ~ "a"
+> ((CASE WHEN t."emailVisibility" OR (FALSE AND ((SELECT __r1."owner" AS v
+>     FROM slonbase."teams" __r1  WHERE __r1."id" = t."team" LIMIT 1) IS NULL
+>     OR (SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = '')) THEN t."email"
+>     ELSE '' END) ILIKE $1::text ESCAPE '\')
+> $1 = "%a%"
+
+on: users
+as: guest
+filter: email = @request.auth.email
+> ((CASE WHEN t."emailVisibility" OR (FALSE AND ((SELECT __r1."owner" AS v
+>     FROM slonbase."teams" __r1  WHERE __r1."id" = t."team" LIMIT 1) IS NULL
+>     OR (SELECT __r1."owner" AS v FROM slonbase."teams" __r1
+>      WHERE __r1."id" = t."team" LIMIT 1) = '')) THEN t."email" ELSE '' END) = '')
+
+on: users
+as: rule
+filter: email = "a@b.co"
+> (t."email" = $1::text)
+> $1 = "a@b.co"
+
+on: users
+as: rule
+filter: email != ""
+> (t."email" IS DISTINCT FROM $1::text)
+> $1 = ""
+
+on: users
+as: rule
+filter: email ~ "a"
+> (t."email" ILIKE $1::text ESCAPE '\')
+> $1 = "%a%"
+
+on: users
+as: rule
+filter: email = @request.auth.email
+> (t."email" = $1::text)
+> $1 = "ann@example.com"
+
+on: users
+as: superuser
+filter: email = "a@b.co"
+> (t."email" = $1::text)
+> $1 = "a@b.co"
+
+on: users
+as: superuser
+filter: email != ""
+> (t."email" IS DISTINCT FROM $1::text)
+> $1 = ""
+
+on: users
+as: superuser
+filter: email ~ "a"
+> (t."email" ILIKE $1::text ESCAPE '\')
+> $1 = "%a%"
+
+on: users
+as: superuser
+filter: email = @request.auth.email
+> (t."email" = $1::text)
+> $1 = "ann@example.com"
+
+on: users
+as: client
+request: {"auth": {"id": "other0000000001", "collectionId": "pbc_teams", "collectionName": "teams", "values": {}}}
+filter: email = "a@b.co"
+> ((CASE WHEN t."emailVisibility" OR (FALSE AND ((SELECT __r1."owner" AS v
+>     FROM slonbase."teams" __r1  WHERE __r1."id" = t."team" LIMIT 1) = $1::text)) THEN t."email"
+>     ELSE '' END) = $2::text)
+> $1 = "other0000000001"
+> $2 = "a@b.co"
+
+# who may see an email: everyone who manages, nobody where the rule cannot be read
+
+on: admins
+as: client
+filter: email = "a@b.co"
+> ((CASE WHEN t."emailVisibility" OR TRUE THEN t."email" ELSE '' END) = $1::text)
+> $1 = "a@b.co"
+
+on: broken
+as: client
+filter: email = "a@b.co"
+> ((CASE WHEN t."emailVisibility" OR FALSE THEN t."email" ELSE '' END) = $1::text)
+> $1 = "a@b.co"
+
+# a list rule that no longer reads shows a client nothing
+
+as: client
+filter: @collection.broken.id != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."broken" __c1 ON FALSE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."id" IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+as: client
+filter: @collection.stale.id != ""
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."stale" __c1 ON FALSE
+>     WHERE (__c1."id" IS NOT NULL AND (__c1."id" IS DISTINCT FROM $1::text)))
+> $1 = ""
+
+# like_regex, however it is written
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ like\u005fregex \"x\")") = true
+> error: jsonPath() can't use like_regex in a request's filter
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ like\u{5f}regex \"x\")") = true
+> error: jsonPath() can't use like_regex in a request's filter
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ like\x5fregex \"x\")") = true
+> error: jsonPath() can't use like_regex in a request's filter
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ LIKE_REGEX \"x\")") = true
+> error: jsonPath() can't use like_regex in a request's filter
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ like\_regex \"x\")") = true
+> error: jsonPath() can't use like_regex in a request's filter
+
+as: client
+filter: jsonPath(meta, "$.a ? (@ == \"\\n\\t\")") = true
+> (t."meta" @? ($1::text)::jsonpath)
+> $1 = "$.a ? (@ == \"\\n\\t\")"

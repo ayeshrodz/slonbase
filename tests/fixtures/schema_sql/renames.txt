@@ -1,0 +1,89 @@
+# Fields that are renamed, exchange names or take each other's.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# rename
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "a", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "b", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "a" TO "_tmp_1"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_1" TO "b"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":"b"}'), after = _slonbase.history_fields(after, '{"a":"b"}')
+>     WHERE collection_id = 'pbc_1'
+
+# two exchange their names
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "a", "type": "text"},
+    {"id": "2", "name": "b", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "b", "type": "text"},
+    {"id": "2", "name": "a", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "a" TO "_tmp_1"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "b" TO "_tmp_2"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_1" TO "b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_2" TO "a"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":"b","b":"a"}'), after = _slonbase.history_fields(after, '{"a":"b","b":"a"}')
+>     WHERE collection_id = 'pbc_1'
+
+# one takes the name of a removed one
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "a", "type": "text"},
+    {"id": "2", "name": "b", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "b", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "a" TO "_tmp_1"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_1" TO "b"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":"b","b":null}'), after = _slonbase.history_fields(after, '{"a":"b","b":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# a removed name is used again
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "a", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "2", "name": "a", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "a"
+> ALTER TABLE slonbase."posts" ADD COLUMN "a" TEXT NOT NULL DEFAULT ''
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":null}'), after = _slonbase.history_fields(after, '{"a":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# renamed, and made to hold several values
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "a", "type": "select", "values": ["x"], "maxSelect": 1} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "1", "name": "b", "type": "select", "values": ["x"], "maxSelect": 2} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "a" TO "_tmp_1"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_1" TO "b"
+> ALTER TABLE slonbase."posts" ALTER COLUMN "b" DROP DEFAULT, ALTER COLUMN "b" TYPE JSONB USING (CASE
+>     WHEN "b" = '' THEN '[]'::jsonb
+>     ELSE jsonb_build_array("b") END), ALTER COLUMN "b" SET DEFAULT '[]'
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":"b"}'), after = _slonbase.history_fields(after, '{"a":"b"}')
+>     WHERE collection_id = 'pbc_1'
+
+# several changes at once
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `idx_first` ON `posts` (`first`)"], "fields": [
+    {"id": "a", "name": "first", "type": "text"},
+    {"id": "b", "name": "second", "type": "text"},
+    {"id": "c", "name": "gone", "type": "number"},
+    {"id": "d", "name": "tag", "type": "select", "values": ["x"], "maxSelect": 1} ] }
+new: {"id": "pbc_1", "name": "articles", "indexes": ["CREATE INDEX `idx_added` ON `articles` (`added`)"], "fields": [
+    {"id": "a", "name": "second", "type": "text"},
+    {"id": "b", "name": "first", "type": "text"},
+    {"id": "d", "name": "tag", "type": "select", "values": ["x", "y"], "maxSelect": 2},
+    {"id": "e", "name": "added", "type": "bool"},
+    {"id": "g", "name": "more", "type": "date"} ] }
+> ALTER TABLE slonbase."posts" RENAME TO "articles"
+> DROP INDEX IF EXISTS slonbase."idx_first"
+> ALTER TABLE slonbase."articles" DROP COLUMN "gone"
+> ALTER TABLE slonbase."articles" RENAME COLUMN "first" TO "_tmp_a"
+> ALTER TABLE slonbase."articles" RENAME COLUMN "second" TO "_tmp_b"
+> ALTER TABLE slonbase."articles" RENAME COLUMN "_tmp_a" TO "second"
+> ALTER TABLE slonbase."articles" RENAME COLUMN "_tmp_b" TO "first"
+> ALTER TABLE slonbase."articles" ALTER COLUMN "tag" DROP DEFAULT, ALTER COLUMN "tag" TYPE JSONB USING (CASE
+>     WHEN "tag" = '' THEN '[]'::jsonb
+>     ELSE jsonb_build_array("tag") END), ALTER COLUMN "tag" SET DEFAULT '[]', ADD COLUMN "added" BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN "more" TIMESTAMPTZ
+> CREATE INDEX "idx_added" ON slonbase."articles" ("added")
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."articles" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"more"}')
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"first":"second","second":"first","gone":null}'), after = _slonbase.history_fields(after, '{"first":"second","second":"first","gone":null}')
+>     WHERE collection_id = 'pbc_1'

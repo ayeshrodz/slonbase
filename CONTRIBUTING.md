@@ -63,6 +63,11 @@ The S3 tests also need an S3-compatible server (MinIO works):
 The TimescaleDB tests need a server with it preloaded (the `timescale/timescaledb` image works),
 named by `SLONBASE_TEST_TIMESCALEDB_DATABASE_URL`.
 
+The SQL behind filters, sorts and schema changes is stored in `tests/fixtures/filter_sql/` and
+`tests/fixtures/schema_sql/`, and unit tests compare it. After a change to it on purpose, or
+after adding a case, run `UPDATE_FIXED_SQL=1 cargo test --lib` to write the results, and review
+the difference.
+
 The compatibility suite runs the official PocketBase SDK against a running server, and is
 expected to pass against both slonbase and PocketBase:
 

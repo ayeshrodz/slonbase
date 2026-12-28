@@ -1,0 +1,47 @@
+# A autodate field.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# create
+create: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "autodate", "onCreate": true} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "x" TIMESTAMPTZ, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"x"}')
+
+# add
+old: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "autodate", "onCreate": true} ] }
+> ALTER TABLE slonbase."posts" ADD COLUMN "x" TIMESTAMPTZ
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"x"}')
+
+# remove
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "autodate", "onCreate": true} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "x"
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}')
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"x":null}'), after = _slonbase.history_fields(after, '{"x":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# rename
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "autodate", "onCreate": true} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "y", "type": "autodate", "onCreate": true} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "x" TO "_tmp_f"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_f" TO "y"
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"y"}')
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"x":"y"}'), after = _slonbase.history_fields(after, '{"x":"y"}')
+>     WHERE collection_id = 'pbc_1'
+
+# on update too: the column stays as it is
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "autodate", "onCreate": true} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "f", "name": "x", "type": "autodate", "onCreate": true, "onUpdate": true} ] }
+> (no statements)

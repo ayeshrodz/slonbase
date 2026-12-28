@@ -1,0 +1,159 @@
+# Generated columns.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# every type
+create: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "c", "name": "w", "type": "number", "storage": "bigint"},
+    {"id": "d", "name": "d", "type": "number", "storage": "decimal", "precision": 10, "scale": 2},
+    {"id": "e", "name": "flag", "type": "bool"},
+    {"id": "g", "name": "at", "type": "date"},
+    {"id": "t", "name": "gt", "type": "text", "generated": "concat(upper(a), \"-\", n)"},
+    {"id": "u", "name": "gs", "type": "text", "generated": "slug(a)"},
+    {"id": "v", "name": "gn", "type": "number", "generated": "n * 2 + 1"},
+    {"id": "w", "name": "gw", "type": "number", "generated": "w + length(a)", "storage": "bigint"},
+    {"id": "x", "name": "gd", "type": "number", "generated": "round(d * n, 2)", "storage": "decimal", "precision": 20, "scale": 2},
+    {"id": "y", "name": "gb", "type": "bool", "generated": "n > 0 && !flag"},
+    {"id": "z", "name": "gat", "type": "date", "generated": "if(flag, at, at)"},
+    {"id": "k", "name": "gi", "type": "text", "generated": "a", "caseInsensitive": true} ] }
+> CREATE COLLATION IF NOT EXISTS _slonbase.case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "a" TEXT NOT NULL DEFAULT '', "n" DOUBLE PRECISION NOT NULL DEFAULT 0, "w" BIGINT NOT NULL DEFAULT 0, "d" NUMERIC(10, 2) NOT NULL DEFAULT 0, "flag" BOOLEAN NOT NULL DEFAULT FALSE, "at" TIMESTAMPTZ, "gt" TEXT GENERATED ALWAYS AS (COALESCE((((upper("a"))::text || ('-')::text || ("n")::text))::text, '')) STORED NOT NULL, "gs" TEXT GENERATED ALWAYS AS (COALESCE((btrim(regexp_replace(lower(("a") COLLATE "default"), '[^[:alnum:]]+', '-', 'g'), '-'))::text, '')) STORED NOT NULL, "gn" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE(((("n" * 2::bigint) + 1::bigint))::double precision, 0)) STORED NOT NULL, "gw" BIGINT GENERATED ALWAYS AS (COALESCE((("w" + length("a")::bigint))::bigint, 0)) STORED NOT NULL, "gd" NUMERIC(20, 2) GENERATED ALWAYS AS (COALESCE((round((("d" * "n"::numeric))::numeric, 2))::numeric, 0)) STORED NOT NULL, "gb" BOOLEAN GENERATED ALWAYS AS (COALESCE((COALESCE("n" > 0::bigint, FALSE)
+>     AND (NOT "flag")), FALSE)) STORED NOT NULL, "gat" TIMESTAMPTZ GENERATED ALWAYS AS ((CASE
+>     WHEN "flag" THEN "at"
+>     ELSE "at" END)::timestamptz) STORED, "gi" TEXT COLLATE _slonbase.case_insensitive GENERATED ALWAYS AS (COALESCE(("a")::text, '')) STORED NOT NULL, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at","gat"}', '{"d","gd"}')
+
+# an expression that no longer compiles makes PostgreSQL refuse the statement
+create: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "t", "name": "g", "type": "text", "generated": "missing"} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "g" TEXT GENERATED ALWAYS AS ((SELECT NULL)) STORED NOT NULL, _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}')
+
+# add, after the columns it reads
+old: {"id": "pbc_1", "name": "posts", "fields": [ ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+> ALTER TABLE slonbase."posts" ADD COLUMN "a" TEXT NOT NULL DEFAULT ''
+> ALTER TABLE slonbase."posts" ADD COLUMN "g" TEXT GENERATED ALWAYS AS (COALESCE((lower("a"))::text, '')) STORED NOT NULL
+
+# remove, before the columns it reads
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "b", "name": "n", "type": "number"} ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "g"
+> ALTER TABLE slonbase."posts" DROP COLUMN "a"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":null,"g":null}'), after = _slonbase.history_fields(after, '{"a":null,"g":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# another expression, with what reads it
+old: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "small", "type": "check", "expression": "g < 100"}, {"name": "other", "type": "check", "expression": "n != 1"}], "indexes": ["CREATE INDEX `i_g` ON `posts` (`g`)", "CREATE INDEX `i_n` ON `posts` (`n`)"], "fields": [
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "number", "generated": "n + 1"} ] }
+new: {"id": "pbc_1", "name": "posts", "constraints": [{"name": "small", "type": "check", "expression": "g < 100"}, {"name": "other", "type": "check", "expression": "n != 1"}], "indexes": ["CREATE INDEX `i_g` ON `posts` (`g`)", "CREATE INDEX `i_n` ON `posts` (`n`)"], "fields": [
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "number", "generated": "n + 2"} ] }
+> ALTER TABLE slonbase."posts" DROP CONSTRAINT IF EXISTS "small"
+> ALTER TABLE slonbase."posts" DROP COLUMN "g"
+> ALTER TABLE slonbase."posts" ADD COLUMN "g" DOUBLE PRECISION GENERATED ALWAYS AS (COALESCE((("n" + 2::bigint))::double precision, 0)) STORED NOT NULL
+> CREATE INDEX "i_g" ON slonbase."posts" ("g")
+> ALTER TABLE slonbase."posts" ADD CONSTRAINT "small" CHECK (("g" < ('100'::text)::double precision))
+
+# a column it reads is renamed
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "b", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(b)"} ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "g"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "a" TO "_tmp_a"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_a" TO "b"
+> ALTER TABLE slonbase."posts" ADD COLUMN "g" TEXT GENERATED ALWAYS AS (COALESCE((lower("b"))::text, '')) STORED NOT NULL
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":"b"}'), after = _slonbase.history_fields(after, '{"a":"b"}')
+>     WHERE collection_id = 'pbc_1'
+
+# the columns it reads exchange names
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "b", "type": "text"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "b", "type": "text"},
+    {"id": "b", "name": "a", "type": "text"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "g"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "a" TO "_tmp_a"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "b" TO "_tmp_b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_a" TO "b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_b" TO "a"
+> ALTER TABLE slonbase."posts" ADD COLUMN "g" TEXT GENERATED ALWAYS AS (COALESCE((lower("a"))::text, '')) STORED NOT NULL
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"a":"b","b":"a"}'), after = _slonbase.history_fields(after, '{"a":"b","b":"a"}')
+>     WHERE collection_id = 'pbc_1'
+
+# a column it reads changes its type
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text", "caseInsensitive": true},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+> CREATE COLLATION IF NOT EXISTS _slonbase.case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)
+> ALTER TABLE slonbase."posts" DROP COLUMN "g"
+> ALTER TABLE slonbase."posts" ALTER COLUMN "a" TYPE TEXT COLLATE _slonbase.case_insensitive
+> ALTER TABLE slonbase."posts" ADD COLUMN "g" TEXT GENERATED ALWAYS AS (COALESCE((lower("a"))::text, '')) STORED NOT NULL
+
+# its own type changes
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "t", "name": "g", "type": "text", "generated": "a"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "t", "name": "g", "type": "text", "generated": "a", "caseInsensitive": true} ] }
+> CREATE COLLATION IF NOT EXISTS _slonbase.case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)
+> ALTER TABLE slonbase."posts" DROP COLUMN "g"
+> ALTER TABLE slonbase."posts" ADD COLUMN "g" TEXT COLLATE _slonbase.case_insensitive GENERATED ALWAYS AS (COALESCE(("a")::text, '')) STORED NOT NULL
+
+# renamed, the expression unchanged
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "h", "type": "text", "generated": "lower(a)"} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "g" TO "_tmp_t"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_t" TO "h"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"g":"h"}'), after = _slonbase.history_fields(after, '{"g":"h"}')
+>     WHERE collection_id = 'pbc_1'
+
+# no longer generated: the values stay, and a default comes back
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "text", "generated": "lower(a)"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "a", "name": "a", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "t", "name": "g", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" ALTER COLUMN "g" DROP EXPRESSION, ALTER COLUMN "g" SET DEFAULT ''
+
+# no longer generated, a date has no default
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "g", "name": "at", "type": "date"},
+    {"id": "t", "name": "g", "type": "date", "generated": "at"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "g", "name": "at", "type": "date"},
+    {"id": "t", "name": "g", "type": "date"} ] }
+> ALTER TABLE slonbase."posts" ALTER COLUMN "g" DROP EXPRESSION

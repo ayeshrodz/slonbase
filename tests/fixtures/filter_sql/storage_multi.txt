@@ -1,0 +1,344 @@
+# Columns holding a list (select, relation and file with several values).
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: tags = "a"
+> (t."tags" @> jsonb_build_array($2::text) AND NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE ((__e1.v = $1::text)) IS NOT TRUE))
+> $1 = "a"
+> $2 = "a"
+
+filter: tags != "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v IS DISTINCT FROM $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags < "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" < $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags <= "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" <= $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags > "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" > $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags >= "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" >= $1::text)) IS NOT TRUE)
+> $1 = "a"
+
+filter: tags ~ "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+filter: tags !~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+# the value on the left
+
+filter: "a" = tags
+> (t."tags" @> jsonb_build_array($2::text) AND NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE (($1::text = __e1.v)) IS NOT TRUE))
+> $1 = "a"
+> $2 = "a"
+
+filter: "a" != tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text IS DISTINCT FROM __e1.v)) IS NOT TRUE)
+> $1 = "a"
+
+filter: "a" < tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text COLLATE "C" < __e1.v)) IS NOT TRUE)
+> $1 = "a"
+
+filter: "a" <= tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text COLLATE "C" <= __e1.v)) IS NOT TRUE)
+> $1 = "a"
+
+filter: "a" > tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text COLLATE "C" > __e1.v)) IS NOT TRUE)
+> $1 = "a"
+
+filter: "a" >= tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text COLLATE "C" >= __e1.v)) IS NOT TRUE)
+> $1 = "a"
+
+filter: "a" ~ tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text ILIKE ('%' || __e1.v || '%') ESCAPE '\')) IS NOT TRUE)
+> $1 = "a"
+
+filter: "a" !~ tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (($1::text NOT ILIKE ('%' || __e1.v || '%') ESCAPE '\')) IS NOT TRUE)
+> $1 = "a"
+
+# with an empty value and with null
+
+filter: tags = ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v = $1::text)) IS NOT TRUE)
+> $1 = ""
+
+filter: tags != ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v IS DISTINCT FROM $1::text)) IS NOT TRUE)
+> $1 = ""
+
+filter: tags < ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" < $1::text)) IS NOT TRUE)
+> $1 = ""
+
+filter: tags <= ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" <= $1::text)) IS NOT TRUE)
+> $1 = ""
+
+filter: tags > ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" > $1::text)) IS NOT TRUE)
+> $1 = ""
+
+filter: tags >= ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" >= $1::text)) IS NOT TRUE)
+> $1 = ""
+
+filter: tags ~ ""
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%%"
+
+filter: tags !~ ""
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%%"
+
+filter: tags = null
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v = '')) IS NOT TRUE)
+
+filter: tags != null
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (NOT (__e1.v = '')) IS NOT TRUE)
+
+filter: tags < null
+> FALSE
+
+filter: tags <= null
+> FALSE
+
+filter: tags > null
+> FALSE
+
+filter: tags >= null
+> FALSE
+
+filter: tags ~ null
+> FALSE
+
+filter: tags !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: tags ?= "a"
+> (t."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE (__e1.v = $1::text)))
+> $1 = "a"
+> $2 = "a"
+
+filter: tags ?!= "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v IS DISTINCT FROM $1::text))
+> $1 = "a"
+
+# every operator, any item
+
+filter: tags ?= "a"
+> (t."tags" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb
+>     ELSE t."tags" END) AS __e1(v) WHERE (__e1.v = $1::text)))
+> $1 = "a"
+> $2 = "a"
+
+filter: tags ?!= "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v IS DISTINCT FROM $1::text))
+> $1 = "a"
+
+filter: tags ?< "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v COLLATE "C" < $1::text))
+> $1 = "a"
+
+filter: tags ?<= "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v COLLATE "C" <= $1::text))
+> $1 = "a"
+
+filter: tags ?> "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v COLLATE "C" > $1::text))
+> $1 = "a"
+
+filter: tags ?>= "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v COLLATE "C" >= $1::text))
+> $1 = "a"
+
+filter: tags ?~ "a"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%a%"
+
+filter: tags ?!~ "a"
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v NOT ILIKE $1::text ESCAPE '\')) IS NOT TRUE)
+> $1 = "%a%"
+
+# any item, with nothing
+
+filter: tags ?= ""
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v = $1::text))
+> $1 = ""
+
+filter: tags ?= null
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v = ''))
+
+filter: tags ?!= null
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE NOT (__e1.v = ''))
+
+filter: tags ?~ ""
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%%"
+
+# the empty list, patterns, other columns
+
+filter: tags = "[]"
+> (jsonb_array_length(t."tags") = 0)
+
+filter: tags != "[]"
+> NOT (jsonb_array_length(t."tags") = 0)
+
+filter: "[]" = tags
+> (jsonb_array_length(t."tags") = 0)
+
+filter: tags ~ "[]"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "%[]%"
+
+filter: tags ~ "a%"
+> EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE (__e1.v ILIKE $1::text ESCAPE '\'))
+> $1 = "a%"
+
+filter: title = tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((t."title" = __e1.v)) IS NOT TRUE)
+
+filter: tags = title
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v = t."title")) IS NOT TRUE)
+
+filter: title ~ tags
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((t."title" ILIKE ('%' || __e1.v || '%') ESCAPE '\')) IS NOT TRUE)
+
+filter: tags < views
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v COLLATE "C" < (t."views")::text)) IS NOT TRUE)
+
+filter: tags = null
+> NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE
+>     WHEN jsonb_array_length(t."tags") = 0 THEN '[""]'::jsonb ELSE t."tags" END) AS __e1(v)
+>     WHERE ((__e1.v = '')) IS NOT TRUE)
+
+filter: editors ?= "user00000000001"
+> (t."editors" @> jsonb_build_array($2::text) AND EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."editors") = 0 THEN '[""]'::jsonb
+>     ELSE t."editors" END) AS __e1(v) WHERE (__e1.v = $1::text)))
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+
+filter: editors = "user00000000001"
+> (t."editors" @> jsonb_build_array($2::text) AND NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."editors") = 0 THEN '[""]'::jsonb
+>     ELSE t."editors" END) AS __e1(v) WHERE ((__e1.v = $1::text)) IS NOT TRUE))
+> $1 = "user00000000001"
+> $2 = "user00000000001"
+
+filter: files = "a.png"
+> (t."files" @> jsonb_build_array($2::text) AND NOT EXISTS (SELECT 1
+>     FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(t."files") = 0 THEN '[""]'::jsonb
+>     ELSE t."files" END) AS __e1(v) WHERE ((__e1.v = $1::text)) IS NOT TRUE))
+> $1 = "a.png"
+> $2 = "a.png"
+
+filter: tags = editors
+> error: both operands can't be multi-valued
