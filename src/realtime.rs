@@ -607,8 +607,8 @@ pub struct Hub {
     /// Held to keep the missed events from being sent once they are ready (tests, see
     /// [`Hub::hold_replaying`]).
     replay_gate: tokio::sync::Mutex<()>,
-    /// The database the poller last read from (see [`Database::origin`]).
-    origin: Mutex<String>,
+    /// The database the poller last read from.
+    database: Mutex<Arc<Database>>,
     /// The queries delivery may run at once, whatever the events in flight (see
     /// [`Hub::delivery_slot`]).
     delivery_slots: Arc<tokio::sync::Semaphore>,
@@ -664,7 +664,7 @@ impl Default for Hub {
             position_ms: std::sync::atomic::AtomicU64::new(POSITION_EVERY.as_millis() as u64),
             replays: Arc::new(tokio::sync::Semaphore::new(REPLAYS)),
             replay_gate: Default::default(),
-            origin: Default::default(),
+            database: Default::default(),
             delivery_slots: Arc::new(tokio::sync::Semaphore::new(DELIVERY_QUERIES)),
             poll: Default::default(),
             dispatch: Default::default(),
@@ -843,6 +843,10 @@ impl Hub {
             .acquire()
             .await
             .expect("the delivery semaphore is never closed")
+    }
+
+    fn database(&self) -> Arc<Database> {
+        self.database.lock().expect("database lock").clone()
     }
 
     /// [`DELIVERY_RETRY_FOR`], unless a test shortened it.
@@ -1864,9 +1868,18 @@ async fn send_missed(
     let Ok(ready) = tokio::time::timeout_at(deadline, ready).await else {
         return Ok(None);
     };
-    let ready = ready.map_err(|err| ApiError::internal(err.into()))?;
-    let Some(missed) = ready? else {
-        return Ok(None);
+    let missed = match ready {
+        Ok(Ok(Some(missed))) => missed,
+        Ok(Ok(None)) => return Ok(None),
+        // (the stream is live from its snapshot on: the client loads its data again, and goes on)
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err.message, "what a realtime client missed can't be read");
+            return Ok(None);
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "what a realtime client missed can't be read");
+            return Ok(None);
+        }
     };
     drop(core.realtime.replay_gate.lock().await);
     let client = &first.hold.client;
@@ -2053,8 +2066,8 @@ async fn subscription_snapshot(
     core: &Core,
     positions: bool,
 ) -> Result<(Snapshot, Taken), ApiError> {
-    let known = Database::default();
-    let taken = current_snapshot(core, positions.then_some(&known))
+    let known = positions.then(|| core.realtime.database());
+    let taken = current_snapshot(core, known.as_deref())
         .await
         .map_err(ApiError::internal)?;
     let snapshot = Snapshot::parse(&taken.snapshot).ok_or_else(|| {
@@ -3113,6 +3126,13 @@ struct Batch {
     database: Arc<Database>,
 }
 
+impl Batch {
+    /// Whether the database they were read from is still the one.
+    fn is_current(&self, core: &Core) -> bool {
+        core.realtime.database().origin == self.database.origin
+    }
+}
+
 /// Starts the task delivering events: it reads them in batches, and checks and renders several
 /// at a time, so one instance keeps up with many writes; each client still gets its events in
 /// order. Returns where the listener sends event ids.
@@ -3148,7 +3168,7 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
             let gate = core.realtime.delivery_gate.clone();
             let _open = gate.lock().await;
             // (read from a database that is no longer the one: those it was for are gone)
-            if *core.realtime.origin.lock().expect("origin lock") != batch.database.origin {
+            if !batch.is_current(&core) {
                 continue;
             }
             let mut delivered = Ok(());
@@ -3162,6 +3182,8 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<Batch> {
                 tracing::error!(error = %format!("{err:#}"), "failed to deliver events");
                 core.realtime
                     .disconnect_after_loss("events couldn't be read");
+            } else if !batch.is_current(&core) {
+                continue;
             } else if batch.ids.is_empty() || marked.elapsed() >= core.realtime.position_every() {
                 mark(&core, &batch.to, &batch.database.server);
                 marked = tokio::time::Instant::now();
@@ -3267,6 +3289,10 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64], batch: &Batch) -> anyhow:
         },
     )
     .await?;
+    // (the read may have been tried again until the database was another)
+    if !batch.is_current(core) {
+        return Ok(());
+    }
     // (pruned while they waited: what they said is gone)
     if rows.len() < ids.len() {
         core.realtime
@@ -3351,9 +3377,8 @@ async fn events_since(
     Ok((taken, row.get(2), row.get(3)))
 }
 
-/// The database of `origin`, as `known` or asked of the connection that said so (which is to that
-/// one for as long as it is open). One that didn't say its server is asked `again` only now and
-/// then: it may never, and logs an error each time.
+/// The database of `origin`, as `known` or asked of the connection that said so. One that didn't
+/// say its server is asked `again` only now and then: it may never, and logs an error each time.
 async fn database(
     client: &tokio_postgres::Client,
     origin: String,
@@ -3363,7 +3388,11 @@ async fn database(
     if origin == known.origin && (!known.server.is_empty() || !again) {
         return known.clone();
     }
-    let server = resume::server(client).await;
+    let mut server = resume::server(client).await;
+    // (a pooler can go on to another server between two statements)
+    if !server.ends_with(&origin) {
+        server.clear();
+    }
     Database { origin, server }
 }
 
@@ -3399,9 +3428,7 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<Batch>) {
                     let another = database.origin != known.origin;
                     if *known != database {
                         known = Arc::new(database);
-                    }
-                    if another {
-                        *core.realtime.origin.lock().expect("origin lock") = known.origin.clone();
+                        *core.realtime.database.lock().expect("database lock") = known.clone();
                     }
                     if another && since.is_some() {
                         // (`since` says nothing of this one, so neither do the events. Whoever
@@ -3470,7 +3497,7 @@ async fn current_snapshot(core: &Core, known: Option<&Database>) -> anyhow::Resu
     let sql = format!("SELECT pg_current_snapshot()::text, {}", resume::ORIGIN);
     let row = client.query_one(&sql, &[]).await?;
     let database = match known {
-        Some(known) => database(&client, row.get(1), known, true).await,
+        Some(known) => database(&client, row.get(1), known, false).await,
         None => Database::default(),
     };
     Ok(Taken {

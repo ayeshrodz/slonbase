@@ -90,7 +90,12 @@ pub(super) struct Database {
 /// An expression for a text that changes when the database becomes another one: after a restart
 /// or a failover, or when a dump was loaded back. (Transaction ids may be used again then, so
 /// what a snapshot of the one says isn't true of the other.)
+///
+/// The server also recovers from the crash of one of its processes, which can take back
+/// transactions like a restart, and keeps its start time. It then starts its statistics again,
+/// as nothing else does unless asked to, and any role may read since when they are.
 pub(super) const ORIGIN: &str = "concat_ws('/', extract(epoch FROM pg_postmaster_start_time()),
+    extract(epoch FROM (SELECT stats_reset FROM pg_stat_wal)),
     (SELECT oid FROM pg_database WHERE datname = current_database()),
     to_regclass('_slonbase.events')::oid)";
 
@@ -211,14 +216,18 @@ pub(super) async fn missed(
             ],
         )
         .await?;
-    // (looked at after the events were read, so that any removed before is accounted for)
+    // (looked at after the events were read, so that any removed before is accounted for; and the
+    // database once more, as a pooler can go on to another server between two statements)
     let complete: bool = client
         .query_one(
-            "SELECT h.pruned < pg_snapshot_xmin($1::text::pg_snapshot)
-                AND pg_snapshot_xmax($1::text::pg_snapshot)
-                    <= pg_snapshot_xmax(pg_current_snapshot())
-             FROM _slonbase.event_horizon h",
-            &[from],
+            &format!(
+                "SELECT h.pruned < pg_snapshot_xmin($1::text::pg_snapshot)
+                    AND pg_snapshot_xmax($1::text::pg_snapshot)
+                        <= pg_snapshot_xmax(pg_current_snapshot())
+                    AND {ORIGIN} = $2
+                 FROM _slonbase.event_horizon h"
+            ),
+            &[from, &now.database.origin],
         )
         .await?
         .get(0);

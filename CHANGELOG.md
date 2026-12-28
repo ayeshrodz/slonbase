@@ -18,8 +18,8 @@ changes, listed in its **Upgrading** section.
 ### Fixed
 
 - **Realtime after a failover:** PostgreSQL can use transaction ids again after one, and events
-  could then be left out without a word. The streams now end when the database has restarted or is
-  another one, so that clients reconnect and load their data again.
+  could then be left out without a word. The streams now end when the database has restarted, has
+  recovered from a crash or is another one, so that clients reconnect and load their data again.
 
 ## [2.8.5] - 2026-12-28
 

@@ -4206,6 +4206,34 @@ async fn a_slow_replay_leaves_the_server_answering() {
     tdb.drop_db().await;
 }
 
+/// A statement that fails while what was missed is read says so, and leaves the stream open.
+#[tokio::test]
+async fn a_replay_that_cant_be_read_leaves_the_stream_open() {
+    let Some((tdb, app, admin, stream, locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    drop(stream);
+    let (mut first, _) = reopened(&app, None, &["posts/*"], "").await;
+    post_named(&app, &admin, "seen").await;
+    first.expect().await;
+    let position = first.id.clone().expect("an event id");
+    drop(first);
+
+    locks
+        .batch_execute("ALTER TABLE _slonbase.event_horizon RENAME TO horizon_away")
+        .await
+        .unwrap();
+    let (mut stream, res) = reopened(&app, None, &["posts/*"], &position).await;
+    assert_eq!(res["resumed"], false, "{res}");
+    locks
+        .batch_execute("ALTER TABLE _slonbase.horizon_away RENAME TO event_horizon")
+        .await
+        .unwrap();
+    post_named(&app, &admin, "live").await;
+    assert_eq!(stream.expect().await.0, "posts/*");
+    tdb.drop_db().await;
+}
+
 /// What a replay that was given up still does says nothing of what the client has asked for since.
 #[tokio::test]
 async fn a_replay_given_up_leaves_the_next_subscription_alone() {

@@ -157,7 +157,7 @@ also reload now and then.
 The SDKs reconnect by themselves, but **they don't ask for the events sent while you were away**.
 Load your data again after a reconnect (in Python, give `subscribe()` an `on_reconnect`
 function). The server also ends a stream when it can't be sure the client has received everything,
-as after a restart or a failover of PostgreSQL. A client that talks to the API itself can
+as after a restart, a crash or a failover of PostgreSQL. A client that talks to the API itself can
 [resume its stream](#resuming-a-stream) instead.
 
 ## Without the SDK
