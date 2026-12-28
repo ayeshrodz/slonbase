@@ -17,7 +17,7 @@ that this reference describes, so anything an SDK does you can also do with a pl
 | Server management (projects, team, automations) | `slonbase/admin` | `sb.admin` |
 | Source and changelog | [js-sdk](https://github.com/slonbase/js-sdk) | [python-sdk](https://github.com/slonbase/python-sdk) |
 
-These pages describe version 0.4.0 of the JavaScript package and 0.3.0 of the Python one. Upgrade
+These pages describe version 0.4.1 of the JavaScript package and 0.3.2 of the Python one. Upgrade
 from earlier versions: these two fix security problems. Use them with slonbase 2.8.4 or later, as
 on an older server a filter doesn't find a value that has a backslash. Before 1.0, a minor version
 of an SDK can change its methods: read its changelog before you upgrade.
