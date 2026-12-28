@@ -466,14 +466,17 @@ test found it.)
 
 If the listener's connection drops, it reconnects with backoff, reloads collections and
 settings, and wakes the poller, whose snapshot still covers what happened meanwhile (within the
-five minutes events are kept). A test kills the listener's backend mid-stream to check this.
+five minutes events are kept), as long as it is the same database that hasn't restarted. A test
+ends the listener's connection mid-stream to check this.
 
 **A stream that stays open has missed nothing.** A step of the delivery that fails because the
 database is unavailable (no connection, a lost one, a timeout) is tried again for up to 30
 seconds, holding up the events behind it; then the clients concerned are disconnected, all of
 them if the events couldn't be read. They are disconnected as well when events are gone before
 they were read: a row missing from a batch, or a poller that couldn't read for nearly the five
-minutes events are kept. A check that fails for another reason (a filter that can't be
+minutes events are kept. And they are when PostgreSQL has restarted, has recovered from a crash or
+is another server, as after a failover: it may use transaction ids again, so the poller's snapshot
+says nothing there. Every read of events says where it was made, to notice this. A check that fails for another reason (a filter that can't be
 evaluated) is made for each subscriber alone and counts as "no" for that one.
 
 **Access checks.** Each subscriber is checked against:
