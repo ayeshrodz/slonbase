@@ -3309,6 +3309,11 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64], batch: &Batch) -> anyhow:
         })
         .buffered(EVENTS_IN_FLIGHT);
     while let Some((event, messages)) = prepared.next().await {
+        // (the checks may have waited for a database that is now another: whoever subscribed to
+        // that one gets nothing of this one)
+        if !batch.is_current(core) {
+            return Ok(());
+        }
         let position = Position {
             from: batch.from.clone(),
             to: batch.to.clone(),
