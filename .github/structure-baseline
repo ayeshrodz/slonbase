@@ -96,6 +96,7 @@ long-function src/records/files.rs make_missing_thumb
 long-function src/records/files.rs serve_file
 long-function src/records/oauth2_api.rs auth_with_oauth2
 long-function src/records/oauth2_api.rs update_existing
+long-function src/records/otp.rs auth_with_otp
 long-function src/records/txtask.rs run_transaction
 long-function src/records/values.rs apply_body
 long-function src/records/values.rs converted
@@ -177,6 +178,7 @@ upward src/core.rs -> queue
 upward src/core.rs -> realtime
 upward src/core.rs -> s3
 upward src/core.rs -> server
+upward src/core.rs -> status
 upward src/core.rs -> storage
 upward src/core.rs -> templates
 upward src/core.rs -> warnings
@@ -186,6 +188,7 @@ upward src/db.rs -> config
 upward src/db.rs -> filter
 upward src/detach.rs -> app
 upward src/error.rs -> db
+upward src/error.rs -> passwords
 upward src/error.rs -> superusers
 upward src/extensions.rs -> app
 upward src/extensions.rs -> extract
@@ -216,6 +219,7 @@ upward src/oauth2.rs -> http
 upward src/origin.rs -> auth
 upward src/origin.rs -> guard
 upward src/origin.rs -> records
+upward src/passwords.rs -> detach
 upward src/picker.rs -> app
 upward src/picker.rs -> extract
 upward src/picker.rs -> policy
