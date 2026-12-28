@@ -3729,6 +3729,36 @@ async fn streams_end_when_the_database_is_another() {
     tdb.drop_db().await;
 }
 
+/// Events whose ids were read from one database aren't read from another that has taken its
+/// place before the poller has noticed.
+#[tokio::test]
+async fn events_arent_read_from_a_database_the_ids_arent_of() {
+    let Some((tdb, app, admin, mut stream, _locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    post_named(&app, &admin, "before").await;
+    stream.expect().await;
+    let core = app.core().unwrap();
+    let delivery = core.realtime.hold_delivery().await;
+    post_named(&app, &admin, "during").await;
+    // (the poller has read its id)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let polling = core.realtime.hold_polling().await;
+    admin_exec(
+        &tdb.url,
+        "CREATE TABLE _slonbase.restored (LIKE _slonbase.events INCLUDING ALL);
+         INSERT INTO _slonbase.restored OVERRIDING SYSTEM VALUE SELECT * FROM _slonbase.events;
+         DROP TABLE _slonbase.events;
+         ALTER TABLE _slonbase.restored RENAME TO events",
+    )
+    .await;
+    drop(delivery);
+    stream.expect_none().await;
+    drop(polling);
+    assert!(stream.ends(Duration::from_secs(10)).await);
+    tdb.drop_db().await;
+}
+
 /// A server that keeps `pg_stat_wal` from slonbase still delivers events: only a crash recovery
 /// goes unnoticed there.
 #[tokio::test]

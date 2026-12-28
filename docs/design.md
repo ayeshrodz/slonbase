@@ -476,7 +476,8 @@ them if the events couldn't be read. They are disconnected as well when events a
 they were read: a row missing from a batch, or a poller that couldn't read for nearly the five
 minutes events are kept. And they are when PostgreSQL has restarted, has recovered from a crash or
 is another server, as after a failover: it may use transaction ids again, so the poller's snapshot
-says nothing there. Every read of events says where it was made, to notice this. A check that fails
+says nothing there. Every read of events says where it was made, to notice this. (A crash recovery
+goes unnoticed where `pg_stat_wal` can't be read.) A check that fails
 for another reason (a filter that can't be evaluated) is made for each subscriber alone and counts
 as "no" for that one.
 

@@ -472,6 +472,8 @@ pub struct Hub {
     announced: std::sync::atomic::AtomicBool,
     /// Held to keep events from being delivered (tests, see [`Hub::hold_delivery`]).
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Held to keep new events from being looked for (tests, see [`Hub::hold_polling`]).
+    poll_gate: Arc<tokio::sync::Mutex<()>>,
     /// [`DELIVERY_RETRY_FOR`], in milliseconds (shortened by tests).
     retry_for_ms: std::sync::atomic::AtomicU64,
     /// [`CLIENT_CHECK_LIMIT`], in milliseconds (shortened by tests).
@@ -528,6 +530,7 @@ impl Default for Hub {
             others: Default::default(),
             announced: Default::default(),
             delivery_gate: Default::default(),
+            poll_gate: Default::default(),
             retry_for_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_FOR.as_millis() as u64),
             check_limit_ms: std::sync::atomic::AtomicU64::new(CLIENT_CHECK_LIMIT.as_millis() as u64),
             subscribe_gate: Default::default(),
@@ -838,6 +841,13 @@ impl Hub {
     #[doc(hidden)]
     pub async fn hold_delivery(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.delivery_gate.clone().lock_owned().await
+    }
+
+    /// Keeps new events from being looked for until the guard is dropped, so a test can act
+    /// before the database is read again.
+    #[doc(hidden)]
+    pub async fn hold_polling(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.poll_gate.clone().lock_owned().await
     }
 
     /// Keeps subscriptions from being set, once their snapshot is taken, until the guard is
@@ -2615,18 +2625,22 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64], origin: &str) -> anyhow::
         unavailable,
         || async {
             let client = delivery_connection(core).await?;
+            let read_from = core.realtime.origin_sql();
             Ok(client
                 .query(
-                    "SELECT collection_id, action, record, xid::text FROM _slonbase.events
-                 WHERE id = ANY($1) ORDER BY id",
+                    &format!(
+                        "SELECT collection_id, action, record, xid::text, {read_from}
+                         FROM _slonbase.events WHERE id = ANY($1) ORDER BY id"
+                    ),
                     &[&ids],
                 )
                 .await?)
         },
     )
     .await?;
-    // (the read may have been tried again until the database was another)
-    if !is_current() {
+    // (the read may have been tried again until the database was another, or have reached one
+    // that the poller hasn't noticed yet, where the ids are of other events)
+    if !is_current() || rows.iter().any(|row| row.get::<_, &str>(4) != origin) {
         return Ok(());
     }
     // (pruned while they waited: what they said is gone)
@@ -2729,7 +2743,7 @@ async fn check_wal_statistics(core: &Core) -> bool {
     core.realtime.no_wal_statistics.store(true, Relaxed);
     tracing::warn!(
         error = %err,
-        "pg_stat_wal can't be read: realtime clients aren't told when PostgreSQL has recovered from a crash"
+        "pg_stat_wal can't be read: realtime clients aren't told when PostgreSQL has recovered from a crash (restart slonbase once it can be read)"
     );
     true
 }
@@ -2792,11 +2806,14 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<(Arc<str>, i64)>) {
         loop {
             let Some(core) = core.upgrade() else { return };
             let wake = core.realtime.poll.clone();
+            let gate = core.realtime.poll_gate.clone();
+            let open = gate.lock().await;
             let result = match &since {
                 // from now on: what happened before is older than any subscription
                 None => first_read(&core).await,
                 Some(since) => events_since(&core, since).await,
             };
+            drop(open);
             match result {
                 Ok(mut read) => {
                     let mut origin = core.realtime.origin();

@@ -159,7 +159,8 @@ Load your data again after a reconnect (in Python, give `subscribe()` an `on_rec
 function). The server also ends a stream when it can't be sure the
 client has received everything. That happens when PostgreSQL has
 restarted, has recovered from a crash or has failed over, too. (Noticing a crash recovery needs
-`pg_stat_wal`, which any role can read unless that was taken away.)
+`pg_stat_wal`, which any role can read unless that was taken away. slonbase has to be restarted
+after the right is given back.)
 
 ## Without the SDK
 
