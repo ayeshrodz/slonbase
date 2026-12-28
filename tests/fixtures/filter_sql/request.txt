@@ -251,6 +251,7 @@ as: guest
 filter: @request.auth.comments_via_author.id = "x"
 > error: back-relations are not supported in rules and filters ("comments_via_author")
 
+as: guest-rule
 read: saving
 filter: @request.auth.comments_via_author.id = "x"
 > error: back-relations are not supported in rules and filters ("comments_via_author")

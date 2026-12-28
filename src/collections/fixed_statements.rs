@@ -23,7 +23,7 @@ fn collection(json: &str) -> Collection {
     }
     let collection = completed_for_tests(value);
     // (the API refuses these before they get here, and no statement is made of them)
-    if !collection.is_view() {
+    if !collection.is_view() || collection.materialized {
         let indexes = schema::parsed_indexes(&collection).len();
         assert_eq!(indexes, collection.indexes.len(), "an index: {json}");
     }
